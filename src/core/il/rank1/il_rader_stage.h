@@ -79,6 +79,9 @@ typedef struct vfft_ilrd_s {
                             * 2 the DIF column chain's stage-0 twiddle per column group of twrun
                             *   columns (set d = c / twrun): POST on the forward, PRE-conj on the
                             *   reverse (the nested leaf inside an inner chain) */
+    int fwdpre;            /* mode 2's forward takes its twiddle on the way in too: the stage 0 of the lane-major
+                            * natural column pass, which runs its stages in reverse, stage 0 last (lm_batch_il.h
+                            * _lmtx_stage; 2026-11-28). Set by the column build for such a cell */
     size_t twrun;
     /* the inner chain at p-1 */
     int nst, Rs[VFFT_ILRD_MAX_NST], Ls[VFFT_ILRD_MAX_NST];
@@ -275,8 +278,8 @@ static void _ilrd_window_runs(const vfft_ilrd_t *rd, const _ilrd_run_t *runs, in
     const int p = rd->p, M = p - 1;
     const int *gat = bwd ? rd->ginvpow : rd->gpow, *sct = bwd ? rd->gpow : rd->ginvpow;
     const vfft_real *om = bwd ? rd->omb : rd->omf;
-    const int pre = (rd->twmode == 1) || (rd->twmode == 2 && bwd);   /* twiddle on the way in */
-    const int post = (rd->twmode == 2 && !bwd);                        /* twiddle on the way out */
+    const int pre = (rd->twmode == 1) || (rd->twmode == 2 && (bwd || rd->fwdpre));   /* twiddle on the way in */
+    const int post = (rd->twmode == 2 && !bwd && !rd->fwdpre);                         /* twiddle on the way out */
     const size_t W = rd->W;
     vfft_real *sc = rd->scr[slot], *x0 = sc + 2 * (size_t)M * W, *dc = x0 + 2 * W;
     size_t o = 0, w = 0;

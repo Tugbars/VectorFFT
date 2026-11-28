@@ -1431,6 +1431,19 @@ let zil_pure_cells : (string * string list) list =
     , [ "27"; "--cil-n1c"; "--cil-oddct"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix27_z_n1c_ct_bwd_avx2.c"
     , [ "27"; "--cil-n1c"; "--cil-oddct"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+    (* THE COLUMN PASS'S FORWARD STAGE WITH THE TWIDDLE BEFORE THE BUTTERFLY at the odd composites (2026-11-28): the
+       lane-major natural column pass runs its stages in reverse, in place, each twiddled before its butterfly
+       (docs/design/lane_major_dit_pipeline.md); at 15, 21, 25 and 27 its forward stage is the factored body, as the
+       column stage's (t2c_ct) is. Measured as a stage alone, 15 at 8 lanes: 0.56 ns a point against the direct body's
+       1.09. The backward stage is t2c_ct's backward (the twiddle before the butterfly already). *)
+  ; ( "radix15_z_t2cp_ct_avx2.c"
+    , [ "15"; "--cil-t2cp"; "--cil-oddct"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix21_z_t2cp_ct_avx2.c"
+    , [ "21"; "--cil-t2cp"; "--cil-oddct"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix25_z_t2cp_ct_avx2.c"
+    , [ "25"; "--cil-t2cp"; "--cil-oddct"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix27_z_t2cp_ct_avx2.c"
+    , [ "27"; "--cil-t2cp"; "--cil-oddct"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix32_z_t2c_avx2.c"
     , [ "32"; "--cil-t2c"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix32_z_t2c_bwd_avx2.c"
@@ -1851,6 +1864,13 @@ let zil_pure_cells : (string * string list) list =
     , [ "64"; "--cil-t2c"; "--cil-blocked"; "--cil-split"; "8.8"; "--cil-form-tag"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix64_z_t2cb88_bwd_avx2.c"
     , [ "64"; "--cil-t2c"; "--cil-blocked"; "--cil-split"; "8.8"; "--cil-form-tag"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+    (* the blocked column stages with the twiddle before the butterfly, forward (2026-11-28): the lane-major natural
+       column pass's forward stage at 32 and 64, the blocked bodies of t2cb48 / t2cb88 with the twiddle moved; their
+       backward is t2cb48 / t2cb88's own. 16 keeps the plain t2cp: its blocked 4x4 twin measured no faster *)
+  ; ( "radix32_z_t2cbp48_avx2.c"
+    , [ "32"; "--cil-t2cp"; "--cil-blocked"; "--cil-split"; "4.8"; "--cil-form-tag"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix64_z_t2cbp88_avx2.c"
+    , [ "64"; "--cil-t2cp"; "--cil-blocked"; "--cil-split"; "8.8"; "--cil-form-tag"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix32_z_n1cb48_avx2.c"
     , [ "32"; "--cil-n1c"; "--cil-blocked"; "--cil-split"; "4.8"; "--cil-form-tag"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix32_z_n1cb48_bwd_avx2.c"
@@ -2732,8 +2752,10 @@ let zil_retarget ~(isa : string) (cells : (string * string list) list)
    two corpora cannot drift, plus the six blocked forward pair variants the FP64 tree builds
    outside its corpus (gates/recipes.tsv, the replay arm: plain argv), which at FP32 are
    ordinary cells, plus the ZTURN-T stage kernels of the pow2 chains (zil_f32_ztt_in_scope,
-   below). Not FP32: odd radixes, flat (t2cp and the t2cs family), rows, real, the half stores,
-   the tangent bodies, the split-body mids (msz), the mono. *)
+   below), and the column stage with the twiddle before the butterfly (t2cp plain and blocked: the lane-major
+   natural column pass's forward stage, 2026-11-28; the flat DIT that also takes t2cp serves no power of two).
+   Not FP32: odd radixes, the flat t2cs family, rows, real, the half stores, the tangent bodies, the split-body
+   mids (msz), the mono. *)
 let zil_f32_extra_cells : (string * string list) list =
   let row r flags = r :: flags @ [ "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] in
   [ "radix16_z_n1tb44_avx2.c", row "16" [ "--cil-n1t"; "--cil-blocked"; "--cil-split"; "4.4"; "--cil-form-tag" ]
@@ -2862,7 +2884,10 @@ let zil_f32_in_scope (c : Codelet.t) : bool =
       { form; tangent; oddct; turn; pre_tw; colstride; gen2; grouploop; transposed; herm; st128; rowloop; port; _ } ->
     pow2 c.Codelet.radix
     && List.mem form Codelet.[ Cil_n1; Cil_n1c; Cil_t2c; Cil_n1t; Cil_t2 ]
-    && (not (tangent || oddct || pre_tw || colstride || gen2 || grouploop || transposed || herm || st128 || rowloop))
+    && (not
+          (tangent || oddct
+           || (pre_tw && (form <> Codelet.Cil_t2c || c.Codelet.mods.Codelet.dir = Codelet.Bwd))
+           || colstride || gen2 || grouploop || transposed || herm || st128 || rowloop))
     && port = 0
     && c.Codelet.mods.Codelet.table = Codelet.Flat
     && (match turn with
@@ -3173,12 +3198,13 @@ let zil_folder (name : string) : string option =
       in
       z
         (if base = "n1" then "shared"
-         else if base = "n1c" || base = "n1cconj" || base = "t2c" || base = "n1c_ct" || base = "t2c_ct" then "shared/col"
+         else if base = "n1c" || base = "n1cconj" || base = "t2c" || base = "n1c_ct" || base = "t2c_ct" || base = "t2cp_ct"
+         then "shared/col"
          else if base = "n1ch" || base = "n1c_cth"
                  || (starts_with base "n1cb" && ends_with base "h"
                      && is_digits (String.sub base 4 (String.length base - 5)))
          then "shared/col/half"
-         else if blocked "n1cb" || blocked "t2cb" then "shared/col/blocked"
+         else if blocked "n1cb" || blocked "t2cb" || blocked "t2cbp" then "shared/col/blocked"
          (* the 2D tier's batched ROW kernels (2026-11-08): one folder per construction under rows/ --
             n1ccs (lane loads), rowswap (whole-vector loads and swaps), row (one row per iteration, with its
             split forms rowb<m1><p1>) *)

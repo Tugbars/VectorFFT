@@ -182,6 +182,35 @@ static inline vfft_il2p_fn vfft_il2p_t2cp_fn(int R)
     }
 }
 
+/* THE LANE-MAJOR NATURAL COLUMN PASS'S FORWARD STAGE (2026-11-28, docs/design/lane_major_dit_pipeline.md): the
+ * column stage with its twiddle before the butterfly, as the pass runs its stages in reverse in place. Per radix
+ * the body the corpus emits for that role -- the blocked bodies at 32 and 64 (t2cbp48 / t2cbp88: t2cb48 / t2cb88
+ * with the twiddle moved), the factored odd composites (t2cp_ct at 15, 21, 25, 27, as the column stage's t2c_ct),
+ * the plain t2cp at every other radix. The flat DIT's resolver above is untouched by it. The pass's backward
+ * stage is the t2c backward (its twiddle is before the butterfly already). */
+static inline vfft_il2p_fn vfft_il2p_t2cp_col_fn(int R)
+{
+    switch (R) {
+#ifdef VFFT_IL_T2CBP48_FWD_RADICES
+#define C(R_) case R_: return VFFT_IL_SYM(radix##R_##_z_t2cbp48_fwd);
+    VFFT_IL_T2CBP48_FWD_RADICES(C)
+#undef C
+#endif
+#ifdef VFFT_IL_T2CBP88_FWD_RADICES
+#define C(R_) case R_: return VFFT_IL_SYM(radix##R_##_z_t2cbp88_fwd);
+    VFFT_IL_T2CBP88_FWD_RADICES(C)
+#undef C
+#endif
+#ifdef VFFT_IL_T2CP_CT_FWD_RADICES
+#define C(R_) case R_: return VFFT_IL_SYM(radix##R_##_z_t2cp_ct_fwd);
+    VFFT_IL_T2CP_CT_FWD_RADICES(C)
+#undef C
+#endif
+    default: break;
+    }
+    return vfft_il2p_t2cp_fn(R);
+}
+
 /* t2cs — the COLUMN-STRIDE tail form of the t2 mid (il_flatdit.h): a
  * column is one BLOCK; lane j of a vector comes from
  * block k+j (two 128-bit halves at stride Gs in / OGs out); per-pair

@@ -51,6 +51,17 @@ version can change how a function behaves, so compile your program again with ea
   whose first pass is a Rader step, such as 1,153, 2,311 or 7,681, now run through the 1D plan
   of that length up to 2 transforms per thread, where the Rader step took them from 3
   transforms (more for some lengths). The measuring planner times both.
+- Lane-major batches in natural order: complex batches (C2C) of every rank and the first
+  axis of real 2D and 3D batches (R2C, C2R), at any length that has a chain of factors, such
+  as 4,096, 3,000, 1,215 or 4,124 points. Their first axis now gathers the input into the
+  output in one pass and runs every other step in place, where it moved the data through
+  scratch memory twice. Both directions, both placements, on one thread or several, in FP64
+  and in FP32.
+- With the measuring planner, the same batches: every factorization of the first axis is now
+  timed in every form that axis can run in, at the thread count of the request, including
+  the threaded forms. The factorization that serves best on one thread is no longer assumed
+  for several threads. This machine's stored plans for these batches were made for the old
+  pass and are removed, so a first create plans them again.
 
 ### Fixed
 

@@ -2288,8 +2288,10 @@ typedef struct
     int T;                    /* the chain race at T > 1: the candidate timed through the THREADED pass (_il2d_arm_chain_mt) */
     int wc;                   /* a lane-major chain arm (_lm_chain_arm): the lane tile it serves with (0 = none: the walk,
                                * or the real batch's whole plane) */
-    int lmtile;               /* a lane-major chain arm at T > 1: the candidate as the TILE on T threads (_lm_chain_arm,
-                               * mtarm = 2), 0 = a serial form */
+    int lmarm;                /* a lane-major chain arm at T > 1: the candidate in the threaded form lmarm - 1 on T
+                               * threads (_lm_chain_arm: a natural chain's transposed pass, mtarm 0 .. 2), 0 = a serial
+                               * form */
+    int lmmsw;                /* its dense lanes' sub-strip width (0 = a worker's whole range) */
     size_t np;                /* the row pitch of nscr and the staging in the serial natural arms: the pitch the cell's
                                * serial walk lays them at (the c2c 2D plan: il2d_col.h VFFT_IL2D_NAT_PITCH); 0 = N2 */
 } _il2d_race_ctx_t;
@@ -2328,11 +2330,15 @@ typedef struct
     vfft_ilcol_t snat;   /* a natural chain's at T > 1 (its own builder), empty otherwise */
     vfft_real *W, *tw;   /* the 1D real batch: the three-phase form's plane, the fold's twiddles */
     int wc;              /* out: the lane tile the winning chain served best with */
+    int mt;              /* out: a natural chain at T > 1: the threaded form that won with it (mtarm 0 .. 2), -1 = a
+                          * serial form won */
+    int msw;             /* out: that form's dense lanes' sub-strip width (0 = a worker's whole range) */
 } _il2d_lmform_t;
 /* lm_batch_il.h, later in this TU */
 static int _lm_chain_open(_il2d_lmform_t *f, int N1, size_t rn, int nat_req);
 static void _lm_chain_close(_il2d_lmform_t *f);
 static int _lm_chain_forms(const _il2d_lmform_t *f, int N1, size_t rn, const int *R, int nat, int *wcs);
+static int _lm_chain_mt_forms(const struct vfft_plan_s *h, int T, int *arms, int *msws);
 static struct vfft_plan_s *_lm_chain_plan(const _il2d_lmform_t *f, int N1, size_t rn, int nst, const int *R,
                                           const int *L, vfft_il2p_fn const *ff, vfft_il2p_fn const *fb,
                                           vfft_real *const *tf, vfft_real *const *tb, int nat, const int *perm,
@@ -3226,10 +3232,11 @@ static void _il2d_forms_serve(struct vfft_wisdom_s *W,
  * candidate with, each through the door's own pass on a plan carrying the
  * candidate (_lm_chain_arm), in the cell's placement and direction (in place:
  * the plane re-laid from zseed before every sample); its score is its best
- * form, and lm->wc names the winner's serial form. At T > 1 a candidate the
- * tile serves is also timed as the tile on T threads (its cost turns on the
- * chain); the lane-major race (_lm_race) decides the threaded form after, on
- * the winning chain.
+ * form, and lm->wc names the winner's serial form. At T > 1 a natural
+ * candidate is also timed in every threaded form of its transposed pass that
+ * engages (_lm_chain_mt_forms: its cost turns on the chain), and lm->mt names
+ * the threaded form that won (-1: a serial one): the lane-major race keeps the
+ * chain with its form.
  * The winner's candidate index, -1 when none builds; *wns its ns, *wwl its
  * width. */
 static int _il2d_race_heat(int N1, size_t N2, int (*cand)[8], const int *lens, const int *idx, int n,
@@ -3258,7 +3265,7 @@ static int _il2d_race_heat(int N1, size_t N2, int (*cand)[8], const int *lens, c
     {
         const int ci = idx[k];
         int *perm = NULL;
-        int wlc[14], nwl = 0, w, tarm = 0;
+        int wlc[14], nwl = 0, w, tarm = 0, tarms[10], tmsw[10];
         if (!_il2d_resolve(cand[ci], lens[ci], cb[nc].ff, cb[nc].fb))
             continue;
         if (nat && lens[ci] > 1)
@@ -3280,11 +3287,13 @@ static int _il2d_race_heat(int N1, size_t N2, int (*cand)[8], const int *lens, c
                                         cb[nc].tf, cb[nc].tb, nat && perm != NULL, perm, nscr);
             if (cb[nc].lmh)
                 nwl = _lm_chain_forms(lm, N1, N2, cand[ci], nat && perm != NULL, wlc);
-            /* AT T > 1 THE CANDIDATE AS THE TILE TOO (2026-11-17): the tile's cost turns on the chain (its first radix
-             * is the sub-problems the workers share: 4096 x 8 at 8 threads, 4.4.32.8 the serial forms' pick, the tile
-             * on it 24.9 us against 17.9 on 8.8.8.8), so a chain is timed in the threaded form the door serves it with
-             * as well as in its serial forms; the lane-major race then decides the form on the winner */
-            tarm = cb[nc].lmh && T > 1 && _il2d_col_tile_serves(&cb[nc].lmh->il2d_col);
+            /* AT T > 1 A NATURAL CANDIDATE IN EVERY THREADED FORM TOO (2026-11-28; the tile alone since 2026-11-17):
+             * the factorization that serves best on one core is not the one that serves best on the cell's T (the
+             * tile's cost turns on the first radix, the sub-problems the workers share; by stage on the digits each
+             * stage cuts into), so every chain is timed in each threaded form of the transposed pass that engages
+             * here, beside its one-thread forms, and the winner brings its form */
+            if (cb[nc].lmh && T > 1)
+                tarm = _lm_chain_mt_forms(cb[nc].lmh, T, tarms, tmsw);
         }
         else if (banded == 1)   /* banded = 2: the serving forms without widths (the pruning law, policy_il.h) */
             nwl = _il2d_race_widths(N1, N2, lens[ci], cb[nc].Ls, wlc, 14);
@@ -3332,8 +3341,8 @@ static int _il2d_race_heat(int N1, size_t N2, int (*cand)[8], const int *lens, c
             armc[na] = nc;
             na++;
         }
-        if (tarm)
-        {   /* the tile arm: the candidate's plan on T threads (its serial lane tile irrelevant there) */
+        for (w = 0; w < tarm; w++)
+        {   /* the threaded arms: the candidate's plan on T threads in each form (its serial lane tile irrelevant) */
             _il2d_race_ctx_t c0 = { NULL, NULL, z, 0, 1, N1, (size_t)N2,
                                     lens[ci], cand[ci], cb[nc].Ls, cb[nc].ff, cb[nc].tf,
                                     nat && perm != NULL, perm, nscr, 0, nstage };
@@ -3341,7 +3350,8 @@ static int _il2d_race_heat(int N1, size_t N2, int (*cand)[8], const int *lens, c
             c0.h = cb[nc].lmh;
             c0.wc = 0;
             c0.T = T;
-            c0.lmtile = 1;
+            c0.lmarm = 1 + tarms[w];
+            c0.lmmsw = tmsw[w];
             rc[na] = c0;
             arms[na].name = "chain";
             arms[na].run = _lm_chain_arm;
@@ -3355,10 +3365,10 @@ static int _il2d_race_heat(int N1, size_t N2, int (*cand)[8], const int *lens, c
     {
         vfft_race_proto_t proto = { 3, 1, VFFT_RACE_MIN, 1, 0, NULL, NULL, 1 }; /* min-of-3, alternated */ /* single-thread arms: paced (VFFT_RACE_PACE_MS) */
         _il2d_ip_reset_t hrs = { z, zseed, lm ? zn : 2 * (size_t)N1 * (size_t)N2 };
-        int best, anytile = 0;
+        int best, anymt = 0;
         for (a = 0; a < na; a++)
-            anytile |= rc[a].lmtile;
-        if ((T > 1 && banded && !lm) || anytile)
+            anymt |= rc[a].lmarm > 0;
+        if ((T > 1 && banded && !lm) || anymt)
         {   /* THREADED arms: two untimed passes per arm first, never paused (a paced pool parks its workers) */
             proto.warm = 2;
             proto.pace = 0;
@@ -3380,13 +3390,16 @@ static int _il2d_race_heat(int N1, size_t N2, int (*cand)[8], const int *lens, c
             *wns = ns[best];
             if (wwl) *wwl = rc[best].wl;
             if (lm)
-            {   /* the winner's serial lane tile: the arm's, or where its tile arm won, that chain's best serial form */
+            {   /* the winner's serial lane tile: the arm's, or where a threaded arm won, that chain's best serial form;
+                 * and the threaded form that won (-1: a serial one) */
                 int bs = best;
-                if (rc[best].lmtile)
+                lm->mt = rc[best].lmarm - 1;
+                lm->msw = rc[best].lmarm ? rc[best].lmmsw : 0;
+                if (rc[best].lmarm)
                 {
                     bs = -1;
                     for (a = 0; a < na; a++)
-                        if (armc[a] == armc[best] && !rc[a].lmtile && (bs < 0 || ns[a] < ns[bs]))
+                        if (armc[a] == armc[best] && !rc[a].lmarm && (bs < 0 || ns[a] < ns[bs]))
                             bs = a;
                 }
                 lm->wc = bs >= 0 ? rc[bs].wc : 0;
@@ -3394,11 +3407,12 @@ static int _il2d_race_heat(int N1, size_t N2, int (*cand)[8], const int *lens, c
         }
         if (getenv("VFFT_IL2D_LOG"))
         {
+            static const char *mtn[3] = { "/by-stage", "/dense-lanes", "/tile" };
             fprintf(stderr, "[il2d] chain race %dx%zu (%s%s): %d chain(s), %d arm(s)", N1, N2,
                     nat ? "nat" : "scr",
-                    lm ? (lm->ip ? (anytile ? ", the lane-major serial forms and the tile, in place"
-                                            : ", the lane-major serial forms, in place")
-                                 : (anytile ? ", the lane-major serial forms and the tile" : ", the lane-major serial forms"))
+                    lm ? (lm->ip ? (anymt ? ", the lane-major forms one-thread and threaded, in place"
+                                          : ", the lane-major serial forms, in place")
+                                 : (anymt ? ", the lane-major forms one-thread and threaded" : ", the lane-major serial forms"))
                        : (T > 1 && banded) ? ", the threaded pass" : "", nc, na);
             for (a = 0; a < na; a++)
             {
@@ -3406,8 +3420,8 @@ static int _il2d_race_heat(int N1, size_t N2, int (*cand)[8], const int *lens, c
                 fprintf(stderr, " ");
                 for (q = 0; q < lens[cb[armc[a]].ci]; q++)
                     fprintf(stderr, "%s%d", q ? "." : "", cand[cb[armc[a]].ci][q]);
-                if (lm && rc[a].lmtile)
-                    fprintf(stderr, "/tile");
+                if (lm && rc[a].lmarm)
+                    fprintf(stderr, "%s%s%d", mtn[rc[a].lmarm - 1], rc[a].lmmsw ? "/" : "", rc[a].lmmsw ? rc[a].lmmsw : 0);
                 else if (lm)
                     fprintf(stderr, "/sw%d", rc[a].wc);
                 else if (rc[a].wl > 0)
@@ -3461,7 +3475,9 @@ static int _il2d_race_chains(int N1, size_t N2, int ncand, int (*cand)[8],
      * lane-major chain its serial forms: the walk or the whole plane + at most
      * the serial ladder's widths) */
     int lad[6];
-    const int lmn = lm ? 1 + _il2d_sw_ladder(N1, N2, 1, lad, 6) + (Tw > 1) : 1;   /* + the tile arm at T > 1 */
+    /* + the whole plane as one strip, and at T > 1 the threaded forms: by stage, the tile, the dense lanes over each
+     * worker's range and in sub-strips of each width of the threaded ladder */
+    const int lmn = lm ? 2 + _il2d_sw_ladder(N1, N2, 1, lad, 6) + (Tw > 1 ? 3 + _il2d_sw_ladder(N1, N2, Tw, lad, 6) : 0) : 1;
     const int heat = lm ? (VFFT_RACE_MAX_ARMS / lmn < VFFT_IL2D_HEAT ? VFFT_RACE_MAX_ARMS / lmn : VFFT_IL2D_HEAT)
                    : banded == 1 ? (VFFT_RACE_MAX_ARMS / 15 < VFFT_IL2D_HEAT ? VFFT_RACE_MAX_ARMS / 15 : VFFT_IL2D_HEAT) : VFFT_IL2D_HEAT;
     int ns = ncand, win = -1, wwl = 0, i, rounds = 0, heats = 0;
@@ -3563,7 +3579,12 @@ typedef struct
     vfft_real *nscr;
     int T;   /* the cell's T: above 1 every arm is timed through the threaded pass (_il2d_n1arm_mt); 0 or 1 serial */
     size_t np;   /* the row pitch of nscr in the serial natural arm, as the cell's serial walk lays it (_il2d_key_np); 0 = N2 */
+    /* a lane-major natural cell: its descriptor, the chain arm timed through the transposed pass it serves
+     * (lm_batch_il.h: by stage at T > 1, else the pass through its scratch plane, in place on sc); NULL otherwise */
+    const vfft_ilcol_t *lmtx;
 } _il2d_n1arm_ctx_t;
+static int _lmtx_mt(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst, int bwd, int T);   /* lm_batch_il.h */
+static void _lmtx_st(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst, int bwd, size_t wc);
 /* THE N-ARM ARMS AT T > 1 (2026-11-18, the threading census): the cell serves its column pass threaded at T, so
  * the chain and the Bluestein arms run through the threaded pass it serves with (_il2d_cols_mt_desc over a view of
  * the arm, as the chain race times its candidates, _il2d_arm_chain_mt); 0 = the arm cannot engage at T and the
@@ -3608,6 +3629,13 @@ static int _il2d_n1arm_mt(const _il2d_n1arm_ctx_t *c, int blu)
 static void _il2d_n1arm_chain(void *v)
 {
     _il2d_n1arm_ctx_t *c = (_il2d_n1arm_ctx_t *)v;
+    if (c->lmtx)
+    {   /* the lane-major natural cell's transposed pass, in place on the arm's plane */
+        if (c->T > 1 && _lmtx_mt(c->lmtx, c->sc, c->sc, 0, c->T))
+            return;
+        _lmtx_st(c->lmtx, c->sc, c->sc, 0, 0);
+        return;
+    }
     if (_il2d_n1arm_mt(c, 0))
         return;
     if (c->nat)
@@ -3899,6 +3927,7 @@ static void _il2d_col_rd0_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     memset(&h, 0, sizeof h);
     h.sc = sc; h.N1 = N; h.N2 = rn; h.nst = c->nst; h.R = c->R; h.L = c->L; h.f = c->f; h.tf = c->tf;
     h.nat = c->nat; h.perm = c->natperm; h.nscr = c->natscr; h.np = _il2d_key_np(key, rn);
+    h.lmtx = (key->lm && c->nat) ? c : NULL;   /* a lane-major natural cell: the engine raced in the transposed pass */
     rs.p = sc; rs.seed = scs; rs.n = scn;
     n = _ilrd_enum_inners(p - 1, cand, VFFT_ILRD_MAX_INNERS);
     for (i = 0; i < n; i++)
@@ -3906,6 +3935,7 @@ static void _il2d_col_rd0_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         vfft_ilrd_t *rd = (vfft_ilrd_t *)_ilrd_col0_build(p, N, rn, T < 1 ? 1 : T, cand[i].Rs, cand[i].nst, 0);
         int j, off = 0;
         if (!rd) continue;
+        rd->fwdpre = cur->fwdpre;   /* the pass's twiddle placement: the incumbent's */
         cx[na].h = &h; cx[na].rd = rd;
         cx[na].name[0] = '\0';
         for (j = 0; j < cand[i].nst && off < (int)sizeof cx[na].name - 6; j++)
@@ -3947,6 +3977,7 @@ static void _il2d_col_rd0_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         if (dup) continue;
         rd = (vfft_ilrd_t *)_ilrd_col0_build(p, N, rn, T < 1 ? 1 : T, Rs_w, nst_w, wc[i]);
         if (!rd || rd->W == W_w) { if (rd) _ilrd_free(rd); continue; }
+        rd->fwdpre = cur->fwdpre;
         cx[na].h = &h; cx[na].rd = rd;
         snprintf(cx[na].name, sizeof cx[na].name, "W%zu", rd->W);
         arms[na].name = cx[na].name; arms[na].run = _il2d_rd0_arm_run; arms[na].ctx = &cx[na]; na++;
@@ -4406,13 +4437,19 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     int il2d_tbl_done = 0;
     int il2d_rd_replayed = 0;   /* the Rader stage's inner and width came from the row (no race) */
     if (oom) *oom = 0;
+    c->N = N;     /* the extent first: the races below run the descriptor's own pass (a lane-major natural cell's */
+    c->rn = rn;   /* transposed pass reads it there) */
     _il2d_blu_ctx.N2 = rn;        /* the Bluestein inner's chain provider: this axis's row length (size_t, the lanes) */
     _il2d_blu_ctx.key = key;      /* ... and the row its verdict belongs on */
     _il2d_blu_ctx.rep_R = NULL;
     _il2d_blu_ctx.rep_nst = 0;
     _il2d_blu_ctx.commit = 0;
     if (key->lm)
+    {
         c->lmsw = -1;   /* no chain race in this build yet (the lane-major race reads it) */
+        c->lmmt = -1;
+        c->lmmsw = 0;
+    }
     int chain_ok = 0;
     {
         /* chain precedence: env > banked lay=il verdict > RACE
@@ -4481,6 +4518,8 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                 _il2d_col_free(c);
                 return 0;
             }
+            if (c->rd0 && key->lm && nat_req)
+                ((vfft_ilrd_t *)c->rd0)->fwdpre = 1;   /* the transposed pass runs stage 0 last: its twiddle on the way in */
             if (ncand >= 1)
             {
                 double bns = 0;
@@ -4520,7 +4559,11 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                     c->nst = lens[win];
                     chain_ok = 1;
                     if (key->lm)
+                    {
                         c->lmsw = lmf.wc;   /* the lane tile it served best with: the lane-major race keeps it */
+                        c->lmmt = lmf.mt;   /* and a natural chain's threaded form that won with it at T */
+                        c->lmmsw = lmf.msw;
+                    }
                     if (getenv("VFFT_IL2D_LOG"))
                     {
                         if (key->lm)
@@ -4555,6 +4598,8 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         _il2d_col_free(c);
         return 0;
     }
+    if (c->rd0 && key->lm && nat_req)
+        ((vfft_ilrd_t *)c->rd0)->fwdpre = 1;   /* the transposed pass (lm_batch_il.h) */
     if (chain_ok && il2d_bblu <= 0)
     {   /* per-stage kernel forms; a banked Bluestein cell's inner forms
          * serve through the chain provider (bluforms=) */
@@ -4630,6 +4675,19 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             { _il2d_col_free(c); return 0; }
         }
         c->nat = 1;
+        if (key->lm)
+        {   /* THE LANE-MAJOR NATURAL CELL runs the transposed pass (lm_batch_il.h): its forward stages take the column
+             * stage with the twiddle before the butterfly; built here so every race below times the pass it serves */
+            int s;
+            for (s = 0; s < c->nst - 1; s++)
+                if (!(s == 0 && !c->b[0]) && !(c->p[s] = vfft_il2p_t2cp_col_fn(c->R[s])))
+                {
+                    _vfft_warn("vfft_create: IL lane-major column pass %dx%zu order=NATURAL - no forward stage with the "
+                               "twiddle before the butterfly at radix %d; unsupported", N, rn, c->R[s]);
+                    _il2d_col_free(c);
+                    return 0;
+                }
+        }
     }
     if (chain_ok && !c->blu && il2d_bblu <= 0 && c->rd0 && !il2d_rd_replayed)
     {   /* THE COLUMN ENGINE'S RACE: its inner chain and width on the pass the cell serves,
@@ -4843,6 +4901,7 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                         vfft_race_proto_t proto = { 3, 1, VFFT_RACE_MIN, 0, 0, _il2d_ip_reset, &srs, 1 }; /* min-of-3, A then B, the plane re-laid before every sample */ /* single-thread arms: paced (VFFT_RACE_PACE_MS) */
                         double ns[2];
                         (void)rr;
+                        rc.lmtx = (key->lm && c->nat) ? c : NULL;   /* a lane-major natural cell: its transposed pass */
                         if (key->nthreads > 1)
                         {   /* threaded arms: no pause (it parks the team), the pool armed at T */
                             proto.pace = 0;
@@ -4884,6 +4943,7 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                             _il2d_key_np(key, rn) };
                         double tch = 1e300, ttp = 1e300;
                         int r3;
+                        rc2.lmtx = (key->lm && c->nat) ? c : NULL;
                         if (key->nthreads > 1)
                             _vfft_pool_arm(key->nthreads);
                         for (i3 = 0; i3 < 2 * (size_t)N * rn; i3++)

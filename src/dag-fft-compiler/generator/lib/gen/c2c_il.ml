@@ -258,7 +258,8 @@ let emit
   : string
   =
   (* FP32 (2026-11-10): the interleaved c2c kinds of the power-of-two 1D scope, and nothing
-     else -- n1, n1c, t2c (plain and blocked), n1t and t2 (plain and blocked), and the
+     else -- n1, n1c, t2c (plain and blocked, and forward with the twiddle before the butterfly: t2cp, the
+     lane-major natural column pass's stage, 2026-11-28), n1t and t2 (plain and blocked), and the
      backward t2's turned stores t2t / t2tg (plain and blocked). Every other FP32 request
      refuses here, loudly, before any FP64-only rendering can be reached. *)
   let f32 = Isa.is_f32 isa in
@@ -275,8 +276,8 @@ let emit
       then Some "the half stores (--cil-st128, shared/col/half)"
       else if colstride || gen2 || grouploop || transposed
       then Some "the column-stride / flat kinds (t2cs*, n1ccs)"
-      else if pretw
-      then Some "the pre-twiddle placement (t2cp)"
+      else if pretw && kind <> T2C
+      then Some "the pre-twiddle placement off the column stage"
       else if rowloop
       then Some "the row loop (rows)"
       else if tangent
@@ -297,7 +298,8 @@ let emit
       failwith
         (Printf.sprintf
            "codelet_cil: no FP32 form for %s at %s. FP32 emits the power-of-two n1 / n1c / t2c / \
-            n1t / t2 kinds (plain and blocked) and the backward t2's turned stores t2t / t2tg"
+            n1t / t2 kinds (plain and blocked), t2c with the twiddle before the butterfly (t2cp) and the \
+            backward t2's turned stores t2t / t2tg"
            w
            isa.Isa.name)
     | None -> ());

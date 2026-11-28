@@ -29,6 +29,11 @@ typedef struct {
     int R[8], L[8];
     vfft_il2p_fn f[8], b[8];
     vfft_real *tf[8], *tb[8];
+    /* a LANE-MAJOR NATURAL cell's forward stages (2026-11-28): its pass runs the stages in reverse, each twiddled
+     * before its butterfly (lm_batch_il.h, the transposed pass), so its forward stages 0 .. nst-2 take the column
+     * stage with the twiddle before (vfft_il2p_t2cp_col_fn) over the forward tables tf; the leaf is f[nst-1], the
+     * backward stages b[]. NULL at a Rader stage 0 (its engine takes the forward twiddle on the way in) */
+    vfft_il2p_fn p[8];
     /* a RADER STAGE at stage 0 (il_rader_stage.h; docs/roadmap/rader_leaf_design.md
      * section 13): R[0] a prime above the kernel pool, f[0] = b[0] = NULL, and tf[0] /
      * tb[0] the engine's two direction tags, so every walker finds the engine in the
@@ -53,7 +58,8 @@ typedef struct {
     int nat;
     int natarm;               /* the THREADED partition, RACED at create: 0 = bands (or the
                                * natural block partition), 1 = strips — every class
-                               * (il2d_large_plane_design.md) */
+                               * (il2d_large_plane_design.md); a lane-major natural cell's
+                               * transposed pass: 0 = by stage, 1 = dense lanes, 2 = the tile */
     int msw;                  /* the threaded strips' sub-strip width in columns (0 = the
                                * worker's whole range); banked msw= beside cmt on the plan's row (v1.3) */
     int *natperm;             /* N entries, scr row -> natural row */
@@ -97,10 +103,12 @@ typedef struct {
     struct vfft_plan_s **tpcw;    /* the clones of tpcplan for workers 1 .. tpcw_n (the cell's T - 1), replayed from tpcS */
     int tpcw_n;
     /* a LANE-MAJOR cell's serial lane tile as its chain race crowned it with the chain (il2d_tier.h,
-     * _il2d_race_chains: every candidate timed in the serial forms its door serves; 0 = no tile: the walk, or the
+     * _il2d_race_chains: every candidate timed in the forms its door serves; 0 = no tile: the plane form, or the
      * real batch's whole plane); -1 = no chain race in this build (a replayed or pinned chain: the lane-major race
-     * replays sw= or races it). Read once, by the lane-major race (il/rank1/lm_batch_il.h, _lm_race). */
-    int lmsw;
+     * replays sw= or races it). lmmt: a NATURAL cell's threaded form the same race crowned at the cell's T (the
+     * transposed pass's mtarm, 0 .. 2), -1 = a serial form won; lmmsw its dense lanes' sub-strip width (0 = a
+     * worker's whole range). Read once, by the lane-major race (il/rank1/lm_batch_il.h). */
+    int lmsw, lmmt, lmmsw;
 } vfft_ilcol_t;
 
 /* THE NATURAL PASS'S OWN ROW PITCH (2026-11-24), in complexes: the row pitch of the two buffers the natural column

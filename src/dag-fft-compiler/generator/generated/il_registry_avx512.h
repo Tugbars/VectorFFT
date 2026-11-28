@@ -842,6 +842,14 @@ VFFT_IL_DECL(radix64_z_t2cb88_bwd_avx512)
 #define VFFT_IL_T2CB88_BWD_RADICES(X) X(64)
 #define VFFT_IL_T2CB88_PAIR_RADICES(X) X(64)
 
+/* ── t2cbp48 ── fwd 1 · bwd 0 · pair 0 */
+VFFT_IL_DECL(radix32_z_t2cbp48_fwd_avx512)
+#define VFFT_IL_T2CBP48_FWD_RADICES(X) X(32)
+
+/* ── t2cbp88 ── fwd 1 · bwd 0 · pair 0 */
+VFFT_IL_DECL(radix64_z_t2cbp88_fwd_avx512)
+#define VFFT_IL_T2CBP88_FWD_RADICES(X) X(64)
+
 /* ── t2cp ── fwd 22 · bwd 22 · pair 22 */
 VFFT_IL_DECL(radix3_z_t2cp_fwd_avx512)
 VFFT_IL_DECL(radix4_z_t2cp_fwd_avx512)
@@ -890,6 +898,13 @@ VFFT_IL_DECL(radix47_z_t2cp_bwd_avx512)
 #define VFFT_IL_T2CP_FWD_RADICES(X) X(3) X(4) X(5) X(7) X(8) X(9) X(11) X(13) X(15) X(16) X(17) X(19) X(21) X(23) X(25) X(27) X(29) X(31) X(37) X(41) X(43) X(47)
 #define VFFT_IL_T2CP_BWD_RADICES(X) X(3) X(4) X(5) X(7) X(8) X(9) X(11) X(13) X(15) X(16) X(17) X(19) X(21) X(23) X(25) X(27) X(29) X(31) X(37) X(41) X(43) X(47)
 #define VFFT_IL_T2CP_PAIR_RADICES(X) X(3) X(4) X(5) X(7) X(8) X(9) X(11) X(13) X(15) X(16) X(17) X(19) X(21) X(23) X(25) X(27) X(29) X(31) X(37) X(41) X(43) X(47)
+
+/* ── t2cp_ct ── fwd 4 · bwd 0 · pair 0 */
+VFFT_IL_DECL(radix15_z_t2cp_ct_fwd_avx512)
+VFFT_IL_DECL(radix21_z_t2cp_ct_fwd_avx512)
+VFFT_IL_DECL(radix25_z_t2cp_ct_fwd_avx512)
+VFFT_IL_DECL(radix27_z_t2cp_ct_fwd_avx512)
+#define VFFT_IL_T2CP_CT_FWD_RADICES(X) X(15) X(21) X(25) X(27)
 
 /* ── t2cs ── fwd 22 · bwd 0 · pair 0 */
 VFFT_IL_DECL(radix3_z_t2cs_fwd_avx512)
@@ -1317,6 +1332,6 @@ VFFT_IL_DECL(radix15_z_tmgd_fwd_avx512)
  *   32  no 512-bit edge yet: codelet_cil renders the half stores (--cil-st128) at 256 bits, the halves of a column pair; split stores at 512 bits wait on a Zen 4 measurement (gauntlet/half_store_bench.sh)
  *   12  the row kernels' whole-load form (rowswap) was raced at 256 bits only (2026-11-08); at 512 bits the lane-load n1ccs construction serves until it is raced there
  */
-/* 949 declarations over 79 kinds */
+/* 955 declarations over 82 kinds */
 
 #endif

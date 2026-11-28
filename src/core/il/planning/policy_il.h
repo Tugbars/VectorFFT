@@ -305,17 +305,21 @@ static inline int vfft_policy_batch_lane_major(const vfft_cfg_t *cfg)
     return 0;
 }
 
-/* -- the lane-major c2c batch's SERIAL form (owner, 2026-10-15) ----------------
+/* -- the lane-major c2c batch's SERIAL form, the SCRAMBLED class (owner, 2026-10-15) --
  * A chain with a Rader stage (stage 0 the prime engine) walks the plane, no width
  * race: the engine's cost hides the walk's cache aliasing and a dense tile's copies
  * only add (raced: the walk won by a fifth at 131x1024 and 53x1024, tied at 524x256,
  * 1048x64 and 2101x64). A smooth chain runs the DENSE TILES and the walk is no arm:
  * the tile never lost to it (16x4096 by 16 to 64 percent, 64x1024 by 6, ties from
- * 256x256 to 2101x64). The widths are the serial ladder's; a scrambled chain's widest
- * tile stays below K, since the whole plane as one tile is the walk plus two copies,
- * while a natural chain's may reach K (its whole-plane strip is the walk's own work).
- * Where no width exists (fewer than eight lanes), the walk serves. The real batches
- * are not under this law: their fused strips win at every chain, the Rader ones too. */
+ * 256x256 to 2101x64). The widths are the serial ladder's; the widest tile stays
+ * below K, since the whole plane as one tile is the walk plus two copies. Where no
+ * width exists (fewer than eight lanes), the walk serves. The real batches are not
+ * under this law: their fused strips win at every chain, the Rader ones too. The
+ * NATURAL class is not under it either (2026-11-28): its transposed pass races the
+ * plane form and the dense strips at every width, the whole plane as one strip too,
+ * for every chain (il/rank1/lm_batch_il.h) -- the plane form (in place, through its
+ * scratch plane) won 61 of the 128 runs of the grid that adopted it, Rader chains
+ * among them, and the dense strips 16. */
 static inline int vfft_policy_lm_serial_tiles(int rader_stage)
 {
     return !rader_stage;
@@ -486,6 +490,8 @@ static inline int vfft_policy_il2d_rows_cached(int N1, long long lanes)
     const long long plane = (long long)N1 * lanes * VFFT_CX_BYTES;
     return (l2 > 0 && 3 * plane <= l2) || (l3 > 0 && 4 * plane < l3);
 }
+/* a serial tile width w over K lanes: below K for the scrambled class (above), up to K for the natural one (the
+ * transposed pass's whole plane as one dense strip) -- the estimate's lane-major rules ask it */
 static inline int vfft_policy_lm_tile_ok(int w, size_t K, int nat)   /* K: the lanes, size_t (w a ladder width) */
 {
     return w < 0 || (size_t)w < K || nat;

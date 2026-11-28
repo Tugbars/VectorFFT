@@ -31,24 +31,360 @@
 #ifndef VFFT_IL_LM_BATCH_IL_H
 #define VFFT_IL_LM_BATCH_IL_H
 
-/* the plan's column pass, one direction: the threaded forms under the cell's
- * verdict when the pool is live, the serial pass otherwise (the natural leaf
- * redirection, the Bluestein and turned axes and the banded walk through the
- * column-only serial execute; the plain chain pass with its lane tile) */
+/* ── THE TRANSPOSED PASS: the natural order class of a lane-major column (2026-11-28,
+ * docs/design/lane_major_dit_pipeline.md) ───────────────────────────────────────────────────────────────────────
+ * The leaf (stage nst - 1, twiddle-free) GATHERS the natural source into the pass's plane: block b's R rows are
+ * read from the natural rows natperm[b R] + r N / R and written as R contiguous rows. Every other stage then runs IN
+ * PLACE there in reverse order, nst - 2 down to 0, each with its twiddle BEFORE its butterfly: the forward through
+ * the descriptor's p[] (vfft_il2p_t2cp_col_fn) over the forward tables tf, the backward through b[] (the t2c
+ * backward, the twiddle before already) over tb, a Rader stage 0 through its engine with the forward twiddle on the
+ * way in (fwdpre). The DFT matrix is symmetric, so this is the transpose of the walk it replaced -- the walk ran
+ * stage 0 out of place into a scratch plane and scattered its leaf to the natural rows: two passes out of place
+ * and a scattered one, against one gather here. One shape serves both directions on the same chain, permutation
+ * and tables.
+ * THE FORMS (every one raced with every chain at the cell's T: il2d_tier.h _il2d_race_heat):
+ *   one thread, wc = 0 -- out of place the PLANE form (the gather into dst, the stages in place there); in place
+ *     THROUGH THE SCRATCH plane natscr (the gather into it, the stages there, stage 0 back into the plane);
+ *   one thread, wc = W -- DENSE STRIPS of W lanes through the strip scratch natsscr[0] (pitch _il2d_scr_pitch):
+ *     the gather of a strip into it, the stages there, stage 0 back into the plane; either placement;
+ *   threaded (colmt), natarm = 0 BY STAGE: the gather by leaf blocks over the workers, then each stage by its
+ *     (group, digit) units, one fork-join a phase; natarm = 2 THE TILE: every worker the gather and stages
+ *     nst - 2 .. 1 of its sub-problems (stage 1's blocks of N / R0 rows), then stage 0 by digits over the workers --
+ *     both through the scratch plane natscr in either placement, stage 0 writing the plane; natarm = 1 DENSE
+ *     LANES: every worker the dense-strip pass over its own lanes (in sub-strips of msw), cut at whole cache lines
+ *     where K allows, else whole vectors.
+ * Every form computes every element with the same kernels, tables and operations in the same order (the lane cuts
+ * fall on whole vectors): the threaded and the one-thread pass agree bit for bit.
+ * Measured (14900KF, AVX2, 1D C2C lane-major, five length classes from L1 to past the L3, K 4 to 64, one and eight
+ * threads, both placements, each method's own measured best chain and form): 1.12x the walk forward and 1.14x
+ * backward by the geometric mean. */
+/* stage s over its units [u0, u1) (u = g D + d: digit d of group g, a group L_s rows) and lanes [ki, ki + w) of in
+ * (row pitch pin) into lanes [ko, ko + w) of out (pitch pout); in place where they coincide */
+static void _lmtx_stage(const vfft_ilcol_t *c, int bwd, const vfft_real *in, size_t pin, size_t ki, vfft_real *out,
+                        size_t pout, size_t ko, int s, size_t u0, size_t u1, size_t w)
+{
+    const int R = c->R[s];
+    const size_t L = (size_t)c->L[s], D = L / (size_t)R;
+    if (u1 <= u0 || !w)
+        return;
+    if (s == 0 && !c->b[0])
+    {   /* the Rader stage: one group, the units are its digits; the engine's twiddle on the way in */
+        _il2d_rd0_hook(bwd ? (const void *)c->tb[0] : (const void *)c->tf[0], in, pin, out, pout, ki, ko, w, u0,
+                       u1 - u0);
+        return;
+    }
+    {
+        const vfft_il2p_fn fn = bwd ? c->b[s] : c->p[s];
+        const vfft_real *tab = bwd ? c->tb[s] : c->tf[s];
+        size_t u = u0;
+        while (u < u1)
+        {
+            const size_t g = u / D, d0 = u % D, d1 = (u1 - g * D < D) ? u1 - g * D : D;
+            if (pin == pout)
+                fn(in + 2 * ((g * L + d0) * pin + ki), NULL, out + 2 * ((g * L + d0) * pout + ko), NULL,
+                   tab + d0 * (size_t)(R - 1) * VFFT_IL_T2CREC, NULL, D * pin, pin, D * pout, d1 - d0, w);
+            else
+            {   /* two pitches: one call a digit (a kernel steps input and output by one pitch a digit) */
+                size_t d;
+                for (d = d0; d < d1; d++)
+                    fn(in + 2 * ((g * L + d) * pin + ki), NULL, out + 2 * ((g * L + d) * pout + ko), NULL,
+                       tab + d * (size_t)(R - 1) * VFFT_IL_T2CREC, NULL, D * pin, pin, D * pout, 1, w);
+            }
+            u = g * D + d1;
+        }
+    }
+}
+/* the leaf's gather, blocks [b0, b1): lanes [ki, ki + w) of the natural plane in (pitch rn) into lanes [ko, ko + w)
+ * of to (pitch tp), R contiguous rows a block */
+static void _lmtx_gather(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vfft_real *to, size_t tp, size_t ko,
+                         size_t b0, size_t b1, size_t ki, size_t w)
+{
+    const int Rl = c->R[c->nst - 1];
+    const size_t nstride = (size_t)(c->N / Rl) * c->rn;
+    const vfft_il2p_fn fn = bwd ? c->b[c->nst - 1] : c->f[c->nst - 1];
+    size_t b;
+    for (b = b0; b < b1; b++)
+        fn(in + 2 * ((size_t)c->natperm[b * (size_t)Rl] * c->rn + ki), NULL, to + 2 * (b * (size_t)Rl * tp + ko), NULL,
+           NULL, NULL, nstride, 0, tp, 0, w);
+}
+static size_t _lmtx_units(const vfft_ilcol_t *c, int s) { return (size_t)c->N / (size_t)c->R[s]; }
+static size_t _lmtx_blocks(const vfft_ilcol_t *c) { return (size_t)c->N / (size_t)c->R[c->nst - 1]; }
+/* the plane form over lanes [k, k + w), out of place: the gather into out, every stage in place there */
+static void _lmtx_plane(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vfft_real *out, size_t k, size_t w)
+{
+    int s;
+    _lmtx_gather(c, bwd, in, out, c->rn, k, 0, _lmtx_blocks(c), k, w);
+    for (s = c->nst - 2; s >= 0; s--)
+        _lmtx_stage(c, bwd, out, c->rn, k, out, c->rn, k, s, 0, _lmtx_units(c, s), w);
+}
+/* lanes [k, k + w) through a scratch S at pitch sp, its lanes from 0: the gather into S, the stages but 0 there,
+ * stage 0 back into the plane. In place by construction (the gather reads every row of the lanes first) */
+static void _lmtx_scr(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vfft_real *out, size_t k, size_t w,
+                      vfft_real *S, size_t sp)
+{
+    int s;
+    _lmtx_gather(c, bwd, in, S, sp, 0, 0, _lmtx_blocks(c), k, w);
+    for (s = c->nst - 2; s >= 1; s--)
+        _lmtx_stage(c, bwd, S, sp, 0, S, sp, 0, s, 0, _lmtx_units(c, s), w);
+    _lmtx_stage(c, bwd, S, sp, 0, out, c->rn, k, 0, 0, _lmtx_units(c, 0), w);
+}
+/* the one-thread pass: the dense strips of wc lanes where the strip scratch holds them, else the plane form out of
+ * place or the pass through the scratch plane in place */
+static void _lmtx_st(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst, int bwd, size_t wc)
+{
+    const size_t K = c->rn;
+    if (wc > 0 && c->natsscr && c->nnatsscr >= 1 && wc <= (size_t)c->natswcap)
+    {
+        size_t k;
+        for (k = 0; k < K; k += wc)
+        {
+            const size_t w = (k + wc < K) ? wc : K - k;
+            _lmtx_scr(c, bwd, src, dst, k, w, c->natsscr[0], _il2d_scr_pitch(w));
+        }
+        return;
+    }
+    if ((const vfft_real *)dst == src)
+        _lmtx_scr(c, bwd, src, dst, 0, K, c->natscr, K);
+    else
+        _lmtx_plane(c, bwd, src, dst, 0, K);
+}
+/* THE LANE CUT of the dense lanes: whole cache lines where K holds one a worker, else whole vectors (a strip that
+ * starts mid-vector takes other kernel paths for its lanes: not bit for bit). Out: the workers, the cut's grain and
+ * groups; returns the widest range a worker gets */
+static size_t _lmtx_lane_cut(size_t K, int T, int *Tp, size_t *grainp, size_t *ngp)
+{
+    const size_t vec = (size_t)VFFT_IL_VW / 2, line = 64 / (2 * sizeof(vfft_real));
+    const size_t grain = (K >= line * (size_t)T) ? line : vec;
+    const size_t ng = (K + grain - 1) / grain;
+    if ((size_t)T > ng)
+        T = (int)ng;
+    *Tp = T;
+    *grainp = grain;
+    *ngp = ng;
+    return grain * ((ng + (size_t)T - 1) / (size_t)T);
+}
+typedef struct
+{
+    const vfft_ilcol_t *c;
+    const vfft_real *in;
+    vfft_real *out;
+    size_t lo, hi;
+    int bwd, ph, s, tid;
+} _lmtx_arg_t;
+static void _lmtx_tramp(void *v)
+{
+    const _lmtx_arg_t *a = (const _lmtx_arg_t *)v;
+    const vfft_ilcol_t *c = a->c;
+    const size_t K = c->rn;
+    if (a->lo >= a->hi)
+        return;
+    if (a->ph == 0)          /* the gather: leaf blocks [lo, hi) */
+        _lmtx_gather(c, a->bwd, a->in, a->out, K, 0, a->lo, a->hi, 0, K);
+    else if (a->ph == 1)     /* stage s: units [lo, hi), in into out (in place where they coincide) */
+        _lmtx_stage(c, a->bwd, a->in, K, 0, a->out, K, 0, a->s, a->lo, a->hi, K);
+    else if (a->ph == 2)
+    {   /* the dense lanes [lo, hi) through this worker's strip scratch, in sub-strips of msw lanes where a recipe names
+         * them (0: the whole range; the race offers the whole range alone -- the sub-strips never won it) */
+        const size_t sw = c->msw > 0 ? (size_t)c->msw : a->hi - a->lo;
+        size_t k;
+        for (k = a->lo; k < a->hi; k += sw)
+        {
+            const size_t w = (k + sw < a->hi) ? sw : a->hi - k;
+            _lmtx_scr(c, a->bwd, a->in, a->out, k, w, c->natsscr[a->tid], _il2d_scr_pitch(w));
+        }
+    }
+    else
+    {   /* the tile: sub-problems [lo, hi), each stage 1's block of D0 = N / R0 rows -- its leaf blocks gathered,
+         * then stages nst - 2 .. 1 inside it (stage s's groups of L_s rows there, D_s digits each) */
+        const size_t D0 = (size_t)c->N / (size_t)c->R[0], Rl = (size_t)c->R[c->nst - 1];
+        size_t t;
+        int s;
+        for (t = a->lo; t < a->hi; t++)
+        {
+            _lmtx_gather(c, a->bwd, a->in, a->out, K, 0, t * D0 / Rl, (t + 1) * D0 / Rl, 0, K);
+            for (s = c->nst - 2; s >= 1; s--)
+            {
+                const size_t Ds = (size_t)c->L[s] / (size_t)c->R[s], gpt = D0 / (size_t)c->L[s];
+                _lmtx_stage(c, a->bwd, a->out, K, 0, a->out, K, 0, s, t * gpt * Ds, (t + 1) * gpt * Ds, K);
+            }
+        }
+    }
+}
+/* one phase over `units`, cut evenly over at most T workers (the caller is worker 0) */
+static void _lmtx_phase(const vfft_ilcol_t *c, int bwd, int ph, int s, size_t units, const vfft_real *in,
+                        vfft_real *out, int T)
+{
+    _lmtx_arg_t a[THREAD_POOL_MAX_DISPATCH];
+    int t;
+    if ((size_t)T > units)
+        T = (int)units;
+    if (T < 1)
+        T = 1;
+    for (t = 0; t < T; t++)
+    {
+        a[t].c = c; a[t].in = in; a[t].out = out; a[t].bwd = bwd; a[t].ph = ph; a[t].s = s; a[t].tid = t;
+        a[t].lo = units * (size_t)t / (size_t)T;
+        a[t].hi = units * (size_t)(t + 1) / (size_t)T;
+    }
+    if (T == 1)
+        _lmtx_tramp(&a[0]);
+    else
+        thread_pool_run(T, _lmtx_tramp, a, sizeof a[0]);
+}
+/* does the threaded form natarm engage on c at T workers, its dense lanes in sub-strips of msw (0: a worker's whole
+ * range): a scratch block a worker, the widest strip within its rows */
+static int _lmtx_mt_engages_w(const vfft_ilcol_t *c, int natarm, int T, int msw)
+{
+    if (T < 2)
+        return 0;
+    if (natarm == 1)
+    {
+        int Tl;
+        size_t grain, ng;
+        const size_t per = _lmtx_lane_cut(c->rn, T, &Tl, &grain, &ng);
+        const size_t widest = (msw > 0 && (size_t)msw < per) ? (size_t)msw : per;
+        return Tl >= 2 && c->natsscr && c->nnatsscr >= Tl && widest <= (size_t)c->natswcap;
+    }
+    return natarm == 0 || natarm == 2;
+}
+static int _lmtx_mt_engages(const vfft_ilcol_t *c, int natarm, int T)
+{
+    return _lmtx_mt_engages_w(c, natarm, T, c->msw);
+}
+/* the threaded forms of a natural chain at T workers that engage on c, into arms (mtarm) and msws (the dense lanes'
+ * sub-strip width): by stage, the tile, the dense lanes over each worker's range, and in sub-strips of each width of
+ * the threaded ladder narrower than that range (a wide lane count: a first axis over the other extents' lanes).
+ * Returns the count, at most 9 */
+static int _lmtx_mt_forms(const vfft_ilcol_t *c, int T, int *arms, int *msws)
+{
+    int lad[6], nl, i, n = 0, Tl;
+    size_t grain, ng, per;
+    if (T < 2)
+        return 0;
+    if (_lmtx_mt_engages_w(c, 0, T, 0)) { arms[n] = 0; msws[n++] = 0; }
+    if (_lmtx_mt_engages_w(c, 2, T, 0)) { arms[n] = 2; msws[n++] = 0; }
+    if (_lmtx_mt_engages_w(c, 1, T, 0)) { arms[n] = 1; msws[n++] = 0; }
+    per = _lmtx_lane_cut(c->rn, T, &Tl, &grain, &ng);
+    nl = _il2d_sw_ladder(c->N, c->rn, T, lad, 6);
+    for (i = 0; i < nl; i++)
+        if ((size_t)lad[i] < per && _lmtx_mt_engages_w(c, 1, T, lad[i])) { arms[n] = 1; msws[n++] = lad[i]; }
+    return n;
+}
+/* the threaded pass in the form c->natarm names at T. 1 = it ran, 0 = it cannot engage here (the caller runs the
+ * one-thread pass) */
+static int _lmtx_mt(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst, int bwd, int T)
+{
+    const int ip = (const vfft_real *)dst == src;
+    int s;
+    T = thread_pool_workers_for(T);
+    if (!_lmtx_mt_engages(c, c->natarm, T))
+        return 0;
+    if (c->natarm == 1)
+    {   /* the dense lanes */
+        _lmtx_arg_t a[THREAD_POOL_MAX_DISPATCH];
+        int Tl, t;
+        size_t grain, ng;
+        (void)_lmtx_lane_cut(c->rn, T, &Tl, &grain, &ng);
+        for (t = 0; t < Tl; t++)
+        {
+            a[t].c = c; a[t].in = src; a[t].out = dst; a[t].bwd = bwd; a[t].ph = 2; a[t].s = 0; a[t].tid = t;
+            a[t].lo = grain * (ng * (size_t)t / (size_t)Tl);
+            a[t].hi = (t == Tl - 1) ? c->rn : grain * (ng * (size_t)(t + 1) / (size_t)Tl);
+        }
+        thread_pool_run(Tl, _lmtx_tramp, a, sizeof a[0]);
+        return 1;
+    }
+    {   /* THROUGH THE SCRATCH PLANE in either placement: the phases before stage 0 write natscr, stage 0 writes dst. In
+         * the destination itself (out of place) every execute moved its lines twice between the cores -- the
+         * sub-problems (or the stages) writing lines the last execute's stage 0 left in another worker's cache,
+         * then stage 0 taking them back by digits -- where through the scratch each worker writes the same lines of
+         * each plane every execute: the tile 1.16-1.28x faster at 8 lanes on 8 threads (3000, 3375, 4096 x 8),
+         * level at 60000 x 8, by stage likewise (2026-11-28) */
+        vfft_real *pl = c->natscr;
+        (void)ip;
+        if (c->natarm == 2)
+            _lmtx_phase(c, bwd, 3, 0, (size_t)c->R[0], src, pl, T);
+        else
+        {
+            _lmtx_phase(c, bwd, 0, 0, _lmtx_blocks(c), src, pl, T);
+            for (s = c->nst - 2; s >= 1; s--)
+                _lmtx_phase(c, bwd, 1, s, _lmtx_units(c, s), pl, pl, T);
+        }
+        _lmtx_phase(c, bwd, 1, 0, _lmtx_units(c, 0), pl, dst, T);
+    }
+    return 1;
+}
+/* the transposed pass's strip scratch: a block a worker (one at one thread) of N rows, each sized for the widest
+ * strip the cell's forms take that the L2 holds -- the one-thread ladder's widest, the whole plane as one strip,
+ * a worker's range at T. 1 = built (or there already), 0 = no width fits or out of memory */
+static int _lmtx_scr_build(vfft_ilcol_t *c, int N, size_t K, int T)
+{
+    int lad[6], nl, k, swcap = 0, t;
+    const int Tb = T > 1 ? T : 1;
+    if (c->natsscr)
+        return 1;
+    nl = _il2d_sw_ladder(N, K, 1, lad, 6);
+    for (k = 0; k < nl; k++)
+        if (lad[k] > swcap) swcap = lad[k];
+    if (K >= 2 && vfft_policy_fits_l2_lanes((size_t)N, K) && K > (size_t)swcap)
+        swcap = (int)K;   /* the whole plane as one dense strip */
+    if (Tb > 1)
+    {   /* a worker's range of the dense lanes */
+        int Tl;
+        size_t grain, ng;
+        const size_t per = _lmtx_lane_cut(K, Tb, &Tl, &grain, &ng);
+        if (Tl >= 2 && vfft_policy_fits_l2_lanes((size_t)N, per) && per > (size_t)swcap)
+            swcap = (int)per;
+    }
+    if (swcap < 2)
+        return 0;
+    c->natsscr = (vfft_real **)calloc((size_t)Tb, sizeof *c->natsscr);
+    if (!c->natsscr)
+        return 0;
+    for (t = 0; t < Tb; t++)
+    {
+        c->natsscr[t] = (vfft_real *)vfft_aligned_alloc((2 * (size_t)N * _il2d_scr_cap((size_t)swcap) + 8) *
+                                                     sizeof(vfft_real));
+        if (!c->natsscr[t])
+        {
+            c->nnatsscr = t;
+            _il2d_nat_sscr_free(c);
+            return 0;
+        }
+    }
+    c->nnatsscr = Tb;
+    c->natswcap = swcap;
+    c->natdense = 1;
+    return 1;
+}
+
+/* the plan's column pass, one direction: a natural chain's transposed pass (threaded in the cell's form when the
+ * verdict says so and it engages); the other classes' threaded forms under the cell's verdict when the pool is
+ * live, else their serial pass (the Bluestein and turned axes through the column-only serial execute; the plain
+ * chain pass with its lane tile, or the scrambled dense tiles) */
 static void _lm_cols(struct vfft_plan_s *h, const vfft_real *src, vfft_real *dst, int reverse)
 {
     vfft_ilcol_t *c = &h->il2d_col;   /* c->N is the chain's length: N for the c2c batch, N / 2 for the real one */
-    if (h->nthreads > 1 && c->colmt &&
-        _il2d_cols_mt_desc(c, c->N, src, dst, reverse, h->nthreads, c->nat ? c->natstage : NULL, -1))
+    if (c->nat && !c->blu && !c->tpc)
     {
-        _vfft_il2d_col_mt_count++;   /* the engagement (vfft.h): the caller's duty, as the 2D tiers count theirs */
+        if (h->nthreads > 1 && c->colmt && _lmtx_mt(c, src, dst, reverse, h->nthreads))
+        {
+            _vfft_il2d_col_mt_count++;   /* the engagement (vfft.h): the caller's duty, as the 2D tiers count theirs */
+            return;
+        }
+        _lmtx_st(c, src, dst, reverse, c->wc > 0 ? (size_t)c->wc : 0);
+        return;
+    }
+    if (h->nthreads > 1 && c->colmt && _il2d_cols_mt_desc(c, c->N, src, dst, reverse, h->nthreads, NULL, -1))
+    {
+        _vfft_il2d_col_mt_count++;
         return;
     }
     if (c->wc > 0 && c->natsscr && c->nnatsscr >= 1 && (size_t)c->wc <= (size_t)c->natswcap &&
-        !c->blu && !c->tpc && c->wl <= 0 && (!c->nat || c->nst >= 2))
-    {   /* THE SERIAL DENSE TILES (2026-10-15): each tile of wc lanes through the dense scratch, the
-         * natural strip (its leaf scatter included) or the scrambled strip -- the walk on the plane at
-         * its pitch aliases in cache at a power-of-two K; the race picks the width (sw=) */
+        !c->blu && !c->tpc && c->wl <= 0)
+    {   /* THE SERIAL DENSE TILES (2026-10-15): each tile of wc lanes through the dense scratch, the scrambled
+         * strip -- the walk on the plane at its pitch aliases in cache at a power-of-two K; the race picks the
+         * width (sw=) */
         const size_t K = c->rn, wc = (size_t)c->wc;
         vfft_il2p_fn const *fns = reverse ? c->b : c->f;
         vfft_real *const *tabs = reverse ? c->tb : c->tf;
@@ -56,18 +392,13 @@ static void _lm_cols(struct vfft_plan_s *h, const vfft_real *src, vfft_real *dst
         for (k = 0; k < K; k += wc)
         {
             const size_t w = (k + wc < K) ? wc : K - k;
-            if (c->nat)
-                _il2d_col_pass_nat_strip(src, dst, c->N, K, k, w, c->nst, c->R, c->L, fns, tabs, reverse,
-                                         c->natperm, c->natsscr[0]);
-            else
-                _il2d_col_pass_scr_strip(src, dst, c->N, K, k, w, c->nst, c->R, c->L, fns, tabs, reverse,
-                                         c->natsscr[0]);
+            _il2d_col_pass_scr_strip(src, dst, c->N, K, k, w, c->nst, c->R, c->L, fns, tabs, reverse, c->natsscr[0]);
         }
         return;
     }
-    if (c->nat || c->blu || c->wl > 0)
+    if (c->blu || c->wl > 0)
     {
-        _il2d_col_exec_st(c, src, dst, reverse, c->natstage);
+        _il2d_col_exec_st(c, src, dst, reverse, NULL);
         return;
     }
     _il2d_col_pass(src, dst, c->N, c->rn, c->wc > 0 ? (size_t)c->wc : 0, c->nst, c->R, c->L,
@@ -106,6 +437,8 @@ static int _lm_sscr_build(vfft_ilcol_t *c, int M, size_t K, int T)
     const int Tb = T > 1 ? T : 1;
     if (c->natsscr || c->blu || c->tpc)
         return c->natsscr != NULL;
+    if (c->nat)
+        return _lmtx_scr_build(c, M, K, T);   /* a natural chain: the transposed pass's own sizing */
     nl = _il2d_sw_ladder(M, K, T, lad, 6);
     for (k = 0; k < nl; k++)
         if (lad[k] > swcap) swcap = lad[k];
@@ -135,11 +468,12 @@ static int _lm_sscr_build(vfft_ilcol_t *c, int M, size_t K, int T)
     return 1;
 }
 /* the scratch stays when a verdict runs in it: a real batch's fused strips (any threaded verdict, or a
- * serial tile), a c2c batch's blocks; freed otherwise */
+ * serial tile), a c2c batch's blocks or serial tiles, a natural chain's dense strips or dense lanes; freed
+ * otherwise */
 static void _lm_sscr_settle(struct vfft_plan_s *h)
 {
     vfft_ilcol_t *c = &h->il2d_col;
-    const int real = h->transform != VFFT_C2C;
+    const int real = h->transform != VFFT_C2C && !c->nat;
     const int keep = c->colmt ? (real || c->natarm == 1) : (real || c->wc > 0);
     if (!keep)
         _il2d_nat_sscr_free(c);
@@ -185,12 +519,199 @@ static void _lm_arm_run(void *v)
     else
         _lm_cols(a->h, a->z, a->zo, 0);
 }
+/* the dense-strip widths of a natural chain's one-thread forms: the one-thread ladder's that the strip scratch holds,
+ * and the whole plane as one strip where it holds that (K lanes); count into out (at most 7) */
+static int _lmtx_widths(const vfft_ilcol_t *c, int N, size_t K, int *out)
+{
+    int lad[6], nl, i, n = 0, haveK = 0;
+    nl = _il2d_sw_ladder(N, K, 1, lad, 6);
+    for (i = 0; i < nl; i++)
+        if (c->natsscr && (size_t)lad[i] <= (size_t)c->natswcap)
+        {
+            out[n++] = lad[i];
+            haveK |= (size_t)lad[i] == K;
+        }
+    if (!haveK && c->natsscr && K >= 2 && K <= (size_t)c->natswcap)
+        out[n++] = (int)K;
+    return n;
+}
+/* THE NATURAL CHAIN'S FORMS (the transposed pass, 2026-11-28). The chain race of this build timed every candidate in
+ * every form at the cell's T (il2d_tier.h _il2d_race_heat) and crowned the chain with its form (lmsw, lmmt, lmmsw).
+ * Where the pass IS the transform (a 1D C2C batch) that is the verdict, banked here. Where the door runs more than
+ * this axis (a 2D or 3D batch's other axes, a real batch's pack and fold) the crowned serial form stays and the
+ * threaded form is raced again here on the WHOLE transform, on the crowned chain: the form one axis serves best with
+ * alone is not the one that serves the transform best (the next axis reads what this one leaves in each core's
+ * cache). A replayed chain takes its forms from its row (sw=; cmt=, mtarm=, msw= at T); a row without them, or a
+ * pinned chain, races them on that chain: the one-thread forms (the plane form or the pass through the scratch
+ * plane, the dense strips at each width the strip scratch holds) and at T the threaded forms (by stage, the tile,
+ * the dense lanes over each worker's range and in sub-strips). Returns 0, or -1 out of memory (the race's planes;
+ * the reason recorded) */
+static int _lm_race_nat(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
+                        const vw2_ilcol_key_t *key, int bcmt)
+{
+    vfft_ilcol_t *c = &h->il2d_col;
+    const int N = c->N, T = h->nthreads;
+    const size_t K = c->rn;
+    const int ip = h->placement == VFFT_INPLACE && (h->transform == VFFT_C2C || h->N2 > 0);
+    const int workers = T > 1 ? thread_pool_workers_for(T) : 1;
+    const int usable = W && !W->vw2_off_2d && !cfg->recalibrate;
+    const int axis_only = h->transform == VFFT_C2C && h->N2 <= 0;   /* the door's executor is this pass alone */
+    const size_t PN = 2 * (size_t)N * K + (h->transform != VFFT_C2C ? 2 * K : 0);
+    _lm_arm_t ac[20];
+    vfft_race_arm_t arms[20];
+    double ns[20] = { 0 };
+    vfft_real *z, *zo, *seed = NULL;
+    _il2d_ip_reset_t rs;
+    int wid[7], nw, na = 0, i, best = 0, bsw, need_sw, need_mt, mta[9], mtw[9], nmt;
+    size_t q;
+    c->wc = 0; c->colmt = 0; c->natarm = 0; c->msw = 0;
+    (void)_lmtx_scr_build(c, N, K, workers);
+    if (c->lmsw >= 0 && (axis_only || workers < 2))
+    {   /* crowned by the chain race with its chain, the pass being the transform */
+        int changed = 0;
+        c->wc = c->lmsw;
+        c->colmt = workers >= 2 && c->lmmt >= 0 && _lmtx_mt_engages_w(c, c->lmmt, workers, c->lmmsw);
+        c->natarm = c->colmt ? c->lmmt : 0;
+        c->msw = (c->colmt && c->natarm == 1) ? c->lmmsw : 0;
+        _lm_sscr_settle(h);
+        if (getenv("VFFT_IL2D_LOG"))
+            fprintf(stderr, "[lm] %d x %zu T=%d %s: the chain race's form sw=%d cmt=%d mtarm=%d msw=%d, no race here\n",
+                    N, K, T, ip ? "ip" : "oop", c->wc, c->colmt, c->natarm, c->msw);
+        if (W && !W->vw2_off_2d)
+        {
+            changed |= vw2_ilcol_tok_seti(&W->vw2, key, "sw", c->wc) == VW2_OK;
+            if (workers >= 2)
+            {
+                changed |= vw2_ilcol_chain_bank(&W->vw2, key, c->R, c->nst, -1, -1, -1, c->colmt, T, c->blu, 0.0) >= 0;
+                changed |= vw2_ilcol_tok_seti(&W->vw2, key, "mtarm", c->natarm) == VW2_OK;
+                changed |= vw2_ilcol_tok_seti(&W->vw2, key, "msw", c->msw) == VW2_OK;
+            }
+            if (changed) _vw2_persist(W, cfg);
+        }
+        return 0;
+    }
+    bsw = c->lmsw >= 0 ? c->lmsw : usable ? vw2_ilcol_tok_geti(&W->vw2, key, "sw", -1) : -1;
+    need_sw = bsw < 0;
+    need_mt = workers >= 2 && (c->lmsw >= 0 || !(usable && bcmt >= 0));
+    if (bsw >= 0)
+        c->wc = bsw;
+    if (workers >= 2 && !need_mt)
+    {   /* the threaded verdict from the row at this T; a form that cannot engage here is no verdict */
+        c->colmt = bcmt > 0;
+        c->natarm = c->colmt ? vw2_ilcol_tok_geti(&W->vw2, key, "mtarm", 0) : 0;
+        c->msw = (c->colmt && c->natarm == 1) ? vw2_ilcol_tok_geti(&W->vw2, key, "msw", 0) : 0;
+        if (c->colmt && !_lmtx_mt_engages(c, c->natarm, workers))
+        {
+            c->colmt = 0;
+            c->natarm = 0;
+            c->msw = 0;
+            need_mt = 1;
+        }
+    }
+    if (!need_sw && !need_mt)
+    {
+        _lm_sscr_settle(h);
+        return 0;
+    }
+    z = (vfft_real *)vfft_aligned_alloc((PN + 8) * sizeof(vfft_real));
+    zo = ip ? z : (vfft_real *)vfft_aligned_alloc((PN + 8) * sizeof(vfft_real));
+    if (ip) seed = (vfft_real *)vfft_aligned_alloc((PN + 8) * sizeof(vfft_real));
+    if (!z || !zo || (ip && !seed))
+    {   /* OUT OF MEMORY: the race's planes -- refused with that cause, never a plan served unmeasured */
+        vfft_aligned_free(z); if (!ip) vfft_aligned_free(zo); vfft_aligned_free(seed);
+        _vfft_warn("vfft_create: lane-major interleaved batch %d x %zu: out of memory (measuring its forms needs "
+                   "%.1f MB of planes)", N, K, 2.0 * (double)(PN + 8) * sizeof(vfft_real) / 1048576.0);
+        return -1;
+    }
+    for (q = 0; q < PN + 8; q++)
+        z[q] = 1.0 + 1e-6 * (double)(q & 1023);
+    if (ip) { memcpy(seed, z, (PN + 8) * sizeof(vfft_real)); rs.p = z; rs.seed = seed; rs.n = PN + 8; }
+#define _LMN_ARM(NAME_, MT_, SHAPE_, MSW_, WC_) do { \
+        ac[na].h = h; ac[na].z = z; ac[na].zo = zo; ac[na].colmt = (MT_); ac[na].natarm = (SHAPE_); \
+        ac[na].msw = (MSW_); ac[na].wc = (WC_); ac[na].ok = 1; \
+        snprintf(ac[na].name, sizeof ac[na].name, "%s", NAME_); \
+        arms[na].name = ac[na].name; arms[na].run = _lm_arm_run; arms[na].ctx = &ac[na]; na++; } while (0)
+    if (need_sw)
+    {   /* the one-thread forms: the plane form (or the pass through the scratch plane) and the dense strips */
+        _LMN_ARM("plane", 0, 0, 0, 0);
+        nw = _lmtx_widths(c, N, K, wid);
+        for (i = 0; i < nw && na < 8; i++)
+        {
+            char nm[24];
+            snprintf(nm, sizeof nm, "sw%d", wid[i]);
+            _LMN_ARM(nm, 0, 0, 0, wid[i]);
+        }
+    }
+    else
+        _LMN_ARM("serial", 0, 0, 0, bsw);
+    if (need_mt)
+    {   /* the threaded forms that engage at this T */
+        static const char *mtn[3] = { "by-stage", "dense-lanes", "tile" };
+        nmt = _lmtx_mt_forms(c, workers, mta, mtw);
+        for (i = 0; i < nmt && na < 20; i++)
+        {
+            char nm[24];
+            if (mtw[i]) snprintf(nm, sizeof nm, "%s/%d", mtn[mta[i]], mtw[i]);
+            else snprintf(nm, sizeof nm, "%s", mtn[mta[i]]);
+            _LMN_ARM(nm, 1, mta[i], mtw[i], 0);
+        }
+    }
+#undef _LMN_ARM
+    if (na > 1)
+    {   /* the 1D batch race's rounds (as _lm_race's): 7, 9 in place, the order reversed every other round */
+        const int rounds = ip ? 9 : 7;
+        vfft_race_proto_t proto = need_mt
+            ? (vfft_race_proto_t){ rounds, 1, VFFT_RACE_MIN, 1, 2, NULL, NULL, 0 }   /* threaded arms: two untimed passes first, never paused */
+            : (vfft_race_proto_t){ rounds, 1, VFFT_RACE_MIN, 1, 0, NULL, NULL, 1 };  /* single-thread arms: paced */
+        if (ip) { proto.reset = _il2d_ip_reset; proto.reset_ctx = &rs; }
+        if (ip) memcpy(z, seed, (PN + 8) * sizeof(vfft_real));
+        proto.reps = _il2d_race_reps(_lm_arm_run, &ac[0], ip ? (double)N : 0.0);
+        _vfft_create_race_count++;
+        vfft_race_run(&proto, arms, na, ns);
+    }
+    for (i = 1; i < na; i++)
+        if (ns[i] < ns[best])
+            best = i;
+    {   /* the serial form stays the best serial arm's (the threaded pass runs it where it cannot engage) */
+        int bs = 0;
+        for (i = 1; i < na; i++)
+            if (!ac[i].colmt && ns[i] < ns[bs]) bs = i;
+        c->wc = ac[bs].wc;
+    }
+    c->colmt = ac[best].colmt;
+    c->natarm = ac[best].natarm;
+    c->msw = ac[best].msw;
+    _lm_sscr_settle(h);
+    if (getenv("VFFT_IL2D_LOG"))
+    {
+        fprintf(stderr, "[lm] %d x %zu T=%d %s (natural%s):", N, K, T, ip ? "ip" : "oop",
+                c->lmsw >= 0 ? ", the crowned chain on the whole transform" : "");
+        for (i = 0; i < na; i++) fprintf(stderr, " %s=%.0f", ac[i].name, ns[i]);
+        fprintf(stderr, " -> %s (sw=%d cmt=%d mtarm=%d msw=%d)\n", ac[best].name, c->wc, c->colmt, c->natarm, c->msw);
+    }
+    if (W && !W->vw2_off_2d)
+    {
+        int changed = 0;
+        if (need_sw || c->lmsw >= 0) changed |= vw2_ilcol_tok_seti(&W->vw2, key, "sw", c->wc) == VW2_OK;
+        if (need_mt)
+        {
+            changed |= vw2_ilcol_chain_bank(&W->vw2, key, c->R, c->nst, -1, -1, -1, c->colmt, T, c->blu, 0.0) >= 0;
+            changed |= vw2_ilcol_tok_seti(&W->vw2, key, "mtarm", c->natarm) == VW2_OK;
+            changed |= vw2_ilcol_tok_seti(&W->vw2, key, "msw", c->msw) == VW2_OK;
+        }
+        if (changed) _vw2_persist(W, cfg);
+    }
+    vfft_aligned_free(z); if (!ip) vfft_aligned_free(zo); vfft_aligned_free(seed);
+    return 0;
+}
 /* Returns 0, or -1 OUT OF MEMORY (the race's planes could not be allocated; the reason recorded): the caller
  * refuses the plan */
 static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                     const vw2_ilcol_key_t *key, int bcmt)
 {
     vfft_ilcol_t *c = &h->il2d_col;
+    if (c->nat && !c->blu && !c->tpc)
+        return _lm_race_nat(h, W, cfg, key, bcmt);   /* a natural chain: the transposed pass's forms */
     /* the pass's rows and lanes: the descriptor's (a 2D batch's first axis runs N2 K lanes). In place the
      * arms run on one buffer re-laid from a seed: a c2c batch's pass, and a real batch of rank 2 or 3,
      * whose blocks go through the child's door (an in-place plan takes one buffer there); the 1D real
@@ -201,17 +722,11 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
     const int workers = T > 1 ? thread_pool_workers_for(T) : 1;
     const int usable = W && !W->vw2_off_2d && !cfg->recalibrate;
     const int c2c = h->transform == VFFT_C2C;
-    /* the serial width race: the real batch's fused tiles at every chain; the c2c batch's dense tiles
-     * under the serial-form law (policy_il.h: a Rader-stage chain walks the plane, no race) */
-    const int plain = !c->blu && !c->tpc && c->wl <= 0 && (!c->nat || c->nst >= 2) &&
-                      (!c2c || vfft_policy_lm_serial_tiles(c->rd0 != NULL));
-    const int strips_ok = !c->blu && !c->tpc && (!c->nat || c->nst >= 2);
-    /* THE THREADED FORM OF A NATURAL CHAIN IS THE TILE (2026-11-17, il2d_tier.h _il2d_col_tile_serves): where it
-     * serves, it takes the walk's place among the arms. Same run, lane-major c2c at 4 and 8 threads, 111 cells of
-     * rank 1 - 3 from L1 to DRAM: the tile 0.63 x the walk's time at 8 threads (0.48 in L2), bitwise the serial
-     * pass on every cell, and the best of serial, tile and strips equal to the best of all four forms -- the walk
-     * was the fastest form on one cell (64 x 32 at 4 threads, 6 %, 32 KiB) */
-    const int tile = _il2d_col_tile_serves(c);
+    /* the serial width race (the scrambled class here: a natural chain races in _lm_race_nat): the real batch's
+     * fused tiles at every chain; the c2c batch's dense tiles under the serial-form law (policy_il.h: a Rader-stage
+     * chain walks the plane, no race) */
+    const int plain = !c->blu && !c->tpc && c->wl <= 0 && (!c2c || vfft_policy_lm_serial_tiles(c->rd0 != NULL));
+    const int strips_ok = !c->blu && !c->tpc;
     /* the chain race of this build crowned the serial tile with the chain: kept, never raced again here */
     const int crowned = plain && c->lmsw >= 0;
     /* the arms' planes: the chain's M x K for a c2c batch; a real batch's arm runs its executor, whose
@@ -234,20 +749,15 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
      * before any other -- it once ran the Bluestein columns over the tables the turned pass dropped (12005 x 32 and
      * 4099 x 32 at 8 threads, 2026-11-01). Its threaded arm is the "threaded" one: no tile, no strips. */
     need_mt = workers >= 2 && !(usable && bcmt >= 0);
-    if (workers >= 2 && !need_mt && bcmt > 0)
-    {   /* a banked threaded form this door no longer serves for the pass -- the walk where the tile serves, the tile
-         * where it does not -- is no verdict: raced again */
-        const int arm = vw2_ilcol_tok_geti(&W->vw2, key, "mtarm", 0);
-        if ((arm == 0 && tile) || (arm == 2 && !tile))
-            need_mt = 1;
-    }
+    if (workers >= 2 && !need_mt && bcmt > 0 && vw2_ilcol_tok_geti(&W->vw2, key, "mtarm", 0) == 2)
+        need_mt = 1;   /* a banked tile (the natural chain's form): no form of this class, raced again */
     if (workers >= 2 && !need_mt)
     {   /* the threaded verdict from the row at this T */
         c->colmt = bcmt > 0;
         c->natarm = c->colmt ? vw2_ilcol_tok_geti(&W->vw2, key, "mtarm", 0) : 0;
         c->msw = c->colmt ? vw2_ilcol_tok_geti(&W->vw2, key, "msw", 0) : 0;
         if (c->colmt && c->natarm == 1)
-            (void)(c->nat ? _il2d_nat_sscr_build(c, N, K, workers) : _lm_sscr_build(c, N, K, workers));
+            (void)_lm_sscr_build(c, N, K, workers);
     }
     if (!need_sw && !need_mt)
     {
@@ -289,7 +799,7 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
         {
             nl = _il2d_sw_ladder(N, K, 1, lad, 6);
             for (i = 0; i < nl; i++)
-                if (!c2c || vfft_policy_lm_tile_ok(lad[i], K, c->nat))
+                if (!c2c || vfft_policy_lm_tile_ok(lad[i], K, 0))
                     wid[nw++] = lad[i];
         }
         if (!(c2c && need_sw && nw > 0))
@@ -303,13 +813,10 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
     }
     if (need_mt)
     {
-        if (tile)
-            _LM_ARM("tile", 1, 2, 0, 0);
-        else
-            _LM_ARM("threaded", 1, 0, 0, 0);
+        _LM_ARM("threaded", 1, 0, 0, 0);
         if (strips_ok)
         {
-            (void)(c->nat ? _il2d_nat_sscr_build(c, N, K, workers) : _lm_sscr_build(c, N, K, workers));
+            (void)_lm_sscr_build(c, N, K, workers);
             if (h->transform == VFFT_C2C)   /* a real batch's whole-range strips are the threaded arm */
                 _LM_ARM("strips", 1, 1, 0, 0);
             nl = _il2d_sw_ladder(N, K, T, lad, 6);
@@ -1324,6 +1831,16 @@ static int _lm_chain_open(_il2d_lmform_t *f, int N1, size_t rn, int nat_req)
     memset(&f->snat, 0, sizeof f->snat);
     f->W = f->tw = NULL;
     f->wc = 0;
+    f->mt = -1;
+    f->msw = 0;
+    if (nat_req && f->kind != 1)
+    {   /* a natural chain: the transposed pass's strip scratch at the cell's T, every block kept (its dense lanes
+         * run a block a worker). The pool's one-stage chains run the plain pass (one stage is natural by itself):
+         * their dense tiles' scratch below, as the door builds it */
+        const int workers = f->T > 1 ? thread_pool_workers_for(f->T) : 1;
+        f->snat.nat = 1;
+        (void)_lmtx_scr_build(&f->snat, N1, K, workers);
+    }
     if (f->kind == 1)
     {   /* the 1D real batch's create: its scratch at T, the three-phase form's plane, the fold's twiddles */
         (void)_lm_sscr_build(&f->sscr, N1, K, f->T > 1 ? f->T : 1);
@@ -1339,21 +1856,12 @@ static int _lm_chain_open(_il2d_lmform_t *f, int N1, size_t rn, int nat_req)
     else if (f->T <= 1)
         (void)_lm_sscr_build(&f->sscr, N1, K, 1);   /* the doors' at one thread, every class */
     else
-    {   /* _lm_race's, built for its threaded arms (the serial arms run in it): over the workers, a natural chain
-         * through its own builder */
+    {   /* _lm_race's, built for its threaded arms (the serial arms run in it): over the workers */
         const int workers = thread_pool_workers_for(f->T);
         if (workers >= 2)
-        {
             (void)_lm_sscr_build(&f->sscr, N1, K, workers);
-            if (nat_req)
-            {
-                f->snat.nat = 1;
-                (void)_il2d_nat_sscr_build(&f->snat, N1, K, workers);
-            }
-        }
     }
     _lm_sscr_keep_one(&f->sscr);
-    _lm_sscr_keep_one(&f->snat);
     return 1;
 }
 static void _lm_chain_close(_il2d_lmform_t *f)
@@ -1364,13 +1872,19 @@ static void _lm_chain_close(_il2d_lmform_t *f)
     vfft_aligned_free(f->tw);
     f->W = f->tw = NULL;
 }
-/* the serial forms the door serves a chain with -- the widths _lm_race's serial race offered: the c2c pass under the
- * serial-form law (policy_il.h: a Rader-stage chain walks; a smooth chain runs the serial ladder's tiles the law
- * admits, the walk where there is none); the real batches, not under the law, the whole plane or the walk (0) and
- * every width of the serial ladder. Returns the count, at most 7. */
+/* the one-thread forms the door serves a chain with -- the widths its lane-major race offers: a natural chain's
+ * transposed pass the plane form (0) and the dense strips at each width its scratch holds (_lmtx_widths); the
+ * scrambled c2c pass under the serial-form law (policy_il.h: a Rader-stage chain walks; a smooth chain runs the
+ * serial ladder's tiles the law admits, the walk where there is none); the 1D real batch, not under the law, the
+ * whole plane or the walk (0) and every width of the serial ladder. Returns the count, at most 8. */
 static int _lm_chain_forms(const _il2d_lmform_t *f, int N1, size_t rn, const int *R, int nat, int *wcs)
 {
     int lad[6], nl, i, n = 0;
+    if (nat && f->kind != 1)
+    {
+        wcs[n++] = 0;
+        return n + _lmtx_widths(&f->snat, N1, rn, wcs + n);
+    }
     nl = _il2d_sw_ladder(N1, rn, 1, lad, 6);
     if (f->kind != 0)
     {
@@ -1381,11 +1895,22 @@ static int _lm_chain_forms(const _il2d_lmform_t *f, int N1, size_t rn, const int
     }
     if (vfft_policy_lm_serial_tiles(VFFT_IL2D_RADER_RADIX(R[0])))
         for (i = 0; i < nl; i++)
-            if (vfft_policy_lm_tile_ok(lad[i], rn, nat))
+            if (vfft_policy_lm_tile_ok(lad[i], rn, 0))
                 wcs[n++] = lad[i];
     if (n == 0)
         wcs[n++] = 0;
     return n;
+}
+/* a natural chain's threaded forms at T that engage on the plan carrying it (the transposed pass's mtarm 0 .. 2, the
+ * dense lanes' sub-strip widths beside, _lmtx_mt_forms); the count. Every other class: none (its threaded form is
+ * raced on the winning chain, _lm_race) */
+static int _lm_chain_mt_forms(const struct vfft_plan_s *h, int T, int *arms, int *msws)
+{
+    const vfft_ilcol_t *c = &h->il2d_col;
+    const int workers = thread_pool_workers_for(T);
+    if (!c->nat || c->blu || c->tpc || workers < 2)
+        return 0;
+    return _lmtx_mt_forms(c, workers, arms, msws);
 }
 /* the plan an arm runs: the candidate's view in the descriptor (unbanded, serial), the cell's scratch for its class;
  * the 1D real batch's fields beside it. NULL when the 1D real batch's fold order does not derive for the chain (its
@@ -1396,10 +1921,10 @@ static struct vfft_plan_s *_lm_chain_plan(const _il2d_lmform_t *f, int N1, size_
                                           vfft_real *nscr)
 {
     struct vfft_plan_s *h = (struct vfft_plan_s *)calloc(1, sizeof *h);
-    /* the class's scratch: at T > 1 a natural chain's is its own builder's (none where it built none: the door then
-     * walks), at one thread and in the 1D real batch every chain's is the one */
-    const vfft_ilcol_t *sd = (nat && f->T > 1 && f->kind != 1) ? &f->snat : &f->sscr;
+    /* the class's scratch: a natural chain's the transposed pass's (snat), the others' sscr */
+    const vfft_ilcol_t *sd = (nat && f->kind != 1) ? &f->snat : &f->sscr;
     vfft_ilcol_t *c;
+    int s;
     if (!h)
         return NULL;
     h->transform = f->kind == 0 ? VFFT_C2C : f->rev ? VFFT_C2R : VFFT_R2C;
@@ -1427,6 +1952,14 @@ static struct vfft_plan_s *_lm_chain_plan(const _il2d_lmform_t *f, int N1, size_
     c->natswcap = sd->natswcap;
     c->natdense = sd->natdense;
     c->lmsw = -1;
+    c->lmmt = -1;
+    if (nat)
+        for (s = 0; s < nst - 1; s++)
+            if (!(s == 0 && !fb[0]) && !(c->p[s] = vfft_il2p_t2cp_col_fn(R[s])))
+            {   /* no forward stage with the twiddle before at this radix: the transposed pass cannot carry it */
+                free(h);
+                return NULL;
+            }
     if (f->kind == 1)
     {
         int ok;
@@ -1449,24 +1982,26 @@ static void _lm_chain_plan_free(struct vfft_plan_s *h)
     free(h->lm_perm);
     free(h);
 }
-/* one arm: the door's serial form at the arm's lane tile (_il2d_race_ctx_t.h the plan, .wc the tile; .zo == .z in
- * place) */
+/* one arm: the door's serial form at the arm's lane tile, or a natural chain's threaded form (_il2d_race_ctx_t.h the
+ * plan, .wc the tile, .lmarm the threaded form + 1; .zo == .z in place) */
 static void _lm_chain_arm(void *v)
 {
     _il2d_race_ctx_t *a = (_il2d_race_ctx_t *)v;
     struct vfft_plan_s *h = a->h;
     h->il2d_col.wc = a->wc;
-    if (a->lmtile)
-    {   /* the candidate as the TILE on the cell's threads (the chain race at T > 1, _il2d_race_heat): the pass the
-         * door serves with that verdict, the plan put back to one thread after (its serial forms share it) */
+    if (a->lmarm)
+    {   /* the candidate in a threaded form on the cell's threads (the chain race at T > 1, _il2d_race_heat): the pass
+         * the door serves with that verdict, the plan put back to one thread after (its serial forms share it) */
         vfft_ilcol_t *c = &h->il2d_col;
         const int t0 = h->nthreads;
         h->nthreads = a->T;
         c->colmt = 1;
-        c->natarm = 2;
+        c->natarm = a->lmarm - 1;
+        c->msw = a->lmmsw;
         _lm_cols(h, a->z, a->zo, h->transform == VFFT_C2R);
         c->colmt = 0;
         c->natarm = 0;
+        c->msw = 0;
         h->nthreads = t0;
         return;
     }
