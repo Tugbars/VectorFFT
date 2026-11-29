@@ -274,9 +274,9 @@ static int g_k1zip = 0;              /* --k1zip: K=1 kind-4 cells IN-PLACE
 static void bench_pin_one_thread(void); /* the one-thread protocol helper (defined beside ilmt_pin_pcores) */
 static long g_cell_engaged = -1;        /* the threaded 2D/3D cell: the tier's MT counter over the timed executes; -1 = one thread */
 static int g_k1_direct_cell = 0;  /* the policy's admission for the direct K=1 cell */
-static int g_k1noop_mt = 0;          /* --k1noop --mt: the odd-N flat DIT's threaded verdict
-                                       * (il_flatdit_mt.h) vs MKL at the same T — the
-                                       * two-team protocol of --3dil --mt (traps a-d) */
+static int g_k1noop_mt = 0;          /* --k1noop / --k1nat --mt: the K=1 natural cell threaded, out of place or in
+                                       * place, vs MKL at the same T — the two-team protocol of
+                                       * --3dil --mt (traps a-d) */
 /* THE THREADED CELL'S IDLE BEFORE ITS FIRST ARM (2026-11-24). A cell's correctness column runs the comparator once
  * just before the timed arms, and MKL's team spins for KMP_BLOCKTIME (200 ms) after any compute (trap b). With ours
  * first (flip 0) our arm was timed inside that window, beside the comparator's spinning workers: our time at flip 0
@@ -6574,7 +6574,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "--tcc2c / --tc2d / --tc3d: the contiguous batch cell's comparator is MKL's batch\n");
         return 2;
     }
-    g_k1noop_mt = ((g_k1nat && !g_k1zip) || g_k2nat || g_k3nat || g_real || g_dst || g_kzb || g_kzbr || g_lm2d || g_lm2dr || g_lm3dr || g_tcb) && mt;   /* the lane-major batch cells thread too (2026-10-15); the contiguous batch cell (2026-11-20) */   /* the 3D real cell threads too (2026-10-07); the 2D real cell since 2026-10-08 */   /* the 2D/3D cells share the
+    g_k1noop_mt = ((g_k1nat && !g_k1dir) || g_k2nat || g_k3nat || g_real || g_dst || g_kzb || g_kzbr || g_lm2d || g_lm2dr || g_lm3dr || g_tcb) && mt;   /* the lane-major batch cells thread too (2026-10-15); the contiguous batch cell (2026-11-20) */   /* the 3D real cell threads too (2026-10-07); the 2D real cell since 2026-10-08 */   /* the 2D/3D cells share the
                                                                           * threaded-cell discipline (2026-09-24) */
     if (g_k1noop_mt)
     {
@@ -6651,7 +6651,7 @@ int main(int argc, char **argv)
         g_trial_pace_ms = tp ? atoi(tp) : 0;
     }
     if (mt && !g_k1noop_mt)
-        target_N = 0; /* --k1noop --mt keeps the one-process-per-cell form */
+        target_N = 0; /* --k1noop / --k1nat --mt keep the one-process-per-cell form */
 
     vfft_env_init();
     /* --ilmt: confine the PROCESS to the 8 distinct P-cores before any MKL /
