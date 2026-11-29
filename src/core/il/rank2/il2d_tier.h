@@ -697,6 +697,20 @@ static void _il2d_tpc_arm(const vfft_ilcol_t *c, const vfft_real *src, vfft_real
         return;
     _il2d_tpc_cols_range(c, src, dst, rn, 0, rn, rev);
 }
+/* the turned pass as a support/race.h arm (the forward), for the race against the Rader chain */
+typedef struct
+{
+    const vfft_ilcol_t *c;
+    const vfft_real *src;
+    vfft_real *dst;
+    size_t rn;
+    int T;
+} _il2d_tpc_arm_ctx_t;
+static void _il2d_tpc_arm_run(void *v)
+{
+    const _il2d_tpc_arm_ctx_t *a = (const _il2d_tpc_arm_ctx_t *)v;
+    _il2d_tpc_arm(a->c, a->src, a->dst, a->rn, a->T, 0);
+}
 
 /* THE COLUMN-ONLY SERIAL EXECUTE: the pass a rank-N IL plan runs on each
  * column axis and the real tier runs on its hp1-wide plane — natural
@@ -4086,14 +4100,20 @@ static int _il2d_tpc_admits(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
 {
     return c->blu > 0 && _il2d_tpc_key_admits(key);
 }
-/* THE TURNED PASS MEETS THE RADER CHAIN: a complex column whose chain opens on a Rader stage -- the prime alone or a
- * length with a prime factor (N = p m, the Rader stage at p) -- times the turned pass against the chain that beat
- * the Bluestein (the N-arm race); the verdict is tpc= on the chain's row, and a chain row without it races again.
- * VFFT_IL2D_TPC pins (never banks). */
+/* THE TURNED PASS MEETS THE RADER CHAIN that beat the Bluestein (the N-arm race), on a complex column: the prime
+ * alone at every tier, and on a LANE-MAJOR NATURAL cell any chain that opens on a Rader stage (N = p m, the stage at
+ * p) -- 4124 x 8 at T = 8: the Rader chain 75 us, the turned pass 40 us. The race runs where the N-arm race runs: a
+ * cell without a row, or recalibrate. A lane-major cell's chain is timed in the form its chain race of this build
+ * crowned it with (lmsw, lmmt, lmmsw), so a composite chain needs that race; the 2D and 3D tiers time the chain
+ * through the pass the N-arm race times, whose threaded form is raced after this, so there a composite chain keeps
+ * the prime alone's rule, as a scrambled lane-major cell does. A win serves the turned Bluestein-marked cell
+ * (blu = M, tpc = 1). VFFT_IL2D_TPC pins (never banks). */
 static int _il2d_tpc_meets_rader(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
 {
-    return c->nst >= 1 && VFFT_IL2D_RADER_RADIX(c->R[0]) && c->rd0 && !key->real && _il2d_tpc_key_admits(key) &&
-           !getenv("VFFT_IL2D_TPC");
+    if (!(c->nst >= 1 && VFFT_IL2D_RADER_RADIX(c->R[0]) && c->rd0 && !key->real && _il2d_tpc_key_admits(key) &&
+          !getenv("VFFT_IL2D_TPC")))
+        return 0;
+    return c->nst == 1 || (key->lm && c->nat && c->lmsw >= 0);
 }
 /* the verdict's token: a complex key's tpc=; a real key's per direction, as the shared real row spells its column
  * verdicts (wisdom2_2d_il_reader.h vw2__rl_tok: tpc for R2C, tpc_c2r for C2R; door 2's _p set): each direction
@@ -4822,9 +4842,8 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                 vfft_aligned_free(bchf); vfft_aligned_free(bchb); vfft_aligned_free(bkf); vfft_aligned_free(bkb); vfft_aligned_free(bscr);
             }
         }
-        else if (hasodd && il2d_bblu == 0 && !be && !cfg->recalibrate &&
-                 !(_il2d_tpc_meets_rader(key, c) && vw2_ilcol_tok_geti(&W->vw2, key, "tpc", -1) < 0))
-        {   /* (a Rader chain's row without tpc= never met the turned pass: the race below runs) */
+        else if (hasodd && il2d_bblu == 0 && !be && !cfg->recalibrate)
+        {
             if (getenv("VFFT_IL2D_LOG"))
                 fprintf(stderr, "[il2d] N-arm %dx%zu (c2c): replay "
                                 "chain src=wisdom\n", N, rn);
@@ -4935,57 +4954,111 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                             N, rn, c->nat ? "nat" : "scr", key->nthreads,
                             tc, tbu,
                             use_blu ? "BLUESTEIN" : "chain");
-                int tpc_lost = 0;   /* 1 = the turned pass was timed against the Rader chain and lost */
                 if (!use_blu && !be && _il2d_tpc_meets_rader(key, c))
-                {   /* the Rader chain beat Bluestein; the TURNED pass (the 1D plan at N per lane,
-                     * _il2d_tpc_race's arm) is the third, timed as that race times it; when it wins
-                     * the cell is the turned Bluestein-marked cell (blu = M, tpc = 1) */
-                    vfft_real *tz = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N * rn * sizeof(vfft_real));
-                    vfft_real *tzo = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N * rn * sizeof(vfft_real));
-                    if (tz && tzo && _il2d_tpc_build(W, cfg, key, c, N, rn))
+                {   /* the Rader chain beat Bluestein; the TURNED pass (the 1D plan at N per lane, _il2d_tpc_race's
+                     * arm) meets it (_il2d_tpc_meets_rader), through the race body with the lane-major form race's
+                     * protocol (_lm_race_nat: 7 rounds, 9 in place, alternated, the sample sized, the plane re-laid
+                     * before every sample). The chain in the form it serves with: a lane-major cell's through the
+                     * chain race's own arm in the form that race crowned (_lm_chain_arm: the lane tile lmsw; at T
+                     * a natural chain's threaded form lmmt with its sub-strips lmmsw), and at T a chain whose
+                     * threaded form is raced after this (not natural: the prime alone) also through the threaded
+                     * pass -- the turned pass must beat every form the chain may serve in; the 2D and 3D tiers'
+                     * through the pass the N-arm race times. A win: the turned Bluestein-marked cell (blu = M,
+                     * tpc = 1) */
+                    const size_t tn = 2 * (size_t)N * rn;
+                    const int Tc = key->nthreads, lmc = key->lm && c->lmsw >= 0;
+                    vfft_real *tz = (vfft_real *)vfft_aligned_alloc(tn * sizeof(vfft_real));
+                    vfft_real *tzo = (vfft_real *)vfft_aligned_alloc(tn * sizeof(vfft_real));
+                    vfft_real *tsd = (vfft_real *)vfft_aligned_alloc(tn * sizeof(vfft_real));
+                    _il2d_lmform_t lf;
+                    struct vfft_plan_s *lh = NULL;
+                    int lfo = 0;
+                    memset(&lf, 0, sizeof lf);
+                    if (lmc)
+                    {   /* the chain race's lane-major arm: its door scratch at T, a plan carrying this chain */
+                        _il2d_lmform_of(key, cfg, &lf);
+                        lfo = _lm_chain_open(&lf, N, rn, c->nat);
+                        if (lfo)
+                            lh = _lm_chain_plan(&lf, N, rn, c->nst, c->R, c->L, c->f, c->b, c->tf, c->tb, c->nat,
+                                                c->natperm, c->natscr);
+                    }
+                    if (tz && tzo && tsd && (!lmc || lh) && _il2d_tpc_build(W, cfg, key, c, N, rn))
                     {
+                        const int ip = lmc && lf.ip;   /* a lane-major cell's arms in its placement */
+                        const int n1a = !lmc || (Tc > 1 && !c->nat);   /* the N-arm race's chain arm runs too */
+                        const int chip = n1a || ip;    /* an arm writes its own plane (the N-arm race's in place) */
                         _il2d_n1arm_ctx_t rc2 = {
                             tz, N, rn, c->nst, c->R,
                             c->L, c->f, c->tf, M2, bnst, bR,
                             bL, bf, bb, btf, btb, bchf, bkf, bscr,
-                            c->nat, c->natperm, c->natscr, key->nthreads,   /* the chain at T: threaded above 1, and the
-                                                                             * turned pass too (_il2d_tpc_arm) */
+                            c->nat, c->natperm, c->natscr, Tc,   /* the chain at T: threaded above 1, and the
+                                                                  * turned pass too (_il2d_tpc_arm) */
                             _il2d_key_np(key, rn) };
-                        double tch = 1e300, ttp = 1e300;
-                        int r3;
-                        rc2.lmtx = (key->lm && c->nat) ? c : NULL;
-                        if (key->nthreads > 1)
-                            _vfft_pool_arm(key->nthreads);
-                        for (i3 = 0; i3 < 2 * (size_t)N * rn; i3++)
-                            tz[i3] = 1.0 + 1e-6 * (double)(i3 & 511);
-                        _il2d_n1arm_chain(&rc2);
-                        _il2d_tpc_arm(c, tz, tzo, rn, key->nthreads, 0);
-                        for (r3 = 0; r3 < 3; r3++)
+                        _il2d_race_ctx_t lca;
+                        _il2d_tpc_arm_ctx_t tac = { c, tz, ip ? tz : tzo, rn, Tc };
+                        _il2d_ip_reset_t trs = { tz, tsd, tn };
+                        vfft_race_proto_t tp = Tc > 1
+                            ? (vfft_race_proto_t){ chip ? 9 : 7, 1, VFFT_RACE_MIN, 1, 2, _il2d_ip_reset, &trs, 0 }   /* threaded arms: two untimed passes first, never paused */
+                            : (vfft_race_proto_t){ chip ? 9 : 7, 1, VFFT_RACE_MIN, 1, 0, _il2d_ip_reset, &trs, 1 };  /* single-thread arms: paced */
+                        vfft_race_arm_t ta[3];
+                        double tns[3];
+                        int na3 = 0, tw;
+                        rc2.lmtx = NULL;
+                        memset(&lca, 0, sizeof lca);
+                        if (lmc)
                         {
-                            const double t0 = vfft_now_ns();
-                            double t1, t2;
-                            _il2d_n1arm_chain(&rc2);
-                            t1 = vfft_now_ns();
-                            _il2d_tpc_arm(c, tz, tzo, rn, key->nthreads, 0);
-                            t2 = vfft_now_ns();
-                            if (t1 - t0 < tch) tch = t1 - t0;
-                            if (t2 - t1 < ttp) ttp = t2 - t1;
+                            lca.h = lh;
+                            lca.z = tz;
+                            lca.zo = ip ? tz : tzo;
+                            lca.wc = c->lmsw;
+                            lca.T = Tc;
+                            lca.lmarm = (Tc > 1 && c->nat && c->lmmt >= 0) ? 1 + c->lmmt : 0;
+                            lca.lmmsw = c->lmmsw;
+                            ta[na3].name = "chain";
+                            ta[na3].run = _lm_chain_arm;
+                            ta[na3++].ctx = &lca;
                         }
+                        if (n1a)
+                        {
+                            ta[na3].name = "chain";
+                            ta[na3].run = _il2d_n1arm_chain;
+                            ta[na3++].ctx = &rc2;
+                        }
+                        ta[na3].name = "turned";
+                        ta[na3].run = _il2d_tpc_arm_run;
+                        ta[na3++].ctx = &tac;
+                        if (Tc > 1)
+                            _vfft_pool_arm(Tc);
+                        for (i3 = 0; i3 < tn; i3++)
+                            tz[i3] = 1.0 + 1e-6 * (double)(i3 & 511);
+                        memcpy(tsd, tz, tn * sizeof(vfft_real));
+                        tp.reps = _il2d_race_reps(ta[0].run, ta[0].ctx, chip ? (double)N : 0.0);
+                        tw = vfft_race_run(&tp, ta, na3, tns);
                         if (getenv("VFFT_IL2D_LOG"))
-                            fprintf(stderr, "[il2d] tpc vs the Rader chain at %dx%zu, T=%d: chain %.0f us, turned %.0f us -> %s\n",
-                                    N, rn, key->nthreads, tch / 1e3, ttp / 1e3, ttp < tch ? "TURNED" : "rader chain");
-                        if (ttp < tch)
+                        {
+                            int a3;
+                            fprintf(stderr, "[il2d] tpc vs the Rader chain at %dx%zu, T=%d %s (reps %d):", N, rn, Tc,
+                                    ip ? "ip" : "oop", tp.reps);
+                            for (a3 = 0; a3 < na3; a3++)
+                                fprintf(stderr, " %s%s=%.1f us", ta[a3].name,
+                                        a3 == na3 - 1 ? "" : (lmc && a3 == 0) ? (lca.lmarm ? "/crowned-threaded" : "/crowned-serial")
+                                                                              : "/n-arm-pass",
+                                        tns[a3] / 1e3);
+                            fprintf(stderr, " -> %s\n", tw == na3 - 1 ? "TURNED" : "rader chain");
+                        }
+                        if (tw == na3 - 1)
                             use_blu = 2;   /* the turned pass serves: the Bluestein marker, tpc = 1 */
                         else
-                        {
                             _il2d_tpc_drop(c);
-                            tpc_lost = 1;
-                        }
                     }
                     else
                         _il2d_tpc_drop(c);
+                    _lm_chain_plan_free(lh);
+                    if (lfo)
+                        _lm_chain_close(&lf);
                     vfft_aligned_free(tz);
                     vfft_aligned_free(tzo);
+                    vfft_aligned_free(tsd);
                 }
                 if (!be)
                 {   /* bank the verdict with the chain that SERVES */
@@ -4994,8 +5067,8 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                                          use_blu ? bnst : c->nst,
                                          -1, -1, -1, -1, -1,
                                          use_blu ? M2 : 0, 0.0);
-                    if (use_blu == 2 || tpc_lost)
-                        vw2_ilcol_tok_seti(&W->vw2, key, "tpc", use_blu == 2);
+                    if (use_blu == 2)
+                        vw2_ilcol_tok_seti(&W->vw2, key, "tpc", 1);
                     _vw2_persist(W, cfg);
                 }
                 if (use_blu)
