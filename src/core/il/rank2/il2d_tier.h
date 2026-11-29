@@ -4086,6 +4086,15 @@ static int _il2d_tpc_admits(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
 {
     return c->blu > 0 && _il2d_tpc_key_admits(key);
 }
+/* THE TURNED PASS MEETS THE RADER CHAIN: a complex column whose chain opens on a Rader stage -- the prime alone or a
+ * length with a prime factor (N = p m, the Rader stage at p) -- times the turned pass against the chain that beat
+ * the Bluestein (the N-arm race); the verdict is tpc= on the chain's row, and a chain row without it races again.
+ * VFFT_IL2D_TPC pins (never banks). */
+static int _il2d_tpc_meets_rader(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
+{
+    return c->nst >= 1 && VFFT_IL2D_RADER_RADIX(c->R[0]) && c->rd0 && !key->real && _il2d_tpc_key_admits(key) &&
+           !getenv("VFFT_IL2D_TPC");
+}
 /* the verdict's token: a complex key's tpc=; a real key's per direction, as the shared real row spells its column
  * verdicts (wisdom2_2d_il_reader.h vw2__rl_tok: tpc for R2C, tpc_c2r for C2R; door 2's _p set): each direction
  * times its own pass (_il2d_tpc_race) */
@@ -4813,8 +4822,9 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                 vfft_aligned_free(bchf); vfft_aligned_free(bchb); vfft_aligned_free(bkf); vfft_aligned_free(bkb); vfft_aligned_free(bscr);
             }
         }
-        else if (hasodd && il2d_bblu == 0 && !be && !cfg->recalibrate)
-        {
+        else if (hasodd && il2d_bblu == 0 && !be && !cfg->recalibrate &&
+                 !(_il2d_tpc_meets_rader(key, c) && vw2_ilcol_tok_geti(&W->vw2, key, "tpc", -1) < 0))
+        {   /* (a Rader chain's row without tpc= never met the turned pass: the race below runs) */
             if (getenv("VFFT_IL2D_LOG"))
                 fprintf(stderr, "[il2d] N-arm %dx%zu (c2c): replay "
                                 "chain src=wisdom\n", N, rn);
@@ -4925,11 +4935,11 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                             N, rn, c->nat ? "nat" : "scr", key->nthreads,
                             tc, tbu,
                             use_blu ? "BLUESTEIN" : "chain");
-                if (!use_blu && !be && c->nst == 1 && VFFT_IL2D_RADER_RADIX(c->R[0]) && c->rd0 &&
-                    !key->real && key->axis == 0 && !getenv("VFFT_IL2D_TPC"))
-                {   /* a prime N1: the Rader chain beat Bluestein; the TURNED pass (the 1D prime
-                     * plan per lane, _il2d_tpc_race's arm) is the third, timed as that race times
-                     * it; when it wins the cell is the turned Bluestein-marked cell (blu = M, tpc = 1) */
+                int tpc_lost = 0;   /* 1 = the turned pass was timed against the Rader chain and lost */
+                if (!use_blu && !be && _il2d_tpc_meets_rader(key, c))
+                {   /* the Rader chain beat Bluestein; the TURNED pass (the 1D plan at N per lane,
+                     * _il2d_tpc_race's arm) is the third, timed as that race times it; when it wins
+                     * the cell is the turned Bluestein-marked cell (blu = M, tpc = 1) */
                     vfft_real *tz = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N * rn * sizeof(vfft_real));
                     vfft_real *tzo = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N * rn * sizeof(vfft_real));
                     if (tz && tzo && _il2d_tpc_build(W, cfg, key, c, N, rn))
@@ -4967,7 +4977,10 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                         if (ttp < tch)
                             use_blu = 2;   /* the turned pass serves: the Bluestein marker, tpc = 1 */
                         else
+                        {
                             _il2d_tpc_drop(c);
+                            tpc_lost = 1;
+                        }
                     }
                     else
                         _il2d_tpc_drop(c);
@@ -4981,8 +4994,8 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                                          use_blu ? bnst : c->nst,
                                          -1, -1, -1, -1, -1,
                                          use_blu ? M2 : 0, 0.0);
-                    if (use_blu == 2)
-                        vw2_ilcol_tok_seti(&W->vw2, key, "tpc", 1);
+                    if (use_blu == 2 || tpc_lost)
+                        vw2_ilcol_tok_seti(&W->vw2, key, "tpc", use_blu == 2);
                     _vw2_persist(W, cfg);
                 }
                 if (use_blu)

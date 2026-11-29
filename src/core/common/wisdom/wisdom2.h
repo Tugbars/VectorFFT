@@ -1647,8 +1647,11 @@ static inline const vw2_rec_t *vw2_lookup(const vw2_store_t *s, const vw2_key_t 
      * (the shipped n=512 cell has a concrete row AND a q=* vintage row with
      * conflicting il_kv; a serves-level wildcard would invert their order).
      * lay=ANY requests never reach here: phase 1 already IS the pre-1.2
-     * resolution for them, byte-for-byte. */
-    if (!hit && req->lay != VW2_LAY_ANY) {
+     * resolution for them, byte-for-byte. The LANE-MAJOR layouts (lm, slm)
+     * never retry: they came after 1.2, so no lay-less row is theirs, and the
+     * lay-less row at their n and q is the transform-contiguous batch's
+     * verdict (the eng=classic row carries chain= like a column row). */
+    if (!hit && req->lay != VW2_LAY_ANY && req->lay != VW2_LAY_LM && req->lay != VW2_LAY_SLM) {
         vw2_key_t fb = *req;
         fb.lay = VW2_LAY_ANY;
         hit = vw2__lookup_phase(s, &fb);
