@@ -89,6 +89,12 @@ docs/performance/avx512_findings.md
 # The gauntlet's runs live in gauntlet/results/ (the standing runs are tracked: the
 # csv rows are the record; store/*.txt and *.log stay ignored by the rules above).
 
+# owner 2026-12-01: the regression baseline's evidence stays on this machine; its pages are shared
+# (tests/performance_results/regression_baseline_2026-12-01.md and the 11-29 runs' gauntlet reports)
+/tests/performance_results/regression_baseline_2026-12-01/
+/tests/performance_results/*_2026-11-29/**
+!/tests/performance_results/*_2026-11-29/report_*.md
+
 # The wisdom store lives in src/wisdom/ (2026-09-24): the shards and the per-host
 # subtrees are tracked there; the global *.txt ignore above must not swallow them.
 !src/wisdom/**/*.txt
