@@ -502,8 +502,8 @@ static vfft_plan _vfft_k1_bind_exec(vfft_plan hp)
         if (h->transform == VFFT_R2C && h->il2d_rx_on && h->il2d_rx_lm &&
             h->il2d_cx_on && h->il2d_cx_leaf && !h->il2d_cx_perk)
             h->k1_exec = any2 ? _k2x_il2d_r2c_2k : _k2x_il2d_r2c_2ks;
-        if (h->transform == VFFT_C2R && h->il2d_rx_on && h->il2d_rx_lm &&
-            h->il2d_cx_on && h->il2d_cx_leaf && !h->il2d_cx_perk)
+        if (h->transform == VFFT_C2R && h->il2d_rx_on && h->il2d_rx_lm && !h->il2d_ip &&
+            h->il2d_cx_on && h->il2d_cx_leaf && !h->il2d_cx_perk)   /* in place: _k2x_il2d_c2r (the two-kernel forms' pitches are out of place) */
             h->k1_exec = any2 ? _k2x_il2d_c2r_2k : _k2x_il2d_c2r_2ks;
         if (h->transform == VFFT_C2R && h->il2d_cxd_on && h->il2d_cxd_leaf)
             h->k1_exec = !(h->il2d_rx_on && h->il2d_rx_lm) ? _k2x_il2d_c2r_d

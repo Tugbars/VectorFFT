@@ -575,9 +575,13 @@ static int _il2d_rowx_build(const vfft_cfg_t *cfg, struct vfft_wisdom_s *S, int 
     if (!tok || !tok[0] || !strcmp(tok, "door"))
         return 1;
     if (!strcmp(tok, "lm"))
-    {   /* OUT OF PLACE ONLY (real_inplace_design.md): its two planes are __restrict__, and a
-         * lone last row re-runs the row before it -- in place that row is already overwritten */
-        *lm = (N1 >= 2 && cfg->placement != VFFT_INPLACE) ? (c2r ? vfft_il2d_rows_bwd_fn(N2) : vfft_il2d_rows_fn(N2)) : NULL;
+    {   /* NEVER ON AN ALIASED CALL (real_inplace_design.md; narrowed 2026-11-30): its two planes are
+         * __restrict__, and a lone last row re-runs the row before it -- on a plane it writes that row is
+         * already overwritten. R2C in place reads and writes the one plane: refused. C2R in place reads
+         * the column-inverse plane (or the fused walk's staging) and writes the caller's: admitted, and
+         * the destroying form, whose rows read the caller's plane, is not offered beside it
+         * (_il2d_real_destroyplan_c2r) */
+        *lm = (N1 >= 2 && (cfg->placement != VFFT_INPLACE || c2r)) ? (c2r ? vfft_il2d_rows_bwd_fn(N2) : vfft_il2d_rows_fn(N2)) : NULL;
         return *lm != NULL;
     }
     _il2d_rowx_cfg(cfg, N2, &c, S, c2r);
@@ -969,9 +973,10 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
         /* WHICH DOOR'S ENGINES RACE is the policy's law of N2's parity
          * (vfft_policy_il2d_rows_even_door / _odd_door, planning/policy_il.h);
          * the mono's band is the engine's own */
-        /* the rows kernel: OUT OF PLACE ONLY (real_inplace_design.md: __restrict__ planes, the
-         * lone last row re-run) -- never an arm of an in-place race */
-        if (N1 >= 2 && !ip && vfft_policy_il2d_rows_even_door(N2) && (c2r ? vfft_il2d_rows_bwd_fn(N2) : vfft_il2d_rows_fn(N2)))
+        /* the rows kernel: never on an aliased call (real_inplace_design.md: __restrict__ planes, the
+         * lone last row re-run) -- an arm of every out-of-place race and of C2R's in-place race (its arms
+         * time the rows from the CCE plane into the real plane, the landing form's call) */
+        if (N1 >= 2 && (!ip || c2r) && vfft_policy_il2d_rows_even_door(N2) && (c2r ? vfft_il2d_rows_bwd_fn(N2) : vfft_il2d_rows_fn(N2)))
             ROWX_ARM(c2r ? vfft_il2d_rows_bwd_fn(N2) : vfft_il2d_rows_fn(N2), NULL);
         if (vfft_policy_il2d_rows_odd_door(N2))
         {   /* ODD N2 (2026-10-07): the odd door's engines in the row role -- the real
@@ -1090,13 +1095,25 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
         }
         if (ip && c2r)
         {   /* the in-place call too (the destroying form's rows read the plane they write, row by
-             * row): every engine from a copy of the CCE plane onto itself, against the reference */
+             * row): every engine from a copy of the CCE plane onto itself, against the reference --
+             * not the rows kernel, which is never called aliased (the destroying form is not offered
+             * beside it) */
             vfft_real *w = (vfft_real *)vfft_aligned_alloc((CN + 8) * sizeof(vfft_real));
             const size_t rp = _il2d_rp(h);
             int keep = 1;
             for (i = 1; w && i < na; i++)
             {
                 vfft_real *sa = cand[i].a, *sz = cand[i].z, e;
+                if (cand[i].lm)
+                {   /* kept: gated on distinct planes above */
+                    if (keep != i)
+                    {
+                        cand[keep] = cand[i];
+                        memcpy(names[keep], names[i], sizeof names[keep]);
+                    }
+                    keep++;
+                    continue;
+                }
                 memcpy(w, z, (CN + 8) * sizeof(vfft_real));
                 cand[i].a = w; cand[i].z = w;
                 _il2d_rowx_arm_run(&cand[i]);
@@ -2061,7 +2078,9 @@ static void _il2d_real_destroyplan_c2r(struct vfft_plan_s *h, struct vfft_wisdom
     /* a leaf writes natural order: offered where the column plan offers it */
     if (!col->blu && !col->tpc && (col->nat || col->nst == 1))
         nl = vfft_il2p_col_leaf_bwd_forms(N1, lname);
-    if (!h->il2d_rscr || !vfft_policy_il2d_c2r_destroy_ok(cfg, h->nthreads, one_stage, nl, col->blu || col->tpc))
+    if (!h->il2d_rscr ||
+        !vfft_policy_il2d_c2r_destroy_ok(cfg, h->nthreads, one_stage, nl, col->blu || col->tpc,
+                                         !(ip && h->il2d_rx_on && h->il2d_rx_lm)))   /* in place the rows read the plane they write */
         return;
     {   /* 1. env: the racing hook. Beats wisdom, never banks. */
         const char *e = getenv("VFFT_IL2D_CXD_C2R");

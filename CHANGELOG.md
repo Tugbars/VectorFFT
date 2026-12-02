@@ -62,6 +62,11 @@ version can change how a function behaves, so compile your program again with ea
   the threaded forms. The factorization that serves best on one thread is no longer assumed
   for several threads. This machine's stored plans for these batches were made for the old
   pass and are removed, so a first create plans them again.
+- 2D real backward transforms (C2R) in place whose last extent is 4, 6, 8, 10, 12, 16 or 32,
+  such as 15 x 16, 31 x 4 or 9 x 6, and batches of such planes in place: their rows can now
+  run through the kernel that transforms many rows in one call, as out of place, where the
+  in-place plan transformed them one by one. With `VFFT_FLAG_ESTIMATE` on one thread, and
+  with the measuring planner, which now times that kernel in place too.
 
 ### Fixed
 

@@ -916,12 +916,14 @@ static inline int vfft_policy_il2d_row_fixed(int N2, int has_kernel, int split)
  * inner plans). NO SIZE RULE: an eligible cell RACES the
  * in-place form against the scratch form (L1-sized planes go either way),
  * and the scratch form serves everywhere else, whatever the request
- * permits. */
+ * permits. rows_alias_ok: the plan's row pass may read the plane it writes --
+ * in place the destroying form's rows do, so it is not offered beside the rows
+ * kernel, which is never called aliased (2026-11-30). */
 static inline int vfft_policy_il2d_c2r_destroy_ok(const vfft_cfg_t *cfg, int nthreads, int one_stage,
-                                                  int nleaf, int prime_col)
+                                                  int nleaf, int prime_col, int rows_alias_ok)
 {
     return cfg && (cfg->destroy_input || cfg->placement == VFFT_INPLACE) &&   /* in place: destroyed by nature */
-           cfg->transform == VFFT_C2R && nthreads <= 1 && !prime_col &&
+           cfg->transform == VFFT_C2R && nthreads <= 1 && !prime_col && rows_alias_ok &&
            (one_stage || nleaf > 0);
 }
 
@@ -958,10 +960,11 @@ static inline int vfft_policy_il2d_rows_odd_door(int N2)
  * column pass under the colmt verdict; the whole-plan forms stay one thread,
  * as out of place), DEFAULT or NATURAL order -- the out-of-place tier's own
  * classes.
- * The rows kernel (r2zr) is out of place only (its two planes are
- * __restrict__, and a lone last row re-runs the row before it): the forms
- * that land it on a private plane keep it; the standard walk's row pass in
- * place is an engine with an in-place form. */
+ * The rows kernel (r2zr) is never called aliased (its two planes are
+ * __restrict__, and a lone last row re-runs the row before it): R2C in place
+ * (rows on the one plane) refuses it; C2R in place takes it (its rows read the
+ * column-inverse plane or the fused walk's staging), and the destroying form,
+ * whose rows read the caller's plane, is not offered beside it (2026-11-30). */
 static inline int vfft_policy_il2d_ip_ok(const vfft_cfg_t *cfg, int nthreads)
 {
     (void)nthreads;   /* every thread count since 2026-10-08 night */

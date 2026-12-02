@@ -334,9 +334,10 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
     int zrm_rows = 0;   /* an odd N2: the rows on the real mono kernel (below), in place of the real axis */
     {   /* the row engine, both directions at every N2 (C2R's at an odd N2 since 2026-11-25, the door's row plan,
          * fft2d_create_il.h _il2d_real_rowplan_c2r) */
-        /* the rows kernel out of place on one thread; at T > 1 the door's row child (the kernel 2.2 - 3.8 x slower at
-         * 16 x 16 and 32 x 32 on 8 threads, the child 0.98 - 1.02) */
-        snprintf(p->rx, sizeof p->rx, "%s", (!ip && p->T == 1 && est__rows_lm_ok(N2)) ? "lm" : "door");
+        /* the rows kernel on one thread, out of place and for C2R in place (its rows read the column-inverse plane;
+         * the destroying form, whose rows read the plane they write, is off beside it); at T > 1 the door's row child
+         * (the kernel 2.2 - 3.8 x slower at 16 x 16 and 32 x 32 on 8 threads, the child 0.98 - 1.02) */
+        snprintf(p->rx, sizeof p->rx, "%s", ((!ip || c2r) && p->T == 1 && est__rows_lm_ok(N2)) ? "lm" : "door");
         snprintf(p->rxs, sizeof p->rxs, "any");
         {
             char w2[160];
