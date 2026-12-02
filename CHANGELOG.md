@@ -74,6 +74,10 @@ version can change how a function behaves, so compile your program again with ea
 - Small 2D real transforms planned by measuring on several threads: the planner now also
   times their rows on one thread, which serves where handing the plane to the other threads
   costs more than its rows.
+- 2D and 3D real transforms planned by measuring whose first extent is a prime that Rader's
+  method serves: the planner now also times the prime column pass that complex transforms
+  already weigh against Rader's method, which wins at the larger primes and on several
+  threads.
 
 ### Fixed
 

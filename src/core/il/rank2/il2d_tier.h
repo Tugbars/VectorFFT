@@ -4125,17 +4125,21 @@ static int _il2d_tpc_admits(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
 {
     return c->blu > 0 && _il2d_tpc_key_admits(key);
 }
-/* THE TURNED PASS MEETS THE RADER CHAIN that beat the Bluestein (the N-arm race), on a complex column: the prime
- * alone at every tier, and on a LANE-MAJOR NATURAL cell any chain that opens on a Rader stage (N = p m, the stage at
- * p) -- 4124 x 8 at T = 8: the Rader chain 75 us, the turned pass 40 us. The race runs where the N-arm race runs: a
- * cell without a row, or recalibrate. A lane-major cell's chain is timed in the form its chain race of this build
- * crowned it with (lmsw, lmmt, lmmsw), so a composite chain needs that race; the 2D and 3D tiers time the chain
- * through the pass the N-arm race times, whose threaded form is raced after this, so there a composite chain keeps
- * the prime alone's rule, as a scrambled lane-major cell does. A win serves the turned Bluestein-marked cell
- * (blu = M, tpc = 1). VFFT_IL2D_TPC pins (never banks). */
+/* THE TURNED PASS MEETS THE RADER CHAIN that beat the Bluestein (the N-arm race): the prime alone at every tier,
+ * and on a LANE-MAJOR NATURAL cell any chain that opens on a Rader stage (N = p m, the stage at p) -- 4124 x 8 at
+ * T = 8: the Rader chain 75 us, the turned pass 40 us. The race runs where the N-arm race runs: a cell without a
+ * row, or recalibrate. A lane-major cell's chain is timed in the form its chain race of this build crowned it with
+ * (lmsw, lmmt, lmmsw), so a composite chain needs that race; the 2D and 3D tiers time the chain through the pass
+ * the N-arm race times, whose threaded form is raced after this, so there a composite chain keeps the prime alone's
+ * rule, as a scrambled lane-major cell does. A win serves the turned Bluestein-marked cell (blu = M, tpc = 1).
+ * A REAL column too (2026-12-01; 61 x 4 C2R in place at one thread: the Rader chain served 1058 ns where a store
+ * whose N-arm race crowned Bluestein served the turned pass at 698): timed on the forward pass, as the N-arm race
+ * times it (a column's backward pass costs the same), its win marks the column both directions share, banked
+ * under the requesting direction's tpc token; the other direction races its own turned pass against the Bluestein
+ * on its next create (_il2d_tpc_replay). VFFT_IL2D_TPC pins (never banks). */
 static int _il2d_tpc_meets_rader(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
 {
-    if (!(c->nst >= 1 && VFFT_IL2D_RADER_RADIX(c->R[0]) && c->rd0 && !key->real && _il2d_tpc_key_admits(key) &&
+    if (!(c->nst >= 1 && VFFT_IL2D_RADER_RADIX(c->R[0]) && c->rd0 && _il2d_tpc_key_admits(key) &&
           !getenv("VFFT_IL2D_TPC")))
         return 0;
     return c->nst == 1 || (key->lm && c->nat && c->lmsw >= 0);
@@ -5093,7 +5097,10 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                                          -1, -1, -1, -1, -1,
                                          use_blu ? M2 : 0, 0.0);
                     if (use_blu == 2)
-                        vw2_ilcol_tok_seti(&W->vw2, key, "tpc", 1);
+                    {   /* the requesting direction's token (a real key's tpc / tpc_c2r) */
+                        char tkb[16];
+                        vw2_ilcol_tok_seti(&W->vw2, key, _il2d_tpc_tok(key, cfg, tkb, sizeof tkb), 1);
+                    }
                     _vw2_persist(W, cfg);
                 }
                 if (use_blu)
