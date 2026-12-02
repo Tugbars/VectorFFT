@@ -67,6 +67,10 @@ version can change how a function behaves, so compile your program again with ea
   run through the kernel that transforms many rows in one call, as out of place, where the
   in-place plan transformed them one by one. With `VFFT_FLAG_ESTIMATE` on one thread, and
   with the measuring planner, which now times that kernel in place too.
+- 2D real backward transforms (C2R) with `VFFT_FLAG_ESTIMATE` on one thread whose rows run
+  through that kernel, and the planes of such 3D transforms: on a plane that fits the
+  processor's level-2 cache the column pass and the row pass now run one after the other;
+  they are interleaved only on larger planes, where that saves a trip to memory.
 
 ### Fixed
 

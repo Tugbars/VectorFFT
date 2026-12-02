@@ -404,11 +404,17 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
     }
     p->tf = p->raxis = p->csk = p->cxp = -1;
     if (p->T == 1)
-    {   /* the fused walk: R2C past the L2 (below it 1.10 -> 1.20 at L1, flat at L2), C2R at every size (1.07 -> 1.03
-         * on 18 planes below the L2, none slower; past it off is slower on 28 of 30); and R2C over rows of 32 from
-         * 256 rows at every size (2026-11-02, 10 of 10 planes 256 - 4096 rows, power of two or not, 1.06 - 1.26 ->
-         * 0.88 - 1.08, 128 x 32 flat; at rows of 4 - 16 it costs 5 - 40 %, at 24, 48, 64 it is mixed) */
-        p->tf = (c2r || bytes > m->l2 || (N2 == 32 && N1 >= 256)) ? 1 : 0;
+    {   /* the fused walk: R2C past the L2 (below it 1.10 -> 1.20 at L1, flat at L2); C2R past the L2 where the rows
+         * kernel runs the rows, at every size where an engine runs them row by row (1.07 -> 1.03 on 18 planes below
+         * the L2, none slower; past it off is slower on 28 of 30); and R2C over rows of 32 from 256 rows at every size
+         * (2026-11-02, 10 of 10 planes 256 - 4096 rows, power of two or not, 1.06 - 1.26 -> 0.88 - 1.08, 128 x 32
+         * flat; at rows of 4 - 16 it costs 5 - 40 %, at 24, 48, 64 it is mixed). The walk saves one pass over the
+         * plane, which pays where the plane streams from past the L2; it pays at every size beside a row engine,
+         * whose rows it stages (in place a row is moved onto its own row first, il2d_tier.h), and the rows kernel
+         * reads the column-inverse plane where it lies. The rows kernel's C2R, the walk on against off (2026-12-01,
+         * one thread, rows of 4 - 32, pow2 / composite / odd / prime N1, 112 planes in place and out of place each):
+         * the L1 1.00 - 1.17, the L2 0.98 - 1.07, the L3 0.81 - 0.90, past it 0.83 - 0.90 */
+        p->tf = ((c2r && strcmp(p->rx, "lm")) || bytes > m->l2 || (!c2r && N2 == 32 && N1 >= 256)) ? 1 : 0;
         if (!c2r) { p->raxis = 0; p->csk = 0; }
         if (!c2r && !ip && N1 >= 4 && !(N1 & 1) && (N2 & 1) && N2 <= 2048)
         {   /* the real axis on N1 where the real axis N2 is an odd prime up to 2048 (stage 3 study, 2026-11-02: 16x61,
