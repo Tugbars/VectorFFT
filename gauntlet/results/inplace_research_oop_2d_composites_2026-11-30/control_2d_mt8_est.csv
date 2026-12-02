@@ -1,0 +1,7 @@
+N1,N2,plan,path,vfft_ns,mkl_ns,vfft_gflops,ratio_vs_mkl,rt_err,route,engaged,flip
+64,64,z:il2d,nat-oop,2482,3768,99.035,1.518,3.119e-16,chain+rb,7518,0
+64,64,z:il2d,nat-oop,2428,3585,101.233,1.477,3.119e-16,chain+rb,6645,1
+64,64,z:il2d,nat-oop,2426,3742,101.293,1.542,3.119e-16,chain+rb,7706,0
+64,64,z:il2d,nat-oop,2449,3549,100.344,1.449,3.119e-16,chain+rb,6761,1
+64,64,z:il2d,nat-oop,2364,3666,103.971,1.551,3.119e-16,chain+rb,6212,0
+64,64,z:il2d,nat-oop,2379,3801,103.300,1.598,3.119e-16,chain+rb,9692,1

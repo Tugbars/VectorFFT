@@ -1,0 +1,37 @@
+2026-11-30 09:17:56 store: fresh copy of this CPU's shipped wisdom (C:\Users\Tugbars\Desktop\highSpeedFFT\src\wisdom\14900KF)
+2026-11-30 09:17:56 run: 134 cells, contract 2D out of place, T=8, the estimate's plans, bin build/gauntlet
+2026-11-30 09:17:56 bench: 134 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 09:18:58   benched 25/134 (18x6), 59 s elapsed
+2026-11-30 09:19:56   benched 50/134 (70x10), 117 s elapsed
+2026-11-30 09:20:55   benched 75/134 (270x18), 176 s elapsed
+2026-11-30 09:21:58   benched 100/134 (1050x42), 240 s elapsed
+2026-11-30 09:23:00   benched 125/134 (4374x588), 301 s elapsed
+2026-11-30 09:23:25   benched 134/134 (8750x588), 326 s elapsed
+2026-11-30 09:23:27 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_2d_composites_2026-11-30\report_2d_c2r_mt8_est.md
+2026-11-30 09:23:41 run: 134 cells, contract 2D out of place, T=4, the estimate's plans, bin build/gauntlet
+2026-11-30 09:23:41 bench: 134 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 09:24:40   benched 25/134 (18x6), 57 s elapsed
+2026-11-30 09:25:37   benched 50/134 (70x10), 114 s elapsed
+2026-11-30 09:26:34   benched 75/134 (270x18), 171 s elapsed
+2026-11-30 09:27:37   benched 100/134 (1050x42), 234 s elapsed
+2026-11-30 09:28:40   benched 125/134 (4374x588), 296 s elapsed
+2026-11-30 09:29:06   benched 134/134 (8750x588), 322 s elapsed
+2026-11-30 09:29:09 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_2d_composites_2026-11-30\report_2d_c2r_mt4_est.md
+2026-11-30 09:42:59 run: 134 cells, contract 2D out of place, T=8, the estimate's plans, bin build/gauntlet
+2026-11-30 09:42:59 bench: 134 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 09:43:59   benched 25/134 (18x6), 58 s elapsed
+2026-11-30 09:44:56   benched 50/134 (70x10), 115 s elapsed
+2026-11-30 09:45:53   benched 75/134 (270x18), 172 s elapsed
+2026-11-30 09:46:54   benched 100/134 (1050x42), 233 s elapsed
+2026-11-30 09:47:55   benched 125/134 (4374x588), 294 s elapsed
+2026-11-30 09:48:18   benched 134/134 (8750x588), 317 s elapsed
+2026-11-30 09:48:21 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_2d_composites_2026-11-30\report_2d_r2c_mt8_est.md
+2026-11-30 09:48:21 run: 134 cells, contract 2D out of place, T=8, the estimate's plans, bin build/gauntlet
+2026-11-30 09:48:21 bench: 134 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 09:49:19   benched 25/134 (18x6), 56 s elapsed
+2026-11-30 09:50:16   benched 50/134 (70x10), 113 s elapsed
+2026-11-30 09:51:12   benched 75/134 (270x18), 169 s elapsed
+2026-11-30 09:52:14   benched 100/134 (1050x42), 231 s elapsed
+2026-11-30 09:53:18   benched 125/134 (4374x588), 295 s elapsed
+2026-11-30 09:53:45   benched 134/134 (8750x588), 321 s elapsed
+2026-11-30 09:53:47 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_2d_composites_2026-11-30\report_2d_mt8_est.md

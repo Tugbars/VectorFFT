@@ -72,19 +72,21 @@ static int _vfft_sig_bad(struct vfft_plan_s *h, vfft_dir_t dir, vfft_real *sre,
     const int il = (h->layout == (int)VFI_LAYOUT_IL);
     const char *tn = _vfft_tname(h->transform);
     if (h->dst || h->type1 || h->type4)
-    {   /* DST-II / DST-III (il/real/dst.h), DCT-II / DCT-III (il/real/dct.h), DCT-I / DST-I
-         * (il/real/dct1_dst1.h), DCT-IV / DST-IV (il/real/dct4_dst4.h): N reals in, N reals out, either
-         * direction; out may be in */
+    { /* DST-II / DST-III (il/real/dst.h), DCT-II / DCT-III (il/real/dct.h), DCT-I / DST-I
+       * (il/real/dct1_dst1.h), DCT-IV / DST-IV (il/real/dct4_dst4.h): N reals in, N reals out, either
+       * direction; out may be in */
         if (sim || dim)
         {
             _vfft_warn("vfft_execute: a %s plan takes N reals in `in` and gives N reals in `out`; in_im and "
-                       "out_im must be NULL -- nothing executed", tn);
+                       "out_im must be NULL -- nothing executed",
+                       tn);
             return 1;
         }
         if (!sre || !dre)
         {
             _vfft_warn("vfft_execute: a %s plan needs in and out non-NULL (N reals each; out may equal in) "
-                       "-- nothing executed", tn);
+                       "-- nothing executed",
+                       tn);
             return 1;
         }
         return 0;
@@ -264,8 +266,8 @@ static int _vfft_sig_bad(struct vfft_plan_s *h, vfft_dir_t dir, vfft_real *sre,
     return 0;
 }
 
-#include "il/il_execute.h"           /* the INTERLEAVED execute (IL side of the fork) */
-#include "split/split_execute.h"     /* the SPLIT execute */
+#include "il/il_execute.h"       /* the INTERLEAVED execute (IL side of the fork) */
+#include "split/split_execute.h" /* the SPLIT execute */
 
 /* THE FULL DOOR: the calls the fast path (vfft_execute, below) does not
  * finish -- no bound executor, a failed compare, an executor's decline --
@@ -292,10 +294,10 @@ static __attribute__((noinline)) void _vfft_execute_full(vfft_plan h, vfft_dir_t
     if (_vfft_sig_bad(h, dir, sre, sim, dre, dim))
         return;
     if (h->alias_scr && dre == sre)
-    {   /* THE ALIASED OUT-OF-PLACE REAL CALL (field trial V11; owner 2026-10-13: served, as in place):
-         * the engines read their input while they write the output, so the input is copied aside into
-         * the plan's own buffer (allocated at create, the input's size) and the transform runs from the
-         * copy into the caller's buffer, which must hold the larger of the input and the output */
+    { /* THE ALIASED OUT-OF-PLACE REAL CALL (field trial V11; owner 2026-10-13: served, as in place):
+       * the engines read their input while they write the output, so the input is copied aside into
+       * the plan's own buffer (allocated at create, the input's size) and the transform runs from the
+       * copy into the caller's buffer, which must hold the larger of the input and the output */
         memcpy(h->alias_scr, sre, h->alias_doubles * sizeof(vfft_real));
         sre = h->alias_scr;
     }
@@ -398,9 +400,9 @@ void vfft_destroy(vfft_plan h)
         vfft_aligned_free(h->alias_scr);       /* the aliased out-of-place real call's copy buffer (V11) */
         h->alias_scr = NULL;
         if (h->lm)
-        {   /* the lane-major batch: its column pass, and the real batch's packed plane, permutation and twiddles */
+        { /* the lane-major batch: its column pass, and the real batch's packed plane, permutation and twiddles */
             if (h->lm_row)
-            {   /* the 2D batch's row child, its clones and its store; the real rank 4 to 7 block batch */
+            { /* the 2D batch's row child, its clones and its store; the real rank 4 to 7 block batch */
                 _lm2d_clones_drop(h);
                 if (h->lm_rowq)
                     vfft_destroy((vfft_plan)h->lm_rowq);
@@ -422,7 +424,7 @@ void vfft_destroy(vfft_plan h)
             for (t = 0; t < h->pq_wn; t++)
                 vfft_destroy((vfft_plan)h->pq_w[t]);
             free(h->pq_w);
-            for (t = 0; t < h->pq_gn; t++)   /* the groups arm's clones and barriers (2026-10-19) */
+            for (t = 0; t < h->pq_gn; t++) /* the groups arm's clones and barriers (2026-10-19) */
                 vfft_destroy((vfft_plan)h->pq_g[t]);
             free(h->pq_g);
             vfft_aligned_free(h->pq_bar);
@@ -457,11 +459,11 @@ void vfft_destroy(vfft_plan h)
             for (s2 = 0; s2 < h->il2d_turnw_n; s2++)
                 vfft_destroy(h->il2d_turnw[s2]); /* the threaded turn's N1 plan clones */
             free(h->il2d_turnw);
-            vfft_aligned_free(h->il2d_orbuf); /* the odd-N2 row pair buffer */
-            _il2d_stage_free(h->il2d_col.natstage);   /* the leaf's staging slots (il2d_col.h; not the column's own) */
-            _il2d_col_free(&h->il2d_col);   /* the column pass: its one owner frees every table, scratch, the Rader
-                                             * engine and the turned prime pass with its worker clones */
-            vfft_aligned_free(h->il2d_rowb2_scr); /* the two-pass rows' chunk scratch (route 3) */
+            vfft_aligned_free(h->il2d_orbuf);       /* the odd-N2 row pair buffer */
+            _il2d_stage_free(h->il2d_col.natstage); /* the leaf's staging slots (il2d_col.h; not the column's own) */
+            _il2d_col_free(&h->il2d_col);           /* the column pass: its one owner frees every table, scratch, the Rader
+                                                     * engine and the turned prime pass with its worker clones */
+            vfft_aligned_free(h->il2d_rowb2_scr);   /* the two-pass rows' chunk scratch (route 3) */
             if (h->il2d_turn_plan)
                 vfft_destroy(h->il2d_turn_plan); /* the turn route's N1 plan */
             vfft_aligned_free(h->il2d_turn_scr);
@@ -486,7 +488,7 @@ void vfft_destroy(vfft_plan h)
     }
     if (!h)
         return;
-    vfft_aligned_free(h->own_plane);   /* door 2's plane (real_inplace_design.md) */
+    vfft_aligned_free(h->own_plane); /* door 2's plane (real_inplace_design.md) */
     if (h->tcb)
         vfft_destroy(h->tcb); /* transform-contiguous wrapper owns its K=1 plan */
     if (h->tcbw)
@@ -503,13 +505,16 @@ void vfft_destroy(vfft_plan h)
     vfft_ilfd_destroy(h->k1ilfd);
     vfft_ztt_destroy(h->k1ztt);
     vfft_k1fs_destroy(h->k1fs);
-    vfft_zts_destroy(h->zts);       /* zturn-ts (split/rank1/zts.h) */
+    vfft_zts_destroy(h->zts); /* zturn-ts (split/rank1/zts.h) */
 #ifdef VFFT_SPLIT_BLUESTEIN
     vfft_zts_blu_destroy(h->zts_blu); /* Bluestein over zturn-ts (zts_bluestein.h) */
 #endif
-    if (h->zts_row) vfft_destroy((vfft_plan)h->zts_row); /* the rank-2/3 axes (split/rankn) */
-    if (h->zts_mid) vfft_destroy((vfft_plan)h->zts_mid);
-    if (h->zts_col) vfft_destroy((vfft_plan)h->zts_col);
+    if (h->zts_row)
+        vfft_destroy((vfft_plan)h->zts_row); /* the rank-2/3 axes (split/rankn) */
+    if (h->zts_mid)
+        vfft_destroy((vfft_plan)h->zts_mid);
+    if (h->zts_col)
+        vfft_destroy((vfft_plan)h->zts_col);
     _zr2c_kid_destroy(h->zr2c_kid); /* the zr2c child: its engines (il/real/zr2c_build.h) */
     vfft_zrp_destroy(h->zrp);       /* the real pair (il/real/zrp.h) */
     vfft_zttr_destroy(h->zttr);     /* ZTT-r (il/real/zttr.h) */
@@ -518,9 +523,9 @@ void vfft_destroy(vfft_plan h)
     vfft_zrb_destroy(h->zrb);       /* the real Bluestein (il/real/zrb.h) */
     vfft_zrbl_destroy(h->zrbl);     /* the lane Bluestein (il/real/zrb_lanes.h) */
 #ifndef VFFT_FLOAT
-    _vfft_dst_destroy(h->dst);      /* DST-II / DST-III, DCT-II / DCT-III: its two real FFTs, tables and buffers (il/real/dst.h) */
-    _vfft_type1_destroy(h->type1);  /* DCT-I / DST-I: its real FFT and buffers (il/real/dct1_dst1.h) */
-    _vfft_type4_destroy(h->type4);  /* DCT-IV / DST-IV: its real FFT, tables and buffers (il/real/dct4_dst4.h) */
+    _vfft_dst_destroy(h->dst);     /* DST-II / DST-III, DCT-II / DCT-III: its two real FFTs, tables and buffers (il/real/dst.h) */
+    _vfft_type1_destroy(h->type1); /* DCT-I / DST-I: its real FFT and buffers (il/real/dct1_dst1.h) */
+    _vfft_type4_destroy(h->type4); /* DCT-IV / DST-IV: its real FFT, tables and buffers (il/real/dct4_dst4.h) */
 #endif
     vfft_aligned_free(h->zr2c_aff); /* posix_memalign-backed */
     vfft_aligned_free(h->zr2c_scratch);

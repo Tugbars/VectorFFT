@@ -1,0 +1,32 @@
+2026-11-30 09:32:39 store: fresh copy of this CPU's shipped wisdom (C:\Users\Tugbars\Desktop\highSpeedFFT\src\wisdom\14900KF)
+2026-11-30 09:32:39 run: 80 cells, contract out of place, T=8, the estimate's plans, bin build/gauntlet
+2026-11-30 09:32:39 bench: 80 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 09:33:41   benched 25/80 (24x315x70), 60 s elapsed
+2026-11-30 09:34:41   benched 50/80 (135x135x150), 120 s elapsed
+2026-11-30 09:35:43   benched 75/80 (525x21x210), 181 s elapsed
+2026-11-30 09:35:58   benched 80/80 (630x300x21), 196 s elapsed
+2026-11-30 09:36:00 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_3d_regions_b_2026-11-30\report_3d_c2r_mt8_est.md
+2026-11-30 09:39:11 run: 80 cells, contract out of place, T=4, the estimate's plans, bin build/gauntlet
+2026-11-30 09:39:11 bench: 80 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 09:40:15   benched 25/80 (24x315x70), 62 s elapsed
+2026-11-30 09:41:18   benched 50/80 (135x135x150), 125 s elapsed
+2026-11-30 09:42:23   benched 75/80 (525x21x210), 190 s elapsed
+2026-11-30 09:42:40   benched 80/80 (630x300x21), 206 s elapsed
+2026-11-30 09:42:43 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_3d_regions_b_2026-11-30\report_3d_c2r_mt4_est.md
+2026-11-30 09:56:53 run: 80 cells, contract out of place, T=8, the estimate's plans, bin build/gauntlet
+2026-11-30 09:56:53 bench: 80 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 09:57:54   benched 25/80 (24x315x70), 59 s elapsed
+2026-11-30 09:58:53   benched 50/80 (135x135x150), 118 s elapsed
+2026-11-30 09:59:52   benched 75/80 (525x21x210), 178 s elapsed
+2026-11-30 10:00:06   benched 80/80 (630x300x21), 191 s elapsed
+2026-11-30 10:00:09 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_3d_regions_b_2026-11-30\report_3d_r2c_mt8_est.md
+2026-11-30 10:03:11 run: 80 cells, contract out of place, T=8, the estimate's plans, bin build/gauntlet
+2026-11-30 10:03:11 bench: 80 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 10:05:07   bench 10x525x420: 0 of 2 rows written (flip 0: [wisdom2] C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_3d_regions_b_2026-11-30\store: 29036 record(s) loaded, writable; flip 1: [wisdom2] C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_3d_regions_b_2026-11-30\store: 29036 record(s) loaded, writable)
+2026-11-30 10:06:21   bench 15x525x315: 0 of 2 rows written (flip 0: [wisdom2] C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_3d_regions_b_2026-11-30\store: 29036 record(s) loaded, writable; flip 1: [wisdom2] C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_3d_regions_b_2026-11-30\store: 29036 record(s) loaded, writable)
+2026-11-30 10:06:47   benched 25/80 (24x315x70), 214 s elapsed
+2026-11-30 10:07:52   benched 50/80 (135x135x150), 279 s elapsed
+2026-11-30 10:08:59   benched 75/80 (525x21x210), 346 s elapsed
+2026-11-30 10:09:16   benched 80/80 (630x300x21), 363 s elapsed
+2026-11-30 10:09:18 bench: 2 of 80 cells FAILED (a bench exit != 0, or fewer than its 2 rows written; each noted above): 10x525x420 15x525x315
+2026-11-30 10:09:19 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_oop_3d_regions_b_2026-11-30\report_3d_mt8_est.md

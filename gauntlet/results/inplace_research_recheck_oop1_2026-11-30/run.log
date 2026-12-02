@@ -1,0 +1,9 @@
+2026-11-30 10:10:52 store: fresh copy of this CPU's shipped wisdom (C:\Users\Tugbars\Desktop\highSpeedFFT\src\wisdom\14900KF)
+2026-11-30 10:10:52 run: 10 cells, contract 2D out of place, T=8, the estimate's plans, bin build/gauntlet
+2026-11-30 10:10:52 bench: 10 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 10:11:17   benched 10/10 (8750x42), 23 s elapsed
+2026-11-30 10:11:19 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_recheck_oop1_2026-11-30\report_2d_c2r_mt8_est.md
+2026-11-30 10:11:19 run: 10 cells, contract out of place, T=8, the estimate's plans, bin build/gauntlet
+2026-11-30 10:11:19 bench: 10 cells (0 already benched, 0 not banked -> not benched), the estimate's plans
+2026-11-30 10:11:44   benched 10/10 (75x210x10), 22 s elapsed
+2026-11-30 10:11:47 report: C:\Users\Tugbars\Desktop\highSpeedFFT\gauntlet\results\inplace_research_recheck_oop1_2026-11-30\report_3d_c2r_mt8_est.md
