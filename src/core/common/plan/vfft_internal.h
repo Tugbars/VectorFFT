@@ -526,6 +526,8 @@ struct vfft_plan_s
     struct vfft_plan_s **il2d_rxw;      /* the row engine's WORKER CLONES (T-1 slots, il2d_real_plan.h): NULL
                                          * under one thread, for the rows kernel, or the door route */
     int il2d_rxw_n;
+    int il2d_rx_w1;                     /* 1: under T > 1 the row pass runs on one thread (rxw=1, the race's
+                                         * serial twin): the rows kernel's rows, or an engine without clones */
     int il2d_rx_stk;
     struct vfft_wisdom_s *il2d_rxS;     /* the row engines' PRIVATE store: a zr2c engine's child recipe
                                          * rides on the real row as rx_* (il/wisdom/wisdom2_child.h) */

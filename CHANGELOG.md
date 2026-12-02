@@ -71,6 +71,9 @@ version can change how a function behaves, so compile your program again with ea
   through that kernel, and the planes of such 3D transforms: on a plane that fits the
   processor's level-2 cache the column pass and the row pass now run one after the other;
   they are interleaved only on larger planes, where that saves a trip to memory.
+- Small 2D real transforms planned by measuring on several threads: the planner now also
+  times their rows on one thread, which serves where handing the plane to the other threads
+  costs more than its rows.
 
 ### Fixed
 

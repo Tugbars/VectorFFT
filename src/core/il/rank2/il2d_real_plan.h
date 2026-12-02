@@ -43,10 +43,12 @@
  *         engines, in their env pins' spelling with '_' for '/')
  *   rxs=  the row pass's stack state 0..3, or `any`: the four states raced
  *         within 3% (the kernels do not spill), the pass entered directly
- *   rxw=  1: at T > 1 the engine runs its rows on one thread (no worker
- *         clones); 0 or absent: threaded by row ranges (2026-11-27: at an odd
- *         N2 the race times each threaded engine's serial twin too)
- * VFFT_IL2D_RX=<rx>[/s<state>] pins (beats the bank, never banks);
+ *   rxw=  1: at T > 1 the row pass runs on one thread (an engine without
+ *         worker clones, the rows kernel over all rows); 0 or absent: threaded
+ *         by row ranges (the race times each threaded engine's serial twin at
+ *         an odd N2 (2026-11-27), and the rows kernel's at every N2 (2026-12-01))
+ * VFFT_IL2D_RX=<rx>[/s<state>][/w1] pins (beats the bank, never banks; /w1 the
+ * serial twin);
  * VFFT_IL2D_RX=off leaves the row route unbound (no aligned entry).
  * THE C2R TWIN (2026-10-05) is the same plan over the backward row pass (the
  * column-inverse plane's CCE rows -> the real rows): the engines run their
@@ -378,11 +380,11 @@ static void _il2d_rowx_mt_tramp(void *v)
 /* the workers the row pass can use: the plan's T under the pool's clamp, every
  * worker at least two rows (the rows kernel's floor), an engine only as far as
  * its clones go; 1 = the pass runs serial (the door route always: its batch
- * threads itself) */
+ * threads itself; the serial twin's verdict, rxw=1) */
 static int _il2d_rowx_T(const struct vfft_plan_s *h)
 {
     int T;
-    if (h->nthreads <= 1 || (!h->il2d_rx_lm && !h->il2d_rx_eng))
+    if (h->nthreads <= 1 || h->il2d_rx_w1 || (!h->il2d_rx_lm && !h->il2d_rx_eng))
         return 1;
     T = thread_pool_workers_for(h->nthreads);
     if (h->il2d_rx_lm)
@@ -758,6 +760,7 @@ typedef struct
     struct vfft_plan_s *eng;
     struct vfft_plan_s **w;   /* the engine's worker clones (T > 1), or NULL */
     int wn;
+    int w1;   /* the serial twin: the row pass on one thread at the plan's T */
     int stk, bwd;
     int whole;   /* T > 1: the arm runs the WHOLE transform in serving order (the column pass
                   * as the cell serves it, under the colmt verdict), so the cross-core exchange
@@ -770,6 +773,7 @@ static void _il2d_rowx_arm_run(void *v)
     c->h->il2d_rx_eng = c->eng;
     c->h->il2d_rxw = c->w;
     c->h->il2d_rxw_n = c->wn;
+    c->h->il2d_rx_w1 = c->w1;
     c->h->il2d_rx_stk = c->stk;
     c->h->il2d_rx_on = 1;
     if (c->bwd)
@@ -835,6 +839,7 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
     h->il2d_rx_eng = NULL;
     h->il2d_rxw = NULL;
     h->il2d_rxw_n = 0;
+    h->il2d_rx_w1 = 0;
     h->il2d_rx_stk = 0;
     h->il2d_rx_on = 0;
     if (!h->il2d_rxS)
@@ -847,22 +852,33 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
         const char *e = getenv(ev);
         if (e && e[0])
         {
-            char tok[96];
+            char tok[96], sb[8];
             const char *sl = strchr(e, '/');
-            size_t n = sl ? (size_t)(sl - e) : strlen(e);
+            const int w1 = strstr(e, "/w1") != NULL;   /* the serial twin: the row pass on one thread at T */
+            size_t n = sl ? (size_t)(sl - e) : strlen(e), k;
             if (!strcmp(e, "off"))
                 return;
             if (n >= sizeof tok)
                 n = sizeof tok - 1;
             memcpy(tok, e, n);
             tok[n] = 0;
+            sb[0] = 0;
+            if (sl && strncmp(sl + 1, "w1", 2))
+            {   /* the stack state, up to a following /w1 */
+                k = strcspn(sl + 1, "/");
+                if (k >= sizeof sb)
+                    k = sizeof sb - 1;
+                memcpy(sb, sl + 1, k);
+                sb[k] = 0;
+            }
             if (_il2d_rowx_build(cfg, h->il2d_rxS, N1, N2, tok, &lm, &eng, c2r))
             {
                 h->il2d_rx_lm = lm;
                 h->il2d_rx_eng = eng;
-                h->il2d_rx_stk = sl ? _il2d_plan_stk_parse(sl + 1) : 0;
+                h->il2d_rx_stk = _il2d_plan_stk_parse(sb);
+                h->il2d_rx_w1 = w1;
                 h->il2d_rx_on = 1;
-                if (eng && h->nthreads > 1)
+                if (eng && h->nthreads > 1 && !w1)
                     (void)_il2d_rowx_clones(cfg, h->il2d_rxS, N1, N2, tok, h->nthreads, c2r, &h->il2d_rxw, &h->il2d_rxw_n);
             }
             else
@@ -887,10 +903,11 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
                 h->il2d_rx_lm = lm;
                 h->il2d_rx_eng = eng;
                 h->il2d_rx_stk = _il2d_plan_stk_parse(sv);
+                h->il2d_rx_w1 = serial && h->nthreads > 1;
                 h->il2d_rx_on = 1;
                 if (eng && h->nthreads > 1 && !serial)
                     (void)_il2d_rowx_clones(cfg, h->il2d_rxS, N1, N2, tok, h->nthreads, c2r, &h->il2d_rxw, &h->il2d_rxw_n);
-                if (log && eng && h->nthreads > 1)
+                if (log && (eng || lm) && h->nthreads > 1)
                     fprintf(stderr, "[il2d-real] %srows %dx%d T=%d: %s %s\n", dn, N1, N2, h->nthreads, tok,
                             serial ? "serial (rxw=1)" : "threaded by row ranges");
                 return;
@@ -951,7 +968,7 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
         _il2d_rowx_cfg(cfg, N2, &c, h->il2d_rxS, c2r);
 #define ROWX_ARM(LM, ENG) do { if (na < NARMS) { \
             cand[na].h = h; cand[na].a = a; cand[na].z = z; cand[na].lm = (LM); cand[na].eng = (ENG); cand[na].stk = 0; \
-            cand[na].w = NULL; cand[na].wn = 0; cand[na].whole = whole; \
+            cand[na].w = NULL; cand[na].wn = 0; cand[na].w1 = 0; cand[na].whole = whole; \
             cand[na].bwd = c2r; _il2d_rowx_name(cand[na].lm, cand[na].eng, names[na], sizeof names[na]); na++; } \
             else if ((ENG) != NULL) vfft_destroy((vfft_plan)(ENG)); } while (0)
         ROWX_ARM(NULL, NULL);   /* arm 0: the row route the tier has */
@@ -1179,6 +1196,24 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
                     cand[na] = cand[i];
                     cand[na].w = NULL;
                     cand[na].wn = 0;
+                    cand[na].w1 = 1;
+                    memcpy(names[na], names[i], sizeof names[na]);
+                    twin_of[na] = i;
+                    na++;
+                }
+        }
+        if (h->nthreads > 1 && N1 >= 4)
+        {   /* THE ROWS KERNEL'S SERIAL TWIN (2026-12-01): at T the kernel splits its rows by ranges wherever a worker
+             * gets two rows (_il2d_rowx_T); raced on one thread too, as the odd engines' twins are (the whole
+             * transform timed as served): on a small plane the team's hand-off costs more than the rows (C2R in place
+             * at 8 threads, rows of 32, the kernel threaded against the door route serial: 7 x 32 918 ns against 195,
+             * 32 x 32 2370 against 910, 64 x 32 4692 against 1996). A twin that wins banks rxw=1 */
+            const int n0 = na;
+            for (i = 1; i < n0 && na < NARMS; i++)
+                if (cand[i].lm)
+                {
+                    cand[na] = cand[i];
+                    cand[na].w1 = 1;
                     memcpy(names[na], names[i], sizeof names[na]);
                     twin_of[na] = i;
                     na++;
@@ -1262,6 +1297,7 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
         h->il2d_rx_eng = ctx[best].eng;
         h->il2d_rxw = ctx[best].w;
         h->il2d_rxw_n = ctx[best].wn;
+        h->il2d_rx_w1 = ctx[best].w1;
         h->il2d_rx_stk = _il2d_plan_stk(&ns[4 * (best / 4)], ctx[best].stk);
         h->il2d_rx_on = 1;
         if (h->il2d_rx_eng && h->il2d_rx_eng->zr2c_kid && h->il2d_rxS)
@@ -1273,10 +1309,10 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
             _il2d_plan_stk_str(h->il2d_rx_stk, sb, sizeof sb);
             _il2d_real_plan_bank(h, W, cfg, N1, N2, ord, T, tk_rx, names[best / 4], tk_rxs, sb, c2r);
         }
-        if (h->nthreads > 1 && h->il2d_rx_eng && W && !W->vw2_off_2d &&
+        if (h->nthreads > 1 && (h->il2d_rx_eng || h->il2d_rx_lm) && W && !W->vw2_off_2d &&
             vw2_2d_rl_tok_sets(&W->vw2, N1, N2, ord, T, c2r ? "rxw_c2r" : "rxw", twin_of[best / 4] >= 0 ? "1" : "0",
                                h->il2d_ip) == 0)
-            _vw2_persist(W, cfg);   /* the engine's rows serial (a twin won) or threaded, on the row beside rx= */
+            _vw2_persist(W, cfg);   /* the rows serial (a twin won) or threaded, on the row beside rx= */
         vfft_aligned_free(a); if (!ipw) vfft_aligned_free(z); vfft_aligned_free(ref); vfft_aligned_free(seed);
     }
 }

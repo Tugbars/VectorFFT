@@ -2403,6 +2403,14 @@ static void _il2d_arm_whole(void *v)
         _il2d_real_rows_bwd(h, h->il2d_rscr, c->a);
     }
 }
+/* the whole transform with the bound row pass on one thread (rxw=1, il2d_real_plan.h _il2d_rowx_T) */
+static void _il2d_arm_whole_w1(void *v)
+{
+    _il2d_race_ctx_t *c = (_il2d_race_ctx_t *)v;
+    c->h->il2d_rx_w1 = 1;
+    _il2d_arm_whole(v);
+    c->h->il2d_rx_w1 = 0;
+}
 static void _il2d_arm_exec_st(void *v)
 {
     _il2d_race_ctx_t *c = (_il2d_race_ctx_t *)v;
@@ -2802,7 +2810,11 @@ static void _il2d_nat_sscr_free(vfft_ilcol_t *c);
  * sub-strips of every width the ladder admits (msw; 0 = the worker's whole block), a natural chain
  * through the dense per-worker scratch built here. The winner is served and banked: cmt, and
  * mtarm= msw= (the direction's twins, _p at door 2). A dense scratch the verdict does not use is
- * freed. */
+ * freed. Where the bound row pass threads (the rows kernel, an engine with clones), the serial
+ * pass runs once more with the rows on one thread too (2026-12-01): the row race ran under the
+ * provisional threaded columns, and where the columns end serial the plane stays in the caller's
+ * cache, the rows' hand-off then moving it to the team and back (7 x 32 c2r in place at 8 threads:
+ * the rows kernel threaded under serial columns 1138 ns). Its win banks rxw=1 beside cmt=0. */
 static void _il2d_real_colmt_race(struct vfft_plan_s *h,
                                   struct vfft_wisdom_s *W,
                                   const vfft_cfg_t *cfg, int N1,
@@ -2821,7 +2833,9 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
     const char *tk_mtarm = _il2d_tkp(h, c2r ? "mtarm_c2r" : "mtarm", tkb_a, sizeof tkb_a);
     const char *tk_msw = _il2d_tkp(h, c2r ? "msw_c2r" : "msw", tkb_w, sizeof tkb_w);
     double ns[10], t0, est;
-    int lad[6], nl = 0, na = 0, i, best = 0, strips_ok, reps, lg = 1;
+    int lad[6], nl = 0, na = 0, i, best = 0, strips_ok, reps, lg = 1, w1arm = -1;
+    /* the bound row pass threads at T: the rows kernel over two rows a worker or more, an engine through its clones */
+    const int rw1 = h->il2d_rx_on && !h->il2d_rx_w1 && (h->il2d_rx_lm ? N1 >= 4 : (h->il2d_rx_eng && h->il2d_rxw_n > 0));
     size_t q;
     if (!z || !a || (ip && !seed))
     {
@@ -2870,6 +2884,12 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
             _IL2D_CMT_ARM(nm, 1, 1, lad[i]);
         }
     }
+    if (rw1 && na < 10)
+    {   /* the serial columns with the rows on one thread (the header above) */
+        _IL2D_CMT_ARM("serial/w1", 0, 0, 0);
+        w1arm = na - 1;
+        arms[w1arm].run = _il2d_arm_whole_w1;
+    }
 #undef _IL2D_CMT_ARM
     /* a threaded arm whose column pass does not engage on this cell is out (its time would be
      * the serial arm's); the engagement counter says */
@@ -2880,6 +2900,8 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
         _il2d_arm_whole(&rc[i]);
         rc[i].ok = _vfft_il2d_col_mt_count != e0;
     }
+    if (w1arm >= 0)
+        rc[w1arm].ok = 1;   /* its columns serial by design */
     /* reps from the serial arm's timing (~0.3 ms of work per sample); in place the plane grows a
      * factor N1 per pass: a sample stays finite */
     if (ip) memcpy(z, seed, (CN + 8) * sizeof(vfft_real));
@@ -2912,9 +2934,10 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
     for (i = 1; i < na; i++)
         if (rc[i].ok && ns[i] < ns[best])
             best = i;
-    h->il2d_col.colmt = best > 0;
-    h->il2d_col.natarm = best >= 2 ? 1 : 0;
-    h->il2d_col.msw = best >= 2 ? rc[best].sw : 0;
+    h->il2d_col.colmt = rc[best].lst;   /* the winner's mode, shape and width */
+    h->il2d_col.natarm = rc[best].nat;
+    h->il2d_col.msw = rc[best].sw;
+    h->il2d_rx_w1 = best == w1arm;
     if (h->il2d_col.natarm != 1 || !h->il2d_col.nat)
         _il2d_nat_sscr_free(&h->il2d_col);   /* the dense scratch serves the strips only */
     vfft_aligned_free(z); if (!ip) vfft_aligned_free(a); vfft_aligned_free(seed);
@@ -2934,6 +2957,8 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
     (void)vw2_2d_rl_tok_sets(&W->vw2, N1, N2, ord, h->nthreads, tk_mtarm, vb, h->il2d_ip);
     snprintf(vb, sizeof vb, "%d", h->il2d_col.msw);
     (void)vw2_2d_rl_tok_sets(&W->vw2, N1, N2, ord, h->nthreads, tk_msw, vb, h->il2d_ip);
+    if (best == w1arm)   /* the rows on one thread: the row plan's rxw beside its rx (il2d_real_plan.h) */
+        (void)vw2_2d_rl_tok_sets(&W->vw2, N1, N2, ord, h->nthreads, c2r ? "rxw_c2r" : "rxw", "1", h->il2d_ip);
     _vw2_persist(W, cfg);
 }
 
