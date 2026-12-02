@@ -520,6 +520,23 @@ def stage_calibrate(run, cells, recal):
     return todo
 
 
+def csv_cell_rows(path):
+    """the rows a contract csv holds, by cell name (ckey); a lane-major batch cell's row is read through
+    gauntlet_report.bench_row (the shape in N)"""
+    from gauntlet_report import bench_row
+    have = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            for r in csv.DictReader(f):
+                try:
+                    r = bench_row(r)
+                    k = "x".join(str(int(r[c])) for c in ("N1", "N2", "N3", "N4", "N5", "N6", "N7") if c in r) if "N1" in r else str(int(r["N"]))
+                    have[k] = have.get(k, 0) + 1
+                except (KeyError, ValueError):
+                    pass
+    return have
+
+
 def bench_cell(run, n, csv_path):
     bench = run.exe("bench_1d_vs_mkl")
     if run.batch and run.real:
@@ -577,6 +594,7 @@ def bench_cell(run, n, csv_path):
     if run.est:
         flag = ["--est"] + flag   # every create of the cell by the estimate: formulas, nothing measured, no wisdom read or saved
     ok = True
+    last = []
     for flip in ("0", "1"):
         # the bench's wisdom slot: a file inside the store (the bench opens it and serves
         # the front door from its directory; spike_wisdom.txt went with the stride engine)
@@ -586,6 +604,13 @@ def bench_cell(run, n, csv_path):
         if r.returncode != 0:
             ok = False
             run.note("  bench %s flip %s: exit %d: %s" % (ckey(n), flip, r.returncode, (r.stderr or r.stdout).strip().splitlines()[-1:] ))
+        last.append("flip %s: %s" % (flip, ([l.strip() for l in (r.stdout + r.stderr).splitlines() if l.strip()] or ["no output"])[-1]))
+    # a bench that exits 0 can still time nothing (2026-11-30: --k1nat --mt benched 0 cells for every cell of the
+    # 1D in-place threaded runs, exit 0); a benched cell is its two rows, one a flip (re-runs replace them)
+    got = csv_cell_rows(csv_path).get(ckey(n), 0)
+    if got < 2:
+        ok = False
+        run.note("  bench %s%s: %d of 2 rows written (%s)" % ("" if csv_path == run.csv else "control ", ckey(n), got, "; ".join(last)))
     return ok
 
 
@@ -610,16 +635,7 @@ def stage_bench(run, cells):
             f = line.split()
             if len(f) >= 2 and re.match(r"^\d+(x\d+){0,6}$", f[0]) and f[1] == "banked":
                 banked.add(f[0])
-    from gauntlet_report import bench_row   # a lane-major batch cell's row (the shape in N) in the gauntlet's columns
-    have = {}
-    if os.path.isfile(run.csv):
-        for r in csv.DictReader(open(run.csv, encoding="utf-8", errors="ignore")):
-            try:
-                r = bench_row(r)
-                k = "x".join(str(int(r[c])) for c in ("N1", "N2", "N3", "N4", "N5", "N6", "N7") if c in r) if "N1" in r else str(int(r["N"]))
-                have[k] = have.get(k, 0) + 1
-            except (KeyError, ValueError):
-                pass
+    have = csv_cell_rows(run.csv)
     # --batch: a cell whose K transforms hold more than BATCH_MAX_POINTS points is not benched
     over = set(ckey(n) for n in cells if run.batch and cpts(n) * run.k > BATCH_MAX_POINTS)
     # --est: the estimate plans every cell from formulas, so no cell waits on a banked verdict
@@ -633,13 +649,18 @@ def stage_bench(run, cells):
         return
     control_cell(run)
     t0 = time.time()
+    failed = []
     for i, n in enumerate(todo, 1):
-        bench_cell(run, n, run.csv)
+        if not bench_cell(run, n, run.csv):
+            failed.append(ckey(n))
         if i % CONTROL_EVERY == 0:
             control_cell(run)
         if i % 25 == 0 or i == len(todo):
             run.note("  benched %d/%d (%s), %.0f s elapsed" % (i, len(todo), ckey(n), time.time() - t0))
     control_cell(run)
+    if failed:
+        run.note("bench: %d of %d cells FAILED (a bench exit != 0, or fewer than its 2 rows written; each noted above): %s%s" % (
+            len(failed), len(todo), " ".join(failed[:20]), " ..." if len(failed) > 20 else ""))
 
 
 def stage_report(run):
