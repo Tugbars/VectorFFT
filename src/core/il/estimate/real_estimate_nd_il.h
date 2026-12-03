@@ -880,8 +880,12 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
                 p->cmt = 0, p->cmts = p->s, p->cmtf = p->nf;
         }
     }
-    if (est_plan_2d_real(m, N2, N3, c2r, ip && !c2r, 1, &p->plane, why, whylen))
-        return -1;
+    {   /* the plane child at its calls' placement (fftnd_real_il.h, 2026-12-03): in place the 2D in-place plane, but C2R's
+         * pay-once arm alone calls only its row engine, out of place (from the axis-1 plane into the volume) */
+        const int payonce_only = c2r && ip && p->s == 2 && (p->T == 1 || p->cmt == 0 || (p->cmt == 2 && p->cmts == 2));
+        if (est_plan_2d_real(m, N2, N3, c2r, ip && !payonce_only, 1, &p->plane, why, whylen))
+            return -1;
+    }
     return 0;
 }
 

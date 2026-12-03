@@ -114,20 +114,22 @@ typedef struct vfft_ilndr_s {
     int *pos0;                    /* c2r in place: the inverse of neg0, the position holding real plane r */
     struct vfft_plan_s *cf;       /* r2c: the 2D real r2c child on (N2, N3), one thread */
     struct vfft_plan_s *cb;       /* c2r: the 2D real c2r child */
+    int cbip;                     /* the plane child is in place (an in-place volume's: r2c, and c2r's child arm), else
+                                   * out of place (out of place, and in place the pay-once arm alone: its row engine
+                                   * is called out of place, from the axis-1 plane into the volume) */
     struct vfft_wisdom_s *childS; /* their private store: the recipe rides on the row as plane_* */
     double *V;                    /* the private CCE volume (pay-once r2c; every c2r arm unless destroy) */
     double *sscr;                 /* the strip scratch, N1 x nsw complex */
-    double *pbuf[3];              /* c2r in place: [0] the cycle's first plane (the walk), or the pay-once arm's axis-1
-                                   * plane (a plane landed at its own position: its rows permute inside it), [2] the
-                                   * tight real plane the out-of-place 2D child writes (the child arm), [1] door 2: a
-                                   * source plane compacted to the bin pitch for that child */
+    double *pbuf;                 /* c2r in place: the cycle's first plane (the walk), or the pay-once arm's axis-1 plane
+                                   * (a plane landed at its own position: its rows permute inside it) */
     char *vis;                    /* the walk's visited flags, N1 */
     int *cycs, *cycl, ncyc;       /* c2r in place: the cycles of neg0 (starts, lengths, by length descending) */
     int *seq, *cyc0;              /* the walk sequence S (every cycle from its start, S[i+1] = pos0[S[i]]) and each
                                    * cycle's first index in it */
     int *pc_a, *pc_n, *pc_next, *pc_w, npc, npc_max;   /* the threaded walk's PIECES of S: start, length, the next
                                    * piece in the cycle (whose copy the last plane reads), the worker; dealt per execute */
-    double **pbw;                 /* the workers' buffers for the planes (3 per worker: as pbuf; [0] the axis-1 plane) */
+    double **pbw;                 /* the workers' axis-1 planes (the pay-once arm landing a plane on itself): worker t > 0
+                                   * pbw[t-1] */
     int npbw;
     double **pcb;                 /* the pieces' first-plane copies (npc_max planes) */
     int mt_t;                     /* the plan's thread snapshot */
@@ -443,12 +445,12 @@ static void _ilndr_rows_bwd_payonce(const vfft_ilndr_t *d, struct vfft_plan_s *h
             h->il2d_rx_lm(in, NULL, yp + (size_t)(N2 - b0) * rp3, NULL, NULL, NULL, hp3, 0, negS, 0, (size_t)Rl);
     }
 }
-static void _ilndr_c2r_plane_out_w(const vfft_ilndr_t *d, struct vfft_plan_s *cb, double *const *pb, int arm,
+static void _ilndr_c2r_plane_out_w(const vfft_ilndr_t *d, struct vfft_plan_s *cb, double *pb, int arm,
                                    double *src, double *dstplane);   /* below */
 /* the planes' c2r from the axis-0 output V into y, planes [q_lo, q_hi): out of place position q holds real plane
  * neg0[q] and its own write lands it; in place (V = y, every plane landed at its own position) each plane runs
- * there through the buffers pb */
-static void _ilndr_c2r_planes_on(const vfft_ilndr_t *d, struct vfft_plan_s *cb, double *const *pb, int arm, double *V,
+ * there (the pay-once arm through its axis-1 plane pb) */
+static void _ilndr_c2r_planes_on(const vfft_ilndr_t *d, struct vfft_plan_s *cb, double *pb, int arm, double *V,
                                  double *y, int q_lo, int q_hi)
 {
     const size_t rp = (size_t)d->N[1] * (size_t)d->N[2];
@@ -485,10 +487,14 @@ static int _ilndr_c2r_walks(const vfft_ilndr_t *d, int nf)
 }
 /* THE PLANES IN PLACE (real_inplace_design.md, 2026-10-08). V is the caller's volume. One plane is
  * produced from its CCE plane at src into its real rows at dstplane (row pitch 2 hp3): the child arm
- * through the out-of-place 2D c2r child and the tight plane (its rows copied to the padded pitch),
- * the pay-once arm's axis-1 stages in place on the source and its rows landing directly -- or, when
- * the plane lies at its own position (src == dstplane), its axis-1 stages out of the volume into the
- * buffer pb[0] (the rows permute inside the plane) and its rows from there.
+ * through the IN-PLACE 2D c2r child, built at the volume's pitch (2026-12-03: the out-of-place
+ * child's tight plane and its row copy were the in-place planes' cost, research 2026-11-30 Cause 2)
+ * -- on the plane itself, or from the position holding the plane into its own through the internal
+ * execute (the in-place plan run from one plane into another, the source consumed; the public door
+ * takes one buffer for an in-place plan); the pay-once arm's axis-1 stages in place on the source
+ * and its rows landing directly -- or, when the plane lies at its own position (src == dstplane),
+ * its axis-1 stages out of the volume into the buffer pb (the rows permute inside the plane) and its
+ * rows from there.
  * Where axis 0 left the planes permuted (the in-place form of a chain of two stages or more: position
  * q holds the CCE plane of real plane neg0[q]) the planes walk the cycles of that permutation
  * BACKWARDS through one buffer: the cycle's first plane is copied out, then every plane is produced
@@ -496,38 +502,32 @@ static int _ilndr_c2r_walks(const vfft_ilndr_t *d, int nf)
  * per cycle, nothing else moved. Every other in-place form lands each plane at its own position and
  * the planes run in place in even ranges, as out of place (_ilndr_c2r_planes_on). The band's planes
  * land across bands: not an in-place arm. */
-static void _ilndr_c2r_plane_out_w(const vfft_ilndr_t *d, struct vfft_plan_s *cb, double *const *pb, int arm,
+static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir, vfft_real *sre, vfft_real *sim, vfft_real *dre,
+                             vfft_real *dim);   /* il/il_execute.h, later in this unit */
+static void _ilndr_c2r_plane_out_w(const vfft_ilndr_t *d, struct vfft_plan_s *cb, double *pb, int arm,
                                    double *src, double *dstplane)
 {
-    const size_t N3 = (size_t)d->N[2], rp3 = 2 * (size_t)d->hp3;
-    size_t r;
     if (arm == 2)
-    {   /* pay-once: the plain axis-1 chain on the source (out of it into pb[0] when the plane lands on itself),
+    {   /* pay-once: the plain axis-1 chain on the source (out of it into pb when the plane lands on itself),
          * the backward rows to their natural rows */
         const vfft_ilcol_t *a = &d->ax1;
-        double *pl = (src == dstplane) ? pb[0] : src;
+        double *pl = (src == dstplane) ? pb : src;
         _il2d_col_stages(src, pl, d->N[1], (size_t)d->hp3, 0, a->nst, a->R, a->L, a->f, a->tf, 0);
         _ilndr_rows_bwd_payonce(d, cb, pl, dstplane);
         return;
     }
-    if (d->ip == 2)
-    {   /* door 2: the out-of-place child reads its rows at the bin pitch -- the source compacted first */
-        const size_t hpn = (size_t)d->hpn;
-        for (r = 0; r < (size_t)d->N[1]; r++)
-            memcpy(pb[1] + 2 * r * hpn, src + 2 * r * (size_t)d->hp3, 2 * hpn * sizeof(double));
-        src = pb[1];
-    }
-    _vfft_exec6((vfft_plan)cb, VFFT_BACKWARD, src, NULL, pb[2], NULL);
-    for (r = 0; r < (size_t)d->N[1]; r++)
-        memcpy(dstplane + r * rp3, pb[2] + r * N3, N3 * sizeof(double));
+    if (src == dstplane)
+        _vfft_exec6((vfft_plan)cb, VFFT_BACKWARD, src, NULL, src, NULL);
+    else   /* the walk: the source position is consumed (its columns may land on it) */
+        _vfft_il_execute((vfft_plan)cb, VFFT_BACKWARD, src, NULL, dstplane, NULL);
 }
 /* one cycle of the position permutation, walked backwards from its first position q0 through the
- * buffer pb[0]: every plane of the cycle produced from the position holding it into its own place */
-static void _ilndr_c2r_cycle_w(const vfft_ilndr_t *d, struct vfft_plan_s *cb, double *const *pb, int arm,
+ * buffer pb: every plane of the cycle produced from the position holding it into its own place */
+static void _ilndr_c2r_cycle_w(const vfft_ilndr_t *d, struct vfft_plan_s *cb, double *pb, int arm,
                                double *V, int q0)
 {
     const size_t pn = 2 * d->plane;
-    double *tmp = pb[0];
+    double *tmp = pb;
     int cur = q0;   /* the plane being produced */
     memcpy(tmp, V + (size_t)q0 * pn, pn * sizeof(double));   /* the cycle's first position, consumed last */
     for (;;)
@@ -568,7 +568,7 @@ static void _ilndr_c2r_copies_w(const vfft_ilndr_t *d, int tid, double *V)
 }
 static void _ilndr_c2r_pieces_w(const vfft_ilndr_t *d, struct vfft_plan_s *cb, int tid, int arm, double *V)
 {
-    double *const *pb = tid > 0 ? (double *const *)(d->pbw + 3 * (tid - 1)) : (double *const *)d->pbuf;
+    double *pb = tid > 0 ? (d->pbw ? d->pbw[tid - 1] : NULL) : d->pbuf;   /* the walk's sources are other positions */
     const size_t pn = 2 * d->plane;
     int p, i;
     for (p = 0; p < d->npc; p++)
@@ -763,10 +763,9 @@ static void _ilndr_mt_tramp(void *v)
             _il2d_col_pass_range(a->in, a->out, d->N[0], d->plane, a->lo, a->hi,
                                  c->nst, c->R, c->L, c->f, c->tf, 0);
         break;
-    case 3: /* c2r planes [lo, hi) from V on this worker's clone (in place through its plane buffers) */
+    case 3: /* c2r planes [lo, hi) from V on this worker's clone (in place the pay-once through its axis-1 plane) */
     {
-        double *const *pb = a->tid > 0 ? (d->pbw ? (double *const *)(d->pbw + 3 * (a->tid - 1)) : NULL)
-                                       : (double *const *)d->pbuf;
+        double *pb = a->tid > 0 ? (d->pbw ? d->pbw[a->tid - 1] : NULL) : d->pbuf;
         _ilndr_c2r_planes_on(d, cf, pb, a->arm, (double *)a->in, a->out, (int)a->lo, (int)a->hi);
         break;
     }
@@ -894,8 +893,11 @@ static int _ilndr_execute_mt(const vfft_ilndr_t *d, const double *in, double *ou
         double *V = d->destroy ? (double *)in : d->V;
         const int Ts = P < (size_t)T ? (int)P : T, Tp = _ilndr_plane_team(d, T);
         const int walks = _ilndr_c2r_walks(d, nf);
-        if (d->ip && (arm == 3 || d->npbw < Tp - 1 || (walks && d->ncyc < 1)))
-            return 0;   /* in place: the band is not an arm; every worker needs its buffers */
+        if (d->ip && (arm == 3 || (arm != 2 && !d->cbip) || (arm == 2 && !walks && d->npbw < Tp - 1) ||
+                      (walks && d->ncyc < 1)))
+            return 0;   /* in place: the band is not an arm; the child arm runs the in-place child (an out-of-place one
+                         * serves the pay-once arm alone); a pay-once worker landing planes on themselves needs its
+                         * axis-1 plane */
         if (arm == 3)
         {
             const int nb = d->mtwl > 0 ? d->N[0] / d->mtwl : 0;
@@ -1123,9 +1125,7 @@ static void vfft_ilndr_destroy(vfft_ilndr_t *d)
     free(d->pos0);
     vfft_aligned_free(d->V);
     vfft_aligned_free(d->sscr);
-    vfft_aligned_free(d->pbuf[0]);
-    vfft_aligned_free(d->pbuf[1]);
-    vfft_aligned_free(d->pbuf[2]);
+    vfft_aligned_free(d->pbuf);
     free(d->vis);
     free(d->cycs);
     free(d->cycl);
@@ -1138,7 +1138,7 @@ static void vfft_ilndr_destroy(vfft_ilndr_t *d)
     if (d->pbw)
     {
         int t;
-        for (t = 0; t < 3 * d->npbw; t++)
+        for (t = 0; t < d->npbw; t++)
             vfft_aligned_free(d->pbw[t]);
         free(d->pbw);
     }
@@ -1232,8 +1232,8 @@ static int _ilndr_build_clones(vfft_ilndr_t *d, const vfft_cfg_t *cfg, int T)
         return d->ncw;
     memset(&cc, 0, sizeof cc);
     cc.transform = cfg->transform;
-    cc.placement = (d->ip && !d->c2r) ? VFFT_INPLACE : VFFT_OUTOFPLACE;   /* as the primary: in place for r2c's planes */
-    cc.owned_buffers = (d->ip == 2 && !d->c2r);                            /* door 2: the pitch, no plane (a nested create) */
+    cc.placement = d->cbip ? VFFT_INPLACE : VFFT_OUTOFPLACE;   /* as the primary (its placement follows its calls) */
+    cc.owned_buffers = d->cbip && d->ip == 2;                 /* door 2: the pitch, no plane (a nested create) */
     cc.rigor = cfg->rigor;
     cc.dims = 2;
     cc.n[0] = d->N[1];
@@ -1261,23 +1261,14 @@ static int _ilndr_build_clones(vfft_ilndr_t *d, const vfft_cfg_t *cfg, int T)
         }
     }
     d->ncw = n;
-    if (d->c2r && d->ip && d->npbw < n)
-    {   /* the workers' buffers for the planes: the pay-once arm's axis-1 plane, door 2's compaction and the tight
-         * plane (the child arm) */
-        d->pbw = (double **)calloc(3 * (size_t)n, sizeof *d->pbw);
+    if (d->c2r && d->ip && d->ax1_on && d->npbw < n)
+    {   /* the workers' axis-1 planes (the pay-once arm landing planes on themselves) */
+        d->pbw = (double **)calloc((size_t)n, sizeof *d->pbw);
         if (d->pbw)
             for (t = 0; t < n; t++)
             {
-                double **w = d->pbw + 3 * t;
-                w[0] = d->ax1_on ? (double *)vfft_aligned_alloc((2 * d->plane + 8) * sizeof(double)) : NULL;
-                w[1] = d->ip == 2 ? (double *)vfft_aligned_alloc((2 * (size_t)d->N[1] * (size_t)d->hpn + 8) * sizeof(double)) : NULL;
-                w[2] = (double *)vfft_aligned_alloc(((size_t)d->N[1] * (size_t)d->N[2] + 8) * sizeof(double));
-                if (!w[2] || (d->ip == 2 && !w[1]) || (d->ax1_on && !w[0]))
-                {
-                    vfft_aligned_free(w[0]); vfft_aligned_free(w[1]); vfft_aligned_free(w[2]);
-                    w[0] = w[1] = w[2] = NULL;
-                    break;
-                }
+                d->pbw[t] = (double *)vfft_aligned_alloc((2 * d->plane + 8) * sizeof(double));
+                if (!d->pbw[t]) break;
                 d->npbw = t + 1;
             }
     }
@@ -1456,56 +1447,6 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
     key0.ip = ip2 ? 2 : ip;   /* the in-place cell's own row of the 3D shard; door 2 its own _p verdicts there */
     key1 = key0; key1.axis = 1;
     vw2__ilcol_key(&key0, &pk);
-    /* ── the plane child: its store from the row's plane_ recipe, else from the 2D shard ── */
-    d->childS = vfft_child_store_for(usable_w ? &W->vw2 : NULL, &pk, "plane_");
-    if (!d->childS)
-        return _ilndr_oom(d, cfg, "the plane child's store");
-    if (usable_w && d->childS->vw2.nrec == 0)
-        _ilndr_borrow_2d(W, d->childS, N2, N3, nthr, (ip && !c2r) ? (ip2 ? 2 : 1) : 0);
-    {
-        vfft_cfg_t cc;
-        struct vfft_plan_s *c;
-        memset(&cc, 0, sizeof cc);
-        cc.transform = cfg->transform;
-        cc.placement = (ip && !c2r) ? VFFT_INPLACE : VFFT_OUTOFPLACE;   /* r2c in place: the 2D in-place plan per plane;
-                                                                          * c2r: the out-of-place child feeds the cycle walk */
-        cc.owned_buffers = (ip2 && !c2r);   /* door 2: the plane child at the plan's pitch (a nested create takes the pitch, no plane) */
-        cc.rigor = cfg->rigor;
-        cc.dims = 2;
-        cc.n[0] = N2;
-        cc.n[1] = N3;
-        cc.howmany = 1;
-        cc.order = VFI_ORDER_NATURAL;
-        cc.layout = VFI_LAYOUT_IL;
-        cc.nthreads = 1;
-        cc.wisdom = (vfft_wisdom *)d->childS;
-        cc.wisdom_write = 0;
-        cc.recalibrate = cfg->recalibrate;
-        {   /* the plane plan plans on its own store: its row races are shared through the shortlists of the store this
-             * create serves (il/rank2/il2d_tier.h, _il2d_shortlist_store) */
-            struct vfft_wisdom_s *const prev = _il2d_sl_root;
-            const vfft_cfg_t *const prevc = _il2d_sl_root_cfg;
-            if (!prev && usable_w && _il2d_shortlist_on(W))
-            {
-                _il2d_sl_root = W;
-                _il2d_sl_root_cfg = cfg;
-            }
-            c = (struct vfft_plan_s *)_vfft_create_cfg(&cc);
-            _il2d_sl_root = prev;
-            _il2d_sl_root_cfg = prevc;
-        }
-        _il2d_blu_ctx.W = W;     /* a nested create sets the context to its own store (il2d_real_axis.h):
-                                  * the axis builds below bank their Bluestein verdicts on THIS cell's row */
-        _il2d_blu_ctx.cfg = cfg;
-        if (!c)
-        {
-            _vfft_warn("vfft_create: 3D INTERLEAVED %s %dx%dx%d: no 2D real plane plan at %dx%d",
-                       c2r ? "c2r" : "r2c", N1, N2, N3, N2, N3);
-            vfft_ilndr_destroy(d);
-            return NULL;
-        }
-        if (c2r) d->cb = c; else d->cf = c;
-    }
     /* ── axis 0: the plain chain (raced over the pool on a miss; creates the row; direction-shared) ── */
     forms0[0] = 0;
     if (!_il2d_col_build(W, cfg, &key0, N1, d->plane, 0, &d->ax0, forms0, sizeof forms0,
@@ -1614,17 +1555,9 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
         if (!d->sscr)
             strips_ok = 0;
     }
-    /* ── c2r in place: the planes' buffers -- the cycle's first plane or the pay-once arm's axis-1 plane, and the
-     * child arm's tight plane ── */
-    if (c2r && ip)
-    {
-        d->pbuf[0] = (double *)vfft_aligned_alloc((2 * d->plane + 8) * sizeof(double));
-        d->pbuf[2] = (double *)vfft_aligned_alloc(((size_t)N2 * (size_t)N3 + 8) * sizeof(double));
-        if (ip2)
-            d->pbuf[1] = (double *)vfft_aligned_alloc((2 * (size_t)N2 * (size_t)d->hpn + 8) * sizeof(double));
-        if (!d->pbuf[0] || !d->pbuf[2] || (ip2 && !d->pbuf[1]))
-            return _ilndr_oom(d, cfg, "the plane buffers");
-    }
+    /* ── c2r in place: the plane buffer -- the cycle's first plane or the pay-once arm's axis-1 plane ── */
+    if (c2r && ip && !(d->pbuf = (double *)vfft_aligned_alloc((2 * d->plane + 8) * sizeof(double))))
+        return _ilndr_oom(d, cfg, "the plane buffer");
     /* ── the verdict: pin > banked > the race of (structure x form) ── */
     pinned = (apin && apin[0]) || (fpin && fpin[0]) || (bpin && bpin[0]);
     if (apin && apin[0]) arm = atoi(apin);
@@ -1656,6 +1589,89 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
             if (!cut) arm = 0;
         }
         if (arm == 3) nf = 1;
+    }
+    /* ── the plane child: its store from the row's plane_ recipe, else from the 2D shard. IN PLACE ITS PLACEMENT FOLLOWS
+     * ITS CALLS (2026-12-03): the child arm runs the whole 2D plan on each plane where it lies -- the in-place plan at
+     * the volume's pitch; the pay-once arm calls only the child's row engine, from its axis-1 plane into the volume's
+     * rows -- an out-of-place call, served by the out-of-place plan's engine (the in-place plan's row inner is its
+     * in-place recipe, zr2c route 1 where the out-of-place one is route 0: called out of place it cost the one-thread
+     * pay-once planes 1.03 gmean, up to 1.20 at rows of 150 - 630, 2026-12-03). The child is built after the serial
+     * verdict for that reason: a C2R volume in place whose verdict serves the pay-once arm on every path (the serial
+     * structure and, at T > 1, the threaded one, banked or pinned) gets the out-of-place child; a race (no verdict)
+     * times the child arm too and keeps the in-place child. ── */
+    {
+        int payonce_only = 0;
+        if (c2r && ip && arm == 2 && nf)
+        {
+            payonce_only = 1;
+            if (nthr > 1)
+            {   /* the threaded verdict on this T's row (read again below): the pay-once structure, or serial */
+                const char *mpin = getenv("VFFT_ILNDR_MT");
+                char tb[24];
+                int bm = -1, bs = -1, has = 0;
+                if (mpin && mpin[0])
+                    has = 1, bm = atoi(mpin) == 2 ? 2 : 0, bs = arm;
+                else if (usable_w && !cfg->recalibrate)
+                {
+                    snprintf(tb, sizeof tb, "cmtt_c2r%s", ip2 ? "_p" : "");
+                    has = vw2_ilnd_int_lookup(&W->vw2, &key0, tb) > 0;
+                    snprintf(tb, sizeof tb, "cmt_c2r%s", ip2 ? "_p" : "");
+                    bm = vw2_ilnd_int_lookup(&W->vw2, &key0, tb);
+                    snprintf(tb, sizeof tb, "cmts_c2r%s", ip2 ? "_p" : "");
+                    bs = vw2_ilnd_int_lookup(&W->vw2, &key0, tb);
+                }
+                payonce_only = has && (bm == 0 || (bm == 2 && bs == 2));
+            }
+        }
+        d->cbip = ip && !payonce_only;
+    }
+    d->childS = vfft_child_store_for(usable_w ? &W->vw2 : NULL, &pk, "plane_");
+    if (!d->childS)
+        return _ilndr_oom(d, cfg, "the plane child's store");
+    if (usable_w && d->childS->vw2.nrec == 0)
+        _ilndr_borrow_2d(W, d->childS, N2, N3, nthr, d->cbip ? (ip2 ? 2 : 1) : 0);
+    {
+        vfft_cfg_t cc;
+        struct vfft_plan_s *c;
+        memset(&cc, 0, sizeof cc);
+        cc.transform = cfg->transform;
+        cc.placement = d->cbip ? VFFT_INPLACE : VFFT_OUTOFPLACE;   /* in place: the 2D in-place plan per plane (above) */
+        cc.owned_buffers = d->cbip && ip2;   /* door 2: the plane child at the plan's pitch (a nested create takes the pitch, no plane) */
+        cc.rigor = cfg->rigor;
+        cc.dims = 2;
+        cc.n[0] = N2;
+        cc.n[1] = N3;
+        cc.howmany = 1;
+        cc.order = VFI_ORDER_NATURAL;
+        cc.layout = VFI_LAYOUT_IL;
+        cc.nthreads = 1;
+        cc.wisdom = (vfft_wisdom *)d->childS;
+        cc.wisdom_write = 0;
+        cc.recalibrate = cfg->recalibrate;
+        {   /* the plane plan plans on its own store: its row races are shared through the shortlists of the store this
+             * create serves (il/rank2/il2d_tier.h, _il2d_shortlist_store) */
+            struct vfft_wisdom_s *const prev = _il2d_sl_root;
+            const vfft_cfg_t *const prevc = _il2d_sl_root_cfg;
+            if (!prev && usable_w && _il2d_shortlist_on(W))
+            {
+                _il2d_sl_root = W;
+                _il2d_sl_root_cfg = cfg;
+            }
+            c = (struct vfft_plan_s *)_vfft_create_cfg(&cc);
+            _il2d_sl_root = prev;
+            _il2d_sl_root_cfg = prevc;
+        }
+        _il2d_blu_ctx.W = W;     /* a nested create sets the context to its own store (il2d_real_axis.h):
+                                  * restored for this cell's row (the threaded verdict's builds below) */
+        _il2d_blu_ctx.cfg = cfg;
+        if (!c)
+        {
+            _vfft_warn("vfft_create: 3D INTERLEAVED %s %dx%dx%d: no 2D real plane plan at %dx%d",
+                       c2r ? "c2r" : "r2c", N1, N2, N3, N2, N3);
+            vfft_ilndr_destroy(d);
+            return NULL;
+        }
+        if (c2r) d->cb = c; else d->cf = c;
     }
     if (!arm || !nf || (arm == 3 && !cut))
     {

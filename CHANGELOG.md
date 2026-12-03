@@ -88,6 +88,11 @@ version can change how a function behaves, so compile your program again with ea
 - 3D real backward transforms (C2R) in place on several threads, such as 128 x 256 x 256 or
   331 x 128 x 128: the first axis now leaves the planes in their order, where a separate pass put
   them back in order. With the measuring planner and with `VFFT_FLAG_ESTIMATE`.
+- 3D real backward transforms (C2R) in place: each plane is now transformed where it lies in
+  the volume, where it was transformed in a separate plane and copied back. On several threads,
+  such as 64 x 512 x 512 or 10 x 420 x 525, and on one thread for volumes larger than the L3
+  cache and volumes whose first extent is computed with Rader's or Bluestein's method, such as
+  225 x 225 x 225 or 131 x 64 x 64. With the measuring planner and with `VFFT_FLAG_ESTIMATE`.
 
 ### Changed: adjust your program
 
