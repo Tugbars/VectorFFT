@@ -10,7 +10,8 @@
  *     C2C; on a Bluestein column the turned prime pass by est__real_tpc, tpc (tpc_c2r) with its 1D plan under tpc_;
  *   - the band wl (0, unbanded) and at T > 1 the threaded column verdict cmt mtarm msw (est_mt_2d's rule: threaded
  *     past half the L1d, the strips at est__msw_2d's width);
- *   - the row engine rx (the rows kernel lm where it is offered, else the door's row child) and rxs;
+ *   - the row engine rx (the rows kernel lm where it is offered, else the door's row child) and rxs; at T > 1 the
+ *     rows kernel within half the L1d, on one thread (rxw);
  *   - the column form cx (strided on a natural chain, else plain) and cxs;
  *   - one thread: the fused walk tf (past the L2), the real axis raxis (n2), the skew csk (0), C2R's pitch cxp (0)
  *     and destroying form cxd (off);
@@ -337,9 +338,11 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
         /* the rows kernel on one thread, either placement (R2C in place since 2026-12-03, the kernel safe on the one
          * plane: 35 planes of 9 - 4,096 rows over rows of 4 - 32 at one thread 0.43 - 0.83 of the door's in-place
          * route, geomean 0.61; the 3D in-place plane child, 25 volumes with N3 in 4 - 32, 0.48 - 0.80, geomean 0.62
-         * at one thread); at T > 1 the door's row child (the kernel 2.2 - 3.8 x slower at 16 x 16 and 32 x 32 on 8
-         * threads, the child 0.98 - 1.02) */
-        snprintf(p->rx, sizeof p->rx, "%s", (p->T == 1 && est__rows_lm_ok(N2)) ? "lm" : "door");
+         * at one thread); at T > 1 too where the plane is within half the L1d, on one thread there (rxw=1, THE ROWS
+         * KERNEL ON ONE THREAD AT T, below); else at T > 1 the door's row child (the kernel split over 8 threads
+         * 2.2 - 3.8 x slower at 16 x 16 and 32 x 32, the child 0.98 - 1.02) */
+        snprintf(p->rx, sizeof p->rx, "%s",
+                 ((p->T == 1 || bytes <= m->l1d / 2) && est__rows_lm_ok(N2)) ? "lm" : "door");
         snprintf(p->rxs, sizeof p->rxs, "any");
         {
             char w2[160];
@@ -389,9 +392,23 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
          * 72 planes of 7 - 512 rows over odd N2 = 7 - 509, both directions, 4 and 8 threads (288 cells): this rule
          * 1.009 against the better arm (rows threaded everywhere 1.387, worst 7.3 at C2R 7 x 7; serial wherever the
          * column is serial 1.094, rows of 31 and more points lose up to 4.7 there), worst 1.37 (C2R 7 x 31 at 8 threads,
-         * threaded) */
-        p->rxw = p->T > 1 && (N2 & 1) && strcmp(p->rx, "door") && strcmp(p->rx, "lm") && hp1 <= EST_REAL_RXW_BINS &&
-                 bytes <= m->l1d / 2;
+         * threaded).
+         * THE ROWS KERNEL ON ONE THREAD AT T (2026-12-03): where the plane is within half the L1d its column pass and
+         * its row batch already run serial at T > 1 (the column rule above, tcmt below); the rows kernel runs its rows
+         * there on one thread too (rxw=1), so the plan never forks and takes the one-thread plan's executor
+         * (il_execute.h _il2d_real_never_forks): the one-thread plan's row engine at T, where the door's per-row route
+         * calls a 1D real plan per row. The plan's two planes (the input and the output, or the column-inverse plane)
+         * stay in one core's L1d. Timed with the estimate's own pick, the rows kernel on one thread against the door's
+         * route (2026-12-03, 14900KF, the 69 planes of 1 - 24 KiB over rows of 4 - 32 in each direction and placement
+         * the kernel serves, pow2 / composite / odd / prime columns, 2, 4 and 8 threads, 621 cells): 0.56 - 0.60
+         * (each set 69 of 69 faster, 0.33 - 0.97), the one-thread plan's time (0.56 - 0.59 of today); 16 x 16 C2R in
+         * place at 8 threads 237 -> 107 ns, 32 x 32 684 -> 484. On 70 fresh planes a set 0.60 - 0.63, none slower past
+         * 3 % but rows of 32 in place from about 20 KiB, even (90 x 32 1.03; 75 x 32 1.12 in the gauntlet at 8
+         * threads), timed while the kernel in place still read the column-inverse plane (two planes in the L1d); the
+         * columns now land on the caller's plane beside it too (h->il2d_cip). Past half the L1d the plan threads as
+         * before */
+        p->rxw = p->T > 1 && (!strcmp(p->rx, "lm") ||
+                              ((N2 & 1) && strcmp(p->rx, "door") && hp1 <= EST_REAL_RXW_BINS && bytes <= m->l1d / 2));
     }
     if (p->col.blu <= 0)
     {   /* no column form on a Bluestein pass (il2d_real_plan.h:1575) */
@@ -655,7 +672,7 @@ static inline int est__check_2d_real(const struct vfft_plan_s *h, const est_plan
         _il2d_rowx_name(h->il2d_rx_lm, h->il2d_rx_eng, nm, sizeof nm);
         if (!h->il2d_rx_on || strcmp(nm, p->rx))
             return !est_refuse(why, whylen, "the row engine is %s, the recipe's %s", h->il2d_rx_on ? nm : "unbound", p->rx);
-        if (p->rxw && h->il2d_rxw_n > 0)
+        if (p->rxw && (h->il2d_rxw_n > 0 || !h->il2d_rx_w1))
             return !est_refuse(why, whylen, "the row engine %s runs threaded, the recipe's on one thread", p->rx);
     }
     if (p->cx[0] && !h->il2d_cx_on && !(p->c2r && !h->il2d_rscr))

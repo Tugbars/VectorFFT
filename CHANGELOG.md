@@ -102,6 +102,11 @@ version can change how a function behaves, so compile your program again with ea
   that transforms many rows in one call, as out of place, where the in-place plan transformed
   them one by one: 2D on one thread, 3D on one thread or several. With `VFFT_FLAG_ESTIMATE` and
   with the measuring planner, which now times that kernel in place too.
+- With `VFFT_FLAG_ESTIMATE`, on several threads: 2D real transforms (R2C, C2R), in place and
+  out of place, on planes that fit in half the CPU's L1 data cache and whose last extent is 4,
+  6, 8, 10, 12, 16 or 32, such as 16 x 16, 32 x 32 or 128 x 8: their rows now run on one thread
+  through the kernel that transforms many rows in one call, where each row went through its own
+  1D plan.
 
 ### Changed: adjust your program
 
