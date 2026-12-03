@@ -85,6 +85,9 @@ version can change how a function behaves, so compile your program again with ea
   the rows read it there. Planes from a few megabytes up gain most, such as 2,058 x 2,058,
   4,374 x 1,050 or 8,750 x 588. Out of place, 3D real backward transforms (C2R) now work in
   their input too, on one thread or several.
+- 3D real backward transforms (C2R) in place on several threads, such as 128 x 256 x 256 or
+  331 x 128 x 128: the first axis now leaves the planes in their order, where a separate pass put
+  them back in order. With the measuring planner and with `VFFT_FLAG_ESTIMATE`.
 
 ### Changed: adjust your program
 
