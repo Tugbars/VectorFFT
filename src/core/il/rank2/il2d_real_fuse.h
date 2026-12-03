@@ -173,9 +173,8 @@ static void _il2d_tf_arm_std(void *v)
 {
     _il2d_tf_arm_t *a = (_il2d_tf_arm_t *)v;
     if (a->h->transform == VFFT_C2R)
-    {
-        _il2d_real_cols(a->h, a->in, a->h->il2d_rscr, /*reverse=*/1);
-        _il2d_real_rows_bwd(a->h, a->h->il2d_rscr, a->out);
+    {   /* the whole c2r as it serves without the walk (il2d_tier.h): in place the columns on the plane itself */
+        _il2d_c2r_whole(a->h, (double *)a->in, a->out);
         return;
     }
     _il2d_real_rows_fwd(a->h, a->in, a->out);
@@ -278,7 +277,25 @@ static void _il2d_tf_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const 
         }
         _il2d_tf_arm_std(&as);
         _il2d_tf_arm_tf(&af);
-        err = _zrpr_relerr(out, ref, nout);
+        if (ip && c2r)
+        {   /* in place a C2R row's output is its N2 reals at the plane's pitch 2 cp: the pad past them is no output
+             * (the standard arm's columns land on the plane itself, il2d_tier.h _il2d_c2r_whole; the fused arm
+             * never writes there), so the gate compares the real outputs only */
+            double e = 0.0, mx = 0.0;
+            size_t r, j;
+            for (r = 0; r < (size_t)N1; r++)
+                for (j = 0; j < (size_t)N2; j++)
+                {
+                    const double d = fabs(out[r * 2 * cp + j] - ref[r * 2 * cp + j]);
+                    if (!(d <= e))
+                        e = d;
+                    if (fabs(ref[r * 2 * cp + j]) > mx)
+                        mx = fabs(ref[r * 2 * cp + j]);
+                }
+            err = mx > 0.0 ? e / mx : e;
+        }
+        else
+            err = _zrpr_relerr(out, ref, nout);
         if (!(err < 1e-10))
         {
             fprintf(stderr, "[il2d-real] %stf %dx%d: the fused walk FAILS the gate (rel %.2e) -- dropped\n", dn, N1, N2, err);

@@ -39,6 +39,7 @@ static int _il2d_onek_pass(const struct vfft_plan_s *h)
 static int _il2d_cxp_admits(const struct vfft_plan_s *h, const vfft_cfg_t *cfg)
 {
     return h->transform == VFFT_C2R && h->il2d_row && h->il2d_rscr && !h->il2d_cxd_on && !h->il2d_tf_on &&
+           !_il2d_cip_on(h) &&   /* the columns land on the caller's plane: the column-inverse plane is not written */
            h->il2d_ip != 2 &&   /* door 2's plane is already off the alias */
            _il2d_onek_pass(h) && vfft_policy_il2d_cxp_ok(cfg, h->nthreads, h->N2);
 }

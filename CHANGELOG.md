@@ -93,6 +93,10 @@ version can change how a function behaves, so compile your program again with ea
   such as 64 x 512 x 512 or 10 x 420 x 525, and on one thread for volumes larger than the L3
   cache and volumes whose first extent is computed with Rader's or Bluestein's method, such as
   225 x 225 x 225 or 131 x 64 x 64. With the measuring planner and with `VFFT_FLAG_ESTIMATE`.
+- 2D real backward transforms (C2R) in place on one thread, such as 6 x 1,050 or 10 x 270,
+  and on several threads, in place and out of place, where the column length is a large prime,
+  such as 1,019 x 2,048: the column pass now works in the spectrum's own buffer there too, so
+  each row is transformed where it lies instead of first being copied back from a second plane.
 
 ### Changed: adjust your program
 

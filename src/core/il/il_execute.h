@@ -1031,9 +1031,9 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
              * caller's z into the il2d_rscr plane on its FIRST executed
              * stage (§2.6 input-preserving contract), then the batched TC
              * K=N1 c2r row door folds rows scratch -> the caller's real
-             * plane. Where the request lets the plan overwrite its input on
-             * T > 1 threads (in place, or the destroy_input permission:
-             * policy_il.h, 2026-12-02) the chain lands on the caller's z
+             * plane. In place (every thread count, 2026-12-03), and out of
+             * place under the destroy_input permission on T > 1 threads
+             * (policy_il.h, 2026-12-02), the chain lands on the caller's z
              * instead and the rows read it there. dir is ignored (c2r =
              * inverse math, unnormalized: caller divides by N1*N2). */
             if (h->il2d_tf_on)

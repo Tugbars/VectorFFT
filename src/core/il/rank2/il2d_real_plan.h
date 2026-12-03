@@ -361,12 +361,21 @@ static void _il2d_rowx_range(const void *v, const vfft_real *s, vfft_real *d)
     }
     {
         struct vfft_plan_s *e = a->tid > 0 ? h->il2d_rxw[a->tid - 1] : h->il2d_rx_eng;
+        const int own = s == d && cpd == rp && _il2d_row_owns(h, 1);   /* in place: each row read and written where it lies (il2d_tier.h _il2d_row_own) */
         if (a->bwd)
             for (r = a->lo; r < a->hi; r++)
+            {
+                if (own)
+                    _il2d_row_own(d + r * rp, cpd);
                 _real_il_exec_any(e, s + r * cpd, d + r * rp);
+            }
         else
             for (r = a->lo; r < a->hi; r++)
+            {
+                if (own)
+                    _il2d_row_own(d + r * cpd, cpd);
                 _real_il_exec_any(e, s + r * rp, d + r * cpd);
+            }
     }
 }
 static void _il2d_rowx_mt_tramp(void *v)

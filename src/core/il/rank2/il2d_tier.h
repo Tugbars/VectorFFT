@@ -279,13 +279,46 @@ static inline size_t _il2d_cpd(const struct vfft_plan_s *h)
     return h->il2d_ip ? 2 * h->il2d_ipP : 2 * ((size_t)h->N2 / 2 + 1);
 }
 static inline void _tc_one(struct vfft_plan_s *in, vfft_dir_t dir, vfft_real *s, vfft_real *d);   /* il/il_execute.h */
+/* AN IN-PLACE ROW FETCHED FOR OWNERSHIP (2026-12-03): on T > 1 threads a row transformed in place sits in lines
+ * the other pass's workers wrote last (the column pass cuts the plane by column strips, the row pass by row
+ * ranges): read, each line arrives shared, and the write back to it upgrades it to exclusive -- two coherence
+ * transactions a line where a row written to its own plane takes one. PREFETCHW fetches the row's lines exclusive
+ * at once. Measured 2026-12-03, C2R in place, the estimate's plans, the per-row route alone changed, 15 rounds
+ * alternated: 8 threads 270 x 588 0.93 of the time without it (in place over out of place 1.13 -> 1.05), 588 x
+ * 270 0.94, 270 x 270 0.94, 150 x 270 0.94, 270 x 1050 0.95, 1050 x 270 0.97, 2058 x 588 0.98; 4 threads 0.90 -
+ * 0.97; a read prefetch (T0) in its place 0.98 - 1.02 (the gain is the ownership, not the latency). n = the row's
+ * reals. WHERE (_il2d_row_owns): only where another core wrote the row last -- the plan threads a pass, the
+ * columns under their verdict or the rows -- and the row fits half the L1d, so its lines are still there when the
+ * inner reads them. Swept 2026-12-03 over 143 planes x both directions x 8 and 4 threads (the composites set and
+ * a class sample, the estimate's plans): fetched everywhere at T > 1 it cost 2 - 2.5 % on the planes within half
+ * the L1d (no pass threads there: 1.02 - 1.03, 34 - 43 of 66 slower) and 2 - 4 % on rows past half the L1d (up
+ * to 1.25 at R2C 6 x 8750); on the rest 0.96 - 0.99. */
+static inline void _il2d_row_own(const vfft_real *p, size_t n)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    size_t j;
+    for (j = 0; j < n; j += 64 / sizeof(vfft_real))
+        __builtin_prefetch(p + j, 1, 3);   /* PREFETCHW (every x86 with AVX2 since Broadwell, and AVX-512) */
+#else
+    (void)p; (void)n;
+#endif
+}
+static inline int _il2d_row_owns(const struct vfft_plan_s *h, int rows_mt)
+{
+    return (rows_mt || h->il2d_col.colmt) &&
+           (long)(2 * ((size_t)h->N2 / 2 + 1) * sizeof(vfft_real)) <= vfft_cpu_l1d_bytes() / 2;
+}
 /* THE DOOR ROUTE IN PLACE: the K = 1 in-place inner on every row of the plane, a landing's row
- * (c2r from the column-inverse plane, at its pitch Pz) moved onto its own row first. The row
+ * (c2r from the column-inverse plane, at its pitch Pz) moved onto its own row first -- a race's
+ * rows timed alone from their own plane: an in-place c2r plan lands its columns on the caller's
+ * plane (policy_il.h vfft_policy_il2d_c2r_cols_inplace_ok), every row already in place, but beside
+ * the rows kernel and where its one kernel would alias itself there, whose plane the pitch form
+ * moves (the rows then read it at that pitch, il2d_real_plan.h _il2d_rows_bwd_set). The row
  * batch's threading verdict (tc_mt) decides as in its own execute (il_execute.h): slabs, the
  * rows split across the batch's own clones (each a serial in-place plan: the slab role, vfft.c),
  * the caller on the primary's serial twin -- an engagement of the row pass; else the serial loop,
  * every row on the primary (its threaded form, when it has one, on each row). */
-typedef struct { struct vfft_plan_s *h; const vfft_real *s; vfft_real *d; int bwd, tid, mt; size_t lo, hi, Pz; } _il2d_door_ip_t;
+typedef struct { struct vfft_plan_s *h; const vfft_real *s; vfft_real *d; int bwd, tid, mt, own; size_t lo, hi, Pz; } _il2d_door_ip_t;
 static void _il2d_door_ip_range(void *v)
 {
     const _il2d_door_ip_t *a = (const _il2d_door_ip_t *)v;
@@ -301,6 +334,8 @@ static void _il2d_door_ip_range(void *v)
         const vfft_real *src = a->bwd ? a->s + r * 2 * a->Pz : a->s + r * rp;
         if (src != dst)
             memcpy(dst, src, (a->bwd ? 2 * hp1 : (size_t)h->N2) * sizeof(vfft_real));
+        else if (a->own)
+            _il2d_row_own(dst, 2 * hp1);   /* the row's lines, written last by another core */
         _tc_one(in, a->bwd ? VFFT_BACKWARD : VFFT_FORWARD, dst, dst);
     }
 }
@@ -309,13 +344,14 @@ static void _il2d_door_ip(struct vfft_plan_s *h, const vfft_real *s, vfft_real *
     _il2d_door_ip_t a[THREAD_POOL_MAX_DISPATCH];
     const size_t n1 = (size_t)h->N;
     struct vfft_plan_s *row = h->il2d_row;
-    int T = (h->nthreads > 1 && row->tcb && row->tc_mt) ? thread_pool_workers_for(h->nthreads) : 1, t;
+    int T = (h->nthreads > 1 && row->tcb && row->tc_mt) ? thread_pool_workers_for(h->nthreads) : 1, t, own;
     if (T > row->tcbw_n + 1) T = row->tcbw_n + 1;
     if ((size_t)T > n1) T = (int)n1;
     if (T < 1) T = 1;
+    own = h->nthreads > 1 && _il2d_row_owns(h, T > 1);
     for (t = 0; t < T; t++)
     {
-        a[t].h = h; a[t].s = s; a[t].d = d; a[t].bwd = bwd; a[t].tid = t; a[t].mt = T > 1; a[t].Pz = Pz;
+        a[t].h = h; a[t].s = s; a[t].d = d; a[t].bwd = bwd; a[t].tid = t; a[t].mt = T > 1; a[t].own = own; a[t].Pz = Pz;
         a[t].lo = n1 * (size_t)t / (size_t)T;
         a[t].hi = n1 * (size_t)(t + 1) / (size_t)T;
     }
@@ -392,9 +428,9 @@ static void _il2d_real_rows_bwd_route(struct vfft_plan_s *h, const vfft_real *zs
         return;
     }
     if (h->il2d_ip)
-    {   /* in place: the door's K = 1 in-place inner on every row of the plane, a row coming from
-         * the column-inverse plane (the private landing) moved onto its own row first; the rows
-         * across the batch's clones at T > 1 */
+    {   /* in place: the door's K = 1 in-place inner on every row of the plane (the serving plan's
+         * columns land there), a row from another plane (a race's) moved onto its own row first; the
+         * rows across the batch's clones at T > 1 */
         const size_t Pz = (zsrc == h->il2d_rscr && h->il2d_rscr_P) ? h->il2d_rscr_P : h->il2d_col.rn;
         _il2d_door_ip(h, zsrc, dre, 1, Pz);
         return;

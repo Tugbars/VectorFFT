@@ -919,11 +919,14 @@ static inline int vfft_policy_il2d_row_fixed(int N2, int has_kernel, int split)
  * and the scratch form serves everywhere else, whatever the request
  * permits. rows_alias_ok: the plan's row pass may read the plane it writes --
  * in place the destroying form's rows do, so it is not offered beside the rows
- * kernel, which is never called aliased (2026-11-30). */
+ * kernel, which is never called aliased (2026-11-30). In place the column pass
+ * lands on the caller's plane by the law below at every thread count
+ * (2026-12-03): the destroying form is that law's one-kernel case there, so it
+ * serves out of place only. */
 static inline int vfft_policy_il2d_c2r_destroy_ok(const vfft_cfg_t *cfg, int nthreads, int one_stage,
                                                   int nleaf, int prime_col, int rows_alias_ok)
 {
-    return cfg && (cfg->destroy_input || cfg->placement == VFFT_INPLACE) &&   /* in place: destroyed by nature */
+    return cfg && cfg->destroy_input && cfg->placement != VFFT_INPLACE &&
            cfg->transform == VFFT_C2R && nthreads <= 1 && !prime_col && rows_alias_ok &&
            (one_stage || nleaf > 0);
 }
@@ -946,13 +949,55 @@ static inline int vfft_policy_il2d_c2r_destroy_ok(const vfft_cfg_t *cfg, int nth
  * natural pass; a one-stage pass is the kernel in place, as the r2c pass and
  * the destroying c2r run it). In place the rows then read the plane they
  * write, row by row, so never beside the rows kernel, which is never called
- * aliased (the plan's state, il2d_tier.h _il2d_cip_on); never a prime-column
- * route (Bluestein, the turned pass), as the destroying c2r. One thread keeps
- * the fused walk and the destroying c2r above. */
-static inline int vfft_policy_il2d_c2r_cols_inplace_ok(const vfft_cfg_t *cfg, int nthreads, int prime_col)
+ * aliased (the plan's state, il2d_tier.h _il2d_cip_on).
+ * IN PLACE AT EVERY THREAD COUNT (2026-12-03): on the private plane an in-place
+ * plan's row pass moved each row back onto the caller's row before its in-place
+ * inner ran (the per-row route's copy, il2d_tier.h _il2d_door_ip_range): one
+ * more read and write of the plane, the whole in-place cost of the one-thread
+ * planes (1.05 - 1.27 against out of place on L1 planes, 2026-11-30). On the
+ * caller's plane each row is already where its in-place inner runs. One thread
+ * out of place keeps the private plane: its rows land with no copy, and below
+ * the L2 the second plane costs a chain nothing (2026-10-06); the destroying
+ * c2r above races the one-kernel pass there. The PRIME-COLUMN ROUTES too
+ * (2026-12-03): the Bluestein pipeline reads a window's lanes of every row into
+ * its scratch before it writes them back (il2d_cols.h _il2d_blu_cols_range: the
+ * serial pass one window, the threaded pass a window a worker), the turned pass
+ * turns its lanes into its scratch before it turns them out (serial), its
+ * threaded form reads the whole plane in its first phase and writes in its last
+ * (il2d_tier.h _il2d_tpc_cols_mt). onek_alias: the plan's column pass is one
+ * kernel at a pitch where it aliases itself in place
+ * (vfft_policy_il2d_onek_aliases, below): at one thread the column pass
+ * keeps the private plane there. */
+static inline int vfft_policy_il2d_c2r_cols_inplace_ok(const vfft_cfg_t *cfg, int nthreads, int onek_alias)
 {
-    return cfg && cfg->transform == VFFT_C2R && (cfg->destroy_input || cfg->placement == VFFT_INPLACE) &&
-           nthreads > 1 && !prime_col;
+    return cfg && cfg->transform == VFFT_C2R && !(onek_alias && nthreads <= 1) &&
+           (cfg->placement == VFFT_INPLACE || (cfg->destroy_input && nthreads > 1));
+}
+
+/* -- rank 2, real: A ONE-KERNEL COLUMN PASS IN PLACE AT AN ALIASING PITCH -----
+ * A reverse column pass that is one kernel (a one-stage chain) of N1 points,
+ * run in place on a plane whose pitch hp1 is 16 bytes past a multiple of 4096
+ * (hp1 = 1 mod 256: 512 | N2), loads the next column pair from the lines
+ * whose stores of the pair just written are still in flight, 4 KB apart in
+ * the low twelve address bits: the loads wait on them (the pitch forms below:
+ * n1c_16 2.4 - 2.8x at 16x1024 and 16x4096, 1.06 - 1.16x at N1 = 32, nothing
+ * from 64; 2026-10-06). Off the caller's plane the pass writes a private plane
+ * at the pitch form's pitch and the alias is gone. Measured 2026-12-03 (one
+ * thread, in place, the estimate's plans; the caller's plane against the
+ * private plane at hp1 + 3, the same plan in one process, bitwise): at
+ * 512 | N2, N1 = 16 1.17 - 1.39 from 16 x 512 to 16 x 4096 (1.02 at 16 x 8192),
+ * 8 x 512 1.21, 13 x 1024 1.06, N1 = 32 0.97 - 1.03, 12 x 1024 1.00; faster
+ * on the caller's plane at 8 x 1024 and 8 x 4096 (0.91 - 0.94) and at N1 = 2
+ * and 4 (0.86 - 0.91), which this class keeps on the private plane all the
+ * same (the pitch forms' documented class, not refitted); from 64 0.75 - 0.85
+ * and off this pitch 0.75 - 0.96 (hp1 = 0 or 129 mod 256 too, but for two odd
+ * N2 with an engine's rows, 11 x 257 and 16 x 257, 1.03). On T > 1 threads the
+ * threaded pass on the caller's plane was faster on every one of the 33 cells
+ * (8 threads, 0.44 - 0.96): the class is one thread's. */
+#define VFFT_POLICY_IL2D_ALIAS_N1 63
+static inline int vfft_policy_il2d_onek_aliases(int N1, size_t hp1)
+{
+    return N1 <= VFFT_POLICY_IL2D_ALIAS_N1 && hp1 % 256 == 1;   /* 16 hp1 = 16 mod 4096 */
 }
 
 /* -- rank 2, real: the ROW ENGINES' DOORS by the parity of N2 --------------
