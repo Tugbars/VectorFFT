@@ -78,6 +78,8 @@ version can change how a function behaves, so compile your program again with ea
   method serves: the planner now also times the prime column pass that complex transforms
   already weigh against Rader's method, which wins at the larger primes and on several
   threads.
+- 2D real transforms (R2C, C2R) created for several threads whose plan runs on one thread
+  anyway, such as 6 x 6 or 16 x 16: a call now costs what a one-thread plan's call costs.
 
 ### Fixed
 
@@ -92,6 +94,10 @@ version can change how a function behaves, so compile your program again with ea
 - `vfft_destroy()` left part of a plan's memory allocated (a few megabytes a plan) for 2D
   complex transforms on several threads, one transform or a contiguous batch, whose first
   extent is computed with Bluestein's method, such as 2,063 x 64.
+- 2D real transforms (R2C, C2R) planned by measuring on several threads where the planner
+  runs the rows on one thread, such as 6 x 6 or 64 x 32: the plan returned by the create
+  that measured them ran the rows on every thread. The plan saved in the wisdom was right,
+  so later creates were not affected.
 
 ## 0.9.0 beta (2026-11-25)
 

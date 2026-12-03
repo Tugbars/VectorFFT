@@ -479,6 +479,20 @@ static int _k2x_il2d_c2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real 
     _vfft_il_execute((vfft_plan)h, dir, (vfft_real *)zin, NULL, zout, NULL);
     return 0;
 }
+/* A 2D REAL PLAN ON T > 1 THREADS THAT NEVER FORKS (2026-12-02): its column pass serial (the colmt verdict) and its
+ * row pass on one thread -- the rows kernel or an engine whose split is one thread (rxw=1 among them), the odd-N2
+ * route, or the route whose row batch does not thread. Its execute is the one-thread plan's, so it takes the same
+ * bound executor. */
+static int _il2d_real_never_forks(const struct vfft_plan_s *h)
+{
+    if (h->il2d_col.colmt)
+        return 0;
+    if (h->il2d_rx_on && (h->il2d_rx_lm || h->il2d_rx_eng))
+        return _il2d_rowx_T(h) <= 1;
+    if (h->il2d_rx_w1 || h->il2d_oddn2)
+        return 1;
+    return !(h->il2d_row && h->il2d_row->tcb && h->il2d_row->tc_mt);
+}
 static vfft_plan _vfft_k1_bind_exec(vfft_plan hp)
 {
     struct vfft_plan_s *h = (struct vfft_plan_s *)hp;
@@ -495,10 +509,13 @@ static vfft_plan _vfft_k1_bind_exec(vfft_plan hp)
     if ((h->transform == VFFT_R2C || h->transform == VFFT_C2R) &&
         h->layout == (int)VFI_LAYOUT_IL && h->N2 > 0 && h->il2d_row &&
         !h->pq_inner && !h->tcb && !h->ilnd && !h->ilndr &&
-        h->nthreads <= 1 && !h->il2d_col.colmt && !h->il2d_rax_on && !h->il2d_tf_on && !h->il2d_rcsk_on)   /* the real axis on N1, the fused walk and the skewed plane take the general path */
+        (h->nthreads <= 1 || _il2d_real_never_forks(h)) &&   /* on T > 1 threads, a plan that never forks */
+        !h->il2d_col.colmt && !h->il2d_rax_on && !h->il2d_tf_on && !h->il2d_rcsk_on)   /* the real axis on N1, the fused walk and the skewed plane take the general path */
     {
         const int any2 = h->il2d_rx_stk < 0 && h->il2d_cx_stk < 0;   /* both passes stack-insensitive */
         h->k1_exec = h->transform == VFFT_R2C ? _k2x_il2d_r2c : _k2x_il2d_c2r;
+        if (h->nthreads > 1)
+            return hp;   /* the two passes as the general path runs them: the two-kernel and destroying forms are one thread's */
         if (h->transform == VFFT_R2C && h->il2d_rx_on && h->il2d_rx_lm &&
             h->il2d_cx_on && h->il2d_cx_leaf && !h->il2d_cx_perk)
             h->k1_exec = any2 ? _k2x_il2d_r2c_2k : _k2x_il2d_r2c_2ks;

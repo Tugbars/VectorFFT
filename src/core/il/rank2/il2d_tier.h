@@ -2937,7 +2937,8 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
     h->il2d_col.colmt = rc[best].lst;   /* the winner's mode, shape and width */
     h->il2d_col.natarm = rc[best].nat;
     h->il2d_col.msw = rc[best].sw;
-    h->il2d_rx_w1 = best == w1arm;
+    if (w1arm >= 0)   /* the serial/w1 arm raced: its win puts the rows on one thread; without it the row plan's rxw stands */
+        h->il2d_rx_w1 = best == w1arm;
     if (h->il2d_col.natarm != 1 || !h->il2d_col.nat)
         _il2d_nat_sscr_free(&h->il2d_col);   /* the dense scratch serves the strips only */
     vfft_aligned_free(z); if (!ip) vfft_aligned_free(a); vfft_aligned_free(seed);
