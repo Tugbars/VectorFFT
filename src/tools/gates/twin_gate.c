@@ -979,7 +979,7 @@ enum {
                 * count slots of each, in; the CCE half spectrum out; the backward that
                 * spectrum in, the R legs' count slots corner-turned out (t2m) */
     C_RROWS,   /* the real rows: row k's R real samples at k*Ls + j in, its bins 0..R/2 at
-                * k*OLs + p out; the backward the other way (r2zr); at least two rows */
+                * k*OLs + p out; the backward the other way (r2zr); one row and up */
     C_T0TP,    /* ZTURN-T ingest: natural legs in, runs of R0 at rb[c] out (block split) */
     C_TMG,     /* ZTURN-T mid, in place on the block split plane */
     C_TLF,     /* ZTURN-T last: block split in, natural out */
@@ -1479,7 +1479,6 @@ static void gate_kernel(int ki, int R, int bwd, twin_kfn f2, twin_kfn f5, t_stat
         if (tw == TW_GEN2 && C > kt[0].f.G) continue;   /* the table holds G columns */
         if (cls == C_RPLEAF && (C & 1)) continue;       /* the real pair's leaf takes its columns in twos */
         if ((cls == C_RPTOPA || cls == C_RPTOPB) && C < 2) continue;   /* its tops: R2 = 2 count >= 4 */
-        if (cls == C_RROWS && C < 2) continue;          /* the real rows: two rows at least */
         if (cls == C_TLD) {
             if (!case_tld(R, ci, bwd, &c)) {
                 st->cases++;

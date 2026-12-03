@@ -352,15 +352,16 @@ static int _k2x_il2d_r2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real 
  * chain's kernel, or the N1-point blocked column leaf) over the hp1 columns,
  * both stack-insensitive by their races (rxs = cxs = any). The calls are the
  * ones _il2d_rowx_body and _il2d_colx_body make for such a plan, argument for
- * argument, without the layers between. */
+ * argument, without the layers between: in place (2026-12-03) the rows kernel
+ * on the one plane at its padded pitch. */
 static int _k2x_il2d_r2c_2k(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
 {
-    const size_t rn2 = (size_t)h->N2, hp1 = rn2 / 2 + 1;
+    const size_t rn = h->il2d_col.rn;   /* the CCE plane's pitch: hp1, or in place the plane's */
     (void)dir;
-    if (zin == (const vfft_real *)zout)
+    if ((zin == (const vfft_real *)zout) != (h->il2d_ip != 0))
         return 1;
-    h->il2d_rx_lm(zin, NULL, zout, NULL, NULL, NULL, rn2, 0, hp1, 0, (size_t)h->N);
-    h->il2d_cx_leaf(zout, NULL, zout, NULL, NULL, NULL, hp1, 0, hp1, 0, hp1);
+    h->il2d_rx_lm(zin, NULL, zout, NULL, NULL, NULL, _il2d_rp(h), 0, rn, 0, (size_t)h->N);
+    h->il2d_cx_leaf(zout, NULL, zout, NULL, NULL, NULL, rn, 0, rn, 0, rn);
     return 0;
 }
 static int _k2x_il2d_c2r(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
@@ -421,16 +422,16 @@ static int _k2x_il2d_c2r_d2k(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_r
  * 8.9 for its two kernels alone; 2x4 c2r 15.4, 8.2, 6.2. */
 static int _k2x_il2d_r2c_2ks(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
 {
-    const size_t rn2 = (size_t)h->N2, hp1 = rn2 / 2 + 1;
+    const size_t rn = h->il2d_col.rn;   /* the CCE plane's pitch: hp1, or in place the plane's */
     (void)dir;
-    if (zin == (const vfft_real *)zout)
+    if ((zin == (const vfft_real *)zout) != (h->il2d_ip != 0))
         return 1;
     if (h->il2d_rx_stk < 0)
-        h->il2d_rx_lm(zin, NULL, zout, NULL, NULL, NULL, rn2, 0, hp1, 0, (size_t)h->N);
+        h->il2d_rx_lm(zin, NULL, zout, NULL, NULL, NULL, _il2d_rp(h), 0, rn, 0, (size_t)h->N);
     else
         _il2d_rowx_call(_il2d_rowx_body, h, zin, zout, h->il2d_rx_stk);
     if (h->il2d_cx_stk < 0)
-        h->il2d_cx_leaf(zout, NULL, zout, NULL, NULL, NULL, hp1, 0, hp1, 0, hp1);
+        h->il2d_cx_leaf(zout, NULL, zout, NULL, NULL, NULL, rn, 0, rn, 0, rn);
     else
         _il2d_rowx_call(_il2d_colx_body, h, zout, zout, h->il2d_cx_stk);
     return 0;
@@ -1058,7 +1059,7 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
                 return;
             }
             /* the columns (threaded under the colmt verdict, the dispatcher) onto the column-inverse plane or the
-             * caller's z (_il2d_cip_on), the rows from where they landed */
+             * caller's z (il2d_cip), the rows from where they landed */
             _il2d_c2r_whole(h, (vfft_real *)sre, dre);
         }
         return;

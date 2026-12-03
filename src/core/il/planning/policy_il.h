@@ -917,17 +917,16 @@ static inline int vfft_policy_il2d_row_fixed(int N2, int has_kernel, int split)
  * inner plans). NO SIZE RULE: an eligible cell RACES the
  * in-place form against the scratch form (L1-sized planes go either way),
  * and the scratch form serves everywhere else, whatever the request
- * permits. rows_alias_ok: the plan's row pass may read the plane it writes --
- * in place the destroying form's rows do, so it is not offered beside the rows
- * kernel, which is never called aliased (2026-11-30). In place the column pass
- * lands on the caller's plane by the law below at every thread count
- * (2026-12-03): the destroying form is that law's one-kernel case there, so it
- * serves out of place only. */
+ * permits. In place the column pass lands on the caller's plane by the law
+ * below at every thread count (2026-12-03): the destroying form is that law's
+ * one-kernel case there, so it serves out of place only, where its rows read
+ * the input plane and write the output (every row engine takes that call, the
+ * rows kernel included: its in-place-safe form, 2026-12-03). */
 static inline int vfft_policy_il2d_c2r_destroy_ok(const vfft_cfg_t *cfg, int nthreads, int one_stage,
-                                                  int nleaf, int prime_col, int rows_alias_ok)
+                                                  int nleaf, int prime_col)
 {
     return cfg && cfg->destroy_input && cfg->placement != VFFT_INPLACE &&
-           cfg->transform == VFFT_C2R && nthreads <= 1 && !prime_col && rows_alias_ok &&
+           cfg->transform == VFFT_C2R && nthreads <= 1 && !prime_col &&
            (one_stage || nleaf > 0);
 }
 
@@ -948,8 +947,8 @@ static inline int vfft_policy_il2d_c2r_destroy_ok(const vfft_cfg_t *cfg, int nth
  * writes that part (the strips, the matched partition, the tile, the serial
  * natural pass; a one-stage pass is the kernel in place, as the r2c pass and
  * the destroying c2r run it). In place the rows then read the plane they
- * write, row by row, so never beside the rows kernel, which is never called
- * aliased (the plan's state, il2d_tier.h _il2d_cip_on).
+ * write, row by row: every row engine, the rows kernel included (its
+ * in-place-safe form, 2026-12-03).
  * IN PLACE AT EVERY THREAD COUNT (2026-12-03): on the private plane an in-place
  * plan's row pass moved each row back onto the caller's row before its in-place
  * inner ran (the per-row route's copy, il2d_tier.h _il2d_door_ip_range): one
@@ -1033,11 +1032,12 @@ static inline int vfft_policy_il2d_rows_odd_door(int N2)
  * column pass under the colmt verdict; the whole-plan forms stay one thread,
  * as out of place), DEFAULT or NATURAL order -- the out-of-place tier's own
  * classes.
- * The rows kernel (r2zr) is never called aliased (its two planes are
- * __restrict__, and a lone last row re-runs the row before it): R2C in place
- * (rows on the one plane) refuses it; C2R in place takes it (its rows read the
- * column-inverse plane or the fused walk's staging), and the destroying form,
- * whose rows read the caller's plane, is not offered beside it (2026-11-30). */
+ * The rows kernel (r2zr) serves both placements (2026-12-03): it takes an
+ * aliased call, each row onto its own row (its planes are not __restrict__,
+ * every iteration loads its rows before it stores them, and a lone last row
+ * runs in both lanes on its own row) -- R2C in place on the one plane, C2R's
+ * rows from the column-inverse plane, the fused walk's staging or the
+ * caller's plane. */
 static inline int vfft_policy_il2d_ip_ok(const vfft_cfg_t *cfg, int nthreads)
 {
     (void)nthreads;   /* every thread count since 2026-10-08 night */

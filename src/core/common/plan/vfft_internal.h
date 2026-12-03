@@ -561,8 +561,8 @@ struct vfft_plan_s
     /* C2R'S COLUMN PASS ON THE CALLER'S PLANE (policy_il.h, 2026-12-02): 1 = an in-place plan (at every thread
      * count, 2026-12-03), or an out-of-place plan on T > 1 threads under the destroy_input permission: the reverse
      * column pass lands on the caller's CCE plane and the rows read it there, the column-inverse plane neither
-     * written nor read back (in place never beside the rows kernel, il2d_tier.h _il2d_cip_on). Always on where the
-     * law admits it, no race. */
+     * written nor read back (il2d_tier.h _il2d_c2r_whole); beside the rows kernel too, its in-place-safe form
+     * (2026-12-03). Always on where the law admits it, no race. */
     int il2d_cip;
     /* il2d_col.colmt: INC-3: the RACED column-MT verdict for this cell
                       * (1 = thread the column pass, 0 = serial). Never a

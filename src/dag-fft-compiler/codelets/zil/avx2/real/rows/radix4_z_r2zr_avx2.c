@@ -13,19 +13,19 @@
  * ROW of a row-major plane (row k's samples at zin[k*Ls + j]) -> its CCE
  * bins 0..2 at zout[2*(k*OLs + p)]; real arithmetic throughout (cx_real.ml),
  * the DC and Nyquist bins stored with a zero imaginary part.
- * count = the rows, at least two: four per wide iteration, then two at
- * VEX-128 (a lone last row runs with the row before it). Out of place.
- * tw_re, tw_im, Gs, OGs unused. */
+ * count = the rows, at least one: four per wide iteration, then two at
+ * VEX-128 (a lone last row runs in both lanes on its own row). In place
+ * (zin == zout, Ls = 2 OLs) or out of place. tw_re, tw_im, Gs, OGs unused. */
 #include <immintrin.h>
 #include <stddef.h>
 
 
 __attribute__((target("avx2,fma")))
 void radix4_z_r2zr_fwd_avx2(
-    const double * __restrict__ zin,
-    const double * __restrict__ zin_unused,
-    double       * __restrict__ zout,
-    double       * __restrict__ zout_unused,
+    const double *            zin,
+    const double *            zin_unused,
+    double       *            zout,
+    double       *            zout_unused,
     const double * tw_re, const double * tw_im,
     size_t Ls, size_t Gs, size_t OLs, size_t OGs, size_t count)
 {
@@ -74,12 +74,14 @@ void radix4_z_r2zr_fwd_avx2(
         }
     }
     while (k < count) {  /* two rows at VEX-128 */
-        if (k + 2 > count) k = count - 2;  /* a lone last row: with the row before it */
+        const size_t k1 = k + 1 < count ? k + 1 : k;  /* a lone last row: both lanes on it */
+        const double *x0 = &zin[(size_t)k*Ls], *x1 = &zin[(size_t)k1*Ls];
+        double *y0 = &zout[2*((size_t)k*OLs)], *y1 = &zout[2*((size_t)k1*OLs)];
         { /* two rows at VEX-128 */
-        const __m128d z0 = _mm_loadu_pd(&zin[(size_t)k*Ls + 0]);
-        const __m128d z1 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 0]);
-        const __m128d z4 = _mm_loadu_pd(&zin[(size_t)k*Ls + 2]);
-        const __m128d z5 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 2]);
+        const __m128d z0 = _mm_loadu_pd(&x0[0]);
+        const __m128d z1 = _mm_loadu_pd(&x1[0]);
+        const __m128d z4 = _mm_loadu_pd(&x0[2]);
+        const __m128d z5 = _mm_loadu_pd(&x1[2]);
         const __m128d z15 = _mm_setzero_pd();
         const __m128d z2 = _mm_unpackhi_pd(z0, z1);
         const __m128d z3 = _mm_unpacklo_pd(z0, z1);
@@ -98,12 +100,12 @@ void radix4_z_r2zr_fwd_avx2(
         const __m128d z17 = _mm_unpackhi_pd(z12, z15);
         const __m128d z20 = _mm_unpacklo_pd(z13, z15);
         const __m128d z21 = _mm_unpackhi_pd(z13, z15);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 0)], z16);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 0)], z17);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 1)], z18);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 1)], z19);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 2)], z20);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 2)], z21);
+        _mm_storeu_pd(&y0[0], z16);
+        _mm_storeu_pd(&y1[0], z17);
+        _mm_storeu_pd(&y0[2], z18);
+        _mm_storeu_pd(&y1[2], z19);
+        _mm_storeu_pd(&y0[4], z20);
+        _mm_storeu_pd(&y1[4], z21);
         }
         k += 2;
     }

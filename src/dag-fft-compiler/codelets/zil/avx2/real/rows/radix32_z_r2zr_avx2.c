@@ -13,9 +13,9 @@
  * ROW of a row-major plane (row k's samples at zin[k*Ls + j]) -> its CCE
  * bins 0..16 at zout[2*(k*OLs + p)]; real arithmetic throughout (cx_real.ml),
  * the DC and Nyquist bins stored with a zero imaginary part.
- * count = the rows, at least two: four per wide iteration, then two at
- * VEX-128 (a lone last row runs with the row before it). Out of place.
- * tw_re, tw_im, Gs, OGs unused. */
+ * count = the rows, at least one: four per wide iteration, then two at
+ * VEX-128 (a lone last row runs in both lanes on its own row). In place
+ * (zin == zout, Ls = 2 OLs) or out of place. tw_re, tw_im, Gs, OGs unused. */
 #include <immintrin.h>
 #include <stddef.h>
 
@@ -66,10 +66,10 @@ static const __m256d _ZW9_s = { -0, 0, -0, 0 };
 
 __attribute__((target("avx2,fma")))
 void radix32_z_r2zr_fwd_avx2(
-    const double * __restrict__ zin,
-    const double * __restrict__ zin_unused,
-    double       * __restrict__ zout,
-    double       * __restrict__ zout_unused,
+    const double *            zin,
+    const double *            zin_unused,
+    double       *            zout,
+    double       *            zout_unused,
     const double * tw_re, const double * tw_im,
     size_t Ls, size_t Gs, size_t OLs, size_t OGs, size_t count)
 {
@@ -492,40 +492,42 @@ void radix32_z_r2zr_fwd_avx2(
         }
     }
     while (k < count) {  /* two rows at VEX-128 */
-        if (k + 2 > count) k = count - 2;  /* a lone last row: with the row before it */
+        const size_t k1 = k + 1 < count ? k + 1 : k;  /* a lone last row: both lanes on it */
+        const double *x0 = &zin[(size_t)k*Ls], *x1 = &zin[(size_t)k1*Ls];
+        double *y0 = &zout[2*((size_t)k*OLs)], *y1 = &zout[2*((size_t)k1*OLs)];
         { /* two rows at VEX-128 */
-        const __m128d z0 = _mm_loadu_pd(&zin[(size_t)k*Ls + 0]);
-        const __m128d z1 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 0]);
-        const __m128d z4 = _mm_loadu_pd(&zin[(size_t)k*Ls + 2]);
-        const __m128d z5 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 2]);
-        const __m128d z8 = _mm_loadu_pd(&zin[(size_t)k*Ls + 4]);
-        const __m128d z9 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 4]);
-        const __m128d z12 = _mm_loadu_pd(&zin[(size_t)k*Ls + 6]);
-        const __m128d z13 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 6]);
-        const __m128d z16 = _mm_loadu_pd(&zin[(size_t)k*Ls + 8]);
-        const __m128d z17 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 8]);
-        const __m128d z20 = _mm_loadu_pd(&zin[(size_t)k*Ls + 10]);
-        const __m128d z21 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 10]);
-        const __m128d z24 = _mm_loadu_pd(&zin[(size_t)k*Ls + 12]);
-        const __m128d z25 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 12]);
-        const __m128d z28 = _mm_loadu_pd(&zin[(size_t)k*Ls + 14]);
-        const __m128d z29 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 14]);
-        const __m128d z32 = _mm_loadu_pd(&zin[(size_t)k*Ls + 16]);
-        const __m128d z33 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 16]);
-        const __m128d z36 = _mm_loadu_pd(&zin[(size_t)k*Ls + 18]);
-        const __m128d z37 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 18]);
-        const __m128d z40 = _mm_loadu_pd(&zin[(size_t)k*Ls + 20]);
-        const __m128d z41 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 20]);
-        const __m128d z44 = _mm_loadu_pd(&zin[(size_t)k*Ls + 22]);
-        const __m128d z45 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 22]);
-        const __m128d z48 = _mm_loadu_pd(&zin[(size_t)k*Ls + 24]);
-        const __m128d z49 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 24]);
-        const __m128d z52 = _mm_loadu_pd(&zin[(size_t)k*Ls + 26]);
-        const __m128d z53 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 26]);
-        const __m128d z56 = _mm_loadu_pd(&zin[(size_t)k*Ls + 28]);
-        const __m128d z57 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 28]);
-        const __m128d z60 = _mm_loadu_pd(&zin[(size_t)k*Ls + 30]);
-        const __m128d z61 = _mm_loadu_pd(&zin[((size_t)k + 1)*Ls + 30]);
+        const __m128d z0 = _mm_loadu_pd(&x0[0]);
+        const __m128d z1 = _mm_loadu_pd(&x1[0]);
+        const __m128d z4 = _mm_loadu_pd(&x0[2]);
+        const __m128d z5 = _mm_loadu_pd(&x1[2]);
+        const __m128d z8 = _mm_loadu_pd(&x0[4]);
+        const __m128d z9 = _mm_loadu_pd(&x1[4]);
+        const __m128d z12 = _mm_loadu_pd(&x0[6]);
+        const __m128d z13 = _mm_loadu_pd(&x1[6]);
+        const __m128d z16 = _mm_loadu_pd(&x0[8]);
+        const __m128d z17 = _mm_loadu_pd(&x1[8]);
+        const __m128d z20 = _mm_loadu_pd(&x0[10]);
+        const __m128d z21 = _mm_loadu_pd(&x1[10]);
+        const __m128d z24 = _mm_loadu_pd(&x0[12]);
+        const __m128d z25 = _mm_loadu_pd(&x1[12]);
+        const __m128d z28 = _mm_loadu_pd(&x0[14]);
+        const __m128d z29 = _mm_loadu_pd(&x1[14]);
+        const __m128d z32 = _mm_loadu_pd(&x0[16]);
+        const __m128d z33 = _mm_loadu_pd(&x1[16]);
+        const __m128d z36 = _mm_loadu_pd(&x0[18]);
+        const __m128d z37 = _mm_loadu_pd(&x1[18]);
+        const __m128d z40 = _mm_loadu_pd(&x0[20]);
+        const __m128d z41 = _mm_loadu_pd(&x1[20]);
+        const __m128d z44 = _mm_loadu_pd(&x0[22]);
+        const __m128d z45 = _mm_loadu_pd(&x1[22]);
+        const __m128d z48 = _mm_loadu_pd(&x0[24]);
+        const __m128d z49 = _mm_loadu_pd(&x1[24]);
+        const __m128d z52 = _mm_loadu_pd(&x0[26]);
+        const __m128d z53 = _mm_loadu_pd(&x1[26]);
+        const __m128d z56 = _mm_loadu_pd(&x0[28]);
+        const __m128d z57 = _mm_loadu_pd(&x1[28]);
+        const __m128d z60 = _mm_loadu_pd(&x0[30]);
+        const __m128d z61 = _mm_loadu_pd(&x1[30]);
         const __m128d z277 = _mm_setzero_pd();
         const __m128d z2 = _mm_unpackhi_pd(z0, z1);
         const __m128d z3 = _mm_unpacklo_pd(z0, z1);
@@ -806,40 +808,40 @@ void radix32_z_r2zr_fwd_avx2(
         const __m128d z279 = _mm_unpackhi_pd(z218, z277);
         const __m128d z310 = _mm_unpacklo_pd(z219, z277);
         const __m128d z311 = _mm_unpackhi_pd(z219, z277);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 0)], z278);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 0)], z279);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 1)], z280);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 1)], z281);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 2)], z282);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 2)], z283);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 3)], z284);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 3)], z285);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 4)], z286);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 4)], z287);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 5)], z288);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 5)], z289);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 6)], z290);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 6)], z291);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 7)], z292);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 7)], z293);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 8)], z294);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 8)], z295);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 9)], z296);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 9)], z297);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 10)], z298);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 10)], z299);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 11)], z300);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 11)], z301);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 12)], z302);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 12)], z303);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 13)], z304);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 13)], z305);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 14)], z306);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 14)], z307);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 15)], z308);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 15)], z309);
-        _mm_storeu_pd(&zout[2*((size_t)k*OLs + 16)], z310);
-        _mm_storeu_pd(&zout[2*(((size_t)k + 1)*OLs + 16)], z311);
+        _mm_storeu_pd(&y0[0], z278);
+        _mm_storeu_pd(&y1[0], z279);
+        _mm_storeu_pd(&y0[2], z280);
+        _mm_storeu_pd(&y1[2], z281);
+        _mm_storeu_pd(&y0[4], z282);
+        _mm_storeu_pd(&y1[4], z283);
+        _mm_storeu_pd(&y0[6], z284);
+        _mm_storeu_pd(&y1[6], z285);
+        _mm_storeu_pd(&y0[8], z286);
+        _mm_storeu_pd(&y1[8], z287);
+        _mm_storeu_pd(&y0[10], z288);
+        _mm_storeu_pd(&y1[10], z289);
+        _mm_storeu_pd(&y0[12], z290);
+        _mm_storeu_pd(&y1[12], z291);
+        _mm_storeu_pd(&y0[14], z292);
+        _mm_storeu_pd(&y1[14], z293);
+        _mm_storeu_pd(&y0[16], z294);
+        _mm_storeu_pd(&y1[16], z295);
+        _mm_storeu_pd(&y0[18], z296);
+        _mm_storeu_pd(&y1[18], z297);
+        _mm_storeu_pd(&y0[20], z298);
+        _mm_storeu_pd(&y1[20], z299);
+        _mm_storeu_pd(&y0[22], z300);
+        _mm_storeu_pd(&y1[22], z301);
+        _mm_storeu_pd(&y0[24], z302);
+        _mm_storeu_pd(&y1[24], z303);
+        _mm_storeu_pd(&y0[26], z304);
+        _mm_storeu_pd(&y1[26], z305);
+        _mm_storeu_pd(&y0[28], z306);
+        _mm_storeu_pd(&y1[28], z307);
+        _mm_storeu_pd(&y0[30], z308);
+        _mm_storeu_pd(&y1[30], z309);
+        _mm_storeu_pd(&y0[32], z310);
+        _mm_storeu_pd(&y1[32], z311);
         }
         k += 2;
     }

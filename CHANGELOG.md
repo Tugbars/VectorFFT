@@ -97,6 +97,11 @@ version can change how a function behaves, so compile your program again with ea
   and on several threads, in place and out of place, where the column length is a large prime,
   such as 1,019 x 2,048: the column pass now works in the spectrum's own buffer there too, so
   each row is transformed where it lies instead of first being copied back from a second plane.
+- 2D and 3D real forward transforms (R2C) in place whose last extent is 4, 6, 8, 10, 12, 16 or
+  32, such as 1,024 x 16, 10 x 10 x 10 or 210 x 75 x 10: their rows now run through the kernel
+  that transforms many rows in one call, as out of place, where the in-place plan transformed
+  them one by one: 2D on one thread, 3D on one thread or several. With `VFFT_FLAG_ESTIMATE` and
+  with the measuring planner, which now times that kernel in place too.
 
 ### Changed: adjust your program
 

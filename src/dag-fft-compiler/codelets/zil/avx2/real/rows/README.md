@@ -8,7 +8,7 @@ N-point DFT of every ROW of a row-major plane: row k's samples at
 The backward (2026-10-05): the CCE bins of every row (`zin[2*(k*Ls + p)]`,
 `Ls` in complex) -> its N real samples at `zout[k*OLs + j]` (`OLs` in
 doubles), unnormalized (N times x); the DC and Nyquist imaginary parts are
-never read. `count` rows, at least two; out of place.
+never read. `count` rows, at least one; in place or out of place.
 
 A lane is a row. The arithmetic is the real leaf's (`cx_real.ml`: the
 radix-2 recursion on real samples, real throughout, no fold and no
@@ -29,8 +29,20 @@ slot loads as the half rows (0, 2) and (1, 3)); the sample vectors transpose
 back into row blocks through the forward's load network (its own inverse),
 the last two samples of N = 4m + 2 leaving as per-row halves.
 
-Four rows per wide iteration, then two at VEX-128; a lone last row runs with
-the row before it (the same values written again).
+Four rows per wide iteration, then two at VEX-128 through the row cursors
+`x0`, `x1` (in) and `y0`, `y1` (out); a lone last row runs in both lanes on
+its own row (the same values written twice).
+
+IN PLACE (2026-12-03): a row's bins may land over its own samples (`zin ==
+zout`, `Ls = 2 OLs`; the backward `OLs = 2 Ls`), the padded in-place plane of
+the 2D and 3D real tiers. Three facts make that call exact: every iteration
+loads its rows whole before it stores any of them (each bin needs every
+sample, so the emitted order is all loads, the arithmetic, all stores); no
+iteration reads a row another wrote (the lone last row no longer re-runs the
+row before it, which in place holds that row's bins already); and the planes
+are not `__restrict__` (the generator's `alias_tolerant`), so the compiler
+keeps the loads ahead of the stores. Out of place the output is bitwise the
+earlier kernels'.
 
 ## Why it exists
 

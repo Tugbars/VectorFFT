@@ -865,19 +865,13 @@ static void _il2d_real_cols(struct vfft_plan_s *h, const vfft_real *src,
     _il2d_col_exec(&h->il2d_col, src, dst, reverse);
 }
 
-/* C2R'S COLUMN PASS ON THE CALLER'S PLANE (policy_il.h vfft_policy_il2d_c2r_cols_inplace_ok, 2026-12-02): the plan's
- * law (il2d_cip, set at create) and its row pass as bound now -- in place never beside the rows kernel, which is
- * never called aliased (a race's arms bind each row engine in turn) */
-static inline int _il2d_cip_on(const struct vfft_plan_s *h)
-{
-    return h->il2d_cip && !(h->il2d_ip && h->il2d_rx_on && h->il2d_rx_lm);
-}
 /* THE WHOLE C2R AS IT SERVES, for the execute and every race that times it: the reverse column pass onto the
- * caller's plane z (_il2d_cip_on) or onto the column-inverse plane, then the rows from where it landed into y
- * (in place y == z). Under _il2d_cip_on the caller's z is overwritten. */
+ * caller's plane z (il2d_cip: policy_il.h vfft_policy_il2d_c2r_cols_inplace_ok, 2026-12-02) or onto the
+ * column-inverse plane, then the rows from where it landed into y (in place y == z: every row engine, the rows
+ * kernel included since 2026-12-03). Under il2d_cip the caller's z is overwritten. */
 static void _il2d_c2r_whole(struct vfft_plan_s *h, vfft_real *z, vfft_real *y)
 {
-    vfft_real *const l = _il2d_cip_on(h) ? z : h->il2d_rscr;
+    vfft_real *const l = h->il2d_cip ? z : h->il2d_rscr;
     _il2d_real_cols(h, z, l, /*reverse=*/1);
     _il2d_real_rows_bwd(h, l, y);
 }
