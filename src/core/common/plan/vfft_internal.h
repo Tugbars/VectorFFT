@@ -558,6 +558,12 @@ struct vfft_plan_s
     int il2d_cxd_on, il2d_cxd_stk;
     void (*il2d_cxd_leaf)(const vfft_real *, const vfft_real *, vfft_real *, vfft_real *, const vfft_real *, const vfft_real *,
                           size_t, size_t, size_t, size_t, size_t);
+    /* C2R'S COLUMN PASS ON THE CALLER'S PLANE (policy_il.h, 2026-12-02): 1 = the request lets the plan overwrite
+     * its input (in place, or the destroy_input permission) and the plan runs on T > 1 threads, its column pass no
+     * prime-column route: the reverse column pass lands on the caller's CCE plane and the rows read it there, the
+     * column-inverse plane neither written nor read back (in place never beside the rows kernel, il2d_tier.h
+     * _il2d_cip_on). Always on where the law admits it, no race. */
+    int il2d_cip;
     /* il2d_col.colmt: INC-3: the RACED column-MT verdict for this cell
                       * (1 = thread the column pass, 0 = serial). Never a
                       * structural default — at 512x32 (hp1=17, so the

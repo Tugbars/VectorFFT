@@ -368,8 +368,7 @@ static int _k2x_il2d_c2r(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real 
     (void)dir; /* c2r is the inverse math, unnormalized */
     if ((zin == (const vfft_real *)zout) != (h->il2d_ip != 0))
         return 1;   /* the plan's placement, or the general path (which says why) */
-    _il2d_real_cols(h, zin, h->il2d_rscr, /*reverse=*/1);   /* the private landing; in place the rows land on the plane */
-    _il2d_real_rows_bwd(h, h->il2d_rscr, zout);
+    _il2d_c2r_whole(h, (vfft_real *)zin, zout);   /* the private landing, or the caller's plane on T > 1 threads (il2d_tier.h) */
     return 0;
 }
 /* the c2r twin of the two-kernel form: the column plan's backward leaf out of
@@ -1030,11 +1029,13 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
              * Hermitian-transpose pair — conjugated tables pre-butterfly,
              * consuming the r2c pair's scrambled-N1 comb) moves the
              * caller's z into the il2d_rscr plane on its FIRST executed
-             * stage (§2.6 input-preserving contract; c2r usually destroys its
-             * input here — we don't), then the batched TC K=N1 c2r row
-             * door folds rows scratch -> the caller's real plane. dir is
-             * ignored (c2r = inverse math, unnormalized: caller divides
-             * by N1*N2). */
+             * stage (§2.6 input-preserving contract), then the batched TC
+             * K=N1 c2r row door folds rows scratch -> the caller's real
+             * plane. Where the request lets the plan overwrite its input on
+             * T > 1 threads (in place, or the destroy_input permission:
+             * policy_il.h, 2026-12-02) the chain lands on the caller's z
+             * instead and the rows read it there. dir is ignored (c2r =
+             * inverse math, unnormalized: caller divides by N1*N2). */
             if (h->il2d_tf_on)
             {   /* the fused walk's c2r twin (il2d_real_fuse.h): the column-inverse plane never written */
                 _il2d_tf_exec_bwd(h, sre, dre);
@@ -1049,8 +1050,16 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
                 _il2d_real_rows_bwd(h, sre, dre);
                 return;
             }
-            _il2d_real_cols(h, sre, h->il2d_rscr, /*reverse=*/1);   /* threaded under the colmt verdict (the dispatcher) */
-            _il2d_real_rows_bwd(h, h->il2d_rscr, dre);
+            if ((const void *)sre == (const void *)dre && !h->il2d_ip)
+            {   /* an aliased call of an out-of-place plan: the column-inverse plane (the rows must not read what
+                 * they write) */
+                _il2d_real_cols(h, sre, h->il2d_rscr, /*reverse=*/1);
+                _il2d_real_rows_bwd(h, h->il2d_rscr, dre);
+                return;
+            }
+            /* the columns (threaded under the colmt verdict, the dispatcher) onto the column-inverse plane or the
+             * caller's z (_il2d_cip_on), the rows from where they landed */
+            _il2d_c2r_whole(h, (vfft_real *)sre, dre);
         }
         return;
     }

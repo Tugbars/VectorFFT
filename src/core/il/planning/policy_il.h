@@ -903,7 +903,8 @@ static inline int vfft_policy_il2d_row_fixed(int N2, int has_kernel, int split)
 
 /* -- rank 2, real: the DESTROYING c2r -------------------------------------
  * A c2r request may permit the plan to overwrite its input
- * (vfft_config_t.destroy_input). The permission is used in ONE structure: the
+ * (vfft_config_t.destroy_input). At one thread the permission is used in ONE
+ * structure (on T > 1 threads: the law below): the
  * reverse column pass served as a SINGLE KERNEL CALL -- a one-stage chain
  * (one_stage), or a one-kernel leaf registered at N1 (nleaf) -- run in place
  * on the caller's CCE plane, the row pass reading it, the column-inverse
@@ -925,6 +926,33 @@ static inline int vfft_policy_il2d_c2r_destroy_ok(const vfft_cfg_t *cfg, int nth
     return cfg && (cfg->destroy_input || cfg->placement == VFFT_INPLACE) &&   /* in place: destroyed by nature */
            cfg->transform == VFFT_C2R && nthreads <= 1 && !prime_col && rows_alias_ok &&
            (one_stage || nleaf > 0);
+}
+
+/* -- rank 2, real: C2R'S COLUMN PASS ON THE CALLER'S PLANE ------------------
+ * On T > 1 threads, where the request lets the plan overwrite its input (in
+ * place: destroyed by nature; out of place: vfft_config_t.destroy_input), the
+ * reverse column pass -- whatever its form and threading, a chain of any
+ * length -- lands on the caller's CCE plane and the row pass reads it there:
+ * the column-inverse plane is neither written nor read back. ALWAYS ON (owner,
+ * 2026-12-02), no race and no token: the second plane costs a pass three line
+ * transfers where one plane costs two (read, write-back; the second plane's
+ * read-for-ownership on top), and from about half the L3 per plane the two
+ * planes no longer fit where the one does. Measured 2026-12-02, 24 planes of 1 -
+ * 64 MB over rows of 588, 1050, 2058, the estimate's plans, bitwise the same
+ * output: in place 0.61 - 0.93 of the second plane's time at 8 threads, 0.72 -
+ * 0.92 at 4, none slower; out of place under the permission 0.73 - 1.00 at 8,
+ * 0.83 - 0.98 at 4. Every column form gathers its part of the source before it
+ * writes that part (the strips, the matched partition, the tile, the serial
+ * natural pass; a one-stage pass is the kernel in place, as the r2c pass and
+ * the destroying c2r run it). In place the rows then read the plane they
+ * write, row by row, so never beside the rows kernel, which is never called
+ * aliased (the plan's state, il2d_tier.h _il2d_cip_on); never a prime-column
+ * route (Bluestein, the turned pass), as the destroying c2r. One thread keeps
+ * the fused walk and the destroying c2r above. */
+static inline int vfft_policy_il2d_c2r_cols_inplace_ok(const vfft_cfg_t *cfg, int nthreads, int prime_col)
+{
+    return cfg && cfg->transform == VFFT_C2R && (cfg->destroy_input || cfg->placement == VFFT_INPLACE) &&
+           nthreads > 1 && !prime_col;
 }
 
 /* -- rank 2, real: the ROW ENGINES' DOORS by the parity of N2 --------------

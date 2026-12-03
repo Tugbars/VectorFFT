@@ -135,7 +135,7 @@ static double now_ns(void) { LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); 
 #include <time.h>
 static double now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return 1e9 * t.tv_sec + t.tv_nsec; }
 #endif
-static double time_door(vfft_plan h, const double *x, double *y, int N)
+static double time_door(vfft_plan h, double *x, double *y, int N)
 {
     long reps = 1; double best = 1e30;
     for (;;)

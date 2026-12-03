@@ -665,7 +665,10 @@ static void vd_config(const struct DFTI_DESCRIPTOR *d, vfft_transform_t tr, vfft
     c->order = VFFT_ORDER_NATURAL;
     c->batch = batch;
     c->nthreads = threads;
-    c->flags = (unsigned)VFFT_FLAG_ESTIMATE | (d->destroy_input == DFTI_ALLOW ? (unsigned)VFFT_FLAG_DESTROY_INPUT : 0u);
+    /* DFTI_DESTROY_INPUT: MKL's default DFTI_AVOID keeps an out-of-place input, which a C2R plan otherwise may
+     * overwrite (vfft.h); DFTI_ALLOW lets any plan overwrite it */
+    c->flags = (unsigned)VFFT_FLAG_ESTIMATE |
+               (d->destroy_input == DFTI_ALLOW ? (unsigned)VFFT_FLAG_DESTROY_INPUT : (unsigned)VFFT_FLAG_PRESERVE_INPUT);
     c->wisdom_dir = NULL;   /* the estimate opens no store */
 }
 

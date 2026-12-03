@@ -31,7 +31,9 @@
  *     every other request under it is
  *     refused, as is the flag beside VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE or while an
  *     environment variable that steers a plan is set (est_env_names), and wisdom_dir is not opened;
- *   - the other flags become recalibrate, destroy_input and owned_buffers;
+ *   - the other flags become recalibrate, destroy_input and owned_buffers; destroy_input is a C2R
+ *     request's by default (owner 2026-12-02, as FFTW's c2r: VFFT_FLAG_PRESERVE_INPUT keeps the
+ *     input) and any other request's under VFFT_FLAG_DESTROY_INPUT, the two flags together refused;
  *   - wisdom_dir becomes the store for that directory, loaded once per process and kept
  *     (a create saves its winners into it before returning).
  *
@@ -114,7 +116,7 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
 {
     const unsigned known = VFFT_FLAG_PATIENT | VFFT_FLAG_EXHAUSTIVE | VFFT_FLAG_RECALIBRATE |
                            VFFT_FLAG_DESTROY_INPUT | VFFT_FLAG_OWN_PITCH | VFFT_FLAG_VERBOSE |
-                           VFFT_FLAG_ESTIMATE;
+                           VFFT_FLAG_ESTIMATE | VFFT_FLAG_PRESERVE_INPUT;
     int trig, rank;
     memset(c, 0, sizeof *c);
     if ((unsigned)p->transform > (unsigned)VFFT_DHT)
@@ -151,6 +153,11 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     if (p->flags & VFFT_FLAG_EXHAUSTIVE)
     {
         _vfft_warn("vfft_create: VFFT_FLAG_EXHAUSTIVE is not served (a create plans PATIENT, or by formulas with VFFT_FLAG_ESTIMATE; drop the flag)");
+        return 0;
+    }
+    if ((p->flags & VFFT_FLAG_DESTROY_INPUT) && (p->flags & VFFT_FLAG_PRESERVE_INPUT))
+    {
+        _vfft_warn("vfft_create: VFFT_FLAG_DESTROY_INPUT and VFFT_FLAG_PRESERVE_INPUT together: the input is either kept or not (drop one)");
         return 0;
     }
     if (p->rank < 0 || p->rank > 7)
@@ -259,7 +266,10 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     c->nthreads = p->nthreads > 1 ? p->nthreads : 1;
     c->rigor = VFFT_PATIENT;               /* every create without VFFT_FLAG_ESTIMATE, VFFT_FLAG_PATIENT or not */
     c->recalibrate = (p->flags & VFFT_FLAG_RECALIBRATE) != 0;
-    c->destroy_input = (p->flags & VFFT_FLAG_DESTROY_INPUT) != 0;
+    /* the input out of place: a C2R may overwrite it unless the request keeps it (owner 2026-12-02, FFTW's c2r
+     * default); every other transform keeps it unless the request lets it go. In place the input is the output. */
+    c->destroy_input = (p->flags & VFFT_FLAG_DESTROY_INPUT) != 0 ||
+                       (p->transform == VFFT_C2R && !(p->flags & VFFT_FLAG_PRESERVE_INPUT));
     c->owned_buffers = (p->flags & VFFT_FLAG_OWN_PITCH) != 0;
     if (p->wisdom_dir && !p->wisdom_dir[0])
     {   /* an empty path names no folder (an unset variable read as "", most likely): refused, not taken for
@@ -397,7 +407,7 @@ static __attribute__((noinline)) int _vfft_api_execute_slow(vfft_plan h, vfft_di
  * direction is entered by a jump after four compares; everything else takes the full door. A
  * plan created with more than one thread is entered through _vfft_k1_go_mt (vfft_create). The
  * executor's 0 is the call's: still a jump. */
-int vfft_execute(vfft_plan h, vfft_dir_t dir, const void *in, void *out)
+int vfft_execute(vfft_plan h, vfft_dir_t dir, void *in, void *out)
 {
     vfft_real *s = (vfft_real *)in, *d = (vfft_real *)out;
     if (h && (unsigned)dir <= (unsigned)VFFT_BACKWARD && s && d &&

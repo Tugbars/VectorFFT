@@ -779,10 +779,7 @@ static void _il2d_rowx_arm_run(void *v)
     if (c->bwd)
     {
         if (c->whole)
-        {
-            _il2d_real_cols(c->h, c->z, c->h->il2d_rscr, 1);
-            _il2d_real_rows_bwd(c->h, c->h->il2d_rscr, c->a);
-        }
+            _il2d_c2r_whole(c->h, c->z, c->a);   /* as it serves: the columns onto the CCE plane where the arm's rows admit it */
         else
             _il2d_real_rows_bwd(c->h, c->z, c->a);
     }
@@ -930,16 +927,22 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
         const int whole = h->nthreads > 1 && (!c2r || h->il2d_rscr != NULL);
         vfft_real *a = (vfft_real *)vfft_aligned_alloc((RN + 8) * sizeof(vfft_real));
         /* r2c in place: the one plane; c2r in place: the rows read a CCE plane and write the real
-         * plane (the landing form's call), the in-place call gated below */
+         * plane (the landing form's call), the in-place call gated below. A c2r whose whole transform
+         * may land its columns on the CCE plane (il2d_cip, T > 1: _il2d_c2r_whole) overwrites that
+         * plane: it is re-laid from zseed before every run, and in place the arms run on the one plane
+         * (a == z), as the plan serves */
         const int ipw = ip && !c2r;
-        vfft_real *z = ipw ? a : (vfft_real *)vfft_aligned_alloc((CN + 8) * sizeof(vfft_real));
+        const int dz = c2r && whole && h->il2d_cip, one = dz && ip;
+        vfft_real *z = (ipw || one) ? a : (vfft_real *)vfft_aligned_alloc((CN + 8) * sizeof(vfft_real));
         vfft_real *ref = (vfft_real *)vfft_aligned_alloc((ON + 8) * sizeof(vfft_real));
         vfft_real *seed = ipw ? (vfft_real *)vfft_aligned_alloc((RN + 8) * sizeof(vfft_real)) : NULL;   /* the plane's input, re-laid before every sample */
+        vfft_real *zseed = dz ? (vfft_real *)vfft_aligned_alloc((CN + 8) * sizeof(vfft_real)) : NULL;   /* the CCE plane's input (dz) */
         vfft_real *const out = c2r ? a : z;
-        _il2d_ip_reset_t rs;
-        if (!a || !z || !ref || (ipw && !seed))
+        _il2d_ip_reset_t rs, rsz;
+        if (!a || !z || !ref || (ipw && !seed) || (dz && !zseed))
         {
-            vfft_aligned_free(a); if (!ipw) vfft_aligned_free(z); vfft_aligned_free(ref); vfft_aligned_free(seed);
+            vfft_aligned_free(a); if (!ipw && !one) vfft_aligned_free(z); vfft_aligned_free(ref); vfft_aligned_free(seed);
+            vfft_aligned_free(zseed);
             return;
         }
         rs.p = a; rs.seed = seed; rs.n = RN + 8;
@@ -964,6 +967,11 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
             }
             if (ipw)
                 memcpy(seed, a, (RN + 8) * sizeof(vfft_real));
+            if (dz)
+            {
+                memcpy(zseed, z, (CN + 8) * sizeof(vfft_real));
+                rsz.p = z; rsz.seed = zseed; rsz.n = CN + 8;
+            }
         }
         _il2d_rowx_cfg(cfg, N2, &c, h->il2d_rxS, c2r);
 #define ROWX_ARM(LM, ENG) do { if (na < NARMS) { \
@@ -980,6 +988,11 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
             memcpy(ref, seed, (RN + 8) * sizeof(vfft_real));
             cand[0].a = cand[0].z = ref;
         }
+        else if (one)
+        {   /* the one plane: the route on a copy of the CCE plane */
+            memcpy(ref, zseed, (CN + 8) * sizeof(vfft_real));
+            cand[0].a = cand[0].z = ref;
+        }
         else if (c2r)
             cand[0].a = ref;
         else
@@ -987,6 +1000,8 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
         _il2d_rowx_arm_run(&cand[0]);
         cand[0].a = a;
         cand[0].z = z;
+        if (dz && !one)
+            memcpy(z, zseed, (CN + 8) * sizeof(vfft_real));   /* the route's run overwrote its CCE plane */
         /* WHICH DOOR'S ENGINES RACE is the policy's law of N2's parity
          * (vfft_policy_il2d_rows_even_door / _odd_door, planning/policy_il.h);
          * the mono's band is the engine's own */
@@ -1039,6 +1054,8 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
             vfft_aligned_free(rt);
             if (ipw)
                 memcpy(a, seed, (RN + 8) * sizeof(vfft_real));   /* the route's run transformed the plane */
+            if (dz)
+                memcpy(z, zseed, (CN + 8) * sizeof(vfft_real));   /* in place the route's rows ran on the one plane */
         }
         {
             /* the even door's engines (zr2c, the pairs, ZTT-r) are candidates at an
@@ -1088,8 +1105,14 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
                 double e;
                 if (ipw)
                     memcpy(a, seed, (RN + 8) * sizeof(vfft_real));
+                else if (one)
+                    memcpy(z, zseed, (CN + 8) * sizeof(vfft_real));   /* the one plane re-laid */
                 else
+                {
                     memset(out, 0, ON * sizeof(vfft_real));
+                    if (dz)
+                        memcpy(z, zseed, (CN + 8) * sizeof(vfft_real));
+                }
                 _il2d_rowx_arm_run(&cand[i]);
                 e = (ip && c2r) ? _il2d_relerr_rows(out, ref, (size_t)N1, (size_t)N2, _il2d_rp(h), _il2d_rp(h)) : _zrpr_relerr(out, ref, ON);   /* in place the pad doubles are not the transform: the rows alone */
                 if (e < 1e-10)
@@ -1131,7 +1154,7 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
                     keep++;
                     continue;
                 }
-                memcpy(w, z, (CN + 8) * sizeof(vfft_real));
+                memcpy(w, dz ? zseed : z, (CN + 8) * sizeof(vfft_real));
                 cand[i].a = w; cand[i].z = w;
                 _il2d_rowx_arm_run(&cand[i]);
                 cand[i].a = sa; cand[i].z = sz;
@@ -1168,8 +1191,14 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
                         continue;   /* no clones: the engine's rows run serial under this plan */
                     if (ipw)
                         memcpy(a, seed, (RN + 8) * sizeof(vfft_real));
+                    else if (one)
+                        memcpy(z, zseed, (CN + 8) * sizeof(vfft_real));   /* the one plane re-laid */
                     else
+                    {
                         memset(out, 0, ON * sizeof(vfft_real));
+                        if (dz)
+                            memcpy(z, zseed, (CN + 8) * sizeof(vfft_real));
+                    }
                     _il2d_rowx_arm_run(&cand[i]);
                     e = (ip && c2r) ? _il2d_relerr_rows(out, ref, (size_t)N1, (size_t)N2, _il2d_rp(h), _il2d_rp(h)) : _zrpr_relerr(out, ref, ON);
                     if (!(e < 1e-10))
@@ -1239,7 +1268,7 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
             reps = (int)(3.0e5 / (est > 1.0 ? est : 1.0));
             if (reps < 1) reps = 1;
             if (reps > 4096) reps = 4096;
-            if (ipw && reps > 32) reps = 32;   /* in place the plane grows a factor N2 per pass: a sample stays finite */
+            if ((ipw || dz) && reps > 32) reps = 32;   /* a plane transformed onto itself grows per pass: a sample stays finite */
             {   /* 9 rounds alternated, median; threaded arms (T > 1) under the
                  * threaded protocol instead: min of 3, two untimed passes per
                  * arm first, no pacing (a paced pool parks its workers) */
@@ -1248,6 +1277,11 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
                 {   /* the one plane, re-laid before every sample */
                     proto.reset = _il2d_ip_reset;
                     proto.reset_ctx = &rs;
+                }
+                else if (dz)
+                {   /* the CCE plane the arms overwrite, re-laid before every sample */
+                    proto.reset = _il2d_ip_reset;
+                    proto.reset_ctx = &rsz;
                 }
                 if (h->nthreads > 1)
                 {
@@ -1313,7 +1347,8 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
             vw2_2d_rl_tok_sets(&W->vw2, N1, N2, ord, T, c2r ? "rxw_c2r" : "rxw", twin_of[best / 4] >= 0 ? "1" : "0",
                                h->il2d_ip) == 0)
             _vw2_persist(W, cfg);   /* the rows serial (a twin won) or threaded, on the row beside rx= */
-        vfft_aligned_free(a); if (!ipw) vfft_aligned_free(z); vfft_aligned_free(ref); vfft_aligned_free(seed);
+        vfft_aligned_free(a); if (!ipw && !one) vfft_aligned_free(z); vfft_aligned_free(ref); vfft_aligned_free(seed);
+        vfft_aligned_free(zseed);
     }
 }
 static void _il2d_real_rowplan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
@@ -1695,9 +1730,10 @@ static void _il2d_colx_arm_run(void *v)
     h->il2d_cx_on = 1;
     if (c->bwd)
     {
-        _il2d_real_cols(h, c->z, h->il2d_rscr, 1);   /* the reverse pass, out of place onto the plan's plane */
-        if (c->a)
-            _il2d_real_rows_bwd(h, h->il2d_rscr, c->a);   /* T > 1: the row pass after it, as the cell serves */
+        if (c->a)   /* T > 1: the whole transform as the cell serves (onto the CCE plane itself under il2d_cip) */
+            _il2d_c2r_whole(h, c->z, c->a);
+        else
+            _il2d_real_cols(h, c->z, h->il2d_rscr, 1);   /* the reverse pass alone, out of place onto the plan's plane */
     }
     else
     {
@@ -1822,20 +1858,24 @@ static void _il2d_real_colplan_pick(struct vfft_plan_s *h, struct vfft_wisdom_s 
                 memcpy(z0, z, (CN + 8) * sizeof(vfft_real));
                 memcpy(ref, z0, (CN + 8) * sizeof(vfft_real));
                 cand[0].z = ref;
+                if (c2r)
+                    cand[0].a = NULL;   /* c2r: the reverse pass alone, onto the column-inverse plane (out) */
                 _il2d_colx_arm_run(&cand[0]);
                 cand[0].z = z;
+                cand[0].a = a;
                 if (c2r)
                     memcpy(ref, out, CN * sizeof(vfft_real));   /* the reverse pass left its plane in the scratch */
                 for (f = 0; f < nl; f++)
                 {
                     double e;
                     memset(&cand[na], 0, sizeof cand[na]);
-                    cand[na].h = h; cand[na].z = z; cand[na].a = a; cand[na].stk = -1; cand[na].bwd = c2r;
+                    cand[na].h = h; cand[na].z = z; cand[na].a = c2r ? NULL : a; cand[na].stk = -1; cand[na].bwd = c2r;
                     cand[na].leaf = c2r ? vfft_il2p_col_leaf_bwd_fn(N1, lname[f]) : vfft_il2p_col_leaf_fn(N1, lname[f]);
                     if (!cand[na].leaf)
                         continue;
                     memcpy(z, z0, (CN + 8) * sizeof(vfft_real));
                     _il2d_colx_arm_run(&cand[na]);
+                    cand[na].a = a;
                     e = _zrpr_relerr(out, ref, CN);
                     if (e < 1e-10)
                     {

@@ -3837,7 +3837,7 @@ static double lm2dr_time_mkl(int N1, int N2, int K, int c2r, const double *in, d
 }
 #endif
 /* the loop arm: K sequential one-plane 2D real plans over contiguous planes */
-static double lm2dr_time_loop(vfft_plan h1, int N1, int N2, int K, int c2r, const double *in_h, double *S_h, size_t total)
+static double lm2dr_time_loop(vfft_plan h1, int N1, int N2, int K, int c2r, double *in_h, double *S_h, size_t total)
 {
     const size_t rp = (size_t)N1 * N2, cp = 2 * (size_t)N1 * (N2 / 2 + 1);
     const size_t sin = c2r ? cp : rp, sout = c2r ? rp : cp;
@@ -3910,6 +3910,8 @@ static void run_lm2dr_cell(int N1, int N2, int K, int c2r, FILE *out, int cool_m
     c1.howmany = 1;
     c1.nthreads = 1;
     c1.batch = VFFT_BATCH_DEFAULT;
+    if (c2r)
+        c1.flags |= VFFT_FLAG_PRESERVE_INPUT;   /* the loop arm keeps its input, as the batch plan does */
     h1 = vfft_create(&c1);
     in = alloc_d(nin + 16); in_h = alloc_d(nin + 16); S = alloc_d(nout + 16); S_h = alloc_d(nout + 16);
     zm = alloc_d(nout + 16); zh = alloc_d(nout + 16);

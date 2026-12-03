@@ -174,7 +174,8 @@ extern "C"
     VFFT_FLAG_EXHAUSTIVE = 1u << 1,    /**< not served: vfft_create() refuses it */
     VFFT_FLAG_RECALIBRATE = 1u << 2,   /**< measure this cell again, even on a wisdom hit or
                                             after this process measured it, and save the winner */
-    VFFT_FLAG_DESTROY_INPUT = 1u << 3, /**< an out-of-place plan may overwrite its input */
+    VFFT_FLAG_DESTROY_INPUT = 1u << 3, /**< an out-of-place plan may overwrite its input
+                                            (a VFFT_C2R plan's default) */
     VFFT_FLAG_OWN_PITCH = 1u << 4,     /**< the plan may choose its row pitch (an in-place
                                             INTERLEAVED 2D or 3D real plan);
                                             the caller reads it with vfft_info() */
@@ -199,7 +200,12 @@ extern "C"
                                             other request, with VFFT_FLAG_PATIENT or
                                             VFFT_FLAG_RECALIBRATE, and while an environment
                                             variable that steers a plan (VFFT_IL2D_WL, ...)
-                                            is set */
+                                            is set */,
+    VFFT_FLAG_PRESERVE_INPUT = 1u << 7 /**< an out-of-place VFFT_C2R plan keeps its input,
+                                            which it otherwise may overwrite; the other
+                                            transforms keep theirs anyway, and in place the
+                                            input is the output. vfft_create() refuses it
+                                            beside VFFT_FLAG_DESTROY_INPUT */
   };
 
   /* ── the configuration ──────────────────────────────────────────────── */
@@ -269,7 +275,10 @@ extern "C"
    * plane or volume after another; a lane-major real batch: (N + 2) K doubles;
    * a lane-major 2D real batch: N1 blocks of (N2 + 2) K doubles; a lane-major
    * 3D real batch: N1 N2 rows of (N3 + 2) K doubles), the reals first and the
-   * bins over them, and vfft_info() gives its size. A SPLIT plan is refused here.
+   * bins over them, and vfft_info() gives its size. Out of place, a C2R plan
+   * may overwrite in (created with VFFT_FLAG_PRESERVE_INPUT it does not), and
+   * every other plan leaves in as it was (created with VFFT_FLAG_DESTROY_INPUT
+   * it may overwrite it). A SPLIT plan is refused here.
    * Safe to call concurrently on different plans; a plan runs one execute at
    * a time. A call that runs on the plan's worker threads pins the calling
    * thread to the core the pool left to it, from its first fork-join to the
@@ -280,7 +289,7 @@ extern "C"
    * @return 0 when the plan ran; -1 when the call was refused: nothing was
    *         computed or written, and vfft_error() says why.
    */
-  VFFT_API int vfft_execute(vfft_plan p, vfft_dir_t dir, const void *in, void *out);
+  VFFT_API int vfft_execute(vfft_plan p, vfft_dir_t dir, void *in, void *out);
 
   /**
    * @brief Run a SPLIT plan: separate re and im planes.

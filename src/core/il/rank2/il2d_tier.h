@@ -829,6 +829,23 @@ static void _il2d_real_cols(struct vfft_plan_s *h, const vfft_real *src,
     _il2d_col_exec(&h->il2d_col, src, dst, reverse);
 }
 
+/* C2R'S COLUMN PASS ON THE CALLER'S PLANE (policy_il.h vfft_policy_il2d_c2r_cols_inplace_ok, 2026-12-02): the plan's
+ * law (il2d_cip, set at create) and its row pass as bound now -- in place never beside the rows kernel, which is
+ * never called aliased (a race's arms bind each row engine in turn) */
+static inline int _il2d_cip_on(const struct vfft_plan_s *h)
+{
+    return h->il2d_cip && !(h->il2d_ip && h->il2d_rx_on && h->il2d_rx_lm);
+}
+/* THE WHOLE C2R AS IT SERVES, for the execute and every race that times it: the reverse column pass onto the
+ * caller's plane z (_il2d_cip_on) or onto the column-inverse plane, then the rows from where it landed into y
+ * (in place y == z). Under _il2d_cip_on the caller's z is overwritten. */
+static void _il2d_c2r_whole(struct vfft_plan_s *h, vfft_real *z, vfft_real *y)
+{
+    vfft_real *const l = _il2d_cip_on(h) ? z : h->il2d_rscr;
+    _il2d_real_cols(h, z, l, /*reverse=*/1);
+    _il2d_real_rows_bwd(h, l, y);
+}
+
 /* ══ MT column pass (docs/design/il2d_real_mt.md) ════════════════════
  * TWO partition arms, both pure loop restrictions of the SERVING loops
  * above (no arithmetic changes => MT == ST bitwise, gated):
@@ -2382,9 +2399,10 @@ static void _il2d_arm_cols_mt_sw(void *v)
 /* THE WHOLE TRANSFORM as one arm of the column-verdict race: the column pass in the mode and
  * shape the context names (colmt / natarm / msw), the rows as the cell serves them at this point
  * of the create (the door route; the row plan is raced after, under this verdict) -- r2c the rows
- * then the columns on the CCE plane, c2r the columns onto the column-inverse plane then the rows
- * from it; in place on the one plane (a == z). A pass timed alone never pays the exchange between
- * the passes (§6.4): the verdict must. */
+ * then the columns on the CCE plane, c2r the whole transform as it serves (_il2d_c2r_whole: the
+ * columns onto the column-inverse plane, or onto the CCE plane itself, then the rows from it); in
+ * place on the one plane (a == z). A pass timed alone never pays the exchange between the passes
+ * (§6.4): the verdict must. */
 static void _il2d_arm_whole(void *v)
 {
     _il2d_race_ctx_t *c = (_il2d_race_ctx_t *)v;
@@ -2399,8 +2417,7 @@ static void _il2d_arm_whole(void *v)
     }
     else
     {
-        _il2d_real_cols(h, c->z, h->il2d_rscr, 1);
-        _il2d_real_rows_bwd(h, h->il2d_rscr, c->a);
+        _il2d_c2r_whole(h, c->z, c->a);
     }
 }
 /* the whole transform with the bound row pass on one thread (rxw=1, il2d_real_plan.h _il2d_rowx_T) */
@@ -2823,9 +2840,12 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
     const size_t CN = 2 * (size_t)N1 * h->il2d_col.rn;   /* the CCE plane at the plan's pitch, doubles */
     const int c2r = h->transform == VFFT_C2R, ord = vfft_policy_ord_rankn(cfg), ip = h->il2d_ip;
     const size_t RN = ip ? CN : (size_t)N1 * (size_t)N2;   /* the real plane: in place the one padded plane */
+    /* the CCE plane re-laid before every sample: in place (the one plane), and a c2r whose column pass lands on it
+     * (out of place it overwrites its input, il2d_cip) */
+    const int rz = ip || (c2r && h->il2d_cip);
     vfft_real *z = (vfft_real *)vfft_aligned_alloc((CN + 8) * sizeof(vfft_real));
     vfft_real *a = ip ? z : (vfft_real *)vfft_aligned_alloc((RN + 8) * sizeof(vfft_real));
-    vfft_real *seed = ip ? (vfft_real *)vfft_aligned_alloc((CN + 8) * sizeof(vfft_real)) : NULL;   /* the plane re-laid before every sample */
+    vfft_real *seed = rz ? (vfft_real *)vfft_aligned_alloc((CN + 8) * sizeof(vfft_real)) : NULL;   /* the plane re-laid before every sample */
     _il2d_ip_reset_t rs;
     _il2d_race_ctx_t rc[10];
     vfft_race_arm_t arms[10];
@@ -2837,7 +2857,7 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
     /* the bound row pass threads at T: the rows kernel over two rows a worker or more, an engine through its clones */
     const int rw1 = h->il2d_rx_on && !h->il2d_rx_w1 && (h->il2d_rx_lm ? N1 >= 4 : (h->il2d_rx_eng && h->il2d_rxw_n > 0));
     size_t q;
-    if (!z || !a || (ip && !seed))
+    if (!z || !a || (rz && !seed))
     {
         vfft_aligned_free(z); if (!ip) vfft_aligned_free(a); vfft_aligned_free(seed);
         return;
@@ -2850,7 +2870,7 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
         if (c2r)
             for (q = 0; q < (size_t)N1; q++)
                 z[q * 2 * h->il2d_col.rn + 1] = z[q * 2 * h->il2d_col.rn + 2 * ((size_t)N2 / 2) + 1] = 0.0;
-        if (ip)
+        if (rz)
         {
             memcpy(seed, z, (CN + 8) * sizeof(vfft_real));
             rs.p = z; rs.seed = seed; rs.n = CN + 8;
@@ -2896,24 +2916,24 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
     for (i = 1; i < na; i++)
     {
         const long e0 = _vfft_il2d_col_mt_count;
-        if (ip) memcpy(z, seed, (CN + 8) * sizeof(vfft_real));
+        if (rz) memcpy(z, seed, (CN + 8) * sizeof(vfft_real));
         _il2d_arm_whole(&rc[i]);
         rc[i].ok = _vfft_il2d_col_mt_count != e0;
     }
     if (w1arm >= 0)
         rc[w1arm].ok = 1;   /* its columns serial by design */
-    /* reps from the serial arm's timing (~0.3 ms of work per sample); in place the plane grows a
-     * factor N1 per pass: a sample stays finite */
-    if (ip) memcpy(z, seed, (CN + 8) * sizeof(vfft_real));
+    /* reps from the serial arm's timing (~0.3 ms of work per sample); where the CCE plane is
+     * transformed onto itself it grows a factor N1 per pass: a sample stays finite */
+    if (rz) memcpy(z, seed, (CN + 8) * sizeof(vfft_real));
     _il2d_arm_whole(&rc[0]);
-    if (ip) memcpy(z, seed, (CN + 8) * sizeof(vfft_real));
+    if (rz) memcpy(z, seed, (CN + 8) * sizeof(vfft_real));
     t0 = vfft_now_ns();
     _il2d_arm_whole(&rc[0]);
     est = vfft_now_ns() - t0;
     reps = (int)(3.0e5 / (est > 1.0 ? est : 1.0));
     if (reps < 1) reps = 1;
     if (reps > 4096) reps = 4096;
-    if (ip)
+    if (rz)
     {
         while ((1 << lg) < N1) lg++;
         if (reps > 900 / lg) reps = 900 / lg;
@@ -2923,8 +2943,8 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
     {
         vfft_race_proto_t proto = { 3, 1, VFFT_RACE_MIN, 0, 2, NULL, NULL, 0 }; /* min-of-3, A then B, two untimed passes per arm first */ /* THREADED arms: never paused (VFFT_RACE_PACE_MS) */
         proto.reps = reps;
-        if (ip)
-        {   /* the one plane, re-laid before every sample */
+        if (rz)
+        {   /* the CCE plane, re-laid before every sample */
             proto.reset = _il2d_ip_reset;
             proto.reset_ctx = &rs;
         }

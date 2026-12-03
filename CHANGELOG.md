@@ -80,6 +80,22 @@ version can change how a function behaves, so compile your program again with ea
   threads.
 - 2D real transforms (R2C, C2R) created for several threads whose plan runs on one thread
   anyway, such as 6 x 6 or 16 x 16: a call now costs what a one-thread plan's call costs.
+- 2D real backward transforms (C2R) on several threads, in place and out of place: the column
+  pass now works in the spectrum's own buffer instead of a second plane of the same size, and
+  the rows read it there. Planes from a few megabytes up gain most, such as 2,058 x 2,058,
+  4,374 x 1,050 or 8,750 x 588. Out of place, 3D real backward transforms (C2R) now work in
+  their input too, on one thread or several.
+
+### Changed: adjust your program
+
+- An out-of-place C2R plan may now overwrite its input, the spectrum, as an in-place plan
+  does. Create the plan with the new flag `VFFT_FLAG_PRESERVE_INPUT` to keep it; `vfft_create()`
+  refuses that flag together with `VFFT_FLAG_DESTROY_INPUT`. Every other out-of-place plan
+  still keeps its input unless created with `VFFT_FLAG_DESTROY_INPUT`. The DFTI interface keeps
+  the input under its default `DFTI_AVOID`, as before.
+- `vfft_execute()` and `vfftf_execute()` take their input as `void *in` (it was
+  `const void *in`): a C2R plan may write into it. A `const` input buffer now needs a
+  writable copy.
 
 ### Fixed
 
