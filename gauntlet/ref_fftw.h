@@ -333,10 +333,12 @@ static inline int fftwx_bind(fftwx_api_t *api, char *err, size_t errcap)
  * one-dimensional cell needs is bound; the threads API is the optional group. */
 typedef float fftwfx_complex[2];
 typedef fftwx_plan (*fftwfx_plan_dft_1d_f)(int, fftwfx_complex *, fftwfx_complex *, int, unsigned);
+typedef void (*fftwfx_execute_dft_f)(const fftwx_plan, fftwfx_complex *, fftwfx_complex *);   /* the new-array execute: the out-of-place arm's ping-pong */
 
 typedef struct {
     fftwfx_plan_dft_1d_f                plan_dft_1d;
     fftwx_execute_f                     execute;
+    fftwfx_execute_dft_f                execute_dft;
     fftwx_destroy_plan_f                destroy_plan;
     fftwx_export_wisdom_to_filename_f   export_wisdom_to_filename;
     fftwx_import_wisdom_from_filename_f import_wisdom_from_filename;
@@ -351,6 +353,7 @@ typedef struct {
 static const struct fftwx__sym fftwfx__tab[] = {
     FFTWFX__ENTRY(plan_dft_1d,                 "fftwf_plan_dft_1d"),
     FFTWFX__ENTRY(execute,                     "fftwf_execute"),
+    FFTWFX__ENTRY(execute_dft,                 "fftwf_execute_dft"),
     FFTWFX__ENTRY(destroy_plan,                "fftwf_destroy_plan"),
     FFTWFX__ENTRY(export_wisdom_to_filename,   "fftwf_export_wisdom_to_filename"),
     FFTWFX__ENTRY(import_wisdom_from_filename, "fftwf_import_wisdom_from_filename"),

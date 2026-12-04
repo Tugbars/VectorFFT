@@ -366,37 +366,58 @@ static const char *k1z_bundle(void)
  * The same shape serves the MKL timer through kzb_window_gap. */
 #define K1Z_WINDOW_IDLE_MS 40
 #define K1Z_WINDOW_WARM_NS 1.0e7
-static void k1z_window_gap(vfft_plan h, int dir, double *z0, double *S)
+/* ONE EXECUTE OF A CELL. In place (--k1zip): on the one evolving plane. Out of place: in -> out; with pp set the two
+ * planes then swap, so the next execute reads what this one wrote (THE PING-PONG, k1z_time_vfft_cell). */
+typedef struct
+{
+    vfft_plan h;
+    int dir;
+    double *in, *out;   /* the next execute's planes (in place: both the one plane) */
+    int pp;             /* 1 = swap them after every execute */
+} k1z_run_t;
+static inline void k1z_run(k1z_run_t *r)
+{
+    vfft_execute(r->h, r->dir, r->in, r->out);
+    if (r->pp)
+    {
+        double *const t = r->in;
+        r->in = r->out;
+        r->out = t;
+    }
+}
+static void k1z_window_gap(k1z_run_t *r)
 {
     const double tw0 = vfft_now_ns();
     pace(K1Z_WINDOW_IDLE_MS);
     do
-        g_k1zip ? vfft_execute(h, dir, S, S)
-                : vfft_execute(h, dir, z0, S);
+        k1z_run(r);
     while (vfft_now_ns() - tw0 < K1Z_WINDOW_IDLE_MS * 1e6 + K1Z_WINDOW_WARM_NS);
 }
 
-static double k1z_time_vfft_d(vfft_plan h, double *z0, double *S, size_t total,
-                              int dir)
+/* the timer's body. P = the out-of-place arm's second plane (the ping-pong, k1z_time_vfft_cell); NULL = every
+ * out-of-place execute reads z0 */
+static double k1z_time_vfft_dp(vfft_plan h, double *z0, double *S, size_t total,
+                               int dir, double *P)
 {
     /* --k1zip: aliased interleaved form (S, NULL, S, NULL) on the evolving
      * buffer — mirrors the MKL in-place arm's discipline exactly. */
+    k1z_run_t r = { h, dir, g_k1zip ? S : P ? P : z0, S, !g_k1zip && P != NULL };
     if (g_k1zip)
         memcpy(S, z0, 2 * total * sizeof(double));
+    else if (P)
+        memcpy(P, z0, 2 * total * sizeof(double));
     if (g_k1noop_mt)
     {   /* >= 5 ms untimed: the pool rebuilt before this arm starts up, the
          * workers' cache partition settles, the caller core is back at full
          * clock (3D_mt_il_strategy.md, the transient rule) */
         const double tw = vfft_now_ns();
         do
-            g_k1zip ? vfft_execute(h, dir, S, S)   /* an in-place plan takes one buffer (--ilip --mt) */
-                    : vfft_execute(h, dir, z0, S);
+            k1z_run(&r);   /* an in-place plan takes one buffer (--ilip --mt) */
         while (vfft_now_ns() - tw < 5e6);
     }
     else
         for (int w = 0; w < 10; w++)
-            g_k1zip ? vfft_execute(h, dir, S, S)
-                    : vfft_execute(h, dir, z0, S);
+            k1z_run(&r);
     int reps = reps_for(total);
     double best = 1e18;
     /* TWO WINDOWS (2026-09-21): best-of-5, then again after k1z_window_gap().
@@ -409,15 +430,14 @@ static double k1z_time_vfft_d(vfft_plan h, double *z0, double *S, size_t total,
      * measured at its own speed; MKL's timer takes the same two windows. */
     for (int win = 0; win < 2; win++)
     {
-        if (win) k1z_window_gap(h, dir, z0, S);
+        if (win) k1z_window_gap(&r);
         for (int t = 0; t < 5; t++)
         {
             if (t)
                 pace(g_trial_pace_ms);
             double t0 = vfft_now_ns();
             for (int i = 0; i < reps; i++)
-                g_k1zip ? vfft_execute(h, dir, S, S)
-                        : vfft_execute(h, dir, z0, S);
+                k1z_run(&r);
             double ns = (vfft_now_ns() - t0) / reps;
             if (ns < best)
                 best = ns;
@@ -425,10 +445,34 @@ static double k1z_time_vfft_d(vfft_plan h, double *z0, double *S, size_t total,
     }
     return best;
 }
+static double k1z_time_vfft_d(vfft_plan h, double *z0, double *S, size_t total,
+                              int dir)
+{
+    return k1z_time_vfft_dp(h, z0, S, total, dir, NULL);
+}
 
 static double k1z_time_vfft(vfft_plan h, double *z0, double *S, size_t total)
 {
     return k1z_time_vfft_d(h, z0, S, total, VFFT_FORWARD);
+}
+
+/* THE TIMER OF A CELL THAT RUNS IN BOTH PLACEMENTS (2026-12-04): the K=1 cell and the 2D / 3D / rank 4-7 c2c cell.
+ * Its out-of-place arm PING-PONGS two planes -- P -> S, then S -> P -- so every execute reads what the last one
+ * wrote, as the in-place arm does on its one plane; z0 stays as laid. Before, the out-of-place arm read z0 on every
+ * execute, a plane nothing writes, and that is cheaper to read than a written one: at several threads each worker
+ * keeps its own share of it in its L2, where a written plane's lines sit in the cores that wrote them, and at one
+ * thread a plane past the caches leaves them without a write-back (2D c2c 4374 x 150, one thread, the estimate's
+ * plan: 1.58 ms on z0, 1.80 ms ping-pong, 1.80 ms in place). The two placements' numbers were not like for like.
+ * Every comparator's timer of these cells does the same (k1z_time_mkl, k1z_time_kfr, k1z_time_fftw and their k2z_
+ * and FP32 twins). The batch cells share k1z_time_vfft and keep z0: they have no in-place arm. */
+static double k1z_time_vfft_cell(vfft_plan h, double *z0, double *S, size_t total)
+{
+    if (g_k1zip)
+        return k1z_time_vfft_dp(h, z0, S, total, VFFT_FORWARD, NULL);
+    double *P = alloc_d(2 * total);
+    const double ns = k1z_time_vfft_dp(h, z0, S, total, VFFT_FORWARD, P);
+    free_d(P);
+    return ns;
 }
 
 #ifdef VFFT_HAS_MKL
@@ -448,16 +492,28 @@ static double k1z_time_mkl(int N, const double *z0, size_t total)
     }
     double *zi = alloc_d(2 * total), *zo = alloc_d(2 * total);
     memcpy(zi, z0, 2 * total * sizeof(double));
+    double *pin = zi, *pout = zo;   /* out of place: the two planes ping-pong, as ours do (k1z_time_vfft_cell) */
+#define K1Z_MKL_FWD() do { \
+        if (g_k1zip) \
+            DftiComputeForward(d, zi); \
+        else \
+        { \
+            double *const t_ = pin; \
+            DftiComputeForward(d, pin, pout); \
+            pin = pout; \
+            pout = t_; \
+        } \
+    } while (0)
     if (g_k1noop_mt)
     {   /* >= 5 ms untimed: MKL's parked team wakes and settles */
         const double tw = vfft_now_ns();
         do
-            DftiComputeForward(d, zi, zo);
+            K1Z_MKL_FWD();
         while (vfft_now_ns() - tw < 5e6);
     }
     else
         for (int w = 0; w < 10; w++)
-            g_k1zip ? DftiComputeForward(d, zi) : DftiComputeForward(d, zi, zo);
+            K1Z_MKL_FWD();
     int reps = reps_for(total);
     double best = 1e18;
     /* TWO WINDOWS, the same shape as k1z_time_vfft_d (2026-09-21) */
@@ -468,7 +524,7 @@ static double k1z_time_mkl(int N, const double *z0, size_t total)
             const double tw0 = vfft_now_ns();
             pace(K1Z_WINDOW_IDLE_MS);
             do
-                g_k1zip ? DftiComputeForward(d, zi) : DftiComputeForward(d, zi, zo);
+                K1Z_MKL_FWD();
             while (vfft_now_ns() - tw0 < K1Z_WINDOW_IDLE_MS * 1e6 + K1Z_WINDOW_WARM_NS);
         }
         for (int t = 0; t < 5; t++)
@@ -477,12 +533,13 @@ static double k1z_time_mkl(int N, const double *z0, size_t total)
                 pace(g_trial_pace_ms);
             double t0 = vfft_now_ns();
             for (int i = 0; i < reps; i++)
-                g_k1zip ? DftiComputeForward(d, zi) : DftiComputeForward(d, zi, zo);
+                K1Z_MKL_FWD();
             double ns = (vfft_now_ns() - t0) / reps;
             if (ns < best)
                 best = ns;
         }
     }
+#undef K1Z_MKL_FWD
     free_d(zi);
     free_d(zo);
     DftiFreeDescriptor(&d);
@@ -501,7 +558,18 @@ static double k1z_time_kfr(int N, const double *z0, size_t total)
     unsigned char *temp = tsz ? (unsigned char *)alloc_d((tsz + 7) / 8) : NULL;
     double *zi = alloc_d(2 * total), *zo = alloc_d(2 * total);
     memcpy(zi, z0, 2 * total * sizeof(double));
-#define KFR_RUN() (g_k1zip ? kfr_c2c_forward_inplace(p, zi, temp) : kfr_c2c_forward(p, zi, zo, temp))
+    double *pin = zi, *pout = zo;   /* out of place: the two planes ping-pong, as ours do (k1z_time_vfft_cell) */
+#define KFR_RUN() do { \
+        if (g_k1zip) \
+            kfr_c2c_forward_inplace(p, zi, temp); \
+        else \
+        { \
+            double *const t_ = pin; \
+            kfr_c2c_forward(p, pin, pout, temp); \
+            pin = pout; \
+            pout = t_; \
+        } \
+    } while (0)
     for (int w = 0; w < 10; w++)
         KFR_RUN();
     int reps = reps_for(total);
@@ -570,16 +638,30 @@ static double k1z_time_fftw(int N, const double *z0, size_t total)
     if (!p) { free_d(zi); free_d(zo); return 0; }
     fftw_wis_export();
     memcpy(zi, z0, 2 * total * sizeof(double));   /* AFTER planning: MEASURE scribbles */
+    /* out of place: the two planes ping-pong, as ours do (k1z_time_vfft_cell), through the new-array execute (the
+     * same plan; both planes are alloc_d's, so of the alignment it was planned for) */
+    double *pin = zi, *pout = zo;
+#define K1Z_FFTW_FWD() do { \
+        if (g_k1zip) \
+            g_fx_arm.execute(p); \
+        else \
+        { \
+            double *const t_ = pin; \
+            g_fx_arm.execute_dft(p, (fftwx_complex *)pin, (fftwx_complex *)pout); \
+            pin = pout; \
+            pout = t_; \
+        } \
+    } while (0)
     if (g_k1noop_mt)
     {   /* >= 5 ms untimed: FFTW's team comes up and settles */
         const double tw = vfft_now_ns();
         do
-            g_fx_arm.execute(p);
+            K1Z_FFTW_FWD();
         while (vfft_now_ns() - tw < 5e6);
     }
     else
         for (int w = 0; w < 10; w++)
-            g_fx_arm.execute(p);
+            K1Z_FFTW_FWD();
     int reps = reps_for(total);
     double best = 1e18;
     for (int win = 0; win < 2; win++)
@@ -589,7 +671,7 @@ static double k1z_time_fftw(int N, const double *z0, size_t total)
             const double tw0 = vfft_now_ns();
             pace(K1Z_WINDOW_IDLE_MS);
             do
-                g_fx_arm.execute(p);
+                K1Z_FFTW_FWD();
             while (vfft_now_ns() - tw0 < K1Z_WINDOW_IDLE_MS * 1e6 + K1Z_WINDOW_WARM_NS);
         }
         for (int t = 0; t < 5; t++)
@@ -598,12 +680,13 @@ static double k1z_time_fftw(int N, const double *z0, size_t total)
                 pace(g_trial_pace_ms);
             double t0 = vfft_now_ns();
             for (int i = 0; i < reps; i++)
-                g_fx_arm.execute(p);
+                K1Z_FFTW_FWD();
             double ns = (vfft_now_ns() - t0) / reps;
             if (ns < best)
                 best = ns;
         }
     }
+#undef K1Z_FFTW_FWD
     g_fx_arm.destroy_plan(p);
     free_d(zi);
     free_d(zo);
@@ -919,7 +1002,7 @@ static void run_k1z_cell(int N, const vfft_oop_wisdom_entry_t *ze,
         pace(cool_ms);
         {
             const long e0 = vfft_ilfd_mt_passes() + vfft_ztt_mt_passes();
-            vns = k1z_time_vfft(h, z0, S, total);
+            vns = k1z_time_vfft_cell(h, z0, S, total);
             eng = vfft_ilfd_mt_passes() + vfft_ztt_mt_passes() - e0;
         }
     }
@@ -927,7 +1010,7 @@ static void run_k1z_cell(int N, const vfft_oop_wisdom_entry_t *ze,
     { /* vfft first */
         {
             const long e0 = vfft_ilfd_mt_passes() + vfft_ztt_mt_passes();
-            vns = k1z_time_vfft(h, z0, S, total);
+            vns = k1z_time_vfft_cell(h, z0, S, total);
             eng = vfft_ilfd_mt_passes() + vfft_ztt_mt_passes() - e0;
         }
         cachebust();
@@ -1010,25 +1093,36 @@ static float *alloc_f(size_t n)
 }
 static void free_f(float *p) { vfft_free(p); }
 
-/* one execute of the cell: in place on the evolving buffer S, or z0 -> S */
-#define K1Z_F32_EXEC(h, z0, S) (g_k1zip ? vfftf_execute((h), VFFT_FORWARD, (S), (S)) \
-                                        : vfftf_execute((h), VFFT_FORWARD, (z0), (S)))
+/* one execute of the cell: in place on the evolving buffer S; out of place the two planes ping-pong, P -> S then
+ * S -> P (pin, pout: the next execute's), as the FP64 cell's do (k1z_time_vfft_cell) */
+#define K1Z_F32_EXEC(h, S) do { \
+        if (g_k1zip) \
+            vfftf_execute((h), VFFT_FORWARD, (S), (S)); \
+        else \
+        { \
+            float *const t_ = pin; \
+            vfftf_execute((h), VFFT_FORWARD, pin, pout); \
+            pin = pout; \
+            pout = t_; \
+        } \
+    } while (0)
 
-/* k1z_time_vfft_d's shape on the FP32 plan, forward */
+/* k1z_time_vfft_cell's shape on the FP32 plan, forward */
 static double k1z_time_vfft_f32(vfftf_plan h, const float *z0, float *S, size_t total)
 {
-    if (g_k1zip)
-        memcpy(S, z0, 2 * total * sizeof(float));
+    float *P = g_k1zip ? NULL : alloc_f(2 * total);   /* the out-of-place arm's second plane */
+    float *pin = P, *pout = S;
+    memcpy(g_k1zip ? S : P, z0, 2 * total * sizeof(float));
     if (g_k1noop_mt)
     {   /* >= 5 ms untimed: the pool and the caller core settle (as the FP64 cell) */
         const double tw = vfft_now_ns();
         do
-            vfftf_execute(h, VFFT_FORWARD, z0, S);
+            K1Z_F32_EXEC(h, S);
         while (vfft_now_ns() - tw < 5e6);
     }
     else
         for (int w = 0; w < 10; w++)
-            K1Z_F32_EXEC(h, z0, S);
+            K1Z_F32_EXEC(h, S);
     int reps = reps_for(total);
     double best = 1e18;
     for (int win = 0; win < 2; win++)
@@ -1038,7 +1132,7 @@ static double k1z_time_vfft_f32(vfftf_plan h, const float *z0, float *S, size_t 
             const double tw0 = vfft_now_ns();
             pace(K1Z_WINDOW_IDLE_MS);
             do
-                K1Z_F32_EXEC(h, z0, S);
+                K1Z_F32_EXEC(h, S);
             while (vfft_now_ns() - tw0 < K1Z_WINDOW_IDLE_MS * 1e6 + K1Z_WINDOW_WARM_NS);
         }
         for (int t = 0; t < 5; t++)
@@ -1047,12 +1141,14 @@ static double k1z_time_vfft_f32(vfftf_plan h, const float *z0, float *S, size_t 
                 pace(g_trial_pace_ms);
             double t0 = vfft_now_ns();
             for (int i = 0; i < reps; i++)
-                K1Z_F32_EXEC(h, z0, S);
+                K1Z_F32_EXEC(h, S);
             double ns = (vfft_now_ns() - t0) / reps;
             if (ns < best)
                 best = ns;
         }
     }
+    if (P)
+        free_f(P);
     return best;
 }
 
@@ -1143,16 +1239,30 @@ static double k1z_time_fftw_f32(int N, const float *z0, size_t total)
     }
     fftwf_wis_export();
     memcpy(zi, z0, 2 * total * sizeof(float));   /* AFTER planning: MEASURE scribbles */
+    /* out of place: the two planes ping-pong, as ours do (k1z_time_vfft_f32), through the new-array execute (the
+     * same plan; both planes are alloc_f's, so of the alignment it was planned for) */
+    float *pin = zi, *pout = zo;
+#define K1Z_FFTWF_FWD() do { \
+        if (g_k1zip) \
+            g_fxf_arm.execute(p); \
+        else \
+        { \
+            float *const t_ = pin; \
+            g_fxf_arm.execute_dft(p, (fftwfx_complex *)pin, (fftwfx_complex *)pout); \
+            pin = pout; \
+            pout = t_; \
+        } \
+    } while (0)
     if (g_k1noop_mt)
     {
         const double tw = vfft_now_ns();
         do
-            g_fxf_arm.execute(p);
+            K1Z_FFTWF_FWD();
         while (vfft_now_ns() - tw < 5e6);
     }
     else
         for (int w = 0; w < 10; w++)
-            g_fxf_arm.execute(p);
+            K1Z_FFTWF_FWD();
     int reps = reps_for(total);
     double best = 1e18;
     for (int win = 0; win < 2; win++)
@@ -1162,7 +1272,7 @@ static double k1z_time_fftw_f32(int N, const float *z0, size_t total)
             const double tw0 = vfft_now_ns();
             pace(K1Z_WINDOW_IDLE_MS);
             do
-                g_fxf_arm.execute(p);
+                K1Z_FFTWF_FWD();
             while (vfft_now_ns() - tw0 < K1Z_WINDOW_IDLE_MS * 1e6 + K1Z_WINDOW_WARM_NS);
         }
         for (int t = 0; t < 5; t++)
@@ -1171,12 +1281,13 @@ static double k1z_time_fftw_f32(int N, const float *z0, size_t total)
                 pace(g_trial_pace_ms);
             double t0 = vfft_now_ns();
             for (int i = 0; i < reps; i++)
-                g_fxf_arm.execute(p);
+                K1Z_FFTWF_FWD();
             double ns = (vfft_now_ns() - t0) / reps;
             if (ns < best)
                 best = ns;
         }
     }
+#undef K1Z_FFTWF_FWD
     g_fxf_arm.destroy_plan(p);
     free_f(zi);
     free_f(zo);
@@ -1256,12 +1367,23 @@ static double k1z_time_mkl_f32(int N, size_t K, const float *z0, size_t total)
         return 0;
     float *zi = alloc_f(2 * total), *zo = alloc_f(2 * total);
     memcpy(zi, z0, 2 * total * sizeof(float));
-#define K1Z_F32_MKL() (g_k1zip ? DftiComputeForward(d, zi) : DftiComputeForward(d, zi, zo))
+    float *pin = zi, *pout = zo;   /* out of place: the two planes ping-pong, as ours do (k1z_time_vfft_f32) */
+#define K1Z_F32_MKL() do { \
+        if (g_k1zip) \
+            DftiComputeForward(d, zi); \
+        else \
+        { \
+            float *const t_ = pin; \
+            DftiComputeForward(d, pin, pout); \
+            pin = pout; \
+            pout = t_; \
+        } \
+    } while (0)
     if (g_k1noop_mt)
     {   /* >= 5 ms untimed: MKL's parked team wakes and settles */
         const double tw = vfft_now_ns();
         do
-            DftiComputeForward(d, zi, zo);
+            K1Z_F32_MKL();
         while (vfft_now_ns() - tw < 5e6);
     }
     else
@@ -2471,7 +2593,18 @@ static double k2z_time_mkl(int N1, int N2, int N3, const double *z0, size_t tota
     }
     double *zi = alloc_d(2 * total), *zo = alloc_d(2 * total);
     memcpy(zi, z0, 2 * total * sizeof(double));
-#define K2Z_MKL_FWD() (g_ilip ? DftiComputeForward(d, zi) : DftiComputeForward(d, zi, zo))
+    double *pin = zi, *pout = zo;   /* out of place: the two planes ping-pong, as ours do (k1z_time_vfft_cell) */
+#define K2Z_MKL_FWD() do { \
+        if (g_ilip) \
+            DftiComputeForward(d, zi); \
+        else \
+        { \
+            double *const t_ = pin; \
+            DftiComputeForward(d, pin, pout); \
+            pin = pout; \
+            pout = t_; \
+        } \
+    } while (0)
     if (g_k1noop_mt)
     {   /* >= 5 ms untimed: MKL's parked team wakes and settles (the threaded cell, 2026-09-24) */
         const double tw = vfft_now_ns();
@@ -2532,8 +2665,15 @@ static double k2z_time_kfr(int N1, int N2, int N3, const double *z0, size_t tota
     unsigned char *temp = tsz ? (unsigned char *)alloc_d((tsz + 7) / 8) : NULL;
     double *zi = alloc_d(2 * total), *zo = alloc_d(2 * total);
     memcpy(zi, z0, 2 * total * sizeof(double));
+    double *pin = zi, *pout = zo;   /* the two planes ping-pong, as ours do (k1z_time_vfft_cell; KFR's arm is out of place) */
+#define K2Z_KFR_FWD() do { \
+        double *const t_ = pin; \
+        kfr_c2c_forward(p, pin, pout, temp); \
+        pin = pout; \
+        pout = t_; \
+    } while (0)
     for (int w = 0; w < 10; w++)
-        kfr_c2c_forward(p, zi, zo, temp);
+        K2Z_KFR_FWD();
     int reps = reps_for(total);
     double best = 1e18;
     for (int win = 0; win < 2; win++)
@@ -2543,7 +2683,7 @@ static double k2z_time_kfr(int N1, int N2, int N3, const double *z0, size_t tota
             const double tw0 = vfft_now_ns();
             pace(K1Z_WINDOW_IDLE_MS);
             do
-                kfr_c2c_forward(p, zi, zo, temp);
+                K2Z_KFR_FWD();
             while (vfft_now_ns() - tw0 < K1Z_WINDOW_IDLE_MS * 1e6 + K1Z_WINDOW_WARM_NS);
         }
         for (int t = 0; t < 5; t++)
@@ -2552,12 +2692,13 @@ static double k2z_time_kfr(int N1, int N2, int N3, const double *z0, size_t tota
                 pace(g_trial_pace_ms);
             double t0 = vfft_now_ns();
             for (int i = 0; i < reps; i++)
-                kfr_c2c_forward(p, zi, zo, temp);
+                K2Z_KFR_FWD();
             double ns = (vfft_now_ns() - t0) / reps;
             if (ns < best)
                 best = ns;
         }
     }
+#undef K2Z_KFR_FWD
     free_d(zi);
     free_d(zo);
     if (temp) free_d((double *)temp);
@@ -2608,16 +2749,30 @@ static double k2z_time_fftw(int N1, int N2, int N3, const double *z0, size_t tot
     if (!p) { free_d(zi); free_d(zo); return 0; }
     fftw_wis_export();
     memcpy(zi, z0, 2 * total * sizeof(double));   /* AFTER planning: MEASURE scribbles */
+    /* out of place: the two planes ping-pong, as ours do (k1z_time_vfft_cell), through the new-array execute (the
+     * same plan; both planes are alloc_d's, so of the alignment it was planned for) */
+    double *pin = zi, *pout = zo;
+#define K1Z_FFTW_FWD() do { \
+        if (g_ilip) \
+            g_fx_arm.execute(p); \
+        else \
+        { \
+            double *const t_ = pin; \
+            g_fx_arm.execute_dft(p, (fftwx_complex *)pin, (fftwx_complex *)pout); \
+            pin = pout; \
+            pout = t_; \
+        } \
+    } while (0)
     if (g_k1noop_mt)
     {   /* >= 5 ms untimed: FFTW's team comes up and settles, as MKL's does */
         const double tw = vfft_now_ns();
         do
-            g_fx_arm.execute(p);
+            K1Z_FFTW_FWD();
         while (vfft_now_ns() - tw < 5e6);
     }
     else
         for (int w = 0; w < 10; w++)
-            g_fx_arm.execute(p);
+            K1Z_FFTW_FWD();
     int reps = reps_for(total);
     double best = 1e18;
     for (int win = 0; win < 2; win++)
@@ -2627,7 +2782,7 @@ static double k2z_time_fftw(int N1, int N2, int N3, const double *z0, size_t tot
             const double tw0 = vfft_now_ns();
             pace(K1Z_WINDOW_IDLE_MS);
             do
-                g_fx_arm.execute(p);
+                K1Z_FFTW_FWD();
             while (vfft_now_ns() - tw0 < K1Z_WINDOW_IDLE_MS * 1e6 + K1Z_WINDOW_WARM_NS);
         }
         for (int t = 0; t < 5; t++)
@@ -2636,12 +2791,13 @@ static double k2z_time_fftw(int N1, int N2, int N3, const double *z0, size_t tot
                 pace(g_trial_pace_ms);
             double t0 = vfft_now_ns();
             for (int i = 0; i < reps; i++)
-                g_fx_arm.execute(p);
+                K1Z_FFTW_FWD();
             double ns = (vfft_now_ns() - t0) / reps;
             if (ns < best)
                 best = ns;
         }
     }
+#undef K1Z_FFTW_FWD
     g_fx_arm.destroy_plan(p);
     free_d(zi);
     free_d(zo);
@@ -2850,7 +3006,7 @@ static void run_k2z_cell(int N1, int N2, int N3, FILE *out, int cool_ms, int fli
         pace(cool_ms);
         {
             const long e0 = K2Z_ENG();
-            vns = k1z_time_vfft(h, z0, S, total);
+            vns = k1z_time_vfft_cell(h, z0, S, total);
             if (T > 1) g_cell_engaged = K2Z_ENG() - e0;
         }
     }
@@ -2858,7 +3014,7 @@ static void run_k2z_cell(int N1, int N2, int N3, FILE *out, int cool_ms, int fli
     {
         {
             const long e0 = K2Z_ENG();
-            vns = k1z_time_vfft(h, z0, S, total);
+            vns = k1z_time_vfft_cell(h, z0, S, total);
             if (T > 1) g_cell_engaged = K2Z_ENG() - e0;
         }
         cachebust();

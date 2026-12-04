@@ -93,6 +93,13 @@ are the other contracts; each writes its own csv and report (`gauntlet_ip.csv`,
 `gauntlet_mt8.csv`, ...), never mixed into one table. Every ratio in a report
 is comparator time / our time, the worse of the two engine orders.
 
+In the complex cells (1D, 2D, 3D, ranks 4 to 7) every timed transform reads
+what the one before it wrote, on every engine: in place on the one buffer, out
+of place on two buffers that swap after each transform. An input that nothing
+writes is cheaper to read than a written one, so an out-of-place cell that
+transformed the same input every time would not be like for like with the
+in-place cell.
+
 **2D** (since 2026-09-23): a cell is a shape `N1xN2` (N1 = the column length),
 the contract 2D complex-to-complex, interleaved, natural order, out of place,
 K = 1, one thread, against MKL DFTI 2D out of place (`--inplace`: both engines in place, the bench's
