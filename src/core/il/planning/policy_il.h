@@ -1451,6 +1451,37 @@ static inline int vfft_policy_fits_l2_lanes(size_t rows, size_t lanes)
     return vfft_policy_fits_l2((long)(rows * lanes * cx));
 }
 
+/* THE THREADED STRIPS IN PLACE: THE SUB-STRIPS LAST TO FIRST (2026-12-04; il2d_tier.h, _il2d_c2c_mt and its
+ * trampoline's mode 13). The strips give worker t the lanes [lanes t / T, lanes (t + 1) / T) of every row -- its
+ * block -- in sub-strips of sw lanes, each read whole from the plane and then written.
+ * THE CAUSE: a worker's reads run the hardware prefetch ahead of them along the row, past the end of its block
+ * into its neighbour's first lanes. Run first to last in place, every worker has written those lanes before its
+ * neighbour reads beside them, so the prefetch takes shared copies of written lines, and the rows that follow pay
+ * for every line two cores hold. Out of place the reads are on a plane no worker writes. Run last to first, a
+ * worker reads beside its neighbour before the neighbour writes there.
+ * Measured (14900KF, AVX2, the estimate's plans, the two phases timed apart in one process). The rows, over the
+ * rows after the out-of-place strips, 8 threads: in place first to last 1.35 (150x588), 1.29 (588x588), 1.17
+ * (270x150); last to first 1.06, 1.03, 1.04. The sharing alone reproduces it: out of place, then every strip
+ * worker reads the lines past its block in every row -- 2 lines 1.02-1.04, 4 lines 1.18, 8 lines 1.35-1.41, 16
+ * lines 1.7-1.9 (the walk's own excess is that of about 8).
+ * THE RULE: 1 = last to first where the blocks are a strip and a REMAINDER of at most seven eighths of it:
+ * sw T < lanes <= 15 sw T / 8. Decided on the plane, for every worker alike: where the blocks differ by a lane (15
+ * and 16 lanes at sw = 8), neighbours in different orders ran 1.08-1.16 of first to last (32 x 125 .. 127, 8
+ * threads).
+ * Last to first over first to last, the whole walk, by the remainder's share of the strip (N1 150, 270 and 588,
+ * sw 8 .. 128): 8 threads, 105 planes, 0.94 below an eighth, 0.87-0.89 from there to three quarters, 0.95 to
+ * seven eighths (one plane slower by 3 %: 150x72, 1.035); 4 threads, 82 planes, 0.96, 0.91-0.93 and 0.97 (none
+ * slower by 3 %). Above seven eighths the two orders are level (0.97 at 8 threads, 1.01 at 4), as two full strips
+ * are (0.996, 29 planes): the rows have less to gain there and the strips give up more, so first to last stands.
+ * With three sub-strips or more it stands too, measured: no other order of them is as fast -- in place the
+ * first-to-last strips run faster than out of place, and an order that leaves it gives up more there than the
+ * rows gain: 70x588 at 4 threads (ten sub-strips), strips + rows, first to last 12.6 + 15.5 us, the first
+ * sub-strip moved to the end 14.8 + 16.4, last to first 17.9 + 14.3 (out of place 16.1 + 12.6). */
+static inline int vfft_policy_il2d_strips_last_first(size_t lanes, int T, int sw)
+{
+    return sw > 0 && T > 1 && lanes > (size_t)sw * (size_t)T && 8 * lanes <= 15 * (size_t)sw * (size_t)T;
+}
+
 /* ── L10. the IL REMAINDER (tail) law at 4 complex per vector ──────────
  * An IL codelet's column loop runs whole vectors; the 1..3 columns left over
  * when count % 4 != 0 at AVX-512 (per = 4 complex per zmm) run the TAIL.

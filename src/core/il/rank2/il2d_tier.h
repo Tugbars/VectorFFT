@@ -1847,12 +1847,19 @@ static void _il2d_c2c_mt_tramp(void *v)
              * 139 -> 64: the shared full-pitch scratch puts every strip piece
              * in the input rows' L2 sets); VFFT_IL2D_DENSE=0 (the probe pin)
              * keeps the shared scratch */
+    case 13: /* mode 5 with every worker's sub-strips LAST TO FIRST: the strips in place
+              * on a plane whose blocks are a strip and a remainder (_il2d_c2c_mt;
+              * policy_il.h, vfft_policy_il2d_strips_last_first). The sub-strips are
+              * independent, so the output is bitwise mode 5's */
         {
             const size_t sw = h->il2d_col.msw > 0 ? (size_t)h->il2d_col.msw : a->hi - a->lo;
             const int dense = h->il2d_col.natdense && h->il2d_col.natsscr && a->tid < h->il2d_col.nnatsscr;
-            size_t k;
-            for (k = a->lo; k < a->hi; k += sw)
+            const size_t ns = sw ? (a->hi - a->lo + sw - 1) / sw : 0;   /* this worker's sub-strips */
+            const int lf = a->mode == 13;
+            size_t i;
+            for (i = 0; i < ns; i++)
             {
+                const size_t k = a->lo + (lf ? ns - 1 - i : i) * sw;
                 const size_t w = (k + sw < a->hi) ? sw : a->hi - k;
                 if (dense && w <= (size_t)h->il2d_col.natswcap)
                     _il2d_col_pass_nat_strip(a->src, a->dst, h->N, rn, k, w,
@@ -2155,8 +2162,10 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
             if (Ts < 2 && Tr < 2)
                 return 0;
             if (phlog) p0 = vfft_now_ns();
-            if (Ts >= 2)
-                _il2d_c2c_mt_phase(h, sre, dre, dir, fwd, 5, rn, Ts);
+            if (Ts >= 2)   /* in place the sub-strips last to first where the policy says: every worker alike (mode 13) */
+                _il2d_c2c_mt_phase(h, sre, dre, dir, fwd,
+                                   ((const void *)sre == (const void *)dre &&
+                                    vfft_policy_il2d_strips_last_first(rn, Ts, h->il2d_col.msw)) ? 13 : 5, rn, Ts);
             else
                 _il2d_col_pass_nat(sre, dre, h->N, rn, np, h->il2d_col.nst,
                                    h->il2d_col.R, h->il2d_col.L,

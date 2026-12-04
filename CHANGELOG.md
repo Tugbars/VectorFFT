@@ -113,6 +113,11 @@ version can change how a function behaves, so compile your program again with ea
   6, 8, 10, 12, 16 or 32, such as 16 x 16, 32 x 32 or 128 x 8: their rows now run on one thread
   through the kernel that transforms many rows in one call, where each row went through its own
   1D plan.
+- 2D complex transforms (C2C) in place on several threads, on planes such as 150 x 588,
+  270 x 588, 525 x 135 or 588 x 588 at 8 threads: each thread's column pass now takes its
+  columns in the order that keeps the columns its neighbour has finished out of its way, so the
+  row pass that follows no longer waits on them. With the measuring planner and with
+  `VFFT_FLAG_ESTIMATE`.
 
 ### Changed: adjust your program
 
