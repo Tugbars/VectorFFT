@@ -61,7 +61,13 @@ version can change how a function behaves, so compile your program again with ea
   timed in every form that axis can run in, at the thread count of the request, including
   the threaded forms. The factorization that serves best on one thread is no longer assumed
   for several threads. This machine's stored plans for these batches were made for the old
-  pass and are removed, so a first create plans them again.
+  pass: those of the batches its benchmarks run are timed again with the new pass, the others
+  are removed, so a first create plans them again.
+- With the measuring planner, the same batches whose first axis starts with a step of Rader's
+  method on one of its prime factors, such as 4,124 or 65,984 points: the planner now also
+  times that axis through the 1D plan of its length, which serves some of them better, as it
+  does where the length is the prime itself. Rader's method is now timed in the form the batch
+  runs it in, on one thread or several.
 - 2D real backward transforms (C2R) in place whose last extent is 4, 6, 8, 10, 12, 16 or 32,
   such as 15 x 16, 31 x 4 or 9 x 6, and batches of such planes in place: their rows can now
   run through the kernel that transforms many rows in one call, as out of place, where the
@@ -132,6 +138,11 @@ version can change how a function behaves, so compile your program again with ea
 - `vfft_destroy()` left part of a plan's memory allocated (a few megabytes a plan) for 2D
   complex transforms on several threads, one transform or a contiguous batch, whose first
   extent is computed with Bluestein's method, such as 2,063 x 64.
+- Lane-major batches, interleaved or split, planned by measuring without a stored plan of
+  their own, such as 8 transforms of 4,096 points: the create took the factorization stored
+  for the contiguous batch of the same length and count without timing it, and stored
+  nothing, so every create timed the batch's other choices again. Such a batch is now planned
+  for its own layout once and kept in the wisdom.
 - 2D real transforms (R2C, C2R) planned by measuring on several threads where the planner
   runs the rows on one thread, such as 6 x 6 or 64 x 32: the plan returned by the create
   that measured them ran the rows on every thread. The plan saved in the wisdom was right,
