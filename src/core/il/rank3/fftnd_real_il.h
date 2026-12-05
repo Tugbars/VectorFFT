@@ -942,23 +942,9 @@ static void _ilndr_mt_stage(const vfft_ilndr_t *d, double *V, double *z, int s, 
     }
     thread_pool_run(T, _ilndr_mt_tramp, a, sizeof a[0]);
 }
-/*! Returns the workers of the plane phase at T threads: the raced width, which is never more
- *  than min(N1, T) workers. */
-static int _ilndr_plane_team(const vfft_ilndr_t *d, int T)
-{
-    const int Tp = d->N[0] < T ? d->N[0] : T;
-    return (d->ptw > 0 && d->ptw < Tp) ? d->ptw : Tp;
-}
-/*! Returns the half team that the race adds where a worker of the full team would hold one
- *  plane only, by the rule of the complex plans (_ilnd_half_team in il/rank3/fftnd_il.h);
- *  0 when there is none. */
-static int _ilndr_half_team(const vfft_ilndr_t *d, int T)
-{
-    const int Tp = d->N[0] < T ? d->N[0] : T;
-    return (Tp >= 4 && d->N[0] < 2 * Tp) ? Tp / 2 : 0;
-}
 /*! The whole transform on the threads of the pool, with the structure, the form and the band
- *  of the threaded plan (mts, mtf, mtwl). Returns 0 when it cannot run threaded. */
+ *  of the threaded plan (mts, mtf, mtwl). Returns 0 when it cannot run threaded. The plane
+ *  team is that of the complex plans (_ilnd_plane_team in il/rank3/fftnd_il.h). */
 static int _ilndr_execute_mt(const vfft_ilndr_t *d, const double *in, double *out)
 {
     const int T = thread_pool_workers_for(d->mt_t);
@@ -971,7 +957,7 @@ static int _ilndr_execute_mt(const vfft_ilndr_t *d, const double *in, double *ou
         return 0;
     if (!d->c2r)
     {
-        const int Tp = _ilndr_plane_team(d, T), Tb = N2 < (size_t)T ? (int)N2 : T;
+        const int Tp = _ilnd_plane_team(d->N[0], d->ptw, T), Tb = N2 < (size_t)T ? (int)N2 : T;
         double *mid = arm == 2 ? d->V : out;
         //! The natural pass of axis 0 does not thread.
         if (arm == 1 && nf == 1 && d->ax0n_on)
@@ -1010,7 +996,7 @@ static int _ilndr_execute_mt(const vfft_ilndr_t *d, const double *in, double *ou
     else
     {
         double *V = d->destroy ? (double *)in : d->V;
-        const int Ts = P < (size_t)T ? (int)P : T, Tp = _ilndr_plane_team(d, T);
+        const int Ts = P < (size_t)T ? (int)P : T, Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
         const int walks = _ilndr_c2r_walks(d, nf);
         /* In place, these cannot run threaded: the band structure; the child structure without
          * an in-place child (an out-of-place child is for the pay-once structure alone); a
@@ -1072,20 +1058,9 @@ static int _ilndr_execute_mt(const vfft_ilndr_t *d, const double *in, double *ou
  * beyond the team of a phase does nothing, and waits. Whether the plan can run this way is
  * decided once, at create (_ilndr_group_ok): inside the run, no member can turn back alone.
  * The profile and the counter of threaded executes belong to the threaded walk (one static
- * each). The groups are counted by the batch, in vfft_pq_grp_passes(). */
+ * each). The groups are counted by the batch, in vfft_pq_grp_passes(). The wait on the barrier
+ * is _ilnd_group_sync of il/rank3/fftnd_il.h. */
 
-//! Waits on the barrier of the group, at the end of a phase.
-static void _ilndr_group_sync(_vfft_grp_barrier_t *bar, int *sense)
-{
-    _thread_pool_barrier_wait(&bar->b, *sense);
-    *sense = 1 - *sense;
-    // The loads of the next phase stay behind the wait; x86 orders the rest.
-#if defined(_MSC_VER)
-    _ReadWriteBarrier();
-#else
-    __asm__ __volatile__("" ::: "memory");
-#endif
-}
 //! Runs the share of this member in one phase, split as _ilndr_mt_phase splits it over the team Tt.
 static void _ilndr_group_phase(const vfft_ilndr_t *d, const double *in, double *out, double *y, int mode, int arm, int nf,
                                size_t units, int Tt, int member)
@@ -1183,10 +1158,10 @@ static void _ilndr_execute_group(const vfft_ilndr_t *d, const double *in, double
     int sense = 0;
     if (!d->c2r)
     {
-        const int Tp = _ilndr_plane_team(d, G), Tb = N2 < (size_t)G ? (int)N2 : G;
+        const int Tp = _ilnd_plane_team(d->N[0], d->ptw, G), Tb = N2 < (size_t)G ? (int)N2 : G;
         double *mid = arm == 2 ? d->V : out;
         _ilndr_group_phase(d, in, mid, NULL, 0, arm, nf, (size_t)d->N[0], Tp, member);
-        _ilndr_group_sync(bar, &sense);
+        _ilnd_group_sync(bar, &sense);
         //! A Bluestein or a turned prime axis 0 goes by lanes.
         if (d->ax0.blu || d->ax0.tpc)
             _ilndr_group_axis0(d, out, out, 0, G, member);
@@ -1197,7 +1172,7 @@ static void _ilndr_execute_group(const vfft_ilndr_t *d, const double *in, double
             for (s = 0; s < d->ax0.nst; s++)
             {
                 if (s)
-                    _ilndr_group_sync(bar, &sense);
+                    _ilnd_group_sync(bar, &sense);
                 _ilndr_group_stage(d, mid, out, s, G, member);
             }
         }
@@ -1207,14 +1182,14 @@ static void _ilndr_execute_group(const vfft_ilndr_t *d, const double *in, double
     else
     {
         double *V = d->destroy ? (double *)in : d->V;
-        const int Ts = P < (size_t)G ? (int)P : G, Tp = _ilndr_plane_team(d, G);
+        const int Ts = P < (size_t)G ? (int)P : G, Tp = _ilnd_plane_team(d->N[0], d->ptw, G);
         if (arm == 3)
         {
             const int nb = d->N[0] / d->mtwl, Tb = nb < G ? nb : G;
             if (d->mtcut > 0)
             {
                 _ilndr_group_phase(d, in, V, NULL, 4, arm, nf, P, Ts, member);
-                _ilndr_group_sync(bar, &sense);
+                _ilnd_group_sync(bar, &sense);
             }
             _ilndr_group_phase(d, in, V, out, 5, arm, nf, (size_t)nb, Tb, member);
         }
@@ -1225,7 +1200,7 @@ static void _ilndr_execute_group(const vfft_ilndr_t *d, const double *in, double
                 _ilndr_group_axis0(d, in, V, 1, G, member);
             else
                 _ilndr_group_phase(d, in, V, NULL, 2, arm, nf, P, Ts, member);
-            _ilndr_group_sync(bar, &sense);
+            _ilnd_group_sync(bar, &sense);
             _ilndr_group_phase(d, V, out, NULL, 3, arm, nf, (size_t)d->N[0], Tp, member);
         }
     }
@@ -2093,7 +2068,7 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
             vfft_race_arm_t arms[24];
             double ns[24];
             int na = 0, a, best = -1, reps, rounds;
-            const int hw = _ilndr_half_team(d, nthr);
+            const int hw = _ilnd_half_team(d->N[0], nthr);
             const size_t cb = (c2r ? CN : RN) * sizeof(double);
             const int serial_ok = vfft_policy_ilnd_mt_serial_arm(cb > (size_t)0x7fffffff ? 0x7fffffffL : (long)cb);
             const int have_clones = _ilndr_build_clones(d, cfg, nthr) > 0;

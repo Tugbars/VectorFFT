@@ -160,19 +160,10 @@ static vfft_plan _vfft_create_realn_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     char forms[64], shp[96];
     int bwl = -1, btf = -1, bro = -1, bcmt = -1, bcmtt = -1, bblu = -1, oom = 0, i, small = 0;
     struct vfft_plan_s *h;
-    //! The shape for the messages, N1xN2x..xNr; and whether an extent is below 2.
-    {
-        size_t off = 0;
-        shp[0] = 0;
-        for (i = 0; i < rank && i < 7 && off < sizeof shp; i++)
-        {
-            const int w = snprintf(shp + off, sizeof shp - off, "%s%d", i ? "x" : "", cfg->n[i]);
-            if (w < 0)
-                break;
-            off += (size_t)w;
-            small |= cfg->n[i] < 2;
-        }
-    }
+    //! The shape for the messages, N1xN2x..xNr (_ilnd_shape in il/rank3/fftnd_il.h).
+    _ilnd_shape(cfg->n, rank < 7 ? rank : 7, shp, sizeof shp);
+    for (i = 0; i < rank && i < 7; i++) //! whether an extent is below 2
+        small |= cfg->n[i] < 2;
     if (rank < 4 || rank > 7 || (cfg->transform != VFFT_R2C && cfg->transform != VFFT_C2R) || K != 1 ||
         cfg->layout != VFI_LAYOUT_IL || cfg->placement == VFFT_INPLACE || cfg->order == VFI_ORDER_SCRAMBLED || small)
     {

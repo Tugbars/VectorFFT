@@ -614,20 +614,21 @@ static void _ilnd_mt_phase(const vfft_ilnd_t *d, const double *src, double *dst,
 //! Returns the count of clones of the structure that runs.
 static int _ilnd_clones_of(const vfft_ilnd_t *d) { return d->arm == 1 ? d->wn1 : d->wn2; }
 
-/*! Returns the workers of the plane phase at T threads: the raced plane team (ptw, cmtp=; 0 is
- *  the full team), and never more than min(N[0], T). */
-static int _ilnd_plane_team(const vfft_ilnd_t *d, int T)
+/*! Returns the workers of the plane phase at T threads, for a first extent of N1 and the raced
+ *  plane team ptw (cmtp=; 0 is the full team): never more than min(N1, T). The real plans of
+ *  rank 3 (il/rank3/fftnd_real_il.h) use it too. */
+static int _ilnd_plane_team(int N1, int ptw, int T)
 {
-    const int Tp = d->N[0] < T ? d->N[0] : T;
-    return (d->ptw > 0 && d->ptw < Tp) ? d->ptw : Tp;
+    const int Tp = N1 < T ? N1 : T;
+    return (ptw > 0 && ptw < Tp) ? ptw : Tp;
 }
 /*! Returns the plane team that the threaded race adds beside the full one: half the workers,
- *  where a worker of the full team would hold one plane only (N[0] < 2 min(N[0], T)) and
- *  the half still threads (2 workers or more). 0: no such candidate for this shape and T. */
-static int _ilnd_half_team(const vfft_ilnd_t *d, int T)
+ *  where a worker of the full team would hold one plane only (N1 < 2 min(N1, T)) and the
+ *  half still threads (2 workers or more). 0: no such candidate for this N1 and T. */
+static int _ilnd_half_team(int N1, int T)
 {
-    const int Tp = d->N[0] < T ? d->N[0] : T;
-    return (Tp >= 4 && d->N[0] < 2 * Tp) ? Tp / 2 : 0;
+    const int Tp = N1 < T ? N1 : T;
+    return (Tp >= 4 && N1 < 2 * Tp) ? Tp / 2 : 0;
 }
 
 //! Defined in il/rank2/plane_queue.h.
@@ -787,7 +788,7 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
     if (d->nat && d->nf == 2)
     {
         const int Ts = rn < (size_t)T ? (int)rn : T;
-        const int Tp = _ilnd_plane_team(d, T);
+        const int Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
         if (Ts < 2 && Tp < 2)
             return 0;
         if (!rev)
@@ -813,7 +814,7 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
     }
     if (d->nat)
     {
-        const int Tp = _ilnd_plane_team(d, T);
+        const int Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
         if (!rev)
         {
             if (!_ilnd_mt_axis0(d, dir, src, dst, T, &nsplit, &nserial))
@@ -863,7 +864,7 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
     else
     {
         const int Ts = rn < (size_t)T ? (int)rn : T;
-        const int Tp = _ilnd_plane_team(d, T);
+        const int Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
         if (Ts < 2 && Tp < 2)
             return 0;
         _ilnd_mt_axis0(d, dir, src, dst, T, &nsplit, &nserial);
@@ -941,7 +942,7 @@ static void _ilnd_execute_group(const vfft_ilnd_t *d, vfft_dir_t dir, const doub
 {
     const int rev = (dir == VFFT_BACKWARD);
     const size_t N0 = (size_t)d->N[0], rn = d->plane;
-    const int Ts = rn < (size_t)G ? (int)rn : G, Tp = _ilnd_plane_team(d, G);
+    const int Ts = rn < (size_t)G ? (int)rn : G, Tp = _ilnd_plane_team(d->N[0], d->ptw, G);
     int sense = 0;
     //! The strip form: the strips, and then the blocks in place; backward, the other way round.
     if (d->nf == 2)
@@ -2204,7 +2205,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
         {
             //! Both structures, each with its clones, are raced against serial.
             int mt_v = 0, arm_v = arm, nf_v = nf, ptw_v = 0;
-            const int hw = _ilnd_half_team(d, nthr);
+            const int hw = _ilnd_half_team(d->N[0], nthr);
             //! The strip form threads when its width is set and every worker has a scratch.
             const int strip_ok = nat && (nf == 2 || (nnf > 1)) && d->nsw > 0 &&
                                  _ilnd_strips_ensure(d, nthr, maxsw > d->nsw ? maxsw : d->nsw);

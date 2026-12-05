@@ -64,18 +64,8 @@ static vfft_plan _vfft_create_lm3dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     char forms[64], shp[96];
     int bwl = -1, btf = -1, bro = -1, bcmt = -1, bcmtt = -1, bblu = -1, oom = 0, i;
     struct vfft_plan_s *h;
-    //! The shape for the messages: N1xN2x..xNr.
-    {
-        size_t off = 0;
-        shp[0] = 0;
-        for (i = 0; i < rank && i < 7 && off < sizeof shp; i++)
-        {
-            const int w = snprintf(shp + off, sizeof shp - off, "%s%d", i ? "x" : "", cfg->n[i]);
-            if (w < 0)
-                break;
-            off += (size_t)w;
-        }
-    }
+    //! The shape for the messages, N1xN2x..xNr (_ilnd_shape in il/rank3/fftnd_il.h).
+    _ilnd_shape(cfg->n, rank < 7 ? rank : 7, shp, sizeof shp);
     if (rank < 3 || rank > 7 || !vfft_policy_batch_lane_major(cfg))
     {
         _vfft_warn("vfft_create: the lane-major interleaved %dD real batch serves R2C and C2R at howmany >= 2, every "
