@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* wisdom2_rank_rows.h — the rank>=2 row helpers both layouts' 2D/3D codecs
- * use: the canonical request key, the record key, the MEASURE/provenance
- * tail and the fill-only bank. Carved verbatim out of wisdom2_2d_reader.h
- * (layout separation phase 5): the split codec is
- * split/wisdom/wisdom2_2d_split_reader.h, the interleaved one
- * il/wisdom/wisdom2_2d_il_reader.h. */
+/*!
+ * @file wisdom2_rank_rows.h
+ * @brief What the readers and writers of the rows of rank 2 and above share: the key of a
+ *        request, the key of a row, the measure and origin tokens, and the recording that
+ *        keeps a row that exists.
+ *
+ * Nothing here knows what a layout stores in such a row. The rows of the interleaved layout
+ * are read and written in il/wisdom/wisdom2_2d_il_reader.h.
+ */
 #ifndef VFFT_WISDOM2_RANK_ROWS_H
 #define VFFT_WISDOM2_RANK_ROWS_H
 
@@ -13,12 +16,10 @@
 #include <time.h>
 #include "wisdom2.h"
 
-/* canonical request key (see the header law)
- *
- * lay= (v1.2): the CALLER's layout, on requests and fresh banks alike —
- * the split rank>=2 plans bank lay=split, the native IL tier banks its own
- * lay=il cells (below); pre-1.2 lay=ANY rows serve both layouts through
- * vw2_lookup's fallback phase. */
+/*! Builds the key of a request of rank 2 or above. lay is the layout of the caller, on a
+ *  request and on a new row alike (format 1.2); a row from before 1.2, with no layout,
+ *  serves both layouts through the second phase of vw2_lookup. The placement is always out
+ *  of place: these rows do not depend on it. */
 static inline void vw2__2d_key(vw2_key_t *k, int t, int rank,
                                int n0, int n1, int n2, int ord, uint8_t lay,
                                int nthreads)
@@ -29,11 +30,12 @@ static inline void vw2__2d_key(vw2_key_t *k, int t, int rank,
     k->n[0] = n0; k->n[1] = n1; k->n[2] = n2;
     k->q = 1;
     k->ord = (int8_t)ord;
-    k->pl = VW2_PL_OOP;                       /* canonical: placement-blind */
+    k->pl = VW2_PL_OOP;                                   //! the rows ignore the placement
     k->lay = lay;
-    k->nthreads = (uint8_t)(nthreads > 1 ? nthreads : 0);   /* the plan's thread count (v1.3) */
+    k->nthreads = (uint8_t)(nthreads > 1 ? nthreads : 0); //! the thread count of the plan (1.3)
 }
 
+//! Writes today's date on a row, as date=.
 static inline void vw2__2d_stamp_date(vw2_rec_t *r)
 {
     char d[16];
@@ -43,11 +45,13 @@ static inline void vw2__2d_stamp_date(vw2_rec_t *r)
         vw2_rec_set(r, 2, "date", d);
 }
 
+//! Sets one token of r; a refused token frees the row, and the function returns -1.
 #define VW2__2D_SET(sect, n, v) do { \
     if (vw2_rec_set(r, sect, n, v) != VW2_OK) { vw2_rec_free(r); *why = "token-refused"; return -1; } \
 } while (0)
 
-/* shared tail: MEASURE section + provenance. ns<=0 => measure-less. */
+/*! Writes the tokens that every such row ends with: the measure, and where the row came
+ *  from. ns <= 0 writes no measure. A migrated row gets from=, and a new row the date. */
 static inline int vw2__2d_tail(vw2_rec_t *r, double ns, const char *src,
                                const char *from, const char **why)
 {
@@ -65,15 +69,16 @@ static inline int vw2__2d_tail(vw2_rec_t *r, double ns, const char *src,
     return 0;
 }
 
-/* shared key emit; migrated rows wildcard the axes the legacy tables never
- * keyed (place always; ord too for the order-blind real families). */
+/*! Writes the key of a row. A migrated row has wildcards in the fields that the older tables
+ *  never held: the placement always, and the order for the real transforms, whose rows did
+ *  not depend on it. */
 static inline void vw2__2d_rec_key(vw2_rec_t *r, int t, int rank,
                                    int n0, int n1, int n2, int ord,
                                    int migrated, int ord_blind, uint8_t lay,
                                    int nthreads)
 {
     memset(&r->key, 0, sizeof r->key);
-    r->key.nthreads = (uint8_t)(nthreads > 1 ? nthreads : 0);   /* the plan's thread count (v1.3) */
+    r->key.nthreads = (uint8_t)(nthreads > 1 ? nthreads : 0); //! the thread count of the plan (1.3)
     r->key.t = (uint8_t)t;
     r->key.rank = (uint8_t)rank;
     r->key.n[0] = n0; r->key.n[1] = n1; r->key.n[2] = n2;
@@ -81,24 +86,26 @@ static inline void vw2__2d_rec_key(vw2_rec_t *r, int t, int rank,
     if (migrated) {
         r->key.ord = ord_blind ? VW2_ORD_ANY : (int8_t)ord;
         r->key.pl = VW2_PL_ANY;
-        /* legacy files never recorded layout: VW2_LAY_ANY vintage */
+        //! The older files never held the layout: the key has none.
     } else {
-        r->key.ord = (int8_t)ord;             /* canonical concrete */
+        r->key.ord = (int8_t)ord; //! a new row states its order
         r->key.pl = VW2_PL_OOP;
         r->key.lay = lay;
     }
 }
 
+/*! Records a row. With fill_only, a key that the store already serves keeps its row, and the
+ *  new row is freed. */
 static inline int vw2__2d_bank(vw2_store_t *st, vw2_rec_t *rec, int fill_only)
 {
     int rc;
     if (fill_only && vw2_lookup(st, &rec->key)) {
         vw2_rec_free(rec);
-        return VW2_OK;                        /* warm cell: keep it */
+        return VW2_OK;                   //! the store serves this key: its row stays
     }
     rc = vw2_bank(st, rec);
-    if (rc != VW2_OK) vw2_rec_free(rec);      /* tokens move only on success */
+    if (rc != VW2_OK) vw2_rec_free(rec); //! the tokens move only on success
     return rc;
 }
 
-#endif /* VFFT_WISDOM2_RANK_ROWS_H */
+#endif // VFFT_WISDOM2_RANK_ROWS_H

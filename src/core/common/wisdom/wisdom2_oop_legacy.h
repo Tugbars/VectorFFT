@@ -1,45 +1,37 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* wisdom2_oop_legacy.h — the FROZEN legacy oop_wisdom.txt format: its dual
- * entry struct, table, loader and lookups.
+/*!
+ * @file wisdom2_oop_legacy.h
+ * @brief An older, frozen table format for the rows of the 1D complex transform: its entry,
+ *        its table, its loader and its lookups.
  *
- * Layout separation phase 5 (the kind-3 record split): the runtime no longer
- * banks or serves THIS struct; each layout has its own record
- * (vfft_oop_sp_entry_t in split/wisdom/wisdom2_oop_split.h,
- * vfft_oop_il_entry_t in il/wisdom/wisdom2_oop_il.h) and converts a legacy
- * entry with vfft_oop_sp_from_legacy / vfft_oop_il_from_legacy. The legacy
- * format is layout-neutral text, so it lives in common/: the migrator reads
- * it, and the vw2_off_oop kill switch serves from it.
+ * What is still used. The entry, vfft_oop_wisdom_entry_t, is the form in which the
+ * interleaved creates hold the row of one transform in memory: il/wisdom/wisdom2_oop_il.h
+ * turns it into the record of the interleaved layout (vfft_oop_il_from_legacy). The table
+ * and its lookups serve a create only when the store is switched off for these rows
+ * (vw2_off_oop, common/plan/vfft_internal.h), and no code sets that. Nothing writes this
+ * format: rows are recorded in the wisdom store (common/wisdom/wisdom2.h). The format has no
+ * layout in it, so the file is in common/.
  *
- * (was wisdom2/wisdom2_oop.h — OOP c2c wisdom: the 2-axis decision {kind,
- * factorization} per (N, K) — the entry struct, the codecs, and the legacy
- * oop_wisdom.txt loader.)
+ * The format of the file. One entry on a line; a line that begins with '#' and an empty line
+ * are skipped:
+ * @verbatim
+ *     N K kind [parameters] ns
  *
- * Why a SEPARATE file (not the c2c spike_wisdom): an OOP entry must encode BOTH
- * axes — the execution KIND (LEAF/BAILEY2/MODEB, axis 1) and its FACTORIZATION
- * (axis 2: BAILEY2 pair, or MODEB multi-factor). The c2c wisdom format is
- * MODEB-shaped only (factors+variants) and is shared with the in-place path
- * (different optima). So OOP gets its own store, mirroring rfft/c2r/c2c.
- *
- * File format (v2) — one entry per line, '#' comments and blanks ignored:
- *     N K kind [params...] ns
- *   kind 0 = LEAF    :  (no params)                     e.g.  64 512 0 117350.0
- *   kind 1 = BAILEY2 :  R1 R2 t1p                       e.g.  1024 120 1 32 32 1 185550.0
- *   kind 2 = MODEB   :  nf f0..f(nf-1) v0..v(nf-1)      e.g.  1024 256 2 5 4 4 4 4 4 0 2 2 2 2 502460.0
- *   t1p = BAILEY2 s2 twiddle variant (0=flat 1=log3).
- *   v0..v(nf-1) = MODEB per-stage twiddle variant (0=FLAT 1=LOG3 2=T1S).
- *   ns = measured wall time (informational; the dispatcher ignores it).
- *
- * v2 (this format) PERSISTS per-stage variants: MODEB is built from the in-place
- * c2c wisdom's variant-rich (factors, variants) — FLAT/T1S/LOG3 mixed per stage,
- * matching the in-place path — and BAILEY2 stores the tuner's flat-vs-log3 pick.
- * MODEB is DIT-only (OOP stage 0 must be untwiddled), so DIF-preferring
- * in-place cells fall back to native LEAF/BAILEY2.
- *
- * Lifecycle: oop_wisdom.txt is FROZEN — banks go to the wisdom2 store
- * (wisdom2_oop_reader.h); the loader serves the migrator;
- * (the dead vfft_oop_plan_create_wisdom and the kind-4 lookup were dropped
- * in the kind-3 record split).
+ *   kind 0   LEAF       no parameters
+ *                       64 512 0 117350.0
+ *   kind 1   BAILEY2    R1 R2 t1p
+ *                       1024 120 1 32 32 1 185550.0
+ *   kind 2   MODEB      nf f0..f(nf-1) v0..v(nf-1)
+ *                       1024 256 2 5 4 4 4 4 4 0 2 2 2 2 502460.0
+ *   kind 3   BAILEY2V   sp_route sp_R1 sp_R2 il_route il_R1 il_R2, and optional tokens
+ *   kind 4   ZSPLIT     the row of a retired engine: the line is skipped
+ *   kind 5   ZR2C       zr_kv
+ * @endverbatim
+ * The kinds are those of common/abi/route_ids.h. t1p is the twiddle variant of the second
+ * pass of BAILEY2: 0 flat, 1 log3. v0..v(nf-1) are the twiddle variants of the stages of
+ * MODEB: 0 flat, 1 log3, 2 T1S. ns is the measured time, for information: only
+ * vfft_oop_wisdom_lookup_ord reads it.
  */
 #ifndef VFFT_WISDOM2_OOP_LEGACY_H
 #define VFFT_WISDOM2_OOP_LEGACY_H
@@ -47,112 +39,99 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "common/abi/route_ids.h"   /* VFFT_OOP_KIND_*, VFFT_K1_SP_CCOL */
+#include "common/abi/route_ids.h" // VFFT_OOP_KIND_*, VFFT_K1_SP_CCOL
 
+// The most entries of a table.
 #ifndef VFFT_OOP_WISDOM_MAX
 #define VFFT_OOP_WISDOM_MAX 1024
 #endif
-/* the frozen format's stage cap: STRIDE_MAX_STAGES of the split engine
- * (generated plan_executors.h), asserted equal in split/wisdom/wisdom2_oop_split.h */
+//! The most stages of a MODEB entry in the format.
 #define VW2_OOP_LEGACY_MAX_STAGES 16
 
+/*!
+ * @brief One entry: the row of one length, in the form of the older format.
+ *
+ * The fields of kinds 0 to 2 describe a plan of the batch transform. Kind 3, BAILEY2V, is
+ * the row of one transform, and holds the choices of both layouts side by side: when this
+ * format was made, the layout of the buffers was known only at the execute.
+ * @verbatim
+ *   K             Kinds 0 to 2: the batch count. Kind 3: the count of the run that gave ns:
+ *                 1 for a row timed by the interleaved engine, and the lane count, 4 or 8,
+ *                 for a row of the split engine alone; never a count of the caller. The
+ *                 lookup of kind 3 does not read it: one such row for each N.
+ *   kind 3 line   N K 3 sp_route sp_R1 sp_R2 il_route il_R1 il_R2 ns, with the engine
+ *                 numbers of common/abi/route_ids.h (VFFT_K1_SP_*, VFFT_K1_IL_*)
+ *   il_c3         il_route = the chain of three: R2 of the kernel without twiddles, then the
+ *                 two middle radices A and B; in a row, il_chain=R2.A.B. Zeros = absent.
+ *   il_fl         il_route = the flat chain: its radices, il_flat=R0.R1..., in il_fl_n
+ *                 stages (0 = absent). il_flf holds the form letter of each stage,
+ *                 il_forms=.
+ *   il_tw         The measured tile width in complex values, il_tw=; 0 = no tile. For the
+ *                 flat chain and for ZTURN-T.
+ *   il_zt         il_route = ZTURN-T: its chain, il_ztt=R0.R1..., in il_zt_n stages (0 =
+ *                 absent).
+ *   place_ip      1 = the row has place=ip: the row of the in-place request, measured in
+ *                 place. 0 = place=oop.
+ *   nthreads      The thread count of the plan (nthreads=T, format 1.3): a plan for several
+ *                 threads has a row of its own. 0 or 1 = one thread.
+ *   ord_scr       1 = the row has ord=scr: the flat chain for scrambled order, with its own
+ *                 chain and forms, measured for that order. 0 = ord=nat.
+ *   il_kv         The kernel forms of the pair, packed as VFFT_IL_KV_PACK packs them
+ *                 (il/rank1/il2p.h): the form of the kernel with twiddles in the low four
+ *                 bits, that of the kernel without in the next four. 0 = the plain kernel,
+ *                 so a line without the token replays the plain kernels. A blocked form is
+ *                 sensitive to where the code lands, so the choice is measured for each
+ *                 binary. It overrides the blocked default that a create applies for radix
+ *                 32 and above, and 0xF (VFFT_IL_KV_MONO) asks for the plain kernel there.
+ *                 In the file it is an optional last token, after ns.
+ *   il_kv_raced   1 = the forward forms were measured: the row carries il_kv, an explicit 0
+ *                 included. 0 = a row with the pair only.
+ *   cc_chain,     Kind 3 with sp_route = VFFT_K1_SP_CCOL: the column chain of the split
+ *   cc_vars       layout, and the variants of its stages, each packed in one integer, as two
+ *                 tokens before ns. cc_vars = 0 means none: the defaults.
+ *   role          VW2_ROLE_COMP when the entry is the row of the choices inside a plan, and
+ *                 not the winner of a request.
+ *   zr_kv         Kind 5: the measured choice of the child plan of a real transform, two
+ *                 bits for each transform and placement (vfft_zr2c_kv_get,
+ *                 il/wisdom/wisdom2_oop_il.h). 0 = not measured: the default applies.
+ * @endverbatim
+ */
 typedef struct {
     int    N;
     size_t K;
-    int    kind;                          /* VFFT_OOP_KIND_{LEAF,BAILEY2,MODEB,BAILEY2V} */
-    int    R1, R2;                        /* BAILEY2 pair; K1: the SPLIT-axis pair */
-    int    t1p_variant;                   /* BAILEY2 s2: 0=flat 1=log3 */
-    int    nf;                            /* MODEB */
-    int    factors[VW2_OOP_LEGACY_MAX_STAGES];    /* MODEB */
-    int    variants[VW2_OOP_LEGACY_MAX_STAGES];   /* MODEB per-stage 0=FLAT 1=LOG3 2=T1S */
-    /* kind 3 (BAILEY2V): per-axis verdicts. Line format:
-     *   N K 3 sp_route sp_R1 sp_R2 il_route il_R1 il_R2 ns
-     * routes = VFFT_K1_SP_* / VFFT_K1_IL_* (oop_plan.h). One entry carries
-     * BOTH axes because the buffer layout is an EXECUTE-time contract
-     * (sim==dim==NULL => interleaved), unknown at plan create.
-     * K = the batch count of the run that produced the banked ns, never a
-     * caller-transform count: a dual line banks
-     * the IL champion's single-transform time (K=1); a split-only line
-     * banks the lane-batch verdict (K=VFFT_OOP_GROUPW: 4 AVX2 / 8
-     * AVX-512). Only IL can run a single transform — the split engine
-     * always fills its lanes — so K=1 unambiguously identifies an
-     * IL-timed line. Lookup is K-agnostic — one kind-3 row per N. */
-    int    k1_sp_route, k1_il_route, il_R1, il_R2;
-    int    il_c3[3];                         /* kind 3, il_route=chain3: the 3-stage
-                                              * chain (leaf R2, mid A, mid B) as
-                                              * il_chain=R2.A.B; zeros = absent (a row
-                                              * without the token: default) */
-    int    il_fl[10];                        /* kind 3, il_route=flat: the flat DIT's
-                                              * chain as il_flat=R0.R1...; il_fl_n
-                                              * stages (0 = absent); il_forms= the
-                                              * per-stage form letters */
+    int    kind;                                   //!< VFFT_OOP_KIND_*
+    int    R1, R2;                                 //!< BAILEY2: the pair. Kind 3: the split pair
+    int    t1p_variant;                            //!< BAILEY2, the second pass: 0 flat, 1 log3
+    int    nf;                                     //!< MODEB: the number of stages
+    int    factors[VW2_OOP_LEGACY_MAX_STAGES];     //!< MODEB: the radices
+    int    variants[VW2_OOP_LEGACY_MAX_STAGES];    //!< MODEB: 0 flat, 1 log3, 2 T1S
+    int    k1_sp_route, k1_il_route, il_R1, il_R2; //!< kind 3: the engines, the interleaved pair
+    int    il_c3[3];                               //!< kind 3: the chain of three
+    int    il_fl[10];                              //!< kind 3: the flat chain
     int    il_fl_n;
     char   il_flf[24];
-    int    il_tw;                            /* il_tw= the raced tile width in complex
-                                              * (0 = untiled): the flat DIT's and
-                                              * ZTURN-T's */
-    int    il_zt[7];                         /* kind 3, il_route=ztt: ZTURN-T's chain
-                                              * as il_ztt=R0.R1...; il_zt_n stages
-                                              * (0 = absent) */
+    int    il_tw;                                  //!< the tile width; 0 = none
+    int    il_zt[7];                               //!< kind 3: the chain of ZTURN-T
     int    il_zt_n;
-    int    place_ip;                         /* kind 3 IL row keyed place=ip: the IN-PLACE
-                                              * cell's own verdict, raced executed in
-                                              * place. 0 = place=oop */
-    int    nthreads;                         /* kind 3 IL row keyed nthreads=T (v1.3): the
-                                              * plan's thread count; a threaded plan's
-                                              * row is its own. 0/1 = one thread */
-    int    ord_scr;                          /* kind 3 IL row keyed ord=scr: the flat
-                                              * DIT's SCRAMBLED class (its own chain +
-                                              * forms, raced under the scrambled
-                                              * objective). 0 = ord=nat */
-    /* kind 3, OPTIONAL TRAILING token after ns: the IL BLOCKED KERNEL
-     * VARIANT verdict for this cell, packed mid | leaf<<4.
-     *   mid : 0 = registry t2 (monolithic), 1 = t2b [2·16], 2 = t2b48 [4·8]
-     *   leaf: 0 = registry n1t (monolithic), 1 = n1tb [2·16], 2 = n1tb48
-     * **0 means the monolithic registry kernel**, so a line without the
-     * token replays the monolithic kernels — no sentinel to forget.
-     * The verdict is MEASURED at the front door (blocked kernels are
-     * placement-luck sensitive, so it is re-measured per binary like t2q)
-     * and consumed by the K=1 create, which installs the kernels.
-     * il2p.h publishes the variant REGISTRY (vfft_il2p_mid_v_fn /
-     * vfft_il2p_leaf_v_fn) plus the STRUCTURAL R>=32 blocked default
-     * (applied inside create — register-file arithmetic, not a measured
-     * pick); this banked verdict OVERRIDES that default, and the
-     * nibble value 0xF (VFFT_IL_KV_MONO) forces the monolithic kernel so a
-     * platform where blocked loses stays expressible as a verdict. */
+    int    place_ip;                               //!< 1 = the in-place row
+    int    nthreads;                               //!< the thread count; 0 or 1 = one
+    int    ord_scr;                                //!< 1 = the row for scrambled order
     int    il_kv;
-    int    il_kv_raced;   /* 1 = the forward forms were RACED (the row carries il_kv,
-                           * explicit 0 included); 0 = a pair-only row */
-    /* kind 3, sp_route == VFFT_K1_SP_CCOL only: encoded column chain
-     * (vfft_k1_cc_chain_encode; one extra token before ns on the line). */
+    int    il_kv_raced;                            //!< 1 = the forward forms were measured
     int    cc_chain;
-    /* kind 3, sp_route == CCOL only: encoded column-plan
-     * per-stage VARIANTS (vfft_k1_cc_vars_encode — one digit per chain
-     * stage, digit = variant+1). Second CCOL token, right after cc_chain,
-     * still before ns. This makes the CCOL verdict SELF-CONTAINED in the
-     * OOP wisdom (an OOP operation never reads the in-place spike file at
-     * create). 0 = no verdict = NULL/T1S column defaults. The reader is
-     * tolerant of the short-lived pre-cc_vars form (an ns float in this
-     * position is recognized by its '.'), so no banked file migrates. */
     int    cc_vars;
-    int    role;     /* VW2_ROLE_COMP when the entry is a component RECIPE (set by the
-                      * role bank helper); the sub-2048 floor applies to verdicts only */
-    /* kind 5 (ZR2C / K=1 INTERLEAVED real composite): packed child-route
-     * verdicts, 2 bits per (transform, placement) combo — codec below
-     * (vfft_zr2c_kv_*). 0-field = UNMEASURED = the structural default,
-     * so every cell that never raced replays exactly today's behavior.
-     * Line: N 1 5 zr_kv [ns] — zr_kv FIRST so it survives a stale-writer
-     * strip cycle in the ns position (see oop_plan.h kind-5 comment). */
+    int    role;                                   //!< VW2_ROLE_COMP, or 0
     int    zr_kv;
-    double ns;                            /* measured (informational) */
+    double ns;                                     //!< the measured time, for information
 } vfft_oop_wisdom_entry_t;
 
+//! The table of a file in the older format.
 typedef struct {
     vfft_oop_wisdom_entry_t e[VFFT_OOP_WISDOM_MAX];
     int count;
 } vfft_oop_wisdom_t;
 
-/* Load. Returns 0 on success, -1 if the file can't be opened. */
+//! Loads a file of the older format. Returns 0, or -1 when the file cannot be opened.
 static inline int vfft_oop_wisdom_load(vfft_oop_wisdom_t *w, const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -166,7 +145,7 @@ static inline int vfft_oop_wisdom_load(vfft_oop_wisdom_t *w, const char *path)
         if (w->count >= VFFT_OOP_WISDOM_MAX) break;
         vfft_oop_wisdom_entry_t *e = &w->e[w->count];
         memset(e, 0, sizeof *e);
-        char *carry = NULL; /* lookahead carried into the shared ns read */
+        char *carry = NULL; //! a token read ahead, which is the time
         char *tok = strtok(s, " \t\n\r");      if (!tok) continue; e->N = atoi(tok);
         tok = strtok(NULL, " \t\n\r");          if (!tok) continue; e->K = (size_t)strtoull(tok, NULL, 10);
         tok = strtok(NULL, " \t\n\r");          if (!tok) continue; e->kind = atoi(tok);
@@ -182,23 +161,23 @@ static inline int vfft_oop_wisdom_load(vfft_oop_wisdom_t *w, const char *path)
                 tok = strtok(NULL, " \t\n\r");
                 if (tok) e->factors[i] = atoi(tok); else ok = 0;
             }
-            /* v2: per-stage variant codes follow the factors */
+            //! The variant of each stage follows the radices.
             for (int i = 0; ok && i < e->nf; i++) {
                 tok = strtok(NULL, " \t\n\r");
                 if (tok) e->variants[i] = atoi(tok); else ok = 0;
             }
         } else if (e->kind == VFFT_OOP_KIND_BAILEY2V) {
-            /* kind 3 = K=1 engine: sp_route sp_R1 sp_R2 il_route il_R1 il_R2 */
+            //! Kind 3, one transform: sp_route sp_R1 sp_R2 il_route il_R1 il_R2.
             tok = strtok(NULL, " \t\n\r"); if (tok) e->k1_sp_route = atoi(tok); else ok = 0;
             tok = strtok(NULL, " \t\n\r"); if (tok) e->R1 = atoi(tok); else ok = 0;
             tok = strtok(NULL, " \t\n\r"); if (tok) e->R2 = atoi(tok); else ok = 0;
             tok = strtok(NULL, " \t\n\r"); if (tok) e->k1_il_route = atoi(tok); else ok = 0;
             tok = strtok(NULL, " \t\n\r"); if (tok) e->il_R1 = atoi(tok); else ok = 0;
             tok = strtok(NULL, " \t\n\r"); if (tok) e->il_R2 = atoi(tok); else ok = 0;
-            /* CCOL lines carry the encoded column chain (+ column-variant
-             * code) before ns. Tolerance: an integer after cc_chain
-             * is cc_vars; a token with a '.' is already ns (pre-cc_vars
-             * form) and is carried into the shared ns read below. */
+            /* A line of the column chain carries the packed chain, and then the packed variants,
+             * before the time. An integer after the chain is the variants. A token with a '.'
+             * is the time already, in a line written before the variants existed, and goes to
+             * the read of the time below. */
             if (ok && e->k1_sp_route == VFFT_K1_SP_CCOL) {
                 tok = strtok(NULL, " \t\n\r");
                 if (tok) e->cc_chain = atoi(tok); else ok = 0;
@@ -208,26 +187,23 @@ static inline int vfft_oop_wisdom_load(vfft_oop_wisdom_t *w, const char *path)
                     else carry = t2;
                 }
             }
-            /* K semantics: the banker banks the
-             * BATCH COUNT the split verdict runs — the lane width
-             * (VFFT_OOP_GROUPW: 4 on AVX2, 8 on AVX-512) — never "how many
-             * caller transforms". Legacy lines carry 1 and stay readable. */
+            /* K is the batch count that the row of the split layout runs, the lane count, and
+             * never a count of the caller's transforms. Older lines carry 1 and still read. */
             if (ok && e->K != 1 && e->K != 4 && e->K != 8) ok = 0;
         } else if (e->kind == VFFT_OOP_KIND_ZSPLIT) {
-            ok = 0;   /* kind 4 = the cascade's cell (the engine is deleted): a legacy line is skipped */
+            ok = 0; //! kind 4, the row of a retired engine: the line is skipped
         } else if (e->kind == VFFT_OOP_KIND_ZR2C) {
-            /* kind 5 = K=1 zr2c composite: one packed token. atoi accepts a
-             * "1234.0" survivor of a stale-writer strip cycle (it stops at
-             * the dot) — that is the whole robustness story of this kind. */
+            /* Kind 5, a real transform of the interleaved layout: one packed token. atoi takes
+             * "1234.0" as well, which a program that does not know the kind may have written
+             * back in its place: it stops at the dot. */
             tok = strtok(NULL, " \t\n\r"); if (tok) e->zr_kv = atoi(tok); else ok = 0;
             if (ok && e->K != 1) ok = 0;
         }
         if (!ok) continue;
-        tok = carry ? carry : strtok(NULL, " \t\n\r");   /* ns (optional) */
+        tok = carry ? carry : strtok(NULL, " \t\n\r"); //! the time, which is optional
         e->ns = tok ? atof(tok) : 0.0;
-        /* kind-3 IL kernel-variant axis: OPTIONAL trailing il_kv after ns.
-         * Absent -> 0 -> monolithic registry kernels, i.e. exactly the
-         * behavior of every line banked before this axis existed. */
+        /* Kind 3: an optional il_kv after the time. Absent means 0, the plain kernels: what
+         * every line from before this token gives. */
         if (e->kind == VFFT_OOP_KIND_BAILEY2V && tok) {
             tok = strtok(NULL, " \t\n\r");
             e->il_kv = tok ? atoi(tok) : 0;
@@ -239,6 +215,7 @@ static inline int vfft_oop_wisdom_load(vfft_oop_wisdom_t *w, const char *path)
     return 0;
 }
 
+//! Returns the entry of (N, K), or NULL.
 static inline const vfft_oop_wisdom_entry_t *
 vfft_oop_wisdom_lookup(const vfft_oop_wisdom_t *w, int N, size_t K)
 {
@@ -249,9 +226,8 @@ vfft_oop_wisdom_lookup(const vfft_oop_wisdom_t *w, int N, size_t K)
     return NULL;
 }
 
-/* Single-transform engine lookup: the kind-3 entry for N. The K column is
- * the split verdict's BATCH COUNT (the lane width, 4/8; legacy lines carry
- * 1) — kind-3 has one cell per N regardless. */
+/*! Returns the entry of one transform of length N: the kind 3 entry. The K column of such a
+ *  line is the batch count of its run, so the lookup does not read it: one entry for each N. */
 static inline const vfft_oop_wisdom_entry_t *
 vfft_oop_wisdom_lookup_k1(const vfft_oop_wisdom_t *w, int N)
 {
@@ -263,8 +239,8 @@ vfft_oop_wisdom_lookup_k1(const vfft_oop_wisdom_t *w, int N)
     return NULL;
 }
 
-/* K=1 zr2c composite lookup: the kind-5 entry for the REAL length N (K==1 by
- * definition; the child c2c cell at N/2 lives in the ordinary c2c tables). */
+/*! Returns the kind 5 entry of the real length N: the row of a real transform of the
+ *  interleaved layout. Its K is 1. The row of its complex child of N / 2 is a complex row. */
 static inline const vfft_oop_wisdom_entry_t *
 vfft_oop_wisdom_lookup_zr2c(const vfft_oop_wisdom_t *w, int N)
 {
@@ -276,14 +252,13 @@ vfft_oop_wisdom_lookup_zr2c(const vfft_oop_wisdom_t *w, int N)
     return NULL;
 }
 
-/* Output-order class of an OOP kind: 1 = NATURAL (LEAF/BAILEY2), 0 = SCRAMBLED (MODEB). This is
- * what lets one (N,K) cell cache both a natural and a scrambled champion as SEPARATE entries. */
+/*! Returns the order class of a kind: 1 = natural (LEAF, BAILEY2), 0 = scrambled (MODEB). It
+ *  is what lets one (N, K) hold a natural and a scrambled entry side by side. */
 static inline int vfft_oop_kind_natural(int kind) { return kind != VFFT_OOP_KIND_MODEB; }
 
-/* Order-aware lookup (config.order): ord 1=NATURAL (LEAF/BAILEY2), 2=SCRAMBLED (MODEB), 0=DEFAULT
- * (the faster of whatever is cached, by ns). Returns the matching-class entry, or the min-ns entry
- * for DEFAULT, or NULL. With per-(N,K,class) persistence a cell holds up to two entries, so an order
- * request is served from wisdom instead of re-tuning. Values match include/vfft.h VFFT_ORDER_*. */
+/*! Returns the entry of (N, K) for an order: 1 = natural, 2 = scrambled, 0 = the faster of
+ *  those present, by ns. The values are the VFFT_ORDER_* of the public header. An (N, K) can
+ *  hold one entry of each class, so a request for an order is served from the table. */
 static inline const vfft_oop_wisdom_entry_t *
 vfft_oop_wisdom_lookup_ord(const vfft_oop_wisdom_t *w, int N, size_t K, int ord)
 {
@@ -292,15 +267,15 @@ vfft_oop_wisdom_lookup_ord(const vfft_oop_wisdom_t *w, int N, size_t K, int ord)
     for (int i = 0; i < w->count; i++) {
         const vfft_oop_wisdom_entry_t *e = &w->e[i];
         if (e->N != N || e->K != K) continue;
-        if (e->kind == VFFT_OOP_KIND_BAILEY2V) continue; /* K1 entries: lookup_k1 only */
-        if (e->kind == VFFT_OOP_KIND_ZSPLIT) continue;   /* cascade cells: lookup_zsplit only */
-        if (e->kind == VFFT_OOP_KIND_ZR2C) continue;     /* real cells: lookup_zr2c only */
+        if (e->kind == VFFT_OOP_KIND_BAILEY2V) continue; //! one transform: its own lookup
+        if (e->kind == VFFT_OOP_KIND_ZSPLIT) continue;   //! the rows of a retired engine
+        if (e->kind == VFFT_OOP_KIND_ZR2C) continue;     //! real transforms: their own lookup
         int nat = vfft_oop_kind_natural(e->kind);
-        if (ord == 1 && !nat) continue;                  /* NATURAL wanted; skip MODEB */
-        if (ord == 2 && nat)  continue;                  /* SCRAMBLED wanted; skip native */
-        if (!best || e->ns < best->ns) best = e;         /* ord 0: fastest; ord 1/2: the sole class */
+        if (ord == 1 && !nat) continue;                  //! natural order is asked: not MODEB
+        if (ord == 2 && nat)  continue;                  //! scrambled order is asked: MODEB only
+        if (!best || e->ns < best->ns) best = e;         //! order 0: the fastest; else the only one
     }
     return best;
 }
 
-#endif /* VFFT_WISDOM2_OOP_LEGACY_H */
+#endif // VFFT_WISDOM2_OOP_LEGACY_H

@@ -1,38 +1,46 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* wisdom2_child.h — A CHILD PLAN IN ROLE (owner, 2026-10-02; the 2D and 3D
- * tiers 2026-10-05).
+/*!
+ * @file wisdom2_child.h
+ * @brief How the plan of one pass of a 2D or 3D plan is stored: on the row of its parent.
  *
- * A plan a 2D or 3D create builds for one of its own passes -- the row plan
- * at N2, the turn plan at N1, the skewed pass's row plan, the turned prime
- * column plan, the 3D tier's 2D plane plan and its row plan -- is a COMPONENT
- * of that cell, not a cell of its own: it is created against a PRIVATE store
- * (in memory, never saved), races there when the parent's row carries no
- * recipe for it, and every row it banks rides on the parent's row under a
- * prefix. A 2D or 3D create never reads or writes a 1D row, and a 1D row never
- * serves a 2D plan's pass (docs/design/wisdom_system.md §7).
+ * Why. A plan that a 2D or 3D create builds for one of its own passes is a part of that
+ * request, and not a request of its own. Such child plans are the row plan at N2, the turn
+ * plan at N1, the row plan of the skewed pass, the turned prime column plan, and, in 3D,
+ * the 2D plan of a plane and its row plan. A child is created against a private store, in
+ * memory and never saved. It races there when the row of the parent holds nothing for it,
+ * and every row that it records travels on the row of the parent, under a prefix. So a 2D
+ * or 3D create never reads or writes a 1D row, and a 1D row never serves a pass of a 2D
+ * plan: a transform inside a larger one does not behave as it does alone.
  *
- * THE TOKENS. Row i (1-based, the store's order) of the child's store lands on
- * the parent row as
- *     <pre>k<i>=<its key, spaces as commas>   rp_k1=t=c2c,n=48,q=1,ord=nat,place=ip,role=comp,lay=il
- *     <pre><i>_<name>=<value>                 one per payload token, e.g. rp_1_il_route=ztt
- * so whatever the child banked -- its route row, a backward twin, a prime
- * method's row, a four-step child's fs_ tokens -- comes back whole, and a 2D
- * row that carries its own children nests under a 3D row's plane_ prefix with
- * no special case. The prefixes: rp_ (the row plan; "row_" would collide with
- * the four-step child's fs_row_ tokens), turn_, csk_, tpc_, plane_; and dst_ and
- * dct_ (2026-11-14): the 1D real FFT inside a real-to-real cell -- dst_ in a
- * DST-II or DST-III cell (il/real/dst.h) and in a DST-I cell, dct_ in a DCT-I
- * cell (il/real/dct1_dst1.h) -- the same law one rank down: a real-to-real
- * create never reads or writes an r2c or a c2r row (il/real/real_child.h).
- *
- * THE FLOW. The parent create seeds the child's store from its own row
- * (nothing when the row carries no tokens under the prefix), creates the child
- * against it with nothing persisted and the parent's recalibrate flag, and at
- * its end puts the store's rows back on its row when a row of the store was
- * banked by this process (the child raced) or the row carried no recipe yet;
- * the parent row is re-banked and saved like any winner. A child's clones are
- * created against the same store, so they replay the child's recipe.
+ * The tokens. Row i of the child's store, counted from 1 in the order of the store, is
+ * written on the parent row as
+ * @verbatim
+ *   <pre>k<i>=<its key, with commas for spaces>
+ *                               rp_k1=t=c2c,n=48,q=1,ord=nat,place=ip,role=comp,lay=il
+ *   <pre><i>_<name>=<value>     one for each payload token: rp_1_il_route=ztt
+ * @endverbatim
+ * So whatever the child recorded comes back whole: the row of its engine, the row of the
+ * backward kernel forms, the row of a prime method, the fs_ tokens of the child of a
+ * four-step. A 2D row that carries its own children goes under the plane_ prefix of a 3D
+ * row with no special case. The prefixes:
+ * @verbatim
+ *   rp_           the row plan ("row_" would meet the fs_row_ tokens of a four-step child)
+ *   turn_, csk_, tpc_, plane_
+ *                 the turn plan, the row plan of the skewed pass, the turned prime column
+ *                 plan, the 2D plan of a plane
+ *   dst_, dct_    the 1D real FFT inside a real-to-real transform: dst_ in DST-II and
+ *                 DST-III (il/real/dst.h) and in DST-I, dct_ in DCT-I
+ *                 (il/real/dct1_dst1.h). It is the same rule one rank lower: a real-to-real
+ *                 create never reads or writes an R2C or a C2R row (il/real/real_child.h).
+ * @endverbatim
+ * The flow. The parent create fills the child's store from its own row; the store stays
+ * empty when the row has no tokens under the prefix. It creates the child against that
+ * store, with nothing saved, and with its own setting to measure again. At its end it puts
+ * the rows of the store back on its row, when this process recorded a row of the store (the
+ * child raced), or when the row held nothing for the child yet. The parent row is recorded
+ * again and saved, as any winner is. The copies of a child plan are created against the
+ * same store, so they repeat the plan of the child.
  */
 #ifndef VFFT_IL_WISDOM2_CHILD_H
 #define VFFT_IL_WISDOM2_CHILD_H
@@ -41,23 +49,26 @@
 #include <stdlib.h>
 #include <string.h>
 #include "common/wisdom/wisdom2.h"
-#include "common/wisdom/wisdom2_rank_rows.h"   /* vw2__2d_stamp_date: the shortlist record's date */
+#include "common/wisdom/wisdom2_rank_rows.h" // vw2__2d_stamp_date: the date of the shortlist row
 #include "vfft_internal.h"
 
+//! Makes an empty private store: rows are recorded in memory, with no directory and no save.
 static struct vfft_wisdom_s *vfft_child_store_new(void)
 {
     struct vfft_wisdom_s *S = (struct vfft_wisdom_s *)calloc(1, sizeof *S);
     if (S)
-        S->vw2.writable = 1;   /* banks land in memory: no directory, no save */
+        S->vw2.writable = 1; //! accepted in memory only
     return S;
 }
+//! Frees a private store.
 static void vfft_child_store_free(struct vfft_wisdom_s *S)
 {
     if (S)
         _vfft_wisdom_free((vfft_wisdom *)S);
 }
 
-/* is `name` a child token under pre: <pre>k<i> (rest = NULL) or <pre><i>_<rest> */
+/*! Tells whether `name` is a child token under the prefix pre: <pre>k<i>, with *rest NULL, or
+ *  <pre><i>_<rest>. lp is the length of pre. Returns 1, with the index in *idx. */
 static int vfft__child_tok(const char *name, const char *pre, size_t lp, int *idx, const char **rest)
 {
     const char *p;
@@ -85,7 +96,7 @@ static int vfft__child_tok(const char *name, const char *pre, size_t lp, int *id
     return 1;
 }
 
-/* 1 = the parent row carries a recipe under pre */
+//! Returns 1 when the parent row holds the rows of a child under pre.
 static int vfft_child_row_has(const vw2_rec_t *parent, const char *pre)
 {
     const size_t lp = strlen(pre);
@@ -99,10 +110,10 @@ static int vfft_child_row_has(const vw2_rec_t *parent, const char *pre)
     return 0;
 }
 
-/* The child's store, seeded from the parent row's tokens under pre: an empty
- * store when the row is NULL or carries none (the child races), and when the
- * recipe does not parse (dropped whole: the child races). Seeded rows are not
- * "raced". NULL only when memory runs out. */
+/*! Makes the store of a child from the tokens of the parent row under pre. The store is empty
+ *  when the row is NULL or holds none, and when the tokens do not parse, which drops them
+ *  whole: in both cases the child races. Rows that come from the parent do not count as
+ *  recorded by this process. Returns NULL only when memory runs out. */
 static struct vfft_wisdom_s *vfft_child_store_from_row(const vw2_rec_t *parent, const char *pre)
 {
     const size_t lp = strlen(pre);
@@ -124,8 +135,9 @@ static struct vfft_wisdom_s *vfft_child_store_from_row(const vw2_rec_t *parent, 
         {
             if (parent->tok[i].sect != 1 || !vfft__child_tok(parent->tok[i].name, pre, lp, &idx, &rest) || idx != k)
                 continue;
+            //! The key: its commas become spaces again.
             if (!rest)
-            {   /* the key: its commas back to spaces */
+            {
                 size_t j;
                 snprintf(kb, sizeof kb, "%s", parent->tok[i].val);
                 for (j = 0; kb[j]; j++)
@@ -146,11 +158,11 @@ static struct vfft_wisdom_s *vfft_child_store_from_row(const vw2_rec_t *parent, 
         vfft_child_store_free(S);
         return vfft_child_store_new();
     }
-    vw2_disown(&S->vw2);   /* seeded, not raced */
+    vw2_disown(&S->vw2); //! from the parent row: not recorded here
     return S;
 }
 
-/* the parent row at key (exact), NULL when there is none */
+//! Returns the parent row with exactly this key; NULL when there is none.
 static const vw2_rec_t *vfft_child_parent_row(const vw2_store_t *st, const vw2_key_t *key)
 {
     int i;
@@ -161,13 +173,13 @@ static const vw2_rec_t *vfft_child_parent_row(const vw2_store_t *st, const vw2_k
             return &st->rec[i];
     return NULL;
 }
-/* the child's store for the parent at key, seeded from that row */
+//! Makes the store of a child for the parent at key, from the tokens of that row.
 static struct vfft_wisdom_s *vfft_child_store_for(const vw2_store_t *st, const vw2_key_t *key, const char *pre)
 {
     return vfft_child_store_from_row(vfft_child_parent_row(st, key), pre);
 }
 
-/* 1 = a row of the store was banked by this process: the child raced */
+//! Returns 1 when this process recorded a row of the store: the child raced.
 static int vfft_child_store_raced(const struct vfft_wisdom_s *S)
 {
     int i;
@@ -179,7 +191,8 @@ static int vfft_child_store_raced(const struct vfft_wisdom_s *S)
     return 0;
 }
 
-/* the store's rows as tokens of nr under pre (the child tokens above); 1 = all set */
+/*! Writes the rows of the store as tokens of nr under pre, in the form of the file header.
+ *  Returns 1 when every token was set. */
 static int vfft__child_rows_onto(vw2_rec_t *nr, const char *pre, const struct vfft_wisdom_s *S)
 {
     char nm[128], kb[320];
@@ -205,10 +218,10 @@ static int vfft__child_rows_onto(vw2_rec_t *nr, const char *pre, const struct vf
     return 1;
 }
 
-/* The store's rows onto the parent row under pre, the row's older tokens
- * under pre replaced; the parent row is re-banked (pointers into the store
- * are stale after). Done only when the child raced or the row carried no
- * recipe; 1 = the row changed. */
+/*! Puts the rows of a child's store on the parent row under pre, in place of the tokens that
+ *  the row had under pre, and records the parent row again; pointers into the store are
+ *  stale after that. It does so only when the child raced, or when the row held nothing for
+ *  the child. Returns 1 when the row changed. */
 static int vfft_child_row_update(vw2_store_t *st, const vw2_key_t *key, const char *pre,
                                  const struct vfft_wisdom_s *S)
 {
@@ -245,43 +258,49 @@ fail:
     return 0;
 }
 
-/* ── THE SHORTLIST (owner, 2026-11-24) ────────────────────────────────────
- * The 1D plan a 2D plan runs as one of its passes -- the row plan at N2, the
- * turn plan at N1, the skewed pass's row plan, the turned prime column plan --
- * is raced as a 1D transform, and that race ranks its candidates the same on
- * every plane with that length. It runs ONCE per length and placement: the
- * first plans of its ranking are kept as one record, and each plane then
- * times those candidates as its own pass, on its whole transform at its
- * thread count (il/rank2/il2d_tier.h, _il2d_child_final), and banks the
- * winner on its row under the child's prefix as before. Measured on 13 planes
- * (rows of 150 to 4374 points): the 1D race's winner is 0-3 % behind the best
- * candidate in the plane at one thread and 0-6 % at eight; the best is among
- * the ranking's first 4 at one thread and within 1 % of its first 8 at eight.
+/*!
+ * @brief The most candidates of a shortlist.
  *
- * THE RECORD. Key: t=c2c n=<N> q=1 ord=nat place=ip|oop role=shortlist lay=il
- * (nthreads=<T> on a real row plan's, a batch created at the plane's T)
- * -- the 1D cell the candidates were raced as, under a role of its own and in
- * the 2D shard (wisdom2.h vw2_shard_route): no 1D request reads it, and a 2D
- * create still reads no 1D row. t=r2c / t=c2r: the 2D real tier's row plan,
- * the batch of N1 real transforms at N2 -- its one candidate is the 1D real
- * cell's recipe (the store's q = 1 rows; the batch's own row is each plane's).
- * x0_ / x1_ on a real record: the recipe of the 2D real tier's zr2c ROW ENGINE at
- * route 0 / route 1 -- its complex child raced in the real role
- * (il/rank2/il2d_real_plan.h, _il2d_rowx_zr2c): the row engine race times its
- * engines in every plane, and builds them from these. Payload: nc=<count> and, for candidate
- * c = 1..nc in the race's order, that candidate's whole recipe as a child's
- * rows under the prefix c<c>_ (c1_k1=<key>, c1_1_il_route=...). Candidate 1 is
- * the race's winner with everything its create banked; the others carry their
- * route row and, for a pair or a three-stage chain, their own raced backward
- * forms (il/rank1/k1_commit.h, _k1_il_shortlist_stores).
+ * Why a shortlist. The 1D plan that a 2D plan runs as one of its passes is raced as a 1D
+ * transform, and that race ranks its candidates in the same order for every plane with that
+ * length. So it runs once for a length and a placement. The first plans of its ranking are
+ * kept as one row. Each plane then times those candidates as its own pass, on its whole
+ * transform at its own thread count (_il2d_child_final, il/rank2/il2d_tier.h), and records
+ * the winner on its row under the prefix of the child, as before. The winner of the 1D race
+ * is often not the best candidate inside a plane, by a few percent, and more so with
+ * threads; the best is nearly always among the first few of the ranking.
  *
- * Only a store that names its build keeps one (a real store: vw2.isa != 0).
- * A part plan's private store -- a 2D plane inside a 3D plan, a four-step's
- * child -- has none, and its children race as they did. */
+ * The row. Its key is t=c2c n=N q=1 ord=nat place=ip|oop role=shortlist lay=il, with
+ * nthreads=T for the row plan of a real 2D plan, which is a batch created at the thread
+ * count of the plane. It is the key of the 1D request that the candidates were raced as,
+ * under a role of its own and in the 2D shard (vw2_shard_route, common/wisdom/wisdom2.h): no
+ * 1D request reads it, and a 2D create still reads no 1D row.
+ * @verbatim
+ *   t=r2c, t=c2r   the row plan of a real 2D plan: the batch of N1 real transforms of N2.
+ *                  Its one candidate is the stored plan of the 1D real request: the rows of
+ *                  the store with q = 1. The row of the batch itself belongs to each plane.
+ *   x0_, x1_       on a real row: the stored plan of the zr2c row engine of a real 2D plan,
+ *                  for its engine 0 and its engine 1, whose complex child is raced as a
+ *                  part of the real transform (_il2d_rowx_zr2c, il/rank2/il2d_real_plan.h).
+ *                  The race of the row engines times them in every plane, and builds them
+ *                  from these.
+ *   nc=<count>     the number of candidates
+ *   c<c>_          candidate c, from 1 in the order of the race: its whole stored plan, as
+ *                  the rows of a child under this prefix (c1_k1=<key>, c1_1_il_route=...).
+ *                  Candidate 1 is the winner of the race, with everything that its create
+ *                  recorded. The others carry the row of their engine and, for a pair or a
+ *                  chain of three, their own measured backward forms
+ *                  (_k1_il_shortlist_stores, il/rank1/k1_commit.h).
+ * @endverbatim
+ * Only a store that names its build keeps a shortlist: a real store, with vw2.isa not 0. The
+ * private store of a child, such as a 2D plane inside a 3D plan or the child of a
+ * four-step, has none, and the children of such a plan race as they did.
+ */
 #define VFFT_SHORTLIST_MAX 8
 
-/* 1 = a row of the store's ONE-TRANSFORM cells (q = 1) was banked by this process: the 1D plan raced. A batch child's
- * store also holds its batch row (q = the batch), raced per plane and no part of the shortlist. */
+/*! Returns 1 when this process recorded a row of the store with q = 1: the 1D plan raced. The
+ *  store of a batch child holds the row of its batch as well, with q = the batch: that row
+ *  is raced in each plane, and is no part of the shortlist. */
 static int vfft_child_store_raced_q1(const struct vfft_wisdom_s *S)
 {
     int i;
@@ -292,7 +311,8 @@ static int vfft_child_store_raced_q1(const struct vfft_wisdom_s *S)
             return 1;
     return 0;
 }
-/* the store's q = 1 rows as a store of their own (seeded, not raced); NULL when it has none or memory runs out */
+/*! Returns the rows of the store with q = 1 as a store of their own, not counted as recorded
+ *  here; NULL when there are none, or when memory runs out. */
 static struct vfft_wisdom_s *vfft_child_store_q1(const struct vfft_wisdom_s *S)
 {
     struct vfft_wisdom_s *C;
@@ -328,8 +348,10 @@ static struct vfft_wisdom_s *vfft_child_store_q1(const struct vfft_wisdom_s *S)
     return C;
 }
 
-/* t: VW2_T_C2C, or VW2_T_R2C / VW2_T_C2R (a real row plan); T: the thread count the child plan is created at (a c2c
- * child: one; the real row batch: the plane's, whose one-transform rows are raced and keyed at that count) */
+/*! Builds the key of a shortlist row. t is VW2_T_C2C, or VW2_T_R2C or VW2_T_C2R for a real row
+ *  plan. T is the thread count that the child plan is created at: one for a complex child;
+ *  for the real row batch that of the plane, whose rows of one transform are raced and
+ *  stored at that count. */
 static void vfft_shortlist_key(int t, int N, int inplace, int T, vw2_key_t *k)
 {
     memset(k, 0, sizeof *k);
@@ -343,7 +365,7 @@ static void vfft_shortlist_key(int t, int N, int inplace, int T, vw2_key_t *k)
     k->role = VW2_ROLE_SHORTLIST;
     k->lay = VW2_LAY_IL;
 }
-/* how many candidates the record at (N, placement) names; 0 = no record */
+//! Returns the number of candidates that the row at (t, N, placement, T) names; 0 = no row.
 static int vfft_shortlist_count(const vw2_store_t *st, int t, int N, int inplace, int T)
 {
     const vw2_rec_t *r;
@@ -358,8 +380,8 @@ static int vfft_shortlist_count(const vw2_store_t *st, int t, int N, int inplace
     n = v ? atoi(v) : 0;
     return n < 0 ? 0 : n > VFFT_SHORTLIST_MAX ? VFFT_SHORTLIST_MAX : n;
 }
-/* candidate c (1-based) as a private store a create replays; NULL when the record names no such candidate, or its
- * recipe does not parse */
+/*! Returns candidate c, from 1, as a private store that a create replays; NULL when the row
+ *  names no such candidate, or its tokens do not parse. */
 static struct vfft_wisdom_s *vfft_shortlist_get(const vw2_store_t *st, int t, int N, int inplace, int T, int c)
 {
     struct vfft_wisdom_s *S;
@@ -377,7 +399,8 @@ static struct vfft_wisdom_s *vfft_shortlist_get(const vw2_store_t *st, int t, in
     }
     return S;
 }
-/* the record at (t, N, placement) exists: an empty one (nc=0) is banked where the store has none; 1 = it is there */
+/*! Makes sure that the row at (t, N, placement, T) exists: where the store has none, an empty
+ *  one with nc=0 is recorded. Returns 1 when the row is there. */
 static int vfft_shortlist_ensure(vw2_store_t *st, int t, int N, int inplace, int T)
 {
     vw2_rec_t nr;
@@ -402,8 +425,8 @@ static int vfft_shortlist_ensure(vw2_store_t *st, int t, int N, int inplace, int
     }
     return 1;
 }
-/* the candidates' stores S[0..n) as the record at (N, placement), an older record replaced; 1 = banked (the caller
- * saves the store) */
+/*! Records the stores of the candidates, S[0..n), as the row at (t, N, placement, T), in
+ *  place of an older one. Returns 1 when it is recorded; the caller saves the store. */
 static int vfft_shortlist_put(vw2_store_t *st, int t, int N, int inplace, int T, struct vfft_wisdom_s *const *S, int n)
 {
     vw2_rec_t nr;
@@ -436,4 +459,4 @@ fail:
     return 0;
 }
 
-#endif /* VFFT_IL_WISDOM2_CHILD_H */
+#endif // VFFT_IL_WISDOM2_CHILD_H

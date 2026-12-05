@@ -1,19 +1,22 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* wisdom2_selftest.h — the unit gates for the wisdom2 module, OWNED BY THE
- * MODULE (the thin-driver law): bench files only make calls; every
- * scenario, assertion, and helper lives here beside the code it gates.
- * Zero timing anywhere.
+/*!
+ * @file wisdom2_selftest.h
+ * @brief The tests of the wisdom store, kept with the module.
  *
- * Entry point: vw2_g0_selftest(scratch_dir) -> number of failures (0 = ALL
- * PASS). The scratch dir is created if missing and wiped of wisdom2_*.txt.
+ * A test program only calls the entry: every scenario, every check and every helper is here,
+ * beside the code that it tests. Nothing here measures time.
+ *
+ * The entry is vw2_g0_selftest(dir). It returns the number of failed checks: 0 when all
+ * pass. dir is a scratch directory: it is created when it is missing, and the files of a
+ * store in it are removed first.
  */
 #ifndef VFFT_WISDOM2_SELFTEST_H
 #define VFFT_WISDOM2_SELFTEST_H
 
 #include <stdarg.h>
 #include "wisdom2.h"
-#include "wisdom2_folders.h"   /* T31: the folder choice reads a stamp from before v1.4 */
+#include "wisdom2_folders.h" // T31: the choice of the folder reads a stamp from before 1.4
 
 #if defined(_WIN32)
 #  define VW2__MKDIR(d) _mkdir(d)
@@ -22,12 +25,15 @@
 #  define VW2__MKDIR(d) mkdir(d, 0755)
 #endif
 
+//! The number of failed checks.
 static int vw2__st_fail;
+//! Prints one check with its name, and counts a failure.
 #define VW2_ST_CHECK(cond, name) do { \
     if (cond) printf("  ok   %s\n", name); \
     else { printf("  FAIL %s (line %d)\n", name, __LINE__); vw2__st_fail++; } \
 } while (0)
 
+//! Removes the files of a store from dir: its shards, the quarantine file, the temporary files.
 static inline void vw2__st_wipe(const char *dir)
 {
     char p[700];
@@ -41,6 +47,7 @@ static inline void vw2__st_wipe(const char *dir)
     vw2__sweep_tmps(dir);
 }
 
+//! Reads a file into buf as text. Returns its length, or -1 when it cannot be opened.
 static inline long vw2__st_slurp(const char *path, char *buf, long cap)
 {
     FILE *f = fopen(path, "rb");
@@ -52,6 +59,7 @@ static inline long vw2__st_slurp(const char *path, char *buf, long cap)
     return n;
 }
 
+//! Returns a 1D key with the given transform, length, count, order and placement.
 static inline vw2_key_t vw2__st_key(int t, int n0, long long q, int ord, int pl)
 {
     vw2_key_t k;
@@ -61,12 +69,11 @@ static inline vw2_key_t vw2__st_key(int t, int n0, long long q, int ord, int pl)
     return k;
 }
 
-/* pointer-returning key helper (static ring) so builder call sites can pass
- * the key inline. The builder takes the key BY POINTER on purpose: va_start
- * after a by-value struct parameter is miscompiled by mingw15.2 at
- * -O3 -mavx2 -mfma -march=native (the repo's race flags) — the vararg
- * overflow area is misread once the token count grows. Never put an
- * aggregate parameter directly before "..." in this codebase. */
+/*! Returns a pointer to such a key, from a ring of four, so that a call of the row builder
+ *  can pass the key in place. The builder takes the key by pointer on purpose: with MinGW
+ *  GCC 15.2 at -O3 -mavx2 -mfma -march=native, va_start after a structure passed by value is
+ *  compiled wrong, and the variable arguments are misread once there are many tokens. Never
+ *  put a structure parameter directly before "..." in this code base. */
 static inline const vw2_key_t *vw2__st_keyp(int t, int n0, long long q, int ord, int pl)
 {
     static vw2_key_t ring[4];
@@ -76,7 +83,7 @@ static inline const vw2_key_t *vw2__st_keyp(int t, int n0, long long q, int ord,
     return k;
 }
 
-/* record builder; flat (name, sect, value) triples terminated by NULL name */
+//! Builds a row from a key and triples (name, section, value); a NULL name ends the list.
 static inline vw2_rec_t vw2__st_rec(const vw2_key_t *kp, ...)
 {
     va_list ap;
@@ -94,6 +101,7 @@ static inline vw2_rec_t vw2__st_rec(const vw2_key_t *kp, ...)
     return r;
 }
 
+//! Runs every test of the store in the scratch directory dir. Returns the number of failed checks.
 static inline int vw2_g0_selftest(const char *dir)
 {
     char path[700];
@@ -103,12 +111,12 @@ static inline int vw2_g0_selftest(const char *dir)
     int rc;
 
     vw2__st_fail = 0;
-    setvbuf(stdout, NULL, _IONBF, 0);   /* crash-site visibility */
+    setvbuf(stdout, NULL, _IONBF, 0); //! no buffer: the output shows how far a run came
     VW2__MKDIR(dir);
     vw2__st_wipe(dir);
     printf("[wisdom2_g0] scratch = %s\n", dir);
 
-    /* ---- T1: bank + save + reload round-trip, three shards ------------- */
+    //! T1: record, save and load again, in three shards.
     printf("T1 round-trip:\n");
     vw2_open(&st, dir, 1);
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 4096, 1, VW2_ORD_NAT, VW2_PL_IP),
@@ -116,15 +124,14 @@ static inline int vw2_g0_selftest(const char *dir)
               "ran", 2, "1", "ns", 2, "8891.0", "metric", 2, "fwd1", "units", 2, "ns",
               "arms", 2, "2", "src", 2, "race", "date", 2, "2026-08-19", NULL);
     VW2_ST_CHECK(vw2_bank(&st, &r) == VW2_OK, "bank oop-homed nat record");
-    /* an ord=scr/ip row so the STRIDE shard file also exists in T1 (the
-     * nat/ip record above homes in the OOP shard: order verdicts live with
-     * the engine wisdom) */
+    /* A row with ord=scr and place=ip, so that the scr shard file exists as well: the row
+     * above, with ord=nat and place=ip, lives in the oop shard. */
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 4096, 8, VW2_ORD_SCR, VW2_PL_IP),
               "eng", 1, "stride", "chain", 1, "8.8.8.8",
               "ran", 2, "8", "ns", 2, "9000.0", "metric", 2, "fwd1", "units", 2, "ns",
               "src", 2, "race", "date", 2, "2026-08-19", NULL);
     VW2_ST_CHECK(vw2_bank(&st, &r) == VW2_OK, "bank stride-family record");
-    /* its ref target (so lookups on it stay valid across the suite) */
+    //! The target of its ref=, so that lookups of it stay valid through the tests.
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 4096, 1, VW2_ORD_SCR, VW2_PL_OOP),
               "eng", 1, "zsplit", "chain", 1, "8.8.8.8", "t2q", 1, "3",
               "ran", 2, "1", "ns", 2, "4400.0", "metric", 2, "joint2", "units", 2, "ns",
@@ -162,9 +169,9 @@ static inline int vw2_g0_selftest(const char *dir)
     snprintf(path, sizeof path, "%s/%s", dir, vw2_shard_name[VW2_SHARD_2D]);
     VW2_ST_CHECK(vw2__st_slurp(path, buf, sizeof buf) > 0, "2d shard file exists");
 
-    /* ---- T2: idempotent re-save (equal record replaces, bytes stable) -- */
+    //! T2: a second save changes nothing: an equal row replaces, and the bytes stay.
     printf("T2 idempotency:\n");
-    /* the nat/ip record homes in the OOP shard */
+    //! The row with ord=nat and place=ip lives in the oop shard.
     snprintf(path, sizeof path, "%s/%s", dir, vw2_shard_name[VW2_SHARD_OOP]);
     vw2__st_slurp(path, buf, sizeof buf);
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 4096, 1, VW2_ORD_NAT, VW2_PL_IP),
@@ -176,7 +183,7 @@ static inline int vw2_g0_selftest(const char *dir)
     vw2__st_slurp(path, buf2, sizeof buf2);
     VW2_ST_CHECK(!strcmp(buf, buf2), "file bytes identical after identical re-bank");
 
-    /* ---- T3: legend/header byte-identity ------------------------------- */
+    //! T3: the header and the legend are the same bytes every time.
     printf("T3 header:\n");
     {
         char want[4096]; size_t off = 0; int i; int okhdr;
@@ -187,10 +194,10 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(okhdr, "writer-emitted header matches the module rule table byte-for-byte");
     }
 
-    /* ---- T4: carry-unknown-forward (tokens, records, directives) ------- */
+    //! T4: what is unknown goes through: tokens, rows and directives.
     printf("T4 carry-unknown:\n");
-    /* T4's records are ord=scr/ip -> the STRIDE shard is their home (path
-     * still points at the OOP file from T2) */
+    /* The rows of T4 have ord=scr and place=ip, so they live in the scr shard; path still
+     * names the oop file of T2. */
     snprintf(path, sizeof path, "%s/%s", dir, vw2_shard_name[VW2_SHARD_STRIDE]);
     {
         FILE *f = fopen(path, "ab");
@@ -217,7 +224,7 @@ static inline int vw2_g0_selftest(const char *dir)
     VW2_ST_CHECK(strstr(buf, "zz_future=7") != NULL, "unknown token survives resave");
     VW2_ST_CHECK(strstr(buf, "t=zzz") != NULL, "unknown-transform record carried opaque");
     VW2_ST_CHECK(strstr(buf, "@futuredirective payload=opaque") != NULL, "unknown directive carried opaque");
-    /* second save cycle: opaque lines survive again, exactly once */
+    //! A second save: the text lines are still there, once each.
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 96, 2, VW2_ORD_SCR, VW2_PL_IP),
               "eng", 1, "stride", "ran", 2, "2", "src", 2, "race", "date", 2, "2026-08-19", NULL);
     vw2_bank(&st, &r);
@@ -229,7 +236,7 @@ static inline int vw2_g0_selftest(const char *dir)
     }
     vw2_close(&st);
 
-    /* ---- T5: version refuse + poison (file never clobbered) ------------ */
+    //! T5: a wrong version is refused and the file is poisoned: it is never written over.
     printf("T5 version-refuse:\n");
     snprintf(path, sizeof path, "%s/%s", dir, vw2_shard_name[VW2_SHARD_OOP]);
     {
@@ -256,7 +263,7 @@ static inline int vw2_g0_selftest(const char *dir)
     vw2_close(&st);
     remove(path);
 
-    /* ---- T6: stale .tmp sweep at open ----------------------------------- */
+    //! T6: the open removes old temporary files.
     printf("T6 tmp-sweep:\n");
     snprintf(path, sizeof path, "%s/%s.tmp.12345", dir, vw2_shard_name[VW2_SHARD_STRIDE]);
     { FILE *f = fopen(path, "wb"); if (f) { fprintf(f, "junk from a crashed writer\n"); fclose(f); } }
@@ -264,10 +271,10 @@ static inline int vw2_g0_selftest(const char *dir)
     { FILE *f = fopen(path, "rb"); VW2_ST_CHECK(f == NULL, "stale pid-suffixed .tmp swept at open"); if (f) fclose(f); }
     vw2_close(&st);
 
-    /* ---- T7: two-store merge-on-save (concurrent sessions) ------------- */
+    //! T7: two stores on one directory: the save merges with the disk.
     printf("T7 merge-on-save:\n");
     vw2_open(&sa, dir, 1);
-    vw2_open(&sb, dir, 1);            /* B loads BEFORE A saves */
+    vw2_open(&sb, dir, 1); //! B loads before A saves
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 512, 8, VW2_ORD_SCR, VW2_PL_IP),
               "eng", 1, "stride", "chain", 1, "8.8.8",
               "ran", 2, "8", "src", 2, "race", "date", 2, "2026-08-19", NULL);
@@ -287,7 +294,7 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(vw2_lookup(&st, &qb) != NULL, "B's cell present");
     }
 
-    /* ---- T8: merge rank + date tie-break -------------------------------- */
+    //! T8: the merge: the rank of the source, then the date.
     printf("T8 merge-rank:\n");
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 512, 8, VW2_ORD_SCR, VW2_PL_IP),
               "eng", 1, "stride", "chain", 1, "4.128",
@@ -328,10 +335,10 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(hit && !strcmp(vw2_rec_get(hit, "chain"), "16.32"), "replacement served");
     }
 
-    /* ---- T9: cross-metric refusal ---------------------------------------- */
+    //! T9: a row with another metric is refused.
     printf("T9 cross-metric:\n");
-    /* re-establish the fwd1 incumbent at this key: it homes in the OOP
-     * shard, and T5 deleted that file */
+    /* The row with metric fwd1 is put back at this key first: it lives in the oop shard, and
+     * T5 deleted that file. */
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 4096, 1, VW2_ORD_NAT, VW2_PL_IP),
               "mode", 1, "zcasc",
               "ran", 2, "1", "ns", 2, "8891.0", "metric", 2, "fwd1", "units", 2, "ns",
@@ -351,7 +358,7 @@ static inline int vw2_g0_selftest(const char *dir)
     VW2_ST_CHECK(rc == VW2_EMETRIC, "metric-less challenger cannot replace a measured incumbent");
     vw2_rec_free(&r);
 
-    /* ---- T10: wildcard law ------------------------------------------------ */
+    //! T10: the rule of the wildcards.
     printf("T10 wildcards:\n");
     {
         vw2_key_t wk = vw2__st_key(VW2_T_C2C, 8192, -1, VW2_ORD_ANY, VW2_PL_ANY);
@@ -384,7 +391,7 @@ static inline int vw2_g0_selftest(const char *dir)
     VW2_ST_CHECK(vw2_save(&st) == VW2_OK, "save wildcard state");
     vw2_close(&st);
 
-    /* ---- T11: seeds never served (wildcard AND concrete keys) ------------ */
+    //! T11: a seed row is never served, with a wildcard or with an exact key.
     printf("T11 seeds:\n");
     vw2_open(&st, dir, 1);
     {
@@ -405,7 +412,7 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(vw2_lookup(&st, &q) == NULL, "concrete-key seed is never served either");
     }
 
-    /* ---- T12: the disk guard (a bank is always accepted in memory) -------- */
+    //! T12: the guard of the disk: a row is always accepted in memory.
     printf("T12 read-only:\n");
     vw2_close(&st);
     vw2_open(&st, dir, 0);
@@ -435,7 +442,7 @@ static inline int vw2_g0_selftest(const char *dir)
     }
     vw2_close(&st);
 
-    /* ---- T13: ref= parse --------------------------------------------------- */
+    //! T13: the parsing of ref=.
     printf("T13 ref:\n");
     {
         vw2_key_t k;
@@ -445,7 +452,7 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(vw2_ref_parse("cell(t=c2c,n=4096)", &k) == 0, "partial ref refused (full key required)");
     }
 
-    /* ---- T14: quarantine append (guarded, raw to EOL) ---------------------- */
+    //! T14: the quarantine file: guarded, and raw= runs to the end of the line.
     printf("T14 quarantine:\n");
     vw2_open(&st, dir, 1);
     VW2_ST_CHECK(vw2_quarantine_append(&st, "garbage-variant-token", "oop_wisdom.txt:45",
@@ -459,7 +466,7 @@ static inline int vw2_g0_selftest(const char *dir)
           "raw= runs to end of line, escape-free");
     VW2_ST_CHECK(!strncmp(buf, VW2_MAGIC " ", 5), "quarantine file carries the version header");
 
-    /* ---- T15: empty-payload round-trip -------------------------------------- */
+    //! T15: a row with an empty payload reads back as it was written.
     printf("T15 empty-payload:\n");
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 40, 2, VW2_ORD_SCR, VW2_PL_IP),
               "ran", 2, "2", "src", 2, "race", "date", 2, "2026-08-19", NULL);
@@ -482,13 +489,14 @@ static inline int vw2_g0_selftest(const char *dir)
     VW2_ST_CHECK(strstr(buf, "place=ip isa=") != NULL && strstr(buf, " | - | ran=2") != NULL,
                  "empty section carries the '-' marker");
 
-    /* ---- T16: shard routing (prime / trig) ----------------------------------- */
+    //! T16: the shard of a row: the prime shard, and the trigonometric transforms.
     printf("T16 routing:\n");
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 1009, 1, VW2_ORD_NAT, VW2_PL_OOP),
               "eng", 1, "bluestein", "m", 1, "2048", "b", 1, "1",
               "ran", 2, "1", "src", 2, "race", "date", 2, "2026-08-19", NULL);
     VW2_ST_CHECK(vw2_bank(&st, &r) == VW2_OK, "bank bluestein record");
-    r = vw2__st_rec(vw2__st_keyp(VW2_T_DHT, 257, 4, VW2_ORD_NAT, VW2_PL_IP),   /* the one trig transform outside the real shard */
+    //! The DHT: the one trigonometric transform outside the real shard.
+    r = vw2__st_rec(vw2__st_keyp(VW2_T_DHT, 257, 4, VW2_ORD_NAT, VW2_PL_IP),
               "eng", 1, "stride", "chain", 1, "16.16",
               "ran", 2, "4", "src", 2, "migrated", "from", 2, "spike_wisdom.txt:10", NULL);
     VW2_ST_CHECK(vw2_bank(&st, &r) == VW2_OK, "bank re-keyed trig record");
@@ -500,10 +508,10 @@ static inline int vw2_g0_selftest(const char *dir)
     vw2__st_slurp(path, buf, sizeof buf);
     VW2_ST_CHECK(strstr(buf, "t=dht n=257") != NULL, "trig routed to the stride shard");
 
-    /* ---- T17: unknown KEY token => invisible + opaque carry ------------------- */
-    /* (nthreads= is a KNOWN key axis since v1.3: the row below parses as an
-     * nthreads=8 row — invisible to the one-thread lookup, re-emitted by the
-     * key formatter — so the opaque-carry path is not exercised here) */
+    /* T17: a key token that a lookup does not match. nthreads= is a known key field since
+     * 1.3, so the row below parses as a row for 8 threads: a lookup at one thread does not
+     * see it, and the save writes its key again. The path that carries an unknown key token
+     * as text is not tested here. */
     printf("T17 unknown-key-token:\n");
     {
         FILE *f = fopen(path, "ab");
@@ -522,7 +530,7 @@ static inline int vw2_g0_selftest(const char *dir)
     vw2__st_slurp(path, buf, sizeof buf);
     VW2_ST_CHECK(strstr(buf, "nthreads=8") != NULL, "future-key-axis record survives resave verbatim");
 
-    /* ---- T18: minor-version acceptance ----------------------------------------- */
+    //! T18: a file of another minor version is accepted.
     printf("T18 minor-version:\n");
     snprintf(path, sizeof path, "%s/%s", dir, vw2_shard_name[VW2_SHARD_3D]);
     {
@@ -544,7 +552,7 @@ static inline int vw2_g0_selftest(const char *dir)
     vw2_close(&st);
     remove(path);
 
-    /* ---- T19: CRLF tolerance ------------------------------------------------------ */
+    //! T19: lines that end in CR LF are read.
     printf("T19 crlf:\n");
     {
         FILE *f = fopen(path, "wb");
@@ -563,7 +571,7 @@ static inline int vw2_g0_selftest(const char *dir)
     vw2_close(&st);
     remove(path);
 
-    /* ---- T20: field-scoped promotion ------------------------------------------------ */
+    //! T20: one field of a row is set.
     printf("T20 update-field:\n");
     vw2_open(&st, dir, 1);
     {
@@ -580,7 +588,7 @@ static inline int vw2_g0_selftest(const char *dir)
               "promoted field survives reload");
     }
 
-    /* ---- T21: re-route migration scrubs the old shard --------------------------------- */
+    //! T21: a row that moves to another shard is removed from the old one.
     printf("T21 re-route:\n");
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 337, 1, VW2_ORD_NAT, VW2_PL_OOP),
               "eng", 1, "classic", "chain", 1, "337",
@@ -608,7 +616,7 @@ static inline int vw2_g0_selftest(const char *dir)
     vw2__st_slurp(path, buf, sizeof buf);
     VW2_ST_CHECK(strstr(buf, "n=337") != NULL, "record lives in the new shard");
 
-    /* ---- T22: dangling ref => MISS ------------------------------------------------------ */
+    //! T22: a row whose ref= has no target is not served.
     printf("T22 dangling-ref:\n");
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 6144, 1, VW2_ORD_NAT, VW2_PL_IP),
               "mode", 1, "zcasc", "ref", 1, "cell(t=c2c,n=6144,q=1,ord=scr,place=oop)",
@@ -627,7 +635,7 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(vw2_lookup(&st, &q) != NULL, "signpost serves once the target exists");
     }
 
-    /* ---- T22b: a role=comp signpost resolves ONLY against the comp row ------------------ */
+    //! T22b: a ref= with role=comp finds only the comp row.
     printf("T22b comp-signpost:\n");
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 12288, 1, VW2_ORD_SCR, VW2_PL_IP),
               "mode", 1, "zcasc", "ref", 1, "cell(t=c2c,n=12288,q=1,ord=scr,place=oop,role=comp)",
@@ -653,7 +661,7 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(vw2_lookup(&st, &q) != NULL, "comp signpost serves once the comp recipe exists");
     }
 
-    /* ---- T23: wildcard precedence (q=*-only beats ord/place wildcards) ------------------- */
+    //! T23: among wildcards, q=* alone comes before ord=* or place=*.
     printf("T23 wildcard-precedence:\n");
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 3072, 7, VW2_ORD_ANY, VW2_PL_ANY),
               "eng", 1, "engB", "ran", 2, "1",
@@ -672,21 +680,21 @@ static inline int vw2_g0_selftest(const char *dir)
               "q=*-only record beats ord/place wildcard regardless of order");
     }
 
-    /* ---- T24: request keys never carry wildcards ------------------------------------------ */
+    //! T24: a request key never carries a wildcard.
     printf("T24 request-wildcard-guard:\n");
     {
         vw2_key_t q = vw2__st_key(VW2_T_C2C, 3072, -1, VW2_ORD_NAT, VW2_PL_OOP);
         VW2_ST_CHECK(vw2_lookup(&st, &q) == NULL, "wildcard request refused (NULL)");
     }
 
-    /* ---- T25: lexical law at the write entry ------------------------------------------------ */
+    //! T25: the lexical rules, where a token is written.
     printf("T25 lexical:\n");
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 88, 1, VW2_ORD_SCR, VW2_PL_IP), NULL);
     VW2_ST_CHECK(vw2_rec_set(&r, 1, "chain", "8 | 32") == VW2_EVALUE, "value with pipe/space refused");
     VW2_ST_CHECK(vw2_rec_set(&r, 1, "bad name", "x") == VW2_EVALUE, "name with space refused");
     vw2_rec_free(&r);
 
-    /* ---- T26: long-line round-trip (no length limit) ----------------------------------------- */
+    //! T26: a very long line reads back whole: a line has no limit of length.
     printf("T26 long-line:\n");
     {
         static char big[6000];
@@ -709,7 +717,7 @@ static inline int vw2_g0_selftest(const char *dir)
         }
     }
 
-    /* ---- T27: @meta round-trip ------------------------------------------------------------------ */
+    //! T27: the meta line is kept through a save.
     printf("T27 meta:\n");
     vw2_set_meta(&st, "host=i9-14900KF isa=avx2 l1d=49152");
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 208, 2, VW2_ORD_SCR, VW2_PL_IP),
@@ -729,7 +737,7 @@ static inline int vw2_g0_selftest(const char *dir)
           "@meta survives the resave");
     vw2_close(&st);
 
-    /* ---- T28: zero-byte / headerless file => poison ------------------------------------------------ */
+    //! T28: a file of zero bytes, or with no header, is poisoned.
     printf("T28 headerless:\n");
     snprintf(path, sizeof path, "%s/%s", dir, vw2_shard_name[VW2_SHARD_3D]);
     { FILE *f = fopen(path, "wb"); if (f) fclose(f); }
@@ -742,10 +750,10 @@ static inline int vw2_g0_selftest(const char *dir)
     vw2_close(&st);
     remove(path);
 
-    /* ---- T29: vw2_save_banked writes only THIS process's rows ---------------------------------------
-     * Two stores on one directory stand for two processes. A loads, B loads; B
-     * re-races cell X and saves; A banks cell Y and saves its own rows. A's
-     * older copy of X must not come back, and both Y and B's X are on disk. */
+    /* T29: vw2_save_banked writes only the rows that this process recorded. Two stores on one
+     * directory stand for two processes. A loads, and B loads. B measures row X again and
+     * saves; A records row Y and saves its own rows. The older copy of X in A must not come
+     * back, and both Y and the X of B are on the disk. */
     printf("T29 own-rows save:\n");
     vw2__st_wipe(dir);
     vw2_open(&sa, dir, 1);
@@ -754,8 +762,8 @@ static inline int vw2_g0_selftest(const char *dir)
     vw2_bank(&sa, &r);
     VW2_ST_CHECK(vw2_save_banked(&sa) == VW2_OK, "the first own-rows save writes the banked row");
     vw2_close(&sa);
-    vw2_open(&sa, dir, 1);                               /* process A: holds X = old */
-    vw2_open(&sb, dir, 1);                               /* process B */
+    vw2_open(&sa, dir, 1); //! process A: it holds the old X
+    vw2_open(&sb, dir, 1); //! process B
     r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 640, 4, VW2_ORD_SCR, VW2_PL_IP),
               "eng", 1, "stride", "f", 1, "new", "ran", 2, "4", "src", 2, "race", "date", 2, "2026-10-04", NULL);
     vw2_bank(&sb, &r);
@@ -776,7 +784,7 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(y != NULL, "A's own row Y is on disk");
     }
     vw2_close(&st);
-    /* the full save keeps its meaning: every resident of a dirty shard is written */
+    //! The full save is unchanged: it writes every row of a dirty shard.
     vw2_open(&sa, dir, 1);
     vw2__st_wipe(dir);
     {
@@ -793,7 +801,7 @@ static inline int vw2_g0_selftest(const char *dir)
     }
     vw2_close(&st);
 
-    /* ---- T30: the store lock ----------------------------------------------------------------------- */
+    //! T30: the lock of the store.
     printf("T30 store lock:\n");
     {
         vw2_lock_t held = vw2__lock(dir, 0), second;
@@ -820,7 +828,7 @@ static inline int vw2_g0_selftest(const char *dir)
     }
     vw2_close(&st);
 
-    /* ---- T31: the build's instruction set on every row (isa=, v1.4) ------------ */
+    //! T31: the instruction set of the build on every row (isa=, format 1.4).
     printf("T31 isa:\n");
     {
         const int me = vw2__build_isa(), other = me == VW2_ISA_AVX512 ? VW2_ISA_AVX2 : VW2_ISA_AVX512;
@@ -830,7 +838,7 @@ static inline int vw2_g0_selftest(const char *dir)
         int i, n;
         vw2__st_wipe(dir);
 
-        /* a bank writes this build's isa= into the key; a request (no isa=) finds it */
+        //! A recorded row gets this build's isa= in its key; a request, with none, finds it.
         vw2_open(&st, dir, 1);
         r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 512, 1, VW2_ORD_NAT, VW2_PL_OOP),
                   "eng", 1, "k1", "ran", 2, "1", "src", 2, "race", "date", 2, "2026-11-14", NULL);
@@ -851,7 +859,7 @@ static inline int vw2_g0_selftest(const char *dir)
         }
         vw2_close(&st);
 
-        /* rows without isa= (files from before v1.4): the stamp's build, else this build's */
+        //! Rows with no isa=, from files before 1.4: the build of the stamp, else this build.
         vw2__st_wipe(dir);
         f = fopen(path, "wb");
         if (f) {
@@ -875,7 +883,8 @@ static inline int vw2_g0_selftest(const char *dir)
         }
         snprintf(path, sizeof path, "%s/%s", dir, vw2_shard_name[VW2_SHARD_3D]);
         f = fopen(path, "wb");
-        if (f) {   /* unstamped, in a store whose first stamped file (oop) names the other build */
+        //! No stamp here; the first stamped file of the store, oop, names the other build.
+        if (f) {
             fprintf(f, VW2_MAGIC " 1.3\n");
             fprintf(f, "@cell t=c2c n=8x8x8 q=1 ord=nat place=oop lay=il | chain=8 | ran=1 src=race\n");
             fclose(f);
@@ -895,7 +904,7 @@ static inline int vw2_g0_selftest(const char *dir)
             for (i = 0; i < st.nrec; i++) if (st.rec[i].key.isa == me) n++;
             VW2_ST_CHECK(n == st.nrec, "every row in the table is this build's");
         }
-        /* the same key banked by this build: two rows on disk, one per build */
+        //! The same key recorded by this build: two rows on the disk, one for each build.
         r = vw2__st_rec(vw2__st_keyp(VW2_T_C2C, 600, 1, VW2_ORD_NAT, VW2_PL_OOP),
                   "eng", 1, "k1", "il_route", 1, "chain3", "ran", 2, "1", "src", 2, "race", "date", 2, "2026-11-14", NULL);
         VW2_ST_CHECK(vw2_bank(&st, &r) == VW2_OK, "bank the other build's cell for this build");
@@ -908,9 +917,10 @@ static inline int vw2_g0_selftest(const char *dir)
         snprintf(want, sizeof want, "@cell t=c2c n=600 q=1 ord=nat place=oop isa=%s | eng=k1 il_route=chain3", mn);
         VW2_ST_CHECK(strstr(buf, want) != NULL, "this build's row of the same cell beside it");
 
-        /* a save writes the other build's rows as they are on disk, not its own older copy */
+        //! A save writes the other build's rows as the disk has them, not its own older copy.
         vw2_open(&st, dir, 1);
-        {   /* meanwhile the other build re-races its row: the file now holds a newer verdict */
+        //! Meanwhile the other build measures its row again: the file now holds a newer row.
+        {
             char *edit = strstr(buf, "il_route=ztt");
             if (edit) memcpy(edit, "il_route=2p ", 12);
             f = fopen(path, "wb");
@@ -927,7 +937,7 @@ static inline int vw2_g0_selftest(const char *dir)
         snprintf(want, sizeof want, "place=oop isa=%s | eng=k1 il_route=ztt", on);
         VW2_ST_CHECK(strstr(buf2, want) == NULL, "its older copy is not written back");
 
-        /* a save into another directory carries the other build's rows */
+        //! A save to another directory takes the rows of the other build along.
         vw2_open(&st, dir, 1);
         snprintf(line, sizeof line, "%s/isa_copy", dir);
         VW2__MKDIR(line);
@@ -942,7 +952,7 @@ static inline int vw2_g0_selftest(const char *dir)
         vw2__st_wipe(line);
         remove(line);
 
-        /* a store with no stamp at all: its rows are this build's */
+        //! A store with no stamp at all: its rows are those of this build.
         vw2__st_wipe(dir);
         snprintf(path, sizeof path, "%s/%s", dir, vw2_shard_name[VW2_SHARD_PRIME]);
         f = fopen(path, "wb");
@@ -958,7 +968,7 @@ static inline int vw2_g0_selftest(const char *dir)
         }
         vw2_close(&st);
 
-        /* an instruction set this reader does not know: carried as it is, never served */
+        //! An instruction set that this reader does not know: carried as it is, never served.
         vw2__st_wipe(dir);
         snprintf(path, sizeof path, "%s/%s", dir, vw2_shard_name[VW2_SHARD_OOP]);
         f = fopen(path, "wb");
@@ -981,7 +991,7 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(strstr(buf, "@cell t=c2c n=700 q=1 ord=nat place=oop isa=neon | eng=k1 | ran=1 src=race") != NULL,
                      "... and carried verbatim");
 
-        /* the fallback tiers never reach another build's row */
+        //! The second phases of the lookup never reach the row of another build.
         vw2__st_wipe(dir);
         f = fopen(path, "wb");
         if (f) {
@@ -994,13 +1004,13 @@ static inline int vw2_g0_selftest(const char *dir)
         {
             vw2_key_t q = vw2__st_key(VW2_T_C2C, 800, 4, VW2_ORD_NAT, VW2_PL_OOP);
             vw2_key_t q2 = vw2__st_key(VW2_T_C2C, 801, 1, VW2_ORD_NAT, VW2_PL_OOP);
-            q2.lay = VW2_LAY_IL;   /* the lay=ANY fallback tier */
+            q2.lay = VW2_LAY_IL; //! the second phase, for a row without a layout
             VW2_ST_CHECK(vw2_lookup(&st, &q) == NULL, "the wildcard tier does not reach the other build's row");
             VW2_ST_CHECK(vw2_lookup(&st, &q2) == NULL, "the lay fallback tier does not reach it");
         }
         vw2_close(&st);
 
-        /* a part plan's store names no build: its rows carry no isa= */
+        //! The store of a part plan names no build: its rows carry no isa=.
         {
             vw2_store_t part;
             char kb[192];
@@ -1014,7 +1024,7 @@ static inline int vw2_g0_selftest(const char *dir)
             vw2_close(&part);
         }
 
-        /* the stamp names the machine; an older stamp differs only by isa= */
+        //! The stamp names the machine; an older stamp differs in isa= only.
         VW2_ST_CHECK(vw2_meta_same_machine("host=x-test isa=avx2 l1d=1 pcores=2", "host=x-test l1d=1 pcores=2"),
                      "an older stamp with isa= names the same machine");
         VW2_ST_CHECK(vw2_meta_same_machine("host=x-test isa=avx512 l1d=1 pcores=2", "host=x-test l1d=1 pcores=2"),
@@ -1023,7 +1033,8 @@ static inline int vw2_g0_selftest(const char *dir)
                      "a stamp of another machine does not");
         VW2_ST_CHECK(vw2_meta_same_cpu("host=x-test isa=avx2 l1d=1", "host=x-test l1d=1 pcores=2"),
                      "a stamp from before the core counts, same host");
-        /* a virtual machine shows core counts of its own: its identity (vm=) names the CPU of the same host and caches */
+        /* A virtual machine shows core counts of its own: its identity, with vm=, names the CPU
+         * with the same host and caches. */
         VW2_ST_CHECK(vw2_meta_same_machine("host=x-test l1d=1 l2=2 l3=3 pcores=8 ecores=16",
                                            "host=x-test l1d=1 l2=2 l3=3 pcores=16 ecores=0 vm=1"),
                      "a virtual machine's identity names the CPU of the same host and caches, whatever its core counts");
@@ -1033,7 +1044,8 @@ static inline int vw2_g0_selftest(const char *dir)
         VW2_ST_CHECK(!vw2_meta_same_machine("host=x-test l1d=1 l2=2 l3=3 pcores=8 ecores=16",
                                             "host=x-test l1d=1 l2=2 l3=3 pcores=16 ecores=0"),
                      "a real machine's identity does not: its core counts are compared");
-        {   /* the folder choice takes a folder stamped the older way */
+        //! The choice of the folder takes a folder with a stamp of the older kind.
+        {
             char root[700], sub[760], name[128];
             snprintf(root, sizeof root, "%s/isa_root", dir);
             VW2__MKDIR(root);
@@ -1055,4 +1067,4 @@ static inline int vw2_g0_selftest(const char *dir)
     return vw2__st_fail;
 }
 
-#endif /* VFFT_WISDOM2_SELFTEST_H */
+#endif // VFFT_WISDOM2_SELFTEST_H

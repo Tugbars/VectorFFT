@@ -1,59 +1,73 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* wisdom2.h — THE VectorFFT wisdom store: the only parser and the only
- * writer of the @vw2 grammar, everywhere (library, calibrators, benches,
- * gates). Read src/core/wisdom2/README.md before changing anything here;
- * the README is the declaration of record and co-evolves with this file in
- * the same change.
+/*!
+ * @file wisdom2.h
+ * @brief The wisdom store: the only parser and the only writer of its file format, for the
+ *        library and for every tool.
  *
- * Layering: this module is STORAGE ONLY. It owns key/record/file mechanics
- * (parse, emit, lookup, bank, merge, atomic save). It never measures, never
- * builds plans, never reads env route-forces — those live in the planners
- * and the create path. The env-law TABLE below is data the create path
- * consults; the module itself takes no env-dependent decisions except the
- * wisdom-directory resolution at open.
+ * Read wisdom2/README.md before a change here. The README states the format and its rules,
+ * and it changes together with this file, in the same change.
  *
- * Grammar invariants enforced here (per README §3):
- *   - version header checked: bad magic / major > supported / MISSING
- *     header (zero-byte or truncated file) => file refused, one loud stderr
- *     line, per-file POISON (banking/saving disabled so a save can never
- *     clobber a file we could not read). Never silently empty.
- *   - unknown tokens, unknown records, and unknown directives are carried
- *     VERBATIM through load -> bank -> save. A line this parser cannot
- *     fully OWN (unknown transform, unknown key token, bare or duplicate
- *     payload token) is carried opaque as a whole — no code path
- *     parses-and-truncates. Lines have no length limit (growing reader).
- *   - wildcards (q=* / ord=* / place=*) are legal only on migrated records
- *     (from= required); the writer refuses a fresh wildcard bank. Requests
- *     never carry wildcards (lookup refuses them loudly).
- *   - one dedup (full key tuple), merge law rank-first:
- *     race/migrated > env > seed > unknown-src; higher rank replaces
- *     unconditionally; at equal rank newer date wins, dated beats dateless,
- *     and cross-metric (or asymmetric metric/units presence when the
- *     incumbent is measured) replacement is refused.
- *   - records are EMITTED BY RESIDENCY: save writes a record into the shard
- *     file it lives in. Only vw2_bank re-routes (and then marks both the
- *     old and new shard dirty and scrubs the stale disk copy on save).
- *   - saves are dirty-only, merge-on-save, atomic (pid-suffixed tmp +
- *     MoveFileEx / rename), with every write checked — a failed emit
- *     removes the tmp and leaves the old file intact. Stale tmps are swept
- *     at OPEN only (never during a save's merge re-read).
- *   - A BANK IS ALWAYS ACCEPTED IN MEMORY (owner, 2026-10-04): `writable`
- *     guards the DISK only (vw2_save, the quarantine). A store that cannot
- *     be written still keeps and serves every winner for its process.
- *   - EVERY SAVE HOLDS THE STORE LOCK (<dir>/wisdom2.lock, an OS file lock,
- *     released when its holder dies) across its read-merge-replace, so two
- *     processes saving at once lose no row. vw2_save writes every resident
- *     of a dirty shard (tools, migrations, the explicit save); the create
- *     path's vw2_save_banked writes only the rows THIS process banked
- *     (vw2_rec_t.own), so a copy loaded earlier never overwrites a row
- *     another process raced since.
- *   - ONE BUILD'S ROWS ARE THE TABLE (isa=, v1.4; owner, 2026-11-14). Every
- *     row names the instruction set of the build that raced it. A store
- *     opened by a build holds only that build's rows in its table, so no
- *     lookup and no scan of the table can serve another build's verdict;
- *     the other builds' rows are set aside at load as text and written back
- *     at every save of their shard, from the disk's copy as it is then.
+ * What the store is. A row holds the winner of a race for one problem, so that a later
+ * create is served without a race. A store is a directory with a few text files, one for
+ * each family of rows; the code calls such a file a shard. This module is storage only. It
+ * owns the keys, the rows and the files: parsing, writing, lookup, recording, merging, and
+ * the save that replaces a file in one step. It never measures, it builds no plan, and it
+ * reads no environment setting that forces an engine: those belong to the planners and to
+ * the create. The table of environment settings below is data that the create consults. The
+ * one decision that the module takes from the environment is the directory of the store, at
+ * the open.
+ *
+ * The rules that the code here keeps; the README has them in full:
+ * @verbatim
+ *   the header        The first line of a file names the format and its version. A wrong
+ *                     name, a major version above the supported one, or no header at all (a
+ *                     file of zero bytes, or one cut short) refuses the file with one line
+ *                     on standard error and marks it poisoned: no row is recorded to it and
+ *                     no save writes it, so a save can never destroy a file that could not
+ *                     be read. A file is never taken as empty without a word.
+ *   unknown text      Unknown tokens, unknown kinds of row and unknown directives go
+ *                     through load, record and save as they are. A line that this parser
+ *                     cannot own whole (an unknown transform, an unknown key token, a
+ *                     payload token with no value or given twice) is carried whole, as
+ *                     text: no path parses a part of a line and drops the rest. A line has
+ *                     no limit of length.
+ *   wildcards         q=*, ord=* and place=* are legal only on a migrated row, which
+ *                     carries from=. A new row with a wildcard is refused. A request never
+ *                     carries one: a lookup refuses it with a message.
+ *   one row a key     Rows are compared by the whole key. When two meet, the source decides
+ *                     first: a race or a migration, above env, above seed, above an unknown
+ *                     source; the higher replaces the lower without condition. Between
+ *                     equal sources the newer date wins, and a dated row beats one without
+ *                     a date. A row measured with another metric or unit, or with none
+ *                     where the present row has one, is refused.
+ *   where a row is    A save writes a row into the shard file that it lives in. Only
+ *                     vw2_bank chooses a shard. When that moves a row, both shards are
+ *                     marked dirty, and the save removes the old copy from the disk.
+ *   the save          Only the dirty shards are written. Each is merged with the file as it
+ *                     is on the disk at that moment, written to a temporary file named with
+ *                     the process id, and put in place by one rename, with every write
+ *                     checked: a write that fails removes the temporary file and leaves the
+ *                     old file whole. Temporary files that a dead writer left are removed
+ *                     at the open only.
+ *   memory first      A row is always accepted in memory. `writable` guards the disk only:
+ *                     the save and the quarantine file. A store that cannot be written
+ *                     still keeps every winner, and serves it for its process.
+ *   the store lock    Every save holds the lock of the store (wisdom2.lock in its
+ *                     directory: a lock of the operating system, released when its holder
+ *                     dies) across its read, merge and replace, so two processes that save
+ *                     at once lose no row. vw2_save writes every row of a dirty shard: for
+ *                     the tools, the migrations and the explicit save. vw2_save_banked,
+ *                     the save of a create, writes only the rows that this process
+ *                     recorded (vw2_rec_t.own), so a copy loaded earlier never overwrites a
+ *                     row that another process measured since.
+ *   one build's rows  Every row names the instruction set of the build that measured it
+ *                     (isa=, format 1.4). The table of an open store holds the rows of its
+ *                     own build only, so no lookup and no scan can serve the row of another
+ *                     build. The rows of the other builds are set aside at the load, as
+ *                     text, and written back at every save of their shard, from the copy on
+ *                     the disk as it is then.
+ * @endverbatim
  */
 #ifndef VFFT_WISDOM2_H
 #define VFFT_WISDOM2_H
@@ -64,7 +78,7 @@
 #include <stdint.h>
 #include <errno.h>
 #include <limits.h>
-#include "common/support/build_isa.h"   /* VFFT_ISA_NAME: the build whose rows a store serves */
+#include "common/support/build_isa.h" // VFFT_ISA_NAME: the build whose rows a store serves
 
 #if defined(_WIN32)
 #  include <windows.h>
@@ -81,25 +95,32 @@
 #  define VW2__GETPID() getpid()
 #endif
 
-/* ---------------------------------------------------------------- version */
+/*!
+ * @name The format and its version
+ * @{
+ */
 
 #ifdef VFFT_FLOAT
-/* THE FP32 STORE (vfftf.c, owner 2026-11-10): its own file beside the FP64 shards, whose first line
- * names its precision; the FP64 loader refuses it ("@vw2 " does not match) and this one refuses the
- * FP64 files, so neither precision reads the other's verdicts. */
+/* The store of the float library (vfftf.c): files of its own beside those of the double
+ * library, whose first line names the precision. The loader of the double library refuses
+ * them, because "@vw2 " does not match, and this one refuses the files of the double
+ * library: neither precision reads the winners of the other. */
 #define VW2_MAGIC        "@vw2f"
 #else
 #define VW2_MAGIC        "@vw2"
 #endif
-#define VW2_MAJOR        1
-#define VW2_MINOR        4   /* 1.1: role= key axis;
-                                1.2: lay= key axis;
-                                1.3: nthreads= key axis;
-                                1.4: isa= key axis */
+#define VW2_MAJOR        1 //!< a reader refuses a file with another major version
+#define VW2_MINOR        4 //!< 1.1 added role= to the key, 1.2 lay=, 1.3 nthreads=, 1.4 isa=
 
-/* ------------------------------------------------------------ enumerations */
+//! @}
 
-typedef enum { /* transforms: the KEY vocabulary. Never a route (README §3.1). */
+/*!
+ * @name The values of a key
+ * @{
+ */
+
+//! The transforms that a key can name. A key names a problem, never an engine (README 3.1).
+typedef enum {
     VW2_T_NONE = 0,
     VW2_T_C2C, VW2_T_R2C, VW2_T_C2R,
     VW2_T_DCT1, VW2_T_DCT2, VW2_T_DCT3, VW2_T_DCT4,
@@ -108,54 +129,74 @@ typedef enum { /* transforms: the KEY vocabulary. Never a route (README §3.1). 
     VW2_T_COUNT
 } vw2_transform_t;
 
+//! The order of the output: natural or scrambled. ANY is the wildcard of a migrated row.
 typedef enum { VW2_ORD_ANY = -1, VW2_ORD_NAT = 0, VW2_ORD_SCR = 1 } vw2_ord_t;
+//! The placement: in place or out of place. ANY is the wildcard of a migrated row.
 typedef enum { VW2_PL_ANY  = -1, VW2_PL_IP   = 0, VW2_PL_OOP  = 1 } vw2_pl_t;
+//! The direction. NONE means that the key states none.
 typedef enum { VW2_DIR_NONE = 0, VW2_DIR_FWD = 1, VW2_DIR_BWD = 2 } vw2_dir_t;
-/* role= (v1.1): component recipes vs problem verdicts share problem-shaped
- * keys otherwise — the axis that keeps an ENGINE-INTERNAL recipe (the K=1
- * engine's kind-3 rows) from colliding with the PROBLEM verdict at the
- * same (t,n,q,ord,place) (the @natoop pick). Absent = problem verdict
- * (the default, every pre-1.1 row); matches by EQUALITY everywhere, like
- * dir. Signpost ref= targets are problem-space unless they carry role=.
- * role=method: the IL prime engine's METHOD verdict (Rader or Bluestein and
- * its raced inner, vw2__prime_method_key), keyed apart from the K=1 route
- * row at the same (t,n,q,ord,place,lay) -- the in-place scrambled cell's.
- * A new value of an existing axis, as lay=lm was: no version bump (the
- * header check reads the major only, and a 1.3 reader carries a row with
- * an unknown role value opaque).
- * role=shortlist (2026-11-24): THE CANDIDATES of the 1D plan a 2D plan runs
- * as one of its passes -- the first plans of the one-thread race at that
- * length and placement, each a whole recipe (il/wisdom/wisdom2_child.h,
- * vfft_shortlist_*). Keyed like the 1D cell it was raced as (t=c2c n=N q=1
- * ord=nat place=ip|oop lay=il) and never served to a 1D request: the role
- * differs, and it lives in the 2D shard (vw2_shard_route). */
+/*!
+ * @brief role= (format 1.1): what kind of row stands at a key.
+ *
+ * A row for the choices inside a plan and the row of the request itself can have the same
+ * key otherwise; the role keeps them apart. It matches by equality everywhere, as dir does.
+ * A ref= points to the row of a request unless it carries role=.
+ * @verbatim
+ *   (absent)    the winner of the request: the default, and every row from before 1.1
+ *   comp        the choices inside the plan of one transform: the engine, its factors and
+ *               its kernel forms (il/wisdom/wisdom2_oop_il.h). Without the role it would
+ *               meet, at the same (t, n, q, ord, place), the row that says which family
+ *               serves natural order out of place.
+ *   method      the method of the interleaved prime engine, Rader or Bluestein, with its
+ *               measured inner plan (vw2__prime_method_key). It is kept apart from the comp
+ *               row at the same key: that of the request in place, in scrambled order.
+ *   shortlist   the candidates of the 1D plan that a 2D plan runs as one of its passes:
+ *               the first plans of the race at one thread for that length and placement,
+ *               each written out whole (il/wisdom/wisdom2_child.h). It has the key of the
+ *               1D request that it was measured as (t=c2c n=N q=1 ord=nat place=ip|oop
+ *               lay=il), and it is never served to a 1D request: the role differs, and it
+ *               lives in the 2D shard (vw2_shard_route).
+ * @endverbatim
+ * A new value of a key field that exists needs no new version: the check of the header
+ * reads the major version only, and an older reader carries a row with a role that it does
+ * not know as text.
+ */
 typedef enum { VW2_ROLE_NONE = 0, VW2_ROLE_COMP = 1, VW2_ROLE_METHOD = 2, VW2_ROLE_SHORTLIST = 3 } vw2_role_t;
-/* lay= (v1.2): the CALLER'S complex-data layout — config.layout, the
- * interleaved-vs-split axis — keyed like its sibling placement. Layout
- * is a caller integration property (AoS/SoA), NEVER a strategy output:
- * without it in the key, split and IL verdicts collide (mutual banking
- * vetoes, cell ownership fights, @nat ping-pong). 0 = absent = every
- * pre-1.2 record AND every un-migrated
- * request builder (memset-safe by construction). Matches by EQUALITY in
- * vw2_key_serves; the pre-1.2 fallback lives in vw2_lookup as a second
- * resolution phase, NOT as a serves wildcard — see vw2_lookup. */
+/*!
+ * @brief lay= (format 1.2): the layout of the caller's complex data.
+ *
+ * It is in the key as the placement is. The layout is a property of the caller's buffers and
+ * never a result of planning: without it in the key, the rows of the split library and those
+ * of the interleaved library meet at one key and replace one another. 0 means absent: every
+ * row from before 1.2, and every request built by code that does not set it, which is what
+ * a key cleared with memset states. It matches by equality in vw2_key_serves. The fallback
+ * for the rows from before 1.2 is a second phase of vw2_lookup and not a wildcard in the
+ * match: see vw2_lookup.
+ * @verbatim
+ *   VW2_LAY_SPLIT   two planes, re and im
+ *   VW2_LAY_IL      interleaved
+ *   VW2_LAY_LM      the interleaved lane-major batch: q = K transforms, with element e of
+ *                   transform t at z[2 (e K + t)]. A key of its own, beside the row of the
+ *                   contiguous batch of q = K.
+ *   VW2_LAY_SLM     the split lane-major batch: q = K lanes, with element e of lane t at
+ *                   re[e K + t], and im alike. A key of its own, as with VW2_LAY_LM.
+ * @endverbatim
+ */
 typedef enum { VW2_LAY_ANY = 0, VW2_LAY_SPLIT = 1, VW2_LAY_IL = 2,
-               VW2_LAY_SLM = 4, /* the SPLIT lane-major batch (q = K lanes, element e of lane t at
-                                * re[e K + t], im likewise): its own cell beside the split
-                                * transform-contiguous q = K rows, the law of lay=lm (2026-11-06) */
-               VW2_LAY_LM = 3 /* the interleaved LANE-MAJOR batch (q = K transforms, element e of
-                               * transform t at z[2 (e K + t)]): its own cell beside the
-                               * transform-contiguous q = K row (docs/roadmap/lane_major_batch_design.md) */
+               VW2_LAY_SLM = 4,
+               VW2_LAY_LM = 3
 } vw2_lay_t;
 
-/* isa= (v1.4): the instruction set of the build that raced the row (common/support/build_isa.h).
- * A build's store holds only its own rows in its table (vw2_open); 0 = a store or a key that names
- * no build: the private store of a part plan, whose rows ride inside their parent's row and are
- * always the parent's build, and every request key. Not matched by vw2_key_eq / vw2_key_serves:
- * the table never holds two builds. An unknown value is carried opaque. */
+/*! isa= (format 1.4): the instruction set of the build that measured the row
+ *  (common/support/build_isa.h). The table of a build's store holds its own rows only
+ *  (vw2_open). 0 means that no build is named: the private store of a part plan, whose rows
+ *  travel inside the row of their parent and always have the build of the parent; and every
+ *  request key. vw2_key_eq and vw2_key_serves do not compare it, because the table never
+ *  holds two builds. A value that this reader does not know is carried as text. */
 typedef enum { VW2_ISA_NONE = 0, VW2_ISA_AVX2 = 1, VW2_ISA_AVX512 = 2, VW2_ISA_SCALAR = 3 } vw2_isa_t;
+//! The names of the isa= values, by vw2_isa_t.
 static const char *const vw2_isa_name[] = { "", "avx2", "avx512", "scalar" };
-/* the value of an isa= token, 0 = unknown */
+//! Returns the vw2_isa_t of an isa= value; 0 when it is unknown.
 static inline int vw2__isa_parse(const char *v)
 {
     int i;
@@ -163,92 +204,130 @@ static inline int vw2__isa_parse(const char *v)
         if (!strcmp(v, vw2_isa_name[i])) return i;
     return 0;
 }
-/* this build's */
+//! Returns the vw2_isa_t of this build.
 static inline int vw2__build_isa(void) { return vw2__isa_parse(VFFT_ISA_NAME); }
 
-/* src= merge rank (README §3.4/§4.2). Absent src = race (a fresh bank).
- * An UNKNOWN src value ranks LOWEST (refuse-don't-guess: a future source
- * kind read by this binary must not displace raced verdicts). */
+/*! The rank of a source, src=, in the merge (README, sections 3.4 and 4.2). No src= means a
+ *  race: a row just recorded. A value that this reader does not know ranks lowest: a kind of
+ *  source from a later version must not replace measured rows. */
 typedef enum { VW2_SRC_UNKNOWN = 0, VW2_SRC_SEED = 1, VW2_SRC_ENV = 2,
                VW2_SRC_RACE = 3 } vw2_src_t;
 
-/* Field portability classes (README §4.3). */
+/*! How far a field of a row travels (README, section 4.3). STRUCTURAL: it holds on another
+ *  machine, as an engine or a chain does. LOCAL: it is tied to the machine, as a choice of
+ *  kernel variant or the width of a tile is; on another host that field is measured again
+ *  while the rest of the row still serves. INFO: no decision reads it. */
 typedef enum { VW2_FC_STRUCTURAL = 0, VW2_FC_LOCAL = 1, VW2_FC_INFO = 2 } vw2_fclass_t;
 
-/* Error codes. 0 = ok. */
+/*!
+ * @brief The error codes. 0 is success.
+ * @verbatim
+ *   VW2_EOPEN       a file cannot be opened for reading; a missing file is not an error
+ *   VW2_EVERSION    a wrong or missing header, or another major version: the file is
+ *                   poisoned
+ *   VW2_EREADONLY   a save was refused: the store or its directory cannot be written
+ *   VW2_EPOISON     recording or saving was refused: the file failed to load
+ *   VW2_EWILDCARD   a new row carried a wildcard without from=
+ *   VW2_EMETRIC     a replacement across metrics or units was refused
+ *   VW2_ERANK       a row of a lower source, or of an older date, was refused
+ *   VW2_EKEY        a malformed key, or no row at the key
+ *   VW2_EIO         a write or a replace failed; the old file is whole
+ *   VW2_ENOMEM      memory ran out
+ *   VW2_EVALUE      a name or a value of a token breaks the lexical rules
+ *   VW2_EOWNED      recording was refused: the key belongs to another engine
+ * @endverbatim
+ */
 enum {
     VW2_OK = 0,
-    VW2_EOPEN      = -1,  /* cannot open for read (missing file is NOT an error) */
-    VW2_EVERSION   = -2,  /* bad/missing magic or major -> file poisoned         */
-    VW2_EREADONLY  = -3,  /* save refused: the store or its directory is not writable */
-    VW2_EPOISON    = -4,  /* bank/save refused: file failed to load              */
-    VW2_EWILDCARD  = -5,  /* fresh bank carried a wildcard without from=         */
-    VW2_EMETRIC    = -6,  /* cross-metric/units replacement refused              */
-    VW2_ERANK      = -7,  /* lower-rank/older record refused                     */
-    VW2_EKEY       = -8,  /* malformed key / no such record                      */
-    VW2_EIO        = -9,  /* write/replace failure (old file left intact)        */
+    VW2_EOPEN      = -1,
+    VW2_EVERSION   = -2,
+    VW2_EREADONLY  = -3,
+    VW2_EPOISON    = -4,
+    VW2_EWILDCARD  = -5,
+    VW2_EMETRIC    = -6,
+    VW2_ERANK      = -7,
+    VW2_EKEY       = -8,
+    VW2_EIO        = -9,
     VW2_ENOMEM     = -10,
-    VW2_EVALUE     = -11, /* token name/value violates the lexical rules         */
-    VW2_EOWNED     = -12  /* bank refused: the cell belongs to another engine     */
+    VW2_EVALUE     = -11,
+    VW2_EOWNED     = -12
 };
 
-/* ------------------------------------------------------------------ key */
+//! @}
 
-#define VW2_MAX_DIMS 7   /* ranks 1 to 7 (4 before 2026-11-22: the rank-N interleaved c2c tier, il/rank3/fftnd_il.h) */
+/*!
+ * @name The key
+ * @{
+ */
 
+#define VW2_MAX_DIMS 7 //!< ranks 1 to 7
+
+/*!
+ * @brief The key of a row: the problem that it answers.
+ * @verbatim
+ *   n          The extents in order: 64x128 and 128x64 are two keys.
+ *   dir        Matches by equality everywhere: a row with no dir serves only a request with
+ *              no dir (README, section 3.1).
+ *   role       0 = absent = the winner of the request. Matches by equality, as dir does.
+ *   lay        0 = absent: a row from before 1.2, or a caller that does not set it. Matches
+ *              by equality in vw2_key_serves; vw2_lookup adds the second phase for the
+ *              rows without it.
+ *   nthreads   (format 1.3) The thread count that the row was measured at and serves. 0 =
+ *              absent = one thread: every row from before 1.3, and every request at one
+ *              thread. A row for several threads is a row of its own and complete alone: a
+ *              lookup never crosses thread counts. Both matchers compare it (VW2__NT). A
+ *              1.2 reader sees such a row as an unknown key token and carries it.
+ *   isa        (format 1.4) The build that measured the row; 0 = none named: the row of a
+ *              part plan, or a request. The matchers never compare it: the table of a
+ *              store holds the rows of one build (vw2_open). A 1.3 reader carries the row
+ *              as text.
+ * @endverbatim
+ */
 typedef struct {
-    uint8_t t;                    /* vw2_transform_t                          */
-    uint8_t rank;                 /* 1..7 = dims of n                         */
-    int32_t n[VW2_MAX_DIMS];      /* ordered extents (anisotropic law)        */
-    int64_t q;                    /* requested quantity; -1 = '*' (migrated)  */
-    int8_t  ord;                  /* vw2_ord_t; -1 = '*'                      */
-    int8_t  pl;                   /* vw2_pl_t;  -1 = '*'                      */
-    uint8_t dir;                  /* vw2_dir_t; 0 = absent (reserved axis).
-                                     dir matches by EQUALITY everywhere: an
-                                     absent-dir record serves absent-dir
-                                     requests only (README §3.1).            */
-    uint8_t role;                 /* vw2_role_t; 0 = absent = problem
-                                     verdict. Equality-matched like dir.    */
-    uint8_t lay;                  /* vw2_lay_t; 0 = absent (pre-1.2 vintage
-                                     or un-migrated caller). Equality-matched
-                                     in serves; vw2_lookup adds the lay=ANY
-                                     fallback phase for legacy records.     */
-    uint8_t nthreads;             /* nthreads= (v1.3): the thread count the
-                                     verdict was raced at and serves. 0 =
-                                     absent = one thread (every pre-1.3 row
-                                     and every one-thread request). A
-                                     threaded verdict is a row of its own,
-                                     complete on its own; lookups never
-                                     cross thread counts. Equality-matched
-                                     (VW2__NT) in both matchers; a 1.2
-                                     reader sees a threaded row as an
-                                     unknown key token and carries it.   */
-    uint8_t isa;                  /* isa= (v1.4): vw2_isa_t, the build that
-                                     raced the row; 0 = none named (a part
-                                     plan's row, a request). Never compared
-                                     by the matchers: a store's table holds
-                                     one build's rows (vw2_open), and a
-                                     1.3 reader carries the row opaque.  */
+    uint8_t t;               //!< vw2_transform_t
+    uint8_t rank;            //!< 1..7: the dimensions in n
+    int32_t n[VW2_MAX_DIMS]; //!< the extents, in order
+    int64_t q;               //!< the requested count; -1 = '*', on a migrated row
+    int8_t  ord;             //!< vw2_ord_t; -1 = '*'
+    int8_t  pl;              //!< vw2_pl_t; -1 = '*'
+    uint8_t dir;             //!< vw2_dir_t; 0 = absent
+    uint8_t role;            //!< vw2_role_t; 0 = absent
+    uint8_t lay;             //!< vw2_lay_t; 0 = absent
+    uint8_t nthreads;        //!< the thread count; 0 = absent = one
+    uint8_t isa;             //!< vw2_isa_t; 0 = none named
 } vw2_key_t;
 
-/* the thread count a key states: absent = one */
+//! The thread count that a key states: absent means one.
 #define VW2__NT(k) ((k)->nthreads > 1 ? (int)(k)->nthreads : 1)
 
-/* --------------------------------------------------------------- record */
+//! @}
 
-typedef struct { char *name; char *val; uint8_t sect; /* 1=payload 2=meas */ } vw2_tok_t;
+/*!
+ * @name A row
+ * @{
+ */
 
+//! One token of a row, name=value, in section 1 (the payload) or 2 (the measure and the origin).
+typedef struct { char *name; char *val; uint8_t sect; } vw2_tok_t;
+
+/*! A row in memory: its key, its tokens, and the shard file that it lives in. `own` marks a
+ *  row that this process recorded or changed; a load never sets it. It is what
+ *  vw2_save_banked writes, and it is cleared when the shard of the row is saved. */
 typedef struct {
     vw2_key_t  key;
     vw2_tok_t *tok;  int ntok, captok;
-    int        shard;            /* RESIDENCY: which file it lives in        */
-    uint8_t    own;              /* banked or changed by THIS process (never
-                                    set by a load): what vw2_save_banked
-                                    writes; cleared when its shard is saved  */
+    int        shard; //!< the shard file that the row lives in
+    uint8_t    own;   //!< 1 = recorded or changed by this process
 } vw2_rec_t;
 
-/* ------------------------------------------------------------------ store */
+//! @}
 
+/*!
+ * @name The store
+ * @{
+ */
+
+//! The shard files of a store, as indexes into vw2_shard_name.
 #define VW2_SHARD_OOP    0
 #define VW2_SHARD_STRIDE 1
 #define VW2_SHARD_REAL   2
@@ -256,13 +335,14 @@ typedef struct {
 #define VW2_SHARD_2D     4
 #define VW2_SHARD_3D     5
 #define VW2_NSHARDS      6
-/* wisdom2_quarantine.txt is append-only and never loaded into the table.
- * The reader consults exactly this shard table; the one-file collapse is a
- * one-table edit (the FORMAT needs no change) — README §2.1. */
+/* wisdom2_quarantine.txt is only appended to, and never loaded into the table. The reader
+ * consults exactly this table of shards: to keep a whole store in one file is a change of
+ * this table alone, and not of the format (README, section 2.1). */
 
 #ifdef VFFT_FLOAT
-/* FP32: every row routes to the first shard (vw2_shard_route), so wisdom2f_oop.txt is the one
- * file the FP32 unit writes; the other entries keep the table's shape and are never created. */
+/* The float library: every row goes to the first shard (vw2_shard_route), so wisdom2f_oop.txt
+ * is the one file that it writes. The other entries keep the shape of the table, and their
+ * files are never created. */
 static const char *vw2_shard_name[VW2_NSHARDS] = {
     "wisdom2f_oop.txt", "wisdom2f_scr.txt", "wisdom2f_real.txt",
     "wisdom2f_prime.txt", "wisdom2f_2d.txt", "wisdom2f_3d.txt"
@@ -273,8 +353,9 @@ static const char *vw2_shard_name[VW2_NSHARDS] = {
     "wisdom2_prime.txt", "wisdom2_2d.txt", "wisdom2_3d.txt"
 };
 #endif
-/* the FP64 shard names in both units: the CPU folder a store root picks is identified by these
- * files' stamps (wisdom2_folders.h), so the FP32 unit lands in the FP64 unit's folder */
+/*! The shard names of the double library, in both libraries. The CPU folder that a store
+ *  root picks is known by the stamps of these files (common/wisdom/wisdom2_folders.h), so
+ *  the float library comes to the folder of the double library. */
 static const char *vw2_shard_name_f64[VW2_NSHARDS] = {
     "wisdom2_oop.txt", "wisdom2_scr.txt", "wisdom2_real.txt",
     "wisdom2_prime.txt", "wisdom2_2d.txt", "wisdom2_3d.txt"
@@ -285,11 +366,10 @@ static const char *vw2_shard_name_f64[VW2_NSHARDS] = {
 #define VW2_STAMP_NAMES vw2_shard_name
 #endif
 
-/* rename compat: wisdom2_scr.txt's legacy name is "wisdom2_stride.txt" (a
- * name collision with the stride ENGINE). The shard holds the 1D scrambled
- * chains and the trig inners (vw2_shard_route). An old-named file still
- * LOADS (notice below); saves always write the new name, so a store
- * upgrades on its first write and the legacy file simply goes stale. */
+/* An old name. wisdom2_scr.txt was once wisdom2_stride.txt. The shard holds the 1D scrambled
+ * chains and the inner plans of the trigonometric transforms (vw2_shard_route). A file with
+ * the old name still loads, with a notice. A save always writes the new name, so a store
+ * moves to it at its first write, and the old file is stale from then on. */
 #ifdef VFFT_FLOAT
 static const char *vw2_shard_name_legacy[VW2_NSHARDS] = {
     NULL, NULL, NULL, NULL, NULL, NULL
@@ -300,43 +380,56 @@ static const char *vw2_shard_name_legacy[VW2_NSHARDS] = {
 };
 #endif
 
+/*!
+ * @brief An open store: the rows of one build in a table, and what goes through as text.
+ * @verbatim
+ *   writable    Guards the disk: the saves and the quarantine file. A row is always accepted
+ *               in memory.
+ *   build       The id of this build. It is written as bld= on every row recorded here; ""
+ *               writes none.
+ *   isa         The build whose rows are the table (vw2_isa_t), set by vw2_open. It is
+ *               written as isa= on every row recorded here. 0 = a store that names no
+ *               build: that of a part plan, which calloc clears.
+ *   stamp_isa   The isa= of the stamp of the store, where the stamp is from before 1.4 (the
+ *               first shard file that has one): the build of the rows without isa= in a
+ *               shard file that carries no stamp itself.
+ *   aside       The rows of other builds, as text with their isa= written in. They are
+ *               never in the table, and they are written back at every save of their shard.
+ *   meta        The text of the meta line: the CPU identity. It is taken from the files at
+ *               the load, and vw2_set_meta sets it.
+ * @endverbatim
+ */
 typedef struct {
-    char       dir[512];
+    char       dir[512];              //!< the directory of the store
     vw2_rec_t *rec;  int nrec, caprec;
     char     **opaque[VW2_NSHARDS]; int nopq[VW2_NSHARDS], capopq[VW2_NSHARDS];
-    uint8_t    poisoned[VW2_NSHARDS];  /* per-file: load failed => no save   */
-    uint8_t    dirty[VW2_NSHARDS];
-    uint8_t    present[VW2_NSHARDS];   /* file existed at load               */
-    uint8_t    writable;               /* the DISK guard: saves and the
-                                          quarantine (banks are always
-                                          accepted in memory)                */
-    char       build[64];              /* this build's id: stamped as bld= on every
-                                          row banked here ("" = no stamp)   */
-    uint8_t    isa;                    /* the build whose rows are the table (vw2_isa_t,
-                                          set by vw2_open; 0 = a store that names no
-                                          build: a part plan's, calloc'ed): stamped as
-                                          isa= on every row banked here            */
-    uint8_t    stamp_isa;              /* the isa= of the store's stamp, a stamp from
-                                          before v1.4 (the first shard file that has
-                                          one): the build of the rows without isa= in
-                                          a shard file that carries no stamp itself */
+    uint8_t    poisoned[VW2_NSHARDS]; //!< 1 = the load of that file failed: it is never saved
+    uint8_t    dirty[VW2_NSHARDS];    //!< 1 = the shard has changes to save
+    uint8_t    present[VW2_NSHARDS];  //!< 1 = the file existed at the load
+    uint8_t    writable;              //!< 1 = the disk may be written
+    char       build[64];             //!< the id of this build, for bld=
+    uint8_t    isa;                   //!< the build whose rows are the table
+    uint8_t    stamp_isa;             //!< the isa= of a stamp from before 1.4
     char     **aside[VW2_NSHARDS]; int nasd[VW2_NSHARDS], capasd[VW2_NSHARDS];
-                                       /* the rows of OTHER builds, as text with
-                                          their isa= written in: never in the table,
-                                          written back at every save of their shard */
-    char       meta[256];              /* @meta payload; captured at load,
-                                          settable via vw2_set_meta          */
+    char       meta[256];             //!< the meta line: the CPU identity
 } vw2_store_t;
 
-/* ------------------------------------------------------- string tables */
+//! @}
 
+/*!
+ * @name The tables of names and rules
+ * @{
+ */
+
+//! The names of the transforms, by vw2_transform_t.
 static const char *vw2_t_name[VW2_T_COUNT] = {
     "?", "c2c", "r2c", "c2r", "dct1", "dct2", "dct3", "dct4",
     "dst1", "dst2", "dst3", "dst4", "dht"
 };
 
-/* @legend: ONE line per rule, module rule-table order, fixed string
- * constants (README §3.5). The G0 gate byte-compares regeneration. */
+/*! The legend of a file: one line for each rule, in the order of the rules, as fixed text
+ *  (README, section 3.5). A save writes it at the head of every shard file, so a file that
+ *  is written again has the same bytes there. */
 static const char *vw2_legend[] = {
     "signpost: a verdict references its component recipe (ref=), never copies it",
     "q-vs-ran: q= is the REQUESTED quantity; ran= is the EXECUTED batch of the timing run",
@@ -351,9 +444,9 @@ static const char *vw2_legend[] = {
 };
 #define VW2_NLEGEND ((int)(sizeof vw2_legend / sizeof vw2_legend[0]))
 
-/* Field registry (README §4.3): name -> portability class. Unregistered
- * fields default to INFO (safe: never decision-load-bearing until
- * registered). Retired names are never reused. */
+/*! The registry of the fields (README, section 4.3): the name of a field and how far it
+ *  travels. A field that is not listed is VW2_FC_INFO, which is safe: no decision reads it
+ *  until it is listed. The name of a retired field is never used again. */
 typedef struct { const char *name; uint8_t fclass; } vw2_field_t;
 static const vw2_field_t vw2_fields[] = {
     { "eng",     VW2_FC_STRUCTURAL }, { "route",   VW2_FC_STRUCTURAL },
@@ -365,48 +458,48 @@ static const vw2_field_t vw2_fields[] = {
     { "pad_me",  VW2_FC_STRUCTURAL },
     { "sp_route",VW2_FC_STRUCTURAL }, { "sp_pair", VW2_FC_STRUCTURAL },
     { "il_route",VW2_FC_STRUCTURAL }, { "il_pair", VW2_FC_STRUCTURAL },
-    /* the flat DIT: the chain is structural, the per-stage kernel forms
-       are placement-luck like every kv (re-raced per host) */
+    /* The flat chain: the chain is structural. The kernel forms of its stages are tied to the
+     * machine, as every choice of kernel is: another host measures them again. */
     { "il_flat", VW2_FC_STRUCTURAL }, { "il_forms", VW2_FC_LOCAL }, { "il_tw", VW2_FC_LOCAL },
-    /* ZTURN-T: the chain IS the verdict */
+    //! ZTURN-T: the chain is the whole result.
     { "il_ztt",  VW2_FC_STRUCTURAL },
-    /* zturn-ts (the split library's ZTURN-T, eng=zts on the split natural
-     * cell): chain= above is the verdict; the tile is cache geometry */
+    /* ZTURN-T of the split library (eng=zts, at the natural request of the split layout): chain=
+     * above is the result, and the tile follows the caches. */
+    //! ZTURN-T of the split library: the blocked column form of the lane-major batch.
     { "tile",    VW2_FC_LOCAL },
-    { "blk",     VW2_FC_LOCAL },   /* zturn-ts: the lane-major cell's blocked column form (2026-11-05) */
+    { "blk",     VW2_FC_LOCAL },
     { "t1p",     VW2_FC_STRUCTURAL },
-    /* stride family: chain orientation + the blocked-execution triple
-     * (emitted only when blocked). */
+    /* The stride family: the direction of the chain, and the three fields of a blocked
+     * execute, which are written only when it is blocked. */
     { "dif",     VW2_FC_STRUCTURAL }, { "blocked", VW2_FC_STRUCTURAL },
     { "bsplit",  VW2_FC_STRUCTURAL }, { "bgroups", VW2_FC_STRUCTURAL },
-    /* rank≥2 composite chains: per-axis variant/orientation
-     * fields ride beside rowplan/colplan; 3D adds the ax0/ax1 axes and
-     * reuses row* for the innermost pass. */
+    /* The chains of rank 2 and above: the kernel choice and the direction of each axis, beside
+     * rowplan and colplan. 3D adds the axes ax0 and ax1; row* is then the innermost pass. */
     { "rowvars", VW2_FC_STRUCTURAL }, { "rowdif",  VW2_FC_STRUCTURAL },
     { "colvars", VW2_FC_STRUCTURAL }, { "coldif",  VW2_FC_STRUCTURAL },
     { "ax0plan", VW2_FC_STRUCTURAL }, { "ax0vars", VW2_FC_STRUCTURAL },
     { "ax0dif",  VW2_FC_STRUCTURAL }, { "ax1plan", VW2_FC_STRUCTURAL },
     { "ax1vars", VW2_FC_STRUCTURAL }, { "ax1dif",  VW2_FC_STRUCTURAL },
-    /* the kv family is placement-luck, machine-tied: re-race on host
-     * mismatch, never port (README §4.3; zr_kv included — it is a kernel
-     * variant selector like its siblings). */
+    /* The kv fields, zr_kv among them, choose kernel variants. Such a choice is tied to the
+     * machine: on another host it is measured again and never carried over (README 4.3). */
     { "zr_kv",   VW2_FC_LOCAL },
     { "t2q",     VW2_FC_LOCAL }, { "kv",     VW2_FC_LOCAL },
-    { "il_kv",   VW2_FC_LOCAL }, { "sp_kv",  VW2_FC_LOCAL }, /* sp_kv: reserved */
-    /* 3D pass-A lane block: cache-geometry pick, absent = heuristic. */
+    { "il_kv",   VW2_FC_LOCAL }, { "sp_kv",  VW2_FC_LOCAL }, //!< sp_kv is reserved
+    //! 3D: the block of lanes of the first pass. It follows the caches; absent = the default.
     { "ablock",  VW2_FC_LOCAL },
-    /* pad-vs-tail winners in words (derived from pad_me vs q) */
+    //! The winner between padding and a tail, in words: it follows from pad_me and q.
     { "pad_arm", VW2_FC_INFO }, { "il_arm", VW2_FC_INFO },
     { "ran",     VW2_FC_INFO }, { "ns",   VW2_FC_INFO }, { "metric", VW2_FC_INFO },
     { "units",   VW2_FC_INFO }, { "arms", VW2_FC_INFO }, { "src",    VW2_FC_INFO },
     { "bin",     VW2_FC_INFO }, { "date", VW2_FC_INFO }, { "host",   VW2_FC_INFO },
     { "l1d",     VW2_FC_INFO }, { "from", VW2_FC_INFO },
-    /* the build that raced the row: <library version>-<commit>, set by the
-     * bank from the store's build id (vw2_set_build) */
+    /* The build that measured the row: <library version>-<commit>. vw2_bank writes it from the
+     * id of the store's build (vw2_set_build). */
     { "bld",     VW2_FC_INFO },
 };
 #define VW2_NFIELDS ((int)(sizeof vw2_fields / sizeof vw2_fields[0]))
 
+//! Returns the class of a field; VW2_FC_INFO for a name that is not listed.
 static inline vw2_fclass_t vw2_field_class(const char *name)
 {
     int i;
@@ -415,24 +508,31 @@ static inline vw2_fclass_t vw2_field_class(const char *name)
     return VW2_FC_INFO;
 }
 
-/* Env-law table (README §5): DATA for the create path; the module never
- * applies these itself. shape: 1=force-never-bank, 2=force+bank-stamped,
- * 3=suppress-field, 4=wisdom-beats-env (the one inversion). */
+/*! The table of environment settings (README, section 5). It is data for the create: the
+ *  module never applies it. shape: 1 = the setting forces a field, and the result is never
+ *  recorded; 2 = it forces, and the row is recorded with a mark; 3 = it suppresses a field;
+ *  4 = the store beats the setting, the one case where the order is the other way round. */
 typedef struct { const char *env; int shape; const char *field; } vw2_envlaw_t;
 static const vw2_envlaw_t vw2_env_law[] = {
     { "VFFT_ZR2C_ROUTE",  1, "route" },
-    { "VFFT_R2C_ROUTE",   1, "route" },  /* r2c route racing hook           */
-    { "VFFT_C2R_ROUTE",   1, "route" },  /* c2r route racing hook           */
-    { "VFFT_IL_BKV",      1, "il_bkv" }, /* dir=bwd kernel-form racing hook */
+    { "VFFT_R2C_ROUTE",   1, "route" },  //!< forces the engine of an R2C request
+    { "VFFT_C2R_ROUTE",   1, "route" },  //!< forces the engine of a C2R request
+    { "VFFT_IL_BKV",      1, "il_bkv" }, //!< forces the kernel form of the backward direction
     { "VFFT_SP_ROUTE",    1, "route" },
     { "VFFT_NO_ILBLK",    4, "il_kv" },
 };
 #define VW2_NENVLAW ((int)(sizeof vw2_env_law / sizeof vw2_env_law[0]))
-/* Dead env names — never reuse: VFFT_PROTO_WIS, VFFT_PROTO_PAD_WIS,
- * VFFT_WISDOM, VFFT_WARM, VFFT_NO_K1, VFFT_PROTO_WISDOM_OVERWRITE. */
+/* Names of environment settings that are retired and never used again: VFFT_PROTO_WIS,
+ * VFFT_PROTO_PAD_WIS, VFFT_WISDOM, VFFT_WARM, VFFT_NO_K1, VFFT_PROTO_WISDOM_OVERWRITE. */
 
-/* --------------------------------------------------------- tiny helpers */
+//! @}
 
+/*!
+ * @name Small helpers
+ * @{
+ */
+
+//! Returns a copy of s on the heap; NULL when memory runs out.
 static inline char *vw2__strdup(const char *s)
 {
     size_t n = strlen(s) + 1;
@@ -441,12 +541,14 @@ static inline char *vw2__strdup(const char *s)
     return p;
 }
 
+//! Reports on standard error that memory ran out.
 static inline void vw2__oom(void)
 {
     fprintf(stderr, "[wisdom2] OUT OF MEMORY — store operation aborted\n");
 }
 
-/* whitespace-splitting tokenizer (strtok_r is not portably declared) */
+/*! Returns the next token of *sp, split at spaces and tabs, and moves *sp past it; NULL at
+ *  the end. It stands in for strtok_r, which is not declared on every platform. */
 static inline char *vw2__tok(char **sp)
 {
     char *s = *sp, *t;
@@ -459,6 +561,7 @@ static inline char *vw2__tok(char **sp)
     return t;
 }
 
+//! Returns the vw2_transform_t of a name; VW2_T_NONE when it is unknown.
 static inline int vw2__t_parse(const char *s)
 {
     int i;
@@ -467,8 +570,9 @@ static inline int vw2__t_parse(const char *s)
     return VW2_T_NONE;
 }
 
-/* n= parse: "1024" / "64x64" / ... Rejects a dangling 'x', non-digit tails,
- * zero/negative extents, overflow past INT32_MAX, and rank > VW2_MAX_DIMS. */
+/*! Parses n=: "1024", "64x64" and so on. It refuses an 'x' with nothing after it, a tail that
+ *  is not a digit, an extent of zero or below, a value above INT32_MAX, and a rank above
+ *  VW2_MAX_DIMS. Returns 1 when the extents are in k. */
 static inline int vw2__n_parse(const char *s, vw2_key_t *k)
 {
     int rank = 0;
@@ -476,7 +580,7 @@ static inline int vw2__n_parse(const char *s, vw2_key_t *k)
     for (;;) {
         char *end;
         long long v;
-        if (*p < '0' || *p > '9') return 0;        /* digit required here    */
+        if (*p < '0' || *p > '9') return 0; //! a digit must stand here
         errno = 0;
         v = strtoll(p, &end, 10);
         if (errno == ERANGE || v <= 0 || v > INT32_MAX) return 0;
@@ -484,23 +588,25 @@ static inline int vw2__n_parse(const char *s, vw2_key_t *k)
         k->n[rank++] = (int32_t)v;
         if (*end == '\0') break;
         if (*end != 'x') return 0;
-        p = end + 1;                               /* loop re-requires digit */
+        p = end + 1; //! the loop asks for a digit again
     }
     k->rank = (uint8_t)rank;
     return 1;
 }
 
+//! Writes the extents of k as n= states them: 64x64.
 static inline void vw2__n_format(const vw2_key_t *k, char *out, size_t cap)
 {
     size_t off = 0; int i, r;
     out[0] = 0;
     for (i = 0; i < k->rank; i++) {
         r = snprintf(out + off, cap - off, "%s%d", i ? "x" : "", k->n[i]);
-        if (r < 0 || (size_t)r >= cap - off) return;   /* truncation-safe    */
+        if (r < 0 || (size_t)r >= cap - off) return; //! the text does not fit: stop
         off += (size_t)r;
     }
 }
 
+//! Returns 1 when two keys are equal, with a wildcard taken as a value.
 static inline int vw2_key_eq(const vw2_key_t *a, const vw2_key_t *b)
 {
     int i;
@@ -508,12 +614,12 @@ static inline int vw2_key_eq(const vw2_key_t *a, const vw2_key_t *b)
     for (i = 0; i < a->rank; i++) if (a->n[i] != b->n[i]) return 0;
     return a->q == b->q && a->ord == b->ord && a->pl == b->pl &&
            a->dir == b->dir && a->role == b->role && a->lay == b->lay &&
-           VW2__NT(a) == VW2__NT(b);   /* isa= is not compared: the table holds one build's rows */
+           VW2__NT(a) == VW2__NT(b); //! isa= is not compared: the table holds one build's rows
 }
 
-/* Does record key R serve request key REQ, allowing R's wildcards?
- * dir matches by strict equality (README §3.1). Requests never carry
- * wildcards — vw2_lookup enforces that. */
+/*! Returns 1 when the row with key r serves the request req, with the wildcards of r. dir
+ *  matches by strict equality (README, section 3.1). A request never carries a wildcard:
+ *  vw2_lookup sees to that. */
 static inline int vw2_key_serves(const vw2_key_t *r, const vw2_key_t *req)
 {
     int i;
@@ -524,30 +630,37 @@ static inline int vw2_key_serves(const vw2_key_t *r, const vw2_key_t *req)
     if (r->pl  != -1 && r->pl  != req->pl)  return 0;
     if (r->dir != req->dir) return 0;
     if (r->role != req->role) return 0;
-    /* lay: STRICT equality, like dir/role. A lay-concrete record never
-     * serves a lay=ANY request (an un-migrated reader must keep seeing
-     * exactly the records it saw before v1.2), and a legacy lay=ANY record
-     * serves a concrete request only through vw2_lookup's fallback phase —
-     * never here, so phase-1 precedence stays byte-for-byte pre-1.2. */
+    /* lay matches by strict equality, as dir and role do. A row with a layout never serves a
+     * request without one: a reader that does not set the layout must see exactly the rows
+     * that it saw before 1.2. A row without a layout serves a request with one only through
+     * the second phase of vw2_lookup, and never here, so the order of the first phase stays
+     * what it was before 1.2. */
     if (r->lay != req->lay) return 0;
-    if (VW2__NT(r) != VW2__NT(req)) return 0;   /* a thread count is a cell axis (v1.3) */
+    if (VW2__NT(r) != VW2__NT(req)) return 0; //! the thread count is a part of the key (1.3)
     return 1;
 }
 
+//! Returns 1 when a key carries a wildcard.
 static inline int vw2_key_has_wildcard(const vw2_key_t *k)
 {
     return k->q == -1 || k->ord == -1 || k->pl == -1;
 }
 
-/* wildcard-tier precedence (README §4.1): q=*-only records outrank records
- * wildcarding ord/place. */
+/*! Returns 1 for a key whose only wildcard is q=*. Among the rows with wildcards, those come
+ *  before the ones with ord=* or place=* (README, section 4.1). */
 static inline int vw2__wild_q_only(const vw2_key_t *k)
 {
     return k->q == -1 && k->ord != VW2_ORD_ANY && k->pl != VW2_PL_ANY;
 }
 
-/* ------------------------------------------------------ record helpers */
+//! @}
 
+/*!
+ * @name The tokens of a row
+ * @{
+ */
+
+//! Returns the value of the token `name` of a row; NULL when the row has none.
 static inline const char *vw2_rec_get(const vw2_rec_t *r, const char *name)
 {
     int i;
@@ -556,8 +669,8 @@ static inline const char *vw2_rec_get(const vw2_rec_t *r, const char *name)
     return NULL;
 }
 
-/* Lexical law (README §3): names/values are bare tokens — no whitespace,
- * no pipes, no '=' in names, non-empty. */
+/*! The lexical rules (README, section 3): a name and a value are bare tokens, not empty, with
+ *  no white space and no '|', and a name has no '='. Returns 1 when both pass. */
 static inline int vw2__lex_ok(const char *name, const char *val)
 {
     const char *p;
@@ -569,6 +682,8 @@ static inline int vw2__lex_ok(const char *name, const char *val)
     return 1;
 }
 
+/*! Sets the token `name` of a row. A token that exists takes the new value and keeps its
+ *  section; a new one goes to section sect. Returns VW2_OK, VW2_EVALUE or VW2_ENOMEM. */
 static inline int vw2_rec_set(vw2_rec_t *r, int sect, const char *name, const char *val)
 {
     int i;
@@ -602,7 +717,7 @@ static inline int vw2_rec_set(vw2_rec_t *r, int sect, const char *name, const ch
     return VW2_OK;
 }
 
-/* drop one token from a record (no-op when absent) */
+//! Removes one token from a row; nothing happens when the row has none of that name.
 static inline void vw2__rec_del(vw2_rec_t *r, const char *name)
 {
     int i;
@@ -615,6 +730,7 @@ static inline void vw2__rec_del(vw2_rec_t *r, const char *name)
         }
 }
 
+//! Frees the tokens of a row.
 static inline void vw2_rec_free(vw2_rec_t *r)
 {
     int i;
@@ -623,38 +739,40 @@ static inline void vw2_rec_free(vw2_rec_t *r)
     r->tok = NULL; r->ntok = r->captok = 0;
 }
 
+//! Returns the rank of the source of a row, for the merge.
 static inline int vw2__src_rank(const vw2_rec_t *r)
 {
     const char *s = vw2_rec_get(r, "src");
-    if (!s) return VW2_SRC_RACE;              /* absent = fresh bank = race  */
+    if (!s) return VW2_SRC_RACE; //! absent = just recorded = a race
     if (!strcmp(s, "race") || !strcmp(s, "migrated")) return VW2_SRC_RACE;
     if (!strcmp(s, "env") || !strncmp(s, "env:", 4))  return VW2_SRC_ENV;
     if (!strcmp(s, "seed"))                            return VW2_SRC_SEED;
-    return VW2_SRC_UNKNOWN;   /* future src kinds never displace raced data */
+    return VW2_SRC_UNKNOWN;      //! a later kind of source never replaces measured rows
 }
 
+//! Returns 1 for a row with src=seed.
 static inline int vw2__is_seed(const vw2_rec_t *r)
 {
     const char *s = vw2_rec_get(r, "src");
     return s && !strcmp(s, "seed");
 }
 
-/* Merge law (README §4.2), rank-first. Returns VW2_OK when `nw` may replace
- * `inc`, else the governing refusal code. */
+/*! The merge rule (README, section 4.2): the rank of the source first. Returns VW2_OK when nw
+ *  may replace inc, else the code of the rule that refuses it. */
 static inline int vw2__merge_allows(const vw2_rec_t *inc, const vw2_rec_t *nw)
 {
     int ri = vw2__src_rank(inc), rn = vw2__src_rank(nw);
     if (rn < ri) return VW2_ERANK;
-    if (rn > ri) return VW2_OK;      /* higher rank replaces unconditionally */
+    if (rn > ri) return VW2_OK; //! a higher rank replaces without condition
     {
-        /* equal rank: date rule — newer wins, dated beats dateless          */
+        //! Equal rank, the date: the newer wins, and a dated row beats one without a date.
         const char *id = vw2_rec_get(inc, "date"), *nd = vw2_rec_get(nw, "date");
         if (id && !nd) return VW2_ERANK;
         if (id && nd && strcmp(nd, id) < 0) return VW2_ERANK;
     }
     {
-        /* equal rank: metric identity — mismatch or asymmetric presence
-         * against a MEASURED incumbent is refused (README §3.4)             */
+        /* Equal rank, the metric: another metric or unit, or none where the present row is
+         * measured, is refused (README, section 3.4). */
         const char *im = vw2_rec_get(inc, "metric"), *nm = vw2_rec_get(nw, "metric");
         const char *iu = vw2_rec_get(inc, "units"),  *nu = vw2_rec_get(nw, "units");
         if (im && (!nm || strcmp(im, nm))) return VW2_EMETRIC;
@@ -663,11 +781,17 @@ static inline int vw2__merge_allows(const vw2_rec_t *inc, const vw2_rec_t *nw)
     return VW2_OK;
 }
 
-/* ------------------------------------------------------- key parse/emit */
+//! @}
 
-/* 1 = owned; 0 = carry the whole line opaque (unknown transform, unknown
- * key token — refuse-don't-guess, README §3.1); -1 = malformed (also
- * carried opaque by the caller). */
+/*!
+ * @name Parsing and writing a key
+ * @{
+ */
+
+/*! Parses the key section of a row. Returns 1 when the key is owned; 0 to carry the whole
+ *  line as text, for an unknown transform or an unknown key token, where the parser refuses
+ *  and does not guess (README, section 3.1); -1 when the key is malformed, which the caller
+ *  carries as text as well. */
 static inline int vw2__key_parse(char *sect, vw2_key_t *k)
 {
     char *tok, *p = sect;
@@ -682,7 +806,7 @@ static inline int vw2__key_parse(char *sect, vw2_key_t *k)
             const char *v = eq + 1;
             if (!strcmp(tok, "t")) {
                 int t = vw2__t_parse(v);
-                if (t == VW2_T_NONE) return 0;         /* unknown transform */
+                if (t == VW2_T_NONE) return 0; //! an unknown transform
                 k->t = (uint8_t)t; have_t = 1;
             } else if (!strcmp(tok, "n")) {
                 if (!vw2__n_parse(v, k)) return -1;
@@ -716,13 +840,13 @@ static inline int vw2__key_parse(char *sect, vw2_key_t *k)
                 if (!strcmp(v, "comp")) k->role = VW2_ROLE_COMP;
                 else if (!strcmp(v, "method")) k->role = VW2_ROLE_METHOD;
                 else if (!strcmp(v, "shortlist")) k->role = VW2_ROLE_SHORTLIST;
-                else return 0;  /* future role values: opaque carry          */
+                else return 0; //! a role of a later version: carried as text
             } else if (!strcmp(tok, "lay")) {
                 if      (!strcmp(v, "split")) k->lay = VW2_LAY_SPLIT;
                 else if (!strcmp(v, "il"))    k->lay = VW2_LAY_IL;
                 else if (!strcmp(v, "lm"))    k->lay = VW2_LAY_LM;
                 else if (!strcmp(v, "slm"))   k->lay = VW2_LAY_SLM;
-                else return 0;  /* future lay values: opaque carry           */
+                else return 0; //! a layout of a later version: carried as text
             } else if (!strcmp(tok, "nthreads")) {
                 char *end;
                 long t = strtol(v, &end, 10);
@@ -730,16 +854,17 @@ static inline int vw2__key_parse(char *sect, vw2_key_t *k)
                 k->nthreads = (uint8_t)(t > 1 ? t : 0);
             } else if (!strcmp(tok, "isa")) {
                 const int a = vw2__isa_parse(v);
-                if (!a) return 0;   /* an instruction set this reader does not know: opaque carry */
+                if (!a) return 0; //! an unknown instruction set: carried as text
                 k->isa = (uint8_t)a;
             } else {
-                return 0;   /* unknown KEY token => invisible + opaque carry */
+                return 0;         //! an unknown key token: carried as text, never seen
             }
         }
     }
     return (have_t && have_n && have_q && have_ord && have_pl) ? 1 : -1;
 }
 
+//! Writes a key as its text: the key section of a row.
 static inline void vw2__key_format(const vw2_key_t *k, char *out, size_t cap)
 {
     char nb[64];
@@ -766,8 +891,8 @@ static inline void vw2__key_format(const vw2_key_t *k, char *out, size_t cap)
 #undef VW2__CAT
 }
 
-/* ref= helper (README §3.3): "cell(t=c2c,n=4096,q=1,ord=scr,place=oop)".
- * Always the complete key. Returns 1 on parse success. */
+/*! Parses a ref= value (README, section 3.3): "cell(t=c2c,n=4096,q=1,ord=scr,place=oop)". It
+ *  is always a whole key. Returns 1 when it parses. */
 static inline int vw2_ref_parse(const char *val, vw2_key_t *k)
 {
     char buf[192];
@@ -780,39 +905,49 @@ static inline int vw2_ref_parse(const char *val, vw2_key_t *k)
     return vw2__key_parse(buf, k) == 1;
 }
 
-/* --------------------------------------------------------- shard routing */
+//! @}
 
-/* key -> file, for NEW banks. Sharding is a WRITE-side choice only; it may
- * peek at eng= for the prime shard — sharding is never semantics
- * (README §2.1). Save emits by RESIDENCY, never by re-routing. */
+/*!
+ * @name The shard of a row
+ * @{
+ */
+
+/*! Returns the shard file of a key, for a new row. The choice of a shard matters to the
+ *  writing only and never to the meaning; it may look at eng= for the prime shard (README,
+ *  section 2.1). A save writes a row where it lives and never chooses again. */
 static inline int vw2_shard_route(const vw2_key_t *k, const char *eng)
 {
 #ifdef VFFT_FLOAT
     (void)k; (void)eng;
-    return VW2_SHARD_OOP;   /* FP32: one file, wisdom2f_oop.txt (both order classes, both placements) */
+    return VW2_SHARD_OOP; //! the float library: one file for every order and placement
 #endif
     if (k->rank == 2) return VW2_SHARD_2D;
     if (k->rank >= 3) return VW2_SHARD_3D;
-    if (k->role == VW2_ROLE_SHORTLIST) return VW2_SHARD_2D;   /* a 2D plan's pass candidates: the 2D tier's, never a 1D row */
+    //! The candidates of a pass of a 2D plan: with the 2D rows, never a 1D row.
+    if (k->role == VW2_ROLE_SHORTLIST) return VW2_SHARD_2D;
     if (eng && (!strcmp(eng, "bluestein") || !strcmp(eng, "rader"))) return VW2_SHARD_PRIME;
     if (k->t == VW2_T_R2C || k->t == VW2_T_C2R) return VW2_SHARD_REAL;
     if (k->t == VW2_T_C2C) {
-        /* ORDER verdicts live with the engine wisdom that serves order:
-         * every 1D c2c ord=nat row — @nat AND @natoop — homes in the oop
-         * shard. The scr shard holds what its name says: the scrambled
-         * chains (plus the trig inners). */
+        /* A row for natural order lives with the rows of the engines that serve the order:
+         * every 1D complex row with ord=nat, in place or out of place, is in the oop shard.
+         * The scr shard holds what its name says: the scrambled chains, and the inner plans
+         * of the trigonometric transforms. */
         if (k->ord == VW2_ORD_NAT) return VW2_SHARD_OOP;
         return (k->pl == VW2_PL_IP) ? VW2_SHARD_STRIDE : VW2_SHARD_OOP;
     }
     if (k->t >= VW2_T_DCT1 && k->t <= VW2_T_DST4)
-        return VW2_SHARD_REAL;   /* the real-to-real cells, DCT and DST of types I to IV: a real FFT in role (il/real/dst.h,
-                                  * dct.h, dct1_dst1.h, dct4_dst4.h; owner, 2026-11-14) */
-    return VW2_SHARD_STRIDE;   /* the other trig transforms */
+        return VW2_SHARD_REAL; //! DCT and DST, types I to IV: a real FFT does the work
+    return VW2_SHARD_STRIDE;   //! the other trigonometric transforms
 }
 
-/* ------------------------------------------------------------- aside */
+//! @}
 
-/* a row of another build, as text, into the shard's aside list */
+/*!
+ * @name The rows of other builds
+ * @{
+ */
+
+//! Adds a row of another build, as text, to the aside list of its shard.
 static inline int vw2__aside_push(vw2_store_t *s, int shard, const char *line)
 {
     if (s->nasd[shard] == s->capasd[shard]) {
@@ -826,13 +961,13 @@ static inline int vw2__aside_push(vw2_store_t *s, int shard, const char *line)
     s->nasd[shard]++;
     return VW2_OK;
 }
-/* the length of a row's key text ("@cell <key>"), up to its first " | " */
+//! Returns the length of the key text of a row, "@cell <key>", up to its first " | " mark.
 static inline size_t vw2__line_keylen(const char *line)
 {
     const char *p = strstr(line, " | ");
     return p ? (size_t)(p - line) : strlen(line);
 }
-/* is a row with this line's key text in the shard's aside list */
+//! Returns 1 when the aside list of the shard holds a row with the key text of this line.
 static inline int vw2__aside_has_key(const vw2_store_t *s, int shard, const char *line)
 {
     const size_t n = vw2__line_keylen(line);
@@ -842,8 +977,14 @@ static inline int vw2__aside_has_key(const vw2_store_t *s, int shard, const char
     return 0;
 }
 
-/* ------------------------------------------------------------- opaque */
+//! @}
 
+/*!
+ * @name Lines carried as text
+ * @{
+ */
+
+//! Adds a line that the parser does not own to the list that its shard carries as text.
 static inline int vw2__opaque_push(vw2_store_t *s, int shard, const char *line)
 {
     if (s->nopq[shard] == s->capopq[shard]) {
@@ -858,15 +999,20 @@ static inline int vw2__opaque_push(vw2_store_t *s, int shard, const char *line)
     return VW2_OK;
 }
 
-/* ------------------------------------------------------------ line parse */
+//! @}
 
-/* 1 = owned; 0 = carry opaque; VW2_ENOMEM on allocation failure.
- * The literal token "-" is the empty-section marker (emitted by this
- * module, skipped here). Any other bare token, or a duplicated token name,
- * refuses ownership of the whole line — verbatim carry, never truncate. */
+/*!
+ * @name Parsing and writing a row
+ * @{
+ */
+
+/*! Parses one row. Returns 1 when it is owned, 0 to carry the line as text, VW2_ENOMEM when
+ *  memory runs out. The token "-" marks an empty section: this module writes it, and skips
+ *  it here. Any other token without a value, or a name given twice, makes the whole line
+ *  text: it is carried as it is and never cut. */
 static inline int vw2__cell_parse(const char *line, vw2_rec_t *rec)
 {
-    char *body = vw2__strdup(line + 6);            /* skip "@cell "          */
+    char *body = vw2__strdup(line + 6); //! skips "@cell "
     char *p1, *p2, *sect, *tok;
     int owned, sectid;
     if (!body) { vw2__oom(); return VW2_ENOMEM; }
@@ -886,11 +1032,11 @@ static inline int vw2__cell_parse(const char *line, vw2_rec_t *rec)
             char *eq = strchr(tok, '=');
             int rc;
             if (!eq) {
-                if (!strcmp(tok, "-")) continue;   /* empty-section marker   */
-                free(body); vw2_rec_free(rec); return 0;   /* bare token     */
+                if (!strcmp(tok, "-")) continue;         //! the mark of an empty section
+                free(body); vw2_rec_free(rec); return 0; //! a token without a value
             }
             *eq = 0;
-            if (vw2_rec_get(rec, tok)) {           /* duplicate name         */
+            if (vw2_rec_get(rec, tok)) {                 //! a name given twice
                 free(body); vw2_rec_free(rec); return 0;
             }
             rc = vw2_rec_set(rec, sectid, tok, eq + 1);
@@ -902,9 +1048,8 @@ static inline int vw2__cell_parse(const char *line, vw2_rec_t *rec)
     return 1;
 }
 
-/* Emit one record. Empty sections carry the "-" marker so the section
- * structure round-trips byte-stably (README §3 lexical rules). Returns 0
- * on success, VW2_EIO on any write error. */
+/*! Writes one row. An empty section is written as "-", so that the sections of a row read
+ *  back as they were (README, section 3). Returns 0, or VW2_EIO on any error of writing. */
 static inline int vw2__cell_emit(FILE *f, const vw2_rec_t *r)
 {
     char kb[192];
@@ -929,16 +1074,21 @@ static inline int vw2__cell_emit(FILE *f, const vw2_rec_t *r)
     return 0;
 }
 
-/* ---------------------------------------------------------------- load */
+//! @}
 
+/*!
+ * @name Loading
+ * @{
+ */
+
+//! Writes the path of a shard file of the store.
 static inline void vw2__path(const vw2_store_t *s, int shard, char *out, size_t cap)
 {
     snprintf(out, cap, "%s/%s", s->dir, vw2_shard_name[shard]);
 }
 
-/* growing line reader: no length limit (README: no parse-and-truncate).
- * Returns the line (caller frees) without the trailing newline, or NULL at
- * EOF / OOM (*oom set). */
+/*! Reads one line of any length. Returns the line without its end of line, which the caller
+ *  frees; NULL at the end of the file, or when memory runs out, and then *oom is set. */
 static inline char *vw2__readline(FILE *f, int *oom)
 {
     size_t cap = 4096, len = 0;
@@ -961,8 +1111,8 @@ static inline char *vw2__readline(FILE *f, int *oom)
     return buf;
 }
 
-/* the isa= of a stamp from before v1.4: the first shard file of dir whose header carries an @meta with isa=;
- * 0 = none. Only header lines are read. */
+/*! Returns the isa= of a stamp from before 1.4: that of the first shard file of dir whose
+ *  header has a meta line with isa=; 0 = none. Only the lines of the headers are read. */
 static inline int vw2__dir_stamp_isa(const char *dir)
 {
     int shard;
@@ -991,20 +1141,21 @@ static inline int vw2__dir_stamp_isa(const char *dir)
     return 0;
 }
 
-/* Loads one shard file into the store. VW2_OK, VW2_EVERSION (poisoned),
- * VW2_ENOMEM; a missing file is VW2_OK with present=0. Never touches tmps
- * (sweeping happens at open only). */
+/*! Loads one shard file into the store. Returns VW2_OK, VW2_EVERSION (the file is poisoned)
+ *  or VW2_ENOMEM. A missing file is VW2_OK, with present = 0. It never touches a temporary
+ *  file: those are removed at the open only. */
 static inline int vw2__load_shard(vw2_store_t *s, int shard)
 {
     char path[640];
     char *line;
     FILE *f;
     int first = 1, oom = 0, rc = VW2_OK;
-    int file_isa = 0;   /* the instruction set this file's @meta names (a stamp from before v1.4) */
+    //! The build that the meta line of this file names: a stamp from before 1.4.
+    int file_isa = 0;
 
     vw2__path(s, shard, path, sizeof path);
     f = fopen(path, "rb");
-    if (!f && vw2_shard_name_legacy[shard]) {       /* rename compat (above) */
+    if (!f && vw2_shard_name_legacy[shard]) { //! the old name: see vw2_shard_name_legacy
         snprintf(path, sizeof path, "%s/%s", s->dir,
                  vw2_shard_name_legacy[shard]);
         f = fopen(path, "rb");
@@ -1013,7 +1164,7 @@ static inline int vw2__load_shard(vw2_store_t *s, int shard)
                     s->dir, vw2_shard_name_legacy[shard],
                     vw2_shard_name[shard]);
     }
-    if (!f) return VW2_OK;                          /* missing = empty, fine  */
+    if (!f) return VW2_OK; //! a missing file is an empty one
     s->present[shard] = 1;
 
     while ((line = vw2__readline(f, &oom)) != NULL) {
@@ -1039,7 +1190,8 @@ static inline int vw2__load_shard(vw2_store_t *s, int shard)
         if (!strncmp(line, "@meta", 5) && (line[5] == ' ' || line[5] == '\0')) {
             if (!s->meta[0] && line[5] == ' ')
                 snprintf(s->meta, sizeof s->meta, "%s", line + 6);
-            {   /* isa= in a stamp from before v1.4: the build of this file's rows that name none */
+            //! isa= in an old stamp: the build of the rows of this file that name none.
+            {
                 const char *a = strstr(line, " isa=");
                 if (a) {
                     char v[16];
@@ -1058,11 +1210,12 @@ static inline int vw2__load_shard(vw2_store_t *s, int shard)
             int r;
             memset(&rec, 0, sizeof rec);
             r = vw2__cell_parse(line, &rec);
-            if (r == 1 && !rec.key.isa)   /* a row from before v1.4: its file's stamp's build, else its store's
-                                           * stamp's (a shard written unstamped), else this store's */
+            /* A row from before 1.4 takes the build of the stamp of its file; else that of the
+             * stamp of its store, for a shard written with no stamp; else that of this store. */
+            if (r == 1 && !rec.key.isa)
                 rec.key.isa = (uint8_t)(file_isa ? file_isa : s->stamp_isa ? s->stamp_isa : s->isa);
             if (r == 1 && s->isa && rec.key.isa != s->isa) {
-                /* ANOTHER BUILD'S ROW: set aside as text, its isa= written into the key */
+                //! Another build's row: set aside as text, with isa= written into its key.
                 char *t = NULL;
                 const int had = strstr(line, " isa=") != NULL && strstr(line, " isa=") < strstr(line, " | ");
                 if (!had) {
@@ -1089,7 +1242,7 @@ static inline int vw2__load_shard(vw2_store_t *s, int shard)
                 if (vw2__opaque_push(s, shard, line) != VW2_OK) { free(line); fclose(f); return VW2_ENOMEM; }
             } else { free(line); fclose(f); return VW2_ENOMEM; }
         } else {
-            /* unknown @-directive / future record kind: opaque carry */
+            //! An unknown directive, or a kind of row from a later version: carried as text.
             if (vw2__opaque_push(s, shard, line) != VW2_OK) { free(line); fclose(f); return VW2_ENOMEM; }
         }
         free(line);
@@ -1097,8 +1250,8 @@ static inline int vw2__load_shard(vw2_store_t *s, int shard)
     fclose(f);
     if (oom) return VW2_ENOMEM;
     if (first) {
-        /* file existed but had NO header line (zero-byte / crash-truncated):
-         * never silently empty (README §3) */
+        /* The file existed and had no header line: zero bytes, or cut short by a crash. It is
+         * never taken as empty without a word (README, section 3). */
         fprintf(stderr, "[wisdom2] REFUSED %s: empty or headerless file — poisoned, "
                         "no banking/saving to it\n", path);
         s->poisoned[shard] = 1;
@@ -1107,11 +1260,16 @@ static inline int vw2__load_shard(vw2_store_t *s, int shard)
     return rc;
 }
 
-/* ------------------------------------------- nthreads= on load (v1.3) */
+//! @}
 
-/* the payload tokens that meant "raced at T" before v1.3, per family, and
- * what moves with them: on the T row the twins take their plain names,
- * the tags are dropped; the one-thread row loses every threaded token. */
+/*!
+ * @name The thread count of old rows
+ * @{
+ */
+
+/*! Returns the thread count that an old row was measured at; 0 for none. Before 1.3 a row
+ *  said that with a token of its payload, one for each family of engines. *tag2 gets the
+ *  second such token of a real row, the one for C2R, where the row has both. */
 static inline int vw2__nt_tag_of(const vw2_rec_t *r, const char **tag2)
 {
     const char *v;
@@ -1125,16 +1283,21 @@ static inline int vw2__nt_tag_of(const vw2_rec_t *r, const char **tag2)
     return 0;
 }
 
+/*! Splits each old row that carries a result for T threads into the row for one thread and
+ *  a row with nthreads=T. On the new row the tokens with a T suffix take their plain names,
+ *  and the tokens that named T are dropped. The row for one thread loses every token of the
+ *  threaded result. Returns the number of rows that were split. */
 static inline int vw2__migrate_nthreads(vw2_store_t *s)
 {
-    /* threaded tokens: dropped from the one-thread row, carried by the T row */
+    //! The threaded tokens: dropped from the row for one thread, kept by the row for T.
     static const char *const MT[] = {
         "cmt", "cmts", "cmtf", "mtarm", "msw", "nls", "mtns",
         "cmt_c2r", "il_mt", "il_mt_tw", "il_mtsb", "il_mt_ip", "il_mtsb_ip",
         "pq", "pqn", "pq_c2r", "pqn_c2r", NULL };
-    /* the T tags: dropped everywhere */
+    //! The tokens that name T: dropped everywhere.
     static const char *const TAG[] = { "cmtt", "cmtt_c2r", "axt", "axns", "il_mt_t", "il_mt_ip_t", "pqt", NULL };
-    /* the 2D twins: renamed on the T row, dropped from the one-thread row */
+    /* The 2D tokens with a T suffix: renamed to the plain name on the row for T, and dropped
+     * from the row for one thread. */
     static const char *const TWIN[][2] = {
         { "rot", "ro" }, { "wlt", "wl" }, { "swt", "sw" }, { "rbkt", "rbk" },
         { "turnt", "turn" }, { "cskt", "csk" }, { NULL, NULL } };
@@ -1150,8 +1313,9 @@ static inline int vw2__migrate_nthreads(vw2_store_t *s)
         memset(&nr, 0, sizeof nr);
         nr.key = r->key;
         nr.key.nthreads = (uint8_t)T;
-        {   /* the T row already exists (a store split once but saved with the
-             * one-thread row's tags intact): strip the tags, add nothing */
+        /* The row for T exists already: the store was split once, and saved with the tokens of
+         * the row for one thread intact. Those tokens go, and nothing is added. */
+        {
             int k, have = 0;
             for (k = 0; k < s->nrec; k++)
                 if (vw2_key_eq(&s->rec[k].key, &nr.key)) { have = 1; break; }
@@ -1172,8 +1336,9 @@ static inline int vw2__migrate_nthreads(vw2_store_t *s)
             if (skip) continue;
             if (vw2_rec_set(&nr, r->tok[j].sect, nm, r->tok[j].val) != VW2_OK) { vw2_rec_free(&nr); return split; }
         }
-        {   /* the twins replace the plain tokens they shadowed: set the
-             * renamed ones last so they win (vw2_rec_set keeps the FIRST) */
+        /* A token with a T suffix replaces the plain token of the same name. It is set again
+         * here, last, so that it wins whatever the order of the tokens in the row. */
+        {
             int k;
             for (k = 0; TWIN[k][0]; k++) {
                 const char *v = vw2_rec_get(r, TWIN[k][0]);
@@ -1182,17 +1347,17 @@ static inline int vw2__migrate_nthreads(vw2_store_t *s)
                 if (vw2_rec_set(&nr, 1, TWIN[k][1], v) != VW2_OK) { vw2_rec_free(&nr); return split; }
                 if (!strcmp(TWIN[k][0], "wlt")) { vw2__rec_del(&nr, "tf"); vw2_rec_set(&nr, 1, "tf", atoi(v) > 0 ? "1" : "0"); }
             }
-            {   /* the T verdict's own measure, where the race kept one */
+            //! The time of the result for T, where the race kept one.
+            {
                 const char *v = vw2_rec_get(r, "axns");
                 if (!v) v = vw2_rec_get(r, "mtns");
                 if (v) { vw2__rec_del(&nr, "ns"); vw2_rec_set(&nr, 2, "ns", v); }
             }
-            /* a real row whose two directions were raced at different T:
-             * this row keeps the direction raced at T, the other direction's
-             * verdict stays unraced on it */
+            /* A real row whose two directions were measured at different thread counts: this
+             * row keeps the direction measured at T, and has no result for the other one. */
             if (tag2 && atoi(tag2) != T) vw2__rec_del(&nr, "cmt_c2r");
         }
-        /* the one-thread row loses the threaded verdict */
+        //! The row for one thread loses the threaded result.
         for (j = 0; TAG[j]; j++) vw2__rec_del(r, TAG[j]);
         for (j = 0; MT[j]; j++) vw2__rec_del(r, MT[j]);
         for (j = 0; TWIN[j][0]; j++) vw2__rec_del(r, TWIN[j][0]);
@@ -1213,15 +1378,20 @@ static inline int vw2__migrate_nthreads(vw2_store_t *s)
     return split;
 }
 
-/* ------------------------------------------------------------ store lock */
+//! @}
 
-/* ONE LOCK PER STORE DIRECTORY (owner, 2026-10-04), held across a save's
- * read-merge-replace and across the stale-tmp sweep. It is an OS lock on
- * <dir>/wisdom2.lock (LockFileEx / flock): a holder that dies releases it,
- * and nothing is ever broken by pid. The file stays in the directory.
- * vw2__lock waits up to wait_ms (0 = one try); VW2_LOCK_NONE = not taken:
- * held by another process past the wait, or (*cant_open) the directory
- * cannot hold the file -- missing, or not writable. */
+/*!
+ * @name The lock of the store
+ * @{
+ */
+
+/* One lock for each directory of a store. A save holds it across its read, merge and
+ * replace, and the open holds it while it removes old temporary files. It is a lock of the
+ * operating system on <dir>/wisdom2.lock (LockFileEx, flock): a holder that dies releases
+ * it, and nothing is ever broken by a process id. The file stays in the directory.
+ * vw2__lock_ex waits up to wait_ms, and 0 means one try. VW2_LOCK_NONE means that the lock
+ * was not taken: another process held it past the wait, or, with *cant_open set, the
+ * directory cannot hold the file because it is missing or cannot be written. */
 #if defined(_WIN32)
 typedef HANDLE vw2_lock_t;
 #  define VW2_LOCK_NONE INVALID_HANDLE_VALUE
@@ -1230,8 +1400,9 @@ typedef int vw2_lock_t;
 #  define VW2_LOCK_NONE (-1)
 #endif
 #define VW2_LOCK_NAME "wisdom2.lock"
-#define VW2_SAVE_LOCK_WAIT_MS 10000   /* a save is tens of milliseconds */
+#define VW2_SAVE_LOCK_WAIT_MS 10000 //!< a save takes tens of milliseconds
 
+//! Takes the lock of the store in dir: see the note above.
 static inline vw2_lock_t vw2__lock_ex(const char *dir, int wait_ms, int *cant_open)
 {
     char p[640];
@@ -1270,11 +1441,13 @@ static inline vw2_lock_t vw2__lock_ex(const char *dir, int wait_ms, int *cant_op
 #endif
 }
 
+//! Takes the lock of the store, with no report of why it was not taken.
 static inline vw2_lock_t vw2__lock(const char *dir, int wait_ms)
 {
     return vw2__lock_ex(dir, wait_ms, NULL);
 }
 
+//! Releases the lock; VW2_LOCK_NONE is ignored.
 static inline void vw2__unlock(vw2_lock_t l)
 {
     if (l == VW2_LOCK_NONE) return;
@@ -1291,10 +1464,16 @@ static inline void vw2__unlock(vw2_lock_t l)
 #endif
 }
 
-/* stale-tmp sweep at OPEN only (never during a save's merge re-read):
- * removes every "<shard>.tmp*" left by crashed writers. Runs under the store
- * lock, taken without waiting: a save in progress owns a live tmp, so an open
- * that finds the lock held sweeps nothing. */
+//! @}
+
+/*!
+ * @name Opening a store, and its stamps
+ * @{
+ */
+
+/*! Removes every temporary file "<shard>.tmp*" that a dead writer left: at the open only,
+ *  never during the reading of a save. It takes the lock of the store without a wait, and
+ *  removes nothing when the lock is held: a save in progress owns a live temporary file. */
 static inline void vw2__sweep_tmps(const char *dir)
 {
 #if defined(_WIN32)
@@ -1303,7 +1482,7 @@ static inline void vw2__sweep_tmps(const char *dir)
     HANDLE h;
     snprintf(pat, sizeof pat, "%s/wisdom2_*.txt.tmp*", dir);
     h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;      /* nothing to sweep: no lock file made */
+    if (h == INVALID_HANDLE_VALUE) return; //! nothing to remove: no lock file is made
     {
         vw2_lock_t lk = vw2__lock(dir, 0);
         if (lk != VW2_LOCK_NONE) {
@@ -1336,9 +1515,9 @@ static inline void vw2__sweep_tmps(const char *dir)
 #endif
 }
 
-/* load-time cross-shard dedup: duplicate full keys (the legacy of an old
- * re-route) resolve by the merge law; the loser is dropped from memory and
- * its shard marked dirty so the next writable save scrubs the stale line. */
+/*! Removes rows with the same key in two shards, which an older choice of shards left. The
+ *  merge rule decides. The loser leaves the memory, and its shard is marked dirty, so that
+ *  the next save removes the old line from the disk. */
 static inline void vw2__dedup_loaded(vw2_store_t *s)
 {
     int i, j;
@@ -1354,24 +1533,30 @@ static inline void vw2__dedup_loaded(vw2_store_t *s)
             vw2_rec_free(&s->rec[loser]);
             s->rec[loser] = s->rec[s->nrec - 1];
             s->nrec--;
-            i--;                                    /* re-scan the moved slot */
+            i--; //! look at the row that moved into this slot
             break;
         }
 }
 
-/* Open the store. dir==NULL resolves $VFFT_WISDOM_DIR, else the compiled
- * default VFFT_WISDOM_DIR_DEFAULT (the tree's src/wisdom/, set by the
- * build), else ".". The compiled default opens as asked: a create's winner
- * is saved there (owner, 2026-10-04: "the planner found the winner, why
- * don't write it to wisdom?"). Only the "." fallback of a build that knows
- * no store is never written -- a process must not scatter wisdom files into
- * whatever directory it runs in -- and its winners stay in memory.
- * `writable` guards the disk, never a bank. */
+/*!
+ * @brief Opens the store.
+ *
+ * With dir NULL the directory is $VFFT_WISDOM_DIR, else the default that the build compiled
+ * in (VFFT_WISDOM_DIR_DEFAULT: the src/wisdom folder of the tree), else ".". The compiled
+ * default opens as it is asked: the winner of a create is saved there. Only the "." of a
+ * build that knows no store is never written, because a process must not leave wisdom files
+ * in whatever directory it runs in; its winners stay in memory.
+ *
+ * @param s         the store to fill
+ * @param dir       the directory, or NULL
+ * @param writable  1 to allow saves. It guards the disk, and never the recording of a row.
+ * @return VW2_OK, or the first error of a shard file: VW2_EVERSION or VW2_ENOMEM
+ */
 static inline int vw2_open(vw2_store_t *s, const char *dir, int writable)
 {
     int i, worst = VW2_OK;
     memset(s, 0, sizeof *s);
-    s->isa = (uint8_t)vw2__build_isa();   /* this build's rows are the table; the others set aside */
+    s->isa = (uint8_t)vw2__build_isa(); //! the table holds this build's rows only
     if (!dir || !dir[0]) {
         const char *e = getenv("VFFT_WISDOM_DIR");
         if (e && e[0]) dir = e;
@@ -1395,18 +1580,17 @@ static inline int vw2_open(vw2_store_t *s, const char *dir, int writable)
     }
     snprintf(s->dir, sizeof s->dir, "%s", dir);
     s->writable = (uint8_t)(writable ? 1 : 0);
-    s->stamp_isa = (uint8_t)vw2__dir_stamp_isa(s->dir);   /* for the rows of an unstamped shard file */
+    s->stamp_isa = (uint8_t)vw2__dir_stamp_isa(s->dir); //! for the rows of a file with no stamp
     vw2__sweep_tmps(s->dir);
     for (i = 0; i < VW2_NSHARDS; i++) {
         int r = vw2__load_shard(s, i);
         if (r != VW2_OK && worst == VW2_OK) worst = r;
     }
     vw2__dedup_loaded(s);
-    {   /* rehome-on-load (the re-route law): a record residing in a shard
-         * the router no longer maps its key to MOVES — in memory now, on
-         * disk at the next writable save (both shards dirty: the old home
-         * is scrubbed, the new one written). Poisoned shards are left
-         * alone on both ends. */
+    /* A row that lives in a shard other than the one that vw2_shard_route now gives its key
+     * moves: in memory now, on the disk at the next save. Both shards are dirty, so the old
+     * one loses the row and the new one gets it. A row stays where either shard is poisoned. */
+    {
         int moved = 0;
         for (i = 0; i < s->nrec; i++) {
             int want = vw2_shard_route(&s->rec[i].key,
@@ -1424,11 +1608,12 @@ static inline int vw2_open(vw2_store_t *s, const char *dir, int writable)
                             "routed shard (saved on next writable save)\n",
                     s->dir, moved);
     }
-    {   /* nthreads on load (v1.3): a pre-1.3 row carried its threaded verdict
-         * in the payload, tagged with the T it was raced at (cmtt= il_mt_t=
-         * pqt=, the 2D T-suffixed twins). It splits into the one-thread row
-         * and a row keyed nthreads=T that carries the threaded verdict in the
-         * plain tokens — in memory now, on disk at the next writable save. */
+    /* The thread count at the load (1.3). A row from before 1.3 carried its result for T
+     * threads in its payload, with a token that named T (cmtt=, il_mt_t=, pqt=, and the 2D
+     * tokens with a T suffix). It is split into the row for one thread and a row with
+     * nthreads=T that carries that result in the plain tokens. As with a moved row: in
+     * memory now, on the disk at the next save. */
+    {
         int split = vw2__migrate_nthreads(s);
         if (split)
             fprintf(stderr, "[wisdom2] %s: %d threaded verdict(s) split into their "
@@ -1438,10 +1623,12 @@ static inline int vw2_open(vw2_store_t *s, const char *dir, int writable)
     {
         int aside = 0, cant_open = 0;
         for (i = 0; i < VW2_NSHARDS; i++) aside += s->nasd[i];
+        /* The message says "writable" only of a folder that can take the files of the store.
+         * The lock file is the test, as a save makes it: a folder that is missing, or is a
+         * file, or is read-only, cannot open it. Such a folder gets no word here; the first
+         * save reports it once, when a winner is lost. */
         if (s->writable)
-        {   /* "writable" is said only of a folder that can take the store's files: the store's lock file is the
-             * probe a save makes (missing, a file, or read-only: it cannot be opened). A folder that fails it gets
-             * no word here -- the first save says it once ("missing or cannot be written"), when a winner is lost */
+        {
             vw2_lock_t lk = vw2__lock_ex(s->dir, 0, &cant_open);
             vw2__unlock(lk);
         }
@@ -1453,6 +1640,7 @@ static inline int vw2_open(vw2_store_t *s, const char *dir, int writable)
     return worst;
 }
 
+//! Frees everything that the store holds, and clears it.
 static inline void vw2_close(vw2_store_t *s)
 {
     int i, j;
@@ -1467,25 +1655,25 @@ static inline void vw2_close(vw2_store_t *s)
     memset(s, 0, sizeof *s);
 }
 
-/* The CPU identity stamp for the header (common/support/cpu_identity.h builds
- * it); also captured from files at load. */
+/*! Sets the stamp that the header of each file carries: the CPU identity, which
+ *  common/support/cpu_identity.h builds. A load takes it from the files as well. */
 static inline void vw2_set_meta(vw2_store_t *s, const char *meta)
 {
     snprintf(s->meta, sizeof s->meta, "%s", meta ? meta : "");
 }
 
-/* THE BUILD STAMP. A store that was told its build's id (vfft.c: the library
- * version and the commit of its sources) stamps every row it banks, and every
- * row it changes a field of, with bld=<id>: the build that raced it. Rows are
- * served whatever their stamp; it exists so the rows of an older build can be
- * listed and re-raced (vfft_wisdom_report). A row with no bld= was banked
- * before the stamp existed and counts as older than any build. */
+/*! Sets the id of this build: the version of the library and the commit of its sources
+ *  (vfft.c). A store that has one writes bld=<id> on every row that it records, and on every
+ *  row of which it changes a field: the build that measured it. A row is served whatever
+ *  its bld=. The mark is there so that the rows of an older build can be listed and
+ *  measured again (vfft_wisdom_report). A row with no bld= was recorded before the mark
+ *  existed, and counts as older than any build. */
 static inline void vw2_set_build(vw2_store_t *s, const char *id)
 {
     snprintf(s->build, sizeof s->build, "%s", id ? id : "");
 }
 
-/* the value of key= in a stamp, into out; 1 = present */
+//! Writes the value of key= in a stamp into out. Returns 1 when the stamp has the field.
 static inline int vw2__meta_field(const char *meta, const char *key, char *out, size_t n)
 {
     const size_t kl = strlen(key);
@@ -1505,7 +1693,8 @@ static inline int vw2__meta_field(const char *meta, const char *key, char *out, 
     return 0;
 }
 
-/* a stamp without its isa= field (the stamps from before v1.4 named the build too), into out */
+/*! Writes a stamp without its isa= field into out: the stamps from before 1.4 named the
+ *  build as well as the machine. */
 static inline void vw2__meta_without_isa(const char *meta, char *out, size_t n)
 {
     size_t k = 0;
@@ -1524,10 +1713,11 @@ static inline void vw2__meta_without_isa(const char *meta, char *out, size_t n)
     out[k] = '\0';
 }
 
-/* Do `stamp` and `identity` name the same machine? Equal strings do, and so do two that differ only by
- * the isa= field the stamps from before v1.4 carried (the identity names the machine only). The identity
- * of a virtual machine (it carries vm=) shows core counts of the virtual machine's own: a stamp of the
- * same host and caches names the CPU it runs on. */
+/*! Returns 1 when `stamp` and `identity` name the same machine. Equal strings do; so do two
+ *  that differ only in the isa= field that the stamps from before 1.4 carried, because the
+ *  identity names the machine only. The identity of a virtual machine, which carries vm=,
+ *  shows core counts of its own: a stamp with the same host and caches then names the CPU
+ *  that the virtual machine runs on. */
 static inline int vw2_meta_same_machine(const char *stamp, const char *identity)
 {
     static const char *const hw[] = { "host", "l1d", "l2", "l3" };
@@ -1544,10 +1734,10 @@ static inline int vw2_meta_same_machine(const char *stamp, const char *identity)
     return 1;
 }
 
-/* Is `stamp` a stamp of the CPU `identity` names? The same machine is (vw2_meta_same_machine); so is a
- * stamp from before the identity carried its caches and core counts (it has no pcores= field) when its
- * host= agrees: that one names the same CPU less completely, and the save replaces it with the full
- * identity. */
+/*! Returns 1 when `stamp` is a stamp of the CPU that `identity` names. The same machine is
+ *  (vw2_meta_same_machine). So is a stamp from before the identity carried the caches and
+ *  the core counts, which has no pcores= field, when its host= agrees: it names the same
+ *  CPU with less detail, and the save replaces it with the full identity. */
 static inline int vw2_meta_same_cpu(const char *stamp, const char *identity)
 {
     char a[64], b[64];
@@ -1557,19 +1747,18 @@ static inline int vw2_meta_same_cpu(const char *stamp, const char *identity)
     return 1;
 }
 
-/* The measurement-mode guard, togglable by the owner of the store (the
- * create path applies the config guard here; tools pass writable at open).
- * Never overrides the unset-env forcing at open — callers that were forced
- * read-only for the wrong-cwd reason stay read-only. */
+/*! Turns the guard of the disk on or off. The create applies the setting of the
+ *  configuration here; a tool passes writable at the open. The function sets the flag and
+ *  checks nothing: a caller must not turn it on for a store that the open made read-only
+ *  because it knew no directory. */
 static inline void vw2_set_writable(vw2_store_t *s, int on)
 {
     s->writable = (uint8_t)(on ? 1 : 0);
 }
 
-/* Repoint the store at a different directory for an explicit save-to-dir
- * (the vfft_wisdom_save(w, dir) API): every shard is marked dirty so the
- * whole in-memory table lands at the new location. Read state (records)
- * is kept; the old directory is not touched again. */
+/*! Points the store at another directory, for an explicit save to a directory
+ *  (vfft_wisdom_save(w, dir)). Every shard is marked dirty, so the whole table goes to the
+ *  new place. The rows in memory are kept, and the old directory is not touched again. */
 static inline void vw2_repoint(vw2_store_t *s, const char *dir)
 {
     int i;
@@ -1577,16 +1766,23 @@ static inline void vw2_repoint(vw2_store_t *s, const char *dir)
     snprintf(s->dir, sizeof s->dir, "%s", dir);
     s->writable = 1;
     for (i = 0; i < VW2_NSHARDS; i++) {
-        s->poisoned[i] = 0;      /* new dir: poison state belongs to old files */
+        s->poisoned[i] = 0; //! a new directory: the poisoned marks belong to the old files
         s->dirty[i] = 1;
     }
     for (i = 0; i < s->nrec; i++) s->rec[i].own = 1;
 }
 
-/* ---------------------------------------------------------------- lookup */
+//! @}
 
-/* dangling-ref rule (README §3.3): a hit whose ref= target is absent from
- * the union (or unparseable) is a MISS — loud, then the normal miss path. */
+/*!
+ * @name Lookup
+ * @{
+ */
+
+/*! The rule of a ref= with no target (README, section 3.3): a row whose ref= names a key
+ *  that the table does not hold, or that does not parse, is not served. It is reported on
+ *  standard error, and the lookup goes on as if the row were absent. Returns 1 for a row
+ *  that may be served. */
 static inline int vw2__ref_ok(const vw2_store_t *s, const vw2_rec_t *r)
 {
     const char *v = vw2_rec_get(r, "ref");
@@ -1603,21 +1799,21 @@ static inline int vw2__ref_ok(const vw2_store_t *s, const vw2_rec_t *r)
     return 0;
 }
 
-/* Resolution (README §4.1 steps 1-2). Force-shaped env preemption is the
- * CALLER's step 0 — this module stores, it does not decide routes.
- * Seeds are never served from either tier; requests never carry wildcards;
- * wildcard tier prefers q=*-only records over ord/place wildcards. */
+/*! One phase of the lookup (README, section 4.1, steps 1 and 2): the exact key first, then
+ *  the rows with wildcards, those with q=* alone before those with ord=* or place=*. A seed
+ *  row is never served. An environment setting that forces an engine comes before all of
+ *  this, in the caller: this module stores, and does not choose engines. */
 static inline const vw2_rec_t *vw2__lookup_phase(const vw2_store_t *s,
                                                  const vw2_key_t *req)
 {
     int i, pass;
-    for (i = 0; i < s->nrec; i++)                          /* 1: exact       */
+    for (i = 0; i < s->nrec; i++) //! 1: the exact key
         if (!vw2_key_has_wildcard(&s->rec[i].key) && vw2_key_eq(&s->rec[i].key, req)) {
             if (vw2__is_seed(&s->rec[i])) continue;
             if (!vw2__ref_ok(s, &s->rec[i])) continue;
             return &s->rec[i];
         }
-    for (pass = 0; pass < 2; pass++)                       /* 2: wildcards   */
+    for (pass = 0; pass < 2; pass++) //! 2: the wildcards
         for (i = 0; i < s->nrec; i++) {
             const vw2_rec_t *r = &s->rec[i];
             if (!vw2_key_has_wildcard(&r->key)) continue;
@@ -1628,9 +1824,10 @@ static inline const vw2_rec_t *vw2__lookup_phase(const vw2_store_t *s,
             if (!vw2__ref_ok(s, r)) continue;
             return r;
         }
-    return NULL;                                           /* MISS           */
+    return NULL; //! no row serves the request
 }
 
+//! Returns the row that serves the request, or NULL; a request with a wildcard is refused.
 static inline const vw2_rec_t *vw2_lookup(const vw2_store_t *s, const vw2_key_t *req)
 {
     const vw2_rec_t *hit;
@@ -1639,18 +1836,17 @@ static inline const vw2_rec_t *vw2_lookup(const vw2_store_t *s, const vw2_key_t 
         return NULL;
     }
     hit = vw2__lookup_phase(s, req);
-    /* lay fallback (v1.2): a lay-concrete request that missed retries as
-     * lay=ANY, which under strict-equality serves matches ONLY pre-1.2
-     * records. Two phases — never a serves wildcard — so (a) a per-layout
-     * cell strictly outranks the legacy dual row it supersedes, and (b) the
-     * legacy rows keep their own exact-beats-wildcard precedence intact
-     * (the shipped n=512 cell has a concrete row AND a q=* vintage row with
-     * conflicting il_kv; a serves-level wildcard would invert their order).
-     * lay=ANY requests never reach here: phase 1 already IS the pre-1.2
-     * resolution for them, byte-for-byte. The LANE-MAJOR layouts (lm, slm)
-     * never retry: they came after 1.2, so no lay-less row is theirs, and the
-     * lay-less row at their n and q is the transform-contiguous batch's
-     * verdict (the eng=classic row carries chain= like a column row). */
+    /* The second phase, for the layout (1.2). A request with a layout that found nothing asks
+     * again without one, which by the strict equality of vw2_key_serves matches only the rows
+     * from before 1.2. It is two phases and never a wildcard in the match, for two reasons.
+     * A row with the layout always comes before the old row for both layouts that it
+     * replaces. And the old rows keep their own order, exact before wildcard: a store can
+     * hold an exact old row and an old row with q=* whose il_kv differ, and a wildcard in the
+     * match would turn their order round. A request without a layout never comes here: for
+     * it the first phase is the lookup of before 1.2. The lane-major layouts, lm and slm,
+     * never ask again: they came after 1.2, so no row without a layout is theirs. The row
+     * without a layout at their n and q is that of the contiguous batch, and its chain=
+     * reads like that of a lane-major row. */
     if (!hit && req->lay != VW2_LAY_ANY && req->lay != VW2_LAY_LM && req->lay != VW2_LAY_SLM) {
         vw2_key_t fb = *req;
         fb.lay = VW2_LAY_ANY;
@@ -1659,19 +1855,25 @@ static inline const vw2_rec_t *vw2_lookup(const vw2_store_t *s, const vw2_key_t 
     return hit;
 }
 
-/* Seed iterator: neighbor/seed records as race PROPOSALS only (never
- * verdicts). Caller filters with its own predicate. */
+/*! Steps through the rows of the table: *cursor starts at 0. For a caller that takes the rows
+ *  near a request as proposals for a race, and never as results. The caller filters them. */
 static inline const vw2_rec_t *vw2_scan(const vw2_store_t *s, int *cursor)
 {
     if (*cursor < 0 || *cursor >= s->nrec) return NULL;
     return &s->rec[(*cursor)++];
 }
 
-/* ------------------------------------------------------------------ bank */
+//! @}
 
-/* internal upsert with a PINNED shard (used by save's merge; no guard or
- * wildcard checks — those belong to the public entry). Merge law applies.
- * On success the record's tokens are MOVED into the store. */
+/*!
+ * @name Recording a row
+ * @{
+ */
+
+/*! Puts a row into the table at a given shard: the row replaces the one with its key, by the
+ *  merge rule, or it is added. The save uses this for its merge. It checks no guard and no
+ *  wildcard: those belong to vw2_bank. On success the tokens of the row move into the
+ *  store, and *rec is cleared. */
 static inline int vw2__bank_pinned(vw2_store_t *s, vw2_rec_t *rec, int shard)
 {
     int i;
@@ -1681,14 +1883,14 @@ static inline int vw2__bank_pinned(vw2_store_t *s, vw2_rec_t *rec, int shard)
         rc = vw2__merge_allows(&s->rec[i], rec);
         if (rc != VW2_OK) return rc;
         {
-            /* loud when a same-rank replacement changes the engine — the
-             * migrator's dual-fold signal (README §4.2) */
+            /* A replacement of equal rank that changes the engine is reported: a migration
+             * that folds two rows into one shows here (README, section 4.2). */
             const char *ie = vw2_rec_get(&s->rec[i], "eng"), *ne = vw2_rec_get(rec, "eng");
             if (ie && ne && strcmp(ie, ne))
                 fprintf(stderr, "[wisdom2] note: replacement changes eng=%s -> eng=%s "
                                 "on an existing cell\n", ie, ne);
         }
-        if (s->rec[i].shard != shard) s->dirty[s->rec[i].shard] = 1;  /* scrub old */
+        if (s->rec[i].shard != shard) s->dirty[s->rec[i].shard] = 1; //! its old shard loses it
         vw2_rec_free(&s->rec[i]);
         s->rec[i] = *rec;
         s->rec[i].shard = shard;
@@ -1709,11 +1911,11 @@ static inline int vw2__bank_pinned(vw2_store_t *s, vw2_rec_t *rec, int shard)
     return VW2_OK;
 }
 
-/* Public bank: wildcard law + routing, then the pinned upsert. ALWAYS
- * accepted in memory: a store that cannot be written keeps and serves the
- * winner for its process (the disk guard is the save's). The record is
- * marked as this process's own. On success its tokens are MOVED (caller
- * must not free them). */
+/*! Records a row: the rule of the wildcards, the choice of the shard, then the table. The
+ *  row is always accepted in memory: a store that cannot be written keeps the winner and
+ *  serves it for its process, and the guard of the disk is the save's. The row is marked as
+ *  this process's own. On success the store owns the tokens of the row, which the caller
+ *  must not free then. */
 static inline int vw2_bank(vw2_store_t *s, vw2_rec_t *rec)
 {
     int shard;
@@ -1729,23 +1931,23 @@ static inline int vw2_bank(vw2_store_t *s, vw2_rec_t *rec)
         return VW2_EPOISON;
     }
     rec->own = 1;
-    rec->key.isa = s->isa;   /* the build that banked it (0 in a part plan's store: the parent's build) */
+    rec->key.isa = s->isa; //! the build that recorded it; 0 in the store of a part plan
     if (s->build[0]) (void)vw2_rec_set(rec, 2, "bld", s->build);
     return vw2__bank_pinned(s, rec, shard);
 }
 
-/* Nothing this process banked so far is ever saved by the create path: the
- * rows stay in memory and serve. For winners raced under conditions the
- * library knows were bad (common/support/race_scope.h). The explicit full
- * save (vw2_save) is not affected. */
+/*! Clears the marks of the rows that this process recorded so far, so that the save of a
+ *  create never writes them: they stay in memory and serve. For winners that were measured
+ *  under conditions that the library knows were bad (common/support/race_scope.h). The
+ *  explicit save of everything, vw2_save, is not affected. */
 static inline void vw2_disown(vw2_store_t *s)
 {
     int i;
     for (i = 0; i < s->nrec; i++) s->rec[i].own = 0;
 }
 
-/* Field-scoped promotion (README §4.2): set one payload field on the record
- * at `key`. Residency is sticky — promotion never re-routes a record. */
+/*! Sets one field of the payload on the row at `key` (README, section 4.2). The row stays in
+ *  the shard that it lives in. Returns VW2_EKEY when the table has no such row. */
 static inline int vw2_update_field(vw2_store_t *s, const vw2_key_t *key,
                                    const char *name, const char *val)
 {
@@ -1765,8 +1967,14 @@ static inline int vw2_update_field(vw2_store_t *s, const vw2_key_t *key,
     return VW2_EKEY;
 }
 
-/* ------------------------------------------------------------------ save */
+//! @}
 
+/*!
+ * @name Saving
+ * @{
+ */
+
+//! Writes the header of a shard file: the format line, the legend, and the meta line.
 static inline int vw2__emit_header(FILE *f, const vw2_store_t *s)
 {
     int i;
@@ -1777,13 +1985,14 @@ static inline int vw2__emit_header(FILE *f, const vw2_store_t *s)
     return 0;
 }
 
+//! Puts the temporary file in the place of the shard file, in one step.
 static inline int vw2__replace_file(const char *tmp, const char *path)
 {
 #if defined(_WIN32)
-    /* a reader (this process's or another's) holding the shard open blocks
-     * the replace with a sharing violation for as long as it reads; such
-     * holds last milliseconds to a few seconds, so retry for up to ~3 s
-     * before the caller gives the save up */
+    /* A reader that holds the shard file open, in this process or another, blocks the replace
+     * with a sharing violation for as long as it reads. Such a hold lasts from milliseconds
+     * to a few seconds, so the replace is tried again for about 3 seconds before the caller
+     * gives the save up. */
     int tries = 0;
     while (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         const DWORD e = GetLastError();
@@ -1797,13 +2006,21 @@ static inline int vw2__replace_file(const char *tmp, const char *path)
     return VW2_OK;
 }
 
-/* Dirty-only, merge-on-save, atomic, RESIDENCY-emitted (README §4.2).
- * Every write is checked: any failure removes the tmp and leaves the old
- * file intact. Records this store holds in a DIFFERENT shard are scrubbed
- * from this shard's disk copy (the re-route cleanup). The whole save runs
- * under the store lock. own_only = upsert only the rows this process banked
- * (vw2_save_banked); else every resident of a dirty shard (vw2_save). A
- * saved shard's rows are no longer `own`: they are the disk's. */
+/*!
+ * @brief The save (README, section 4.2): only the dirty shards, each merged with the file on
+ *        the disk and replaced in one step.
+ *
+ * Every write is checked: any failure removes the temporary file and leaves the old file
+ * whole. A row that this store holds in another shard is removed from the copy of this
+ * shard on the disk. The whole save runs under the lock of the store. After the save of a
+ * shard its rows are no longer `own`: they are the rows of the disk.
+ *
+ * @param s             the store
+ * @param own_only      1 to write only the rows that this process recorded
+ *                      (vw2_save_banked); 0 for every row of a dirty shard (vw2_save)
+ * @param lock_wait_ms  how long to wait for the lock
+ * @return VW2_OK, or the last error of a shard
+ */
 static inline int vw2__save(vw2_store_t *s, int own_only, int lock_wait_ms)
 {
     int shard, i, j, rc = VW2_OK;
@@ -1811,12 +2028,12 @@ static inline int vw2__save(vw2_store_t *s, int own_only, int lock_wait_ms)
     if (!s->writable) { fprintf(stderr, "[wisdom2] save refused: read-only\n"); return VW2_EREADONLY; }
     for (shard = 0; shard < VW2_NSHARDS; shard++)
         if (s->dirty[shard]) break;
-    if (shard == VW2_NSHARDS) return VW2_OK;          /* nothing to write */
+    if (shard == VW2_NSHARDS) return VW2_OK; //! nothing to write
     {
         int cant_open = 0;
         lk = vw2__lock_ex(s->dir, lock_wait_ms, &cant_open);
         if (lk == VW2_LOCK_NONE && cant_open)
-            return VW2_EREADONLY;     /* a missing or unwritable directory: the caller says it once */
+            return VW2_EREADONLY; //! no directory to write: the caller reports it once
         if (lk == VW2_LOCK_NONE) {
             fprintf(stderr, "[wisdom2] save FAILED: the store lock %s/" VW2_LOCK_NAME " is held by "
                             "another process\n", s->dir);
@@ -1832,16 +2049,16 @@ static inline int vw2__save(vw2_store_t *s, int own_only, int lock_wait_ms)
         if (!s->dirty[shard]) continue;
         if (s->poisoned[shard]) { rc = VW2_EPOISON; continue; }
 
-        /* merge base = current on-disk content (may have moved under us) */
+        //! The merge starts from the file as it is on the disk now; it may have changed.
         memset(&disk, 0, sizeof disk);
         snprintf(disk.dir, sizeof disk.dir, "%s", s->dir);
         disk.writable = 1;
-        disk.isa = s->isa;   /* the disk's rows of other builds land in disk.aside, as they are now */
+        disk.isa = s->isa; //! the disk's rows of other builds go to disk.aside, as they are now
         disk.stamp_isa = s->stamp_isa;
         lrc = vw2__load_shard(&disk, shard);
         if (lrc != VW2_OK) { vw2_close(&disk); rc = (lrc == VW2_EVERSION) ? VW2_EPOISON : lrc; continue; }
 
-        /* scrub: disk records whose key THIS store holds in another shard */
+        //! Rows whose key this store holds in another shard leave the copy of the disk.
         for (j = 0; j < disk.nrec; j++)
             for (i = 0; i < s->nrec; i++)
                 if (s->rec[i].shard != shard &&
@@ -1853,7 +2070,7 @@ static inline int vw2__save(vw2_store_t *s, int own_only, int lock_wait_ms)
                     break;
                 }
 
-        /* upsert my residents over the merge base (pinned: no re-route) */
+        //! The rows of this store go over that copy, at this shard: no shard is chosen again.
         for (i = 0; i < s->nrec && !err; i++) {
             vw2_rec_t cp; int t, copy_ok = 1;
             if (s->rec[i].shard != shard) continue;
@@ -1866,25 +2083,26 @@ static inline int vw2__save(vw2_store_t *s, int own_only, int lock_wait_ms)
             if (!copy_ok) { vw2_rec_free(&cp); err = 1; break; }
             if (vw2__bank_pinned(&disk, &cp, shard) != VW2_OK) vw2_rec_free(&cp);
         }
-        /* my opaque lines ride along (disk's own were loaded) */
+        //! The text lines of this store go along; those of the disk were loaded.
         for (i = 0; i < s->nopq[shard] && !err; i++) {
             int dup = 0;
             for (j = 0; j < disk.nopq[shard]; j++)
                 if (!strcmp(disk.opaque[shard][j], s->opaque[shard][i])) { dup = 1; break; }
             if (!dup && vw2__opaque_push(&disk, shard, s->opaque[shard][i]) != VW2_OK) err = 1;
         }
-        /* the other builds' rows: the disk's copy as it is now (that build may have re-raced a row
-         * since this store loaded it); mine only for a row the disk does not hold, as when saving
-         * into another directory */
+        /* The rows of the other builds: the copy of the disk as it is now, because that build
+         * may have measured a row again since this store loaded it. A row of this store's
+         * list goes in only where the disk has none with its key: a save to another directory
+         * is such a case. */
         for (i = 0; i < s->nasd[shard] && !err; i++)
             if (!vw2__aside_has_key(&disk, shard, s->aside[shard][i]) &&
                 vw2__aside_push(&disk, shard, s->aside[shard][i]) != VW2_OK) err = 1;
         if (err) { vw2_close(&disk); rc = VW2_ENOMEM; continue; }
 
-        /* the stamp: an unstamped file takes this store's; an older stamp of
-         * the same CPU is replaced by the full identity. A file stamped for
-         * ANOTHER CPU since this store was opened (two new CPUs reached one
-         * unstamped folder) is not written: one CPU, one folder. */
+        /* The stamp. A file with no stamp takes that of this store; an older stamp of the same
+         * CPU gives way to the full identity. A file that was stamped for another CPU since
+         * this store was opened, because two new CPUs reached one folder with no stamp, is
+         * not written: one CPU, one folder. */
         if (s->meta[0] && disk.meta[0] && !vw2_meta_same_cpu(disk.meta, s->meta)) {
             fprintf(stderr, "[wisdom2] save REFUSED for %s/%s: it was stamped for another CPU (%s) after this "
                             "store was opened; this CPU's rows (%s) stay in memory\n",
@@ -1928,23 +2146,29 @@ static inline int vw2__save(vw2_store_t *s, int own_only, int lock_wait_ms)
     return rc;
 }
 
-/* every resident of each dirty shard: tools, migrations, the explicit save */
+//! Saves every row of each dirty shard: for the tools, the migrations and the explicit save.
 static inline int vw2_save(vw2_store_t *s)
 {
     return vw2__save(s, 0, VW2_SAVE_LOCK_WAIT_MS);
 }
 
-/* the create path: only the rows this process banked */
+//! The save of a create: only the rows that this process recorded.
 static inline int vw2_save_banked(vw2_store_t *s)
 {
     return vw2__save(s, 1, VW2_SAVE_LOCK_WAIT_MS);
 }
 
-/* ------------------------------------------------------------ quarantine */
+//! @}
 
-/* Append-only by design (quarantined rows are kept forever with reasons —
- * README §2.1). Honors the write guard; reason/from obey the lexical rules;
- * raw= is the LAST token and runs to end-of-line (CR/LF stripped). */
+/*!
+ * @name The quarantine file
+ * @{
+ */
+
+/*! Appends a line to the quarantine file. The file is only ever appended to: a row put there
+ *  stays, with its reason (README, section 2.1). The call obeys the guard of the disk.
+ *  reason and from obey the lexical rules; raw= is the last token and runs to the end of the
+ *  line, with any end of line inside it replaced by a space. */
 static inline int vw2_quarantine_append(vw2_store_t *s, const char *reason,
                                         const char *from, const char *raw)
 {
@@ -1980,4 +2204,6 @@ static inline int vw2_quarantine_append(vw2_store_t *s, const char *reason,
     return VW2_OK;
 }
 
-#endif /* VFFT_WISDOM2_H */
+//! @}
+
+#endif // VFFT_WISDOM2_H

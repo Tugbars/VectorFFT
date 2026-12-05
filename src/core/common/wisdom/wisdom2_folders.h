@@ -1,36 +1,37 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* wisdom2_folders.h — ONE CPU, ONE FOLDER: which folder of a store root is
- * this CPU's.
+/*!
+ * @file wisdom2_folders.h
+ * @brief One CPU, one folder: which folder of a store root belongs to this CPU.
  *
- * The shipped store is a root of folders, one per CPU that raced rows
- * (docs/design/wisdom_system.md §2):
- *
+ * The store that ships with the library is a root of folders, one for each CPU that measured
+ * rows:
+ * @verbatim
  *     src/wisdom/
- *       new/        the shard files with headers only: the next unknown CPU's
- *       14900KF/    one CPU's rows
- *       Zen4/       another's
- *
- * A folder belongs to the CPU whose identity its files are stamped with (the
- * `@meta` line; common/support/cpu_identity.h builds the string). Folder NAMES
- * carry no meaning; a user may rename theirs. Selection, for an identity:
- *
- *   1. the folder whose stamp EQUALS the identity (the first by name, should
- *      two ever carry one stamp). A stamp from before v1.4 also named the
- *      build's instruction set (isa=); it names this machine when it differs
- *      from the identity only by that field. Both builds of one machine use
- *      one folder: every row names its own build (isa=, wisdom2.h). The
- *      identity of a virtual machine (vm=) takes the folder of the same host
- *      and caches, whatever its core counts: the CPU it runs on;
- *   2. else `new/`, while it is unstamped: the first save stamps it, and it is
- *      this CPU's folder from then on;
- *   3. else (`new/` is another CPU's by now, or the root has none) a folder
- *      named after the identity, created here.
- *
- * Nothing is ever read from another CPU's folder: a row is a measurement of
- * the machine that raced it. This file knows no CPU: the identity is a string
- * its caller passes. A directory the caller NAMES (VFFT_WISDOM_DIR,
- * vfft_wisdom_load(dir)) is a store by itself and is never scanned.
+ *       new/        the shard files with their headers only: for the next unknown CPU
+ *       14900KF/    the rows of one CPU
+ *       Zen4/       the rows of another
+ * @endverbatim
+ * A folder belongs to the CPU whose identity its files are stamped with: the meta line,
+ * whose text common/support/cpu_identity.h builds. The name of a folder carries no meaning,
+ * and a user may rename one. For an identity, the folder is chosen in this order:
+ * @verbatim
+ *   1. The folder whose stamp equals the identity; the first by name, if two ever carry one
+ *      stamp. A stamp from before format 1.4 named the instruction set of the build as well
+ *      (isa=): it names this machine when it differs from the identity in that field only.
+ *      Both builds of one machine use one folder, because every row names its own build
+ *      (isa=, common/wisdom/wisdom2.h). The identity of a virtual machine (vm=) takes the
+ *      folder with the same host and caches, whatever its core counts: the CPU that it runs
+ *      on.
+ *   2. Else new/, while it has no stamp: the first save stamps it, and from then on it is
+ *      the folder of this CPU.
+ *   3. Else a folder named after the identity, created here: new/ belongs to another CPU by
+ *      now, or the root has none.
+ * @endverbatim
+ * Nothing is ever read from the folder of another CPU: a row is a measurement of the machine
+ * that measured it. This file knows no CPU: the identity is a string that its caller passes.
+ * A directory that the caller names (VFFT_WISDOM_DIR, vfft_wisdom_load(dir)) is a store by
+ * itself, and is never searched for folders.
  */
 #ifndef VFFT_WISDOM2_FOLDERS_H
 #define VFFT_WISDOM2_FOLDERS_H
@@ -40,16 +41,16 @@
 #  include <sys/stat.h>
 #endif
 
-#define VW2_FOLDER_NEW "new"
+#define VW2_FOLDER_NEW "new" //!< the folder for a CPU that the root does not know yet
 
-/* how a folder was chosen */
-#define VW2_FOLDER_MATCHED 1   /* its stamp equals the identity */
-#define VW2_FOLDER_NEW_TAKEN 2 /* the unstamped new/ */
-#define VW2_FOLDER_CREATED 3   /* a folder named after the identity */
+//! How vw2_folder_select chose a folder.
+#define VW2_FOLDER_MATCHED 1   //!< its stamp equals the identity
+#define VW2_FOLDER_NEW_TAKEN 2 //!< new/, which had no stamp
+#define VW2_FOLDER_CREATED 3   //!< a folder named after the identity
 
-/* The stamp a folder's files carry: the `@meta` payload of the first shard
- * file that has one ("" = unstamped). Only the header lines are read. Returns
- * the number of shard files the folder holds. */
+/*! Reads the stamp that the files of a folder carry: the text of the meta line of the first
+ *  shard file that has one; "" when there is none. Only the lines of the headers are read.
+ *  Returns the number of shard files that the folder holds. */
 static inline int vw2_folder_stamp(const char *dir, char *out, size_t n)
 {
     int shard, nfiles = 0;
@@ -57,7 +58,7 @@ static inline int vw2_folder_stamp(const char *dir, char *out, size_t n)
     for (shard = 0; shard < VW2_NSHARDS; shard++) {
         char path[768], line[4096];
         FILE *f;
-        int fresh = 1;                               /* at the start of a line */
+        int fresh = 1; //! 1 = at the start of a line
         snprintf(path, sizeof path, "%s/%s", dir, VW2_STAMP_NAMES[shard]);
         f = fopen(path, "rb");
         if (!f) continue;
@@ -66,7 +67,7 @@ static inline int vw2_folder_stamp(const char *dir, char *out, size_t n)
             const size_t len = strlen(line);
             const int whole = (len && line[len - 1] == '\n');
             if (fresh) {
-                if (!strncmp(line, "@cell ", 6)) break;          /* the header is over */
+                if (!strncmp(line, "@cell ", 6)) break; //! the header is over
                 if (!strncmp(line, "@meta ", 6) && n) {
                     size_t k = strlen(line + 6);
                     while (k && (line[6 + k - 1] == '\n' || line[6 + k - 1] == '\r' || line[6 + k - 1] == ' ')) k--;
@@ -78,7 +79,7 @@ static inline int vw2_folder_stamp(const char *dir, char *out, size_t n)
             fresh = whole;
         }
         fclose(f);
-        if (n && out[0]) {                           /* count the rest without reading them */
+        if (n && out[0]) { //! count the other files without reading them
             for (shard++; shard < VW2_NSHARDS; shard++) {
                 snprintf(path, sizeof path, "%s/%s", dir, VW2_STAMP_NAMES[shard]);
                 f = fopen(path, "rb");
@@ -90,6 +91,7 @@ static inline int vw2_folder_stamp(const char *dir, char *out, size_t n)
     return nfiles;
 }
 
+//! Returns 1 when path is a directory.
 static inline int vw2__is_dir(const char *path)
 {
 #if defined(_WIN32)
@@ -101,9 +103,9 @@ static inline int vw2__is_dir(const char *path)
 #endif
 }
 
-/* the name of the folder under root whose stamp names this machine (equal to
- * identity, or a stamp from before v1.4 that differs only by its isa= field:
- * vw2_meta_same_machine), the first by name; 1 = found */
+/*! Finds the folder under root whose stamp names this machine: equal to the identity, or a
+ *  stamp from before 1.4 that differs in its isa= field only (vw2_meta_same_machine). The
+ *  first by name is taken. Returns 1 when one is found, with its name in `name`. */
 static inline int vw2__folder_find(const char *root, const char *identity, char *name, size_t n)
 {
     int found = 0;
@@ -141,9 +143,9 @@ static inline int vw2__folder_find(const char *root, const char *identity, char 
     return found;
 }
 
-/* This identity's folder under root, as a path in out. id_name is the name a
- * created folder gets. Returns VW2_FOLDER_*; one line on stderr says which
- * folder was taken whenever none matched. */
+/*! Chooses the folder of this identity under root, and writes its path to out. id_name is
+ *  the name that a created folder gets. Returns VW2_FOLDER_*. When no stamp matched, one
+ *  line on standard error says which folder was taken. */
 static inline int vw2_folder_select(const char *root, const char *identity, const char *id_name,
                                     char *out, size_t n)
 {
@@ -173,4 +175,4 @@ static inline int vw2_folder_select(const char *root, const char *identity, cons
     return VW2_FOLDER_CREATED;
 }
 
-#endif /* VFFT_WISDOM2_FOLDERS_H */
+#endif // VFFT_WISDOM2_FOLDERS_H

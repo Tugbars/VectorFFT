@@ -1,29 +1,32 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* wisdom2_zts_split.h — the SPLIT library's zturn-ts wisdom: the cell rows a
- * split 1D c2c natural-order request is served from, and their codec.
+/*!
+ * @file wisdom2_zts_split.h
+ * @brief The wisdom rows of the split library: the rows that serve a split 1D complex request
+ *        in natural order, and their reading and writing.
  *
- * THE CELL is the split natural row the stride verdicts already use:
+ * The key is that of the natural request of the split layout:
+ * @verbatim
  *   @cell t=c2c n=N q=K ord=nat place=ip|oop lay=split
- * and the legend's eng-on-nat rule names the WINNING family on it:
- *   eng=zts chain=8.8.4.4 [tile=1024] [blk=8]   zturn-ts serves (lanes by q: 1, or q
- *                                       lane-major; blk = its blocked column form)
- *   eng=stride mode=... chain=...       the stride natural engine (its codec,
- *                                       wisdom2_stride_reader.h, reads it)
- *   eng=k1                              the kind-3 split route (q=1 place=oop;
- *                                       the route itself lives on the kind-3
- *                                       role=comp row, this row only records
- *                                       that zturn-ts lost the cell's race)
- * A contiguous batch of K transforms is served from the q=1 cell of its
- * placement (K independent K=1 transforms); the lane-major K=4 batch is the
- * q=4 cell. Every family's reader gates on its own eng=, so a cell held by
- * another family reads as absent to the others and as HELD here: the create
- * races only an UNBANKED cell (feedback: race only when the banked cell is
- * missing, or under recalibrate).
+ * @endverbatim
+ * and eng= on the row names the engine that won there:
+ * @verbatim
+ *   eng=zts chain=8.8.4.4 [tile=1024] [blk=8]
+ *                  ZTURN-T of the split library serves the request. The lanes follow q: one
+ *                  transform, or q lanes of a lane-major batch; blk is the block of its
+ *                  blocked column form.
+ *   another eng=   a row that another engine holds: an older version of the library wrote
+ *                  such rows. vw2_zts_lookup reports it as held, with nothing to serve.
+ * @endverbatim
+ * A contiguous batch of K transforms is served from the row with q = 1 of its placement: it
+ * is K separate transforms. A lane-major batch of K lanes has the row with q = K and
+ * lay=slm. A create races only where no row holds the key, or when it is asked to measure
+ * again.
  *
- * Reads and writes only lay=split (K = 1) and lay=slm (lane-major) rows. The
- * split library's own; the IL library's ZTURN-T rows (lay=il, il_ztt=) and its
- * lane-major rows (lay=lm) are different cells. */
+ * This file reads and writes only the rows with lay=split (one transform) and lay=slm
+ * (lane-major). They are the rows of the split library alone: the ZTURN-T rows of the
+ * interleaved library (lay=il, il_ztt=) and its lane-major rows (lay=lm) have other keys.
+ */
 #ifndef VFFT_WISDOM2_ZTS_SPLIT_H
 #define VFFT_WISDOM2_ZTS_SPLIT_H
 
@@ -33,21 +36,22 @@
 #include "common/wisdom/wisdom2.h"
 #include "split/rank1/zts.h"
 
+//! The row of a split request, read into fields.
 typedef struct
 {
     int N;
     size_t K;
-    int place_ip;
-    int zts;                          /* 1 = eng=zts: chain / tile decoded; 0 = the cell is HELD
-                                       * by another family (eng below)                            */
-    char eng[16];
-    int nf;
+    int place_ip; //!< 1 = the in-place row
+    int zts;      //!< 1 = eng=zts, with chain and tile read; 0 = held by `eng`
+    char eng[16]; //!< the eng= of the row
+    int nf;       //!< the stages of the chain
     int chain[VFFT_ZTS_MAX_NF];
-    size_t tile;
-    int blk;                          /* lane-major rows: the block (blk=); 0/absent = 1 */
-    double ns;
+    size_t tile;  //!< the tile; 0 = none
+    int blk;      //!< lane-major rows: the block, blk=; 0 = one
+    double ns;    //!< the measured time
 } vfft_zts_entry_t;
 
+//! Builds the key of the row for length N, count K and placement.
 static inline void _vw2_zts_key(vw2_key_t *k, int N, size_t K, int place_ip)
 {
     memset(k, 0, sizeof *k);
@@ -57,13 +61,13 @@ static inline void _vw2_zts_key(vw2_key_t *k, int N, size_t K, int place_ip)
     k->q = (int64_t)K;
     k->ord = VW2_ORD_NAT;
     k->pl = place_ip ? VW2_PL_IP : VW2_PL_OOP;
-    /* the lane-major cell (K > 1 lanes) is its own cell beside the contiguous
-     * batch's rows at the same q (lay=slm, the law of the interleaved lay=lm);
-     * the K = 1 cell, which a contiguous batch runs K times, stays lay=split */
+    /* A lane-major batch of K > 1 lanes has a key of its own, with lay=slm, beside the rows
+     * of the contiguous batch at the same q: the rule of lay=lm of the interleaved library.
+     * The row of one transform, which a contiguous batch runs K times, keeps lay=split. */
     k->lay = K > 1 ? VW2_LAY_SLM : VW2_LAY_SPLIT;
 }
 
-/* "8.8.4.4" -> ints in {4, 8}; the count, or 0 when the token is not a chain */
+//! Parses a chain, "8.8.4.4", into integers. Returns their count; 0 when it is not a chain.
 static inline int _vw2_zts_chain(const char *s, int *out, int cap)
 {
     int n = 0;
@@ -81,9 +85,9 @@ static inline int _vw2_zts_chain(const char *s, int *out, int cap)
     return n;
 }
 
-/* 1 = a row holds the cell (e->zts tells whose), 0 = the cell is unbanked.
- * The lay=split row only: a lay-less vintage row is a stride verdict of the
- * pre-1.2 store, which the stride reader serves through its own fallback. */
+/*! Reads the row of a request. Returns 1 when a row holds the key, and e->zts tells whether
+ *  it is a row of ZTURN-T; 0 when no row holds it. Only a row with the layout of the key
+ *  counts: a row without a layout is a row of an older store, and is not read here. */
 static inline int vw2_zts_lookup(const vw2_store_t *s, int N, size_t K, int place_ip,
                                  vfft_zts_entry_t *e)
 {
@@ -102,9 +106,9 @@ static inline int vw2_zts_lookup(const vw2_store_t *s, int N, size_t K, int plac
     snprintf(e->eng, sizeof e->eng, "%s", eng);
     ns = vw2_rec_get(r, "ns");
     e->ns = ns ? atof(ns) : 0.0;
-    if (strcmp(eng, "zts")) return 1;              /* held by another family */
+    if (strcmp(eng, "zts")) return 1; //! another engine holds the key
     e->nf = _vw2_zts_chain(vw2_rec_get(r, "chain"), e->chain, VFFT_ZTS_MAX_NF);
-    if (e->nf < 2) return 1;                       /* an undecodable zts row: held, not served */
+    if (e->nf < 2) return 1;          //! a ZTURN-T row that does not parse: held, not served
     {
         const char *t = vw2_rec_get(r, "tile");
         const char *b = vw2_rec_get(r, "blk");
@@ -115,6 +119,7 @@ static inline int vw2_zts_lookup(const vw2_store_t *s, int N, size_t K, int plac
     return 1;
 }
 
+//! Writes the measure and the origin tokens of a row: ran=, ns=, metric=, units=, src=, date=.
 static inline int _vw2_zts_tail(vw2_rec_t *r, size_t ran, double ns)
 {
     char b[48];
@@ -128,7 +133,8 @@ static inline int _vw2_zts_tail(vw2_rec_t *r, size_t ran, double ns)
         if (vw2_rec_set(r, 2, "units", "ns") != VW2_OK) return -1;
     }
     if (vw2_rec_set(r, 2, "src", "race") != VW2_OK) return -1;
-    {   /* the day of the race, the merge law's date rule */
+    //! The day of the race: the merge rule compares dates.
+    {
         time_t now = time(NULL);
         struct tm *tmv = localtime(&now);
         if (tmv)
@@ -140,8 +146,8 @@ static inline int _vw2_zts_tail(vw2_rec_t *r, size_t ran, double ns)
     return 0;
 }
 
-/* bank the cell as zturn-ts's: the chain, the tile, the block (lane-major
- * rows, blk > 1 only), the measured forward */
+/*! Records the row of ZTURN-T at a key: the chain, the tile, the block (for a lane-major row
+ *  with blk > 1 only), and the measured time of the forward transform. Returns 0, or -1. */
 static inline int vw2_zts_bank(vw2_store_t *s, int N, size_t K, int place_ip,
                                const int *chain, int nf, size_t tile, int blk, double ns)
 {
@@ -175,10 +181,8 @@ refuse:
     return -1;
 }
 
-/* bank the cell as HELD by another family after zturn-ts lost its race there
- * (eng = that family's name; the family's own verdict lives in its own
- * grammar — for eng=stride on the same key, the stride bank that already ran
- * is the record and this is never called) */
+/*! Records that another engine holds a key: eng is the name of that engine. Nothing in the
+ *  library calls it at present. */
 static inline int vw2_zts_bank_held(vw2_store_t *s, int N, size_t K, int place_ip,
                                     const char *eng, double ns)
 {
@@ -195,4 +199,4 @@ refuse:
     return -1;
 }
 
-#endif /* VFFT_WISDOM2_ZTS_SPLIT_H */
+#endif // VFFT_WISDOM2_ZTS_SPLIT_H
