@@ -1,29 +1,25 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il_create.h — the INTERLEAVED create: the IL side of vfft_create's one fork.
+/* il_create.h - create, interleaved layout: each request goes to the create of its kind.
  *
- * _vfft_create_inner validates the config, applies the layout-independent
- * refusals (IL + trig, IL + config.batch, ...), builds the transform-contiguous
- * batch wrapper (1D IL howmany > 1), routes 1D real to bridge/real_bridge.h
- * (the D1 crossing), and then forks ONCE on config.layout: INTERLEAVED
- * requests come here. Split is not a fallback of IL: every tier below serves
- * natively or refuses loudly, and includes only il/ and common/.
+ * _vfft_create_inner (vfft.c) has checked the request. It built a contiguous batch of 1D
+ * transforms itself, and it sent 1D real transforms, lane-major real batches and
+ * real-to-real transforms to creates of their own. Every other interleaved request arrives
+ * here. The interleaved layout never falls back on the split one: each create below serves
+ * the request with interleaved code, or refuses it and says why.
  *
- *   rank 3/4   il/rank3/fftnd_il.h        rank-3 c2c; the rest refused
- *              il/rank3/lm_batch3d_il.h   the lane-major 3D c2c batch (K > 1, the geometry named)
- *              il/rank3/lm_batch3dr_il.h  the lane-major 3D REAL batch: dispatched in vfft.c BEFORE the
- *                                         layout fork, beside the 2D real one (it binds its own executors)
- *              il/rank2/fft2d_create_il.h the VOLUME QUEUE: a contiguous rank-3 batch, real or c2c,
- *                                         over the single-volume plan (K > 1, 2026-10-18)
- *   rank 2     il/rank2/fft2d_create_il.h native IL 2D; the plane queue for K>1
- *   c2c ip     il/rank1/c2c_ip_create_il.h
- *   c2c oop    il/rank1/c2c_oop_create_il.h
+ *   rank 3 to 7   il/rank3/fftnd_il.h            one transform: complex, and real at rank 3
+ *                 il/rank3/lm_batch3d_il.h       a lane-major batch of complex transforms
+ *                 il/rank2/fft2d_create_il.h     a contiguous batch, complex or real
+ *   rank 2        il/rank2/fft2d_create_il.h     one transform, complex or real;
+ *                                                a contiguous batch of them
+ *                 il/rank2/lm_batch2d_il.h       a lane-major batch of complex transforms
+ *   rank 1        il/rank1/lm_batch_il.h         a lane-major batch of complex transforms
+ *                 il/rank1/c2c_ip_create_il.h    one complex transform in place
+ *                 il/rank1/c2c_oop_create_il.h   one complex transform out of place
  *
- * The contracts of these tiers are documented in split/split_create.h (the
- * former dispatcher docs) and in each tier file.
- *
- * POSITION IN vfft.c IS LOAD-BEARING: the tiers call file-scope statics of
- * vfft.c, so this is included after those and before _vfft_create_inner.
+ * Where it sits: vfft.c includes this file after the creates named above and before
+ * _vfft_create_inner, which calls _vfft_il_create.
  */
 #ifndef VFFT_IL_CREATE_H
 #define VFFT_IL_CREATE_H
@@ -32,11 +28,11 @@
 #include "il/rank1/c2c_ip_create_il.h"
 #include "il/rank1/c2c_oop_create_il.h"
 
-/* the row law for a REAL rank-2/3 request: an odd last axis is served by c2c
- * rows (the odd-N2 row child), so the c2c row law applies; an even one by
- * the 1D real row child, whose zr2c composite needs c2c(N/2), refused for
- * certain when N/2 is a prime cell past the inner ceiling. NULL when the
- * rows may be served. */
+/* Can a real transform of rank 2 or 3 run its rows at this last length? Returns NULL when it
+ * can, or the reason. An odd length runs complex rows, so the rule for complex rows
+ * applies. An even length runs 1D real rows, which hold a complex transform of half the
+ * length; that one cannot be built when N/2 has a prime factor above 47 and its Bluestein
+ * length passes the limit. */
 static const char *_il_real_row_refused(int N)
 {
     if (N < 2)
@@ -53,9 +49,9 @@ static vfft_plan _vfft_il_create(const vfft_cfg_t *cfg,
                                  int N,
                                  size_t K)
 {
-    /* THE ROW GUARD (2026-10-12): a request of rank 2 or more whose last axis
-     * is a length the 1D doors refuse for want of an engine refuses here, at
-     * once and in the request's own name, before any axis races. */
+    /* A transform of rank 2 or more runs 1D transforms along its last axis. When no 1D engine
+     * serves that length, the request is refused here, at once and under its own name,
+     * before any axis is measured. */
     if (cfg->dims >= 2)
     {
         const int Nr = cfg->n[cfg->dims - 1];
@@ -81,62 +77,53 @@ static vfft_plan _vfft_il_create(const vfft_cfg_t *cfg,
             return NULL;
         }
     }
-#ifndef VFFT_FLOAT   /* FP64 only: the FP32 unit serves 1D C2C interleaved (vfftf.c) */
+#ifndef VFFT_FLOAT                                  //! the float library serves 1D interleaved complex transforms only
     if (cfg->dims >= 3 && K > 1 && cfg->transform == VFFT_C2C && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-        return _vfft_create_lm3d_il(cfg, W, K);   /* the LANE-MAJOR batch of rank 3 to 7 (lm_batch3d_il.h) */
+        return _vfft_create_lm3d_il(cfg, W, K);     //! a lane-major batch of complex transforms of rank 3 to 7
+    //! A contiguous batch of volumes, complex or real: a queue over the plan of one volume.
     if (cfg->dims == 3 && K > 1 && (vfft_policy_ilndr_batch_ok(cfg, K) || vfft_policy_ilnd_batch_ok(cfg, K)))
-        return _vfft_create_pq_il(cfg, W, K);     /* the VOLUME QUEUE (plane_queue.h one rank up, 2026-10-18): K contiguous
-                                                   * volumes, real or c2c, through the single-volume plan; the in-place real
-                                                   * batch was admitted at the front door by the same law */
+        return _vfft_create_pq_il(cfg, W, K);
     if (cfg->dims >= 4 && K > 1 && (vfft_policy_ilnd_batch_ok(cfg, K) || vfft_policy_ilrn_batch_ok(cfg, K)))
-        return _vfft_create_pq_il(cfg, W, K);     /* a contiguous batch of rank 4 to 7, c2c or real (2026-11-22): the
-                                                   * queue over the plan of one transform, as the volume queue */
-    if (cfg->dims >= 3)   /* rank 3 to 7 (the front door bounds the rank) */
+        return _vfft_create_pq_il(cfg, W, K);       //! a contiguous batch of rank 4 to 7, in the same way
+    if (cfg->dims >= 3)                             //! rank 3 to 7: _vfft_create_inner bounded the rank
         return _vfft_create_rank34_il(cfg, W, K);
     if (cfg->dims == 2)
     {
-        /* the Bluestein inner chain provider for THIS create: the (M, N2)
-         * chain row serves the length-M column chain */
+        //! Where a column pass by Bluestein's method finds its inner chain during this create.
         _il2d_blu_ctx.W = W;
         _il2d_blu_ctx.cfg = cfg;
         _il2d_blu_ctx.N2 = cfg->n[1];
         _il2d_blu_chain_hook = _il2d_blu_m_chain;
-        /* the 2D executors are K-blind — howmany > 1 is served by the
-         * PLANE QUEUE (plane_queue.h, sequential-plane batching): a
-         * wrapper over one primary howmany=1 plan (loop
-         * mode, keeps its intra-MT verdicts) + serial clones pulled by
-         * an atomic plane counter (queue mode), loop-vs-queue RACED at
-         * create. Contiguous planes only (the canonical dist for each
-         * transform; in place the padded plane per transform, the real
-         * batch admitted at the front door by vfft_policy_il2d_ip_batch_ok,
-         * 2026-10-18). IL trig is refused before the fork. */
+        /* The 2D code runs one plane. A batch of planes is served by a wrapper over the plan
+         * of one plane (il/rank2/plane_queue.h): it runs the planes one after another, or
+         * gives each worker thread whole planes on a clone, whichever was measured faster.
+         * The planes are contiguous; in place each is the padded plane of one transform. */
         if (K > 1 && cfg->transform == VFFT_C2C && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-            return _vfft_create_lm2d_il(cfg, W, K);   /* the LANE-MAJOR 2D batch (lm_batch2d_il.h) */
+            return _vfft_create_lm2d_il(cfg, W, K); //! a lane-major batch of 2D complex transforms
         if (K != 1)
             return _vfft_create_pq_il(cfg, W, K);
-        /* IL c2c (any placement), IL real out of place, and IL real in
-         * place where the law admits it (vfft_policy_il2d_ip_ok: r2c, one
-         * thread; docs/roadmap/real_inplace_design.md) */
+        /* One 2D transform: complex in either placement, real out of place, and real in place
+         * where the policy admits it. */
         return _vfft_create_2d_il(cfg, W, K);
     }
     if (K > 1 && cfg->transform == VFFT_C2C && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-        return _vfft_create_lm_il(cfg, W, N, K);   /* the LANE-MAJOR batch: the column pass (lm_batch_il.h) */
+        return _vfft_create_lm_il(cfg, W, N, K);    //! a lane-major batch of 1D complex transforms
 #else
-    /* FP32 (vfftf.c): the 2D c2c plan the four-step builds as its child (K = 1, internal: the front door
-     * refuses every rank-2 request) and the 1D lane-major batch on the same column pass */
+    /* The float library: the 2D complex plan that a four-step builds as its child (vfft_api.h
+     * refuses every 2D request from a caller), and the lane-major batch of 1D transforms. */
     if (cfg->dims == 2 && K == 1 && cfg->transform == VFFT_C2C)
         return _vfft_create_2d_il(cfg, W, K);
     if (cfg->dims >= 2)
         return NULL;
     if (K > 1 && cfg->transform == VFFT_C2C && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-        return _vfft_create_lm_il(cfg, W, N, K);   /* the LANE-MAJOR batch: the column pass (lm_batch_il.h) */
+        return _vfft_create_lm_il(cfg, W, N, K);    //! a lane-major batch of 1D complex transforms
 #endif
     if (cfg->transform == VFFT_C2C && cfg->placement == VFFT_INPLACE)
-        return _c2c_ip_create_il(cfg, W, N, K);   /* config.batch + IL is refused before the fork */
+        return _c2c_ip_create_il(cfg, W, N, K);     //! one complex transform in place
     if (cfg->transform == VFFT_C2C && cfg->placement == VFFT_OUTOFPLACE)
         return _vfft_create_c2c_oop_il(cfg, W, N, K);
-    return NULL; /* unreachable: 1D real went to the bridge and IL trig is
-                  * refused before the fork */
+    //! Not reached: _vfft_create_inner sent every other request elsewhere.
+    return NULL;
 }
 
-#endif /* VFFT_IL_CREATE_H */
+#endif //! VFFT_IL_CREATE_H
