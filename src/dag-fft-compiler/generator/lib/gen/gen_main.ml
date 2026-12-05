@@ -611,6 +611,9 @@ let run (argv : string array) : unit =
   let deduped = pipe.Pipeline.assigns in
   if !emit_c
   then (
+    (* a kernel leaves through here: the figures of its header are taken from the
+       finished text (Kernel_header) *)
+    let print_kernel (s : string) : unit = print_string (Kernel_header.finalize s) in
     (* MUTUAL EXCLUSION (zil_pipeline_port.md §9 review finding): the pipeline
        zsplit family (the zp flags) and the legacy interleaved-native family
        (the z flags) emit BYTE-IDENTICAL symbol names, and the dispatch below
@@ -687,7 +690,7 @@ let run (argv : string array) : unit =
              !cil_chain
              prod
              n);
-      print_string
+      print_kernel
         (C2c_il.emit_k1
            ~port:!cil_port
            ~plane:!cil_plane
@@ -700,7 +703,7 @@ let run (argv : string array) : unit =
            ~uarch))
     else if !cil_kind = "row"
     then
-      print_string
+      print_kernel
         (C2c_il.emit_row
            ~port:!cil_port
            ~tangent:!cil_tangent
@@ -722,7 +725,7 @@ let run (argv : string array) : unit =
            ~uarch)
     else if !cil_kind = "t2h" || !cil_kind = "t2m" || !cil_kind = "r2z" || !cil_kind = "r1c" || !cil_kind = "r2zr"
     then
-      print_string
+      print_kernel
         (Real_il.emit
            ~kind:(Real_il.kind_of_string !cil_kind)
            ~dir:(if !cil_bwd then Real_il.Bwd else Real_il.Fwd)
@@ -734,7 +737,7 @@ let run (argv : string array) : unit =
       (* interleaved-complex (full-IL) family: N (positional) = the radix.
          Complex IR -> SHARED SR scheduler (Schedule.Make) -> ISA-parametric
          emission. See codelet_cil.ml. *)
-      print_string
+      print_kernel
         (C2c_il.emit
            ~tangent:!cil_tangent
            ~conj:!cil_conj
@@ -797,7 +800,7 @@ let run (argv : string array) : unit =
       (* the block-split stage kernels (cascade_z.ml): N (positional) = the
          radix. Goes through Dft -> Pipeline.prepare_codelet ->
          Schedule.su_schedule -> Emit_c rendering (zil_pipeline_port.md). *)
-      print_string
+      print_kernel
         (Cascade_z.emit_codelet
            ~body_only:false
            ~store_on_compute:!store_on_compute
@@ -821,7 +824,7 @@ let run (argv : string array) : unit =
     then
       (* §12.4 item 3: the whole K=1 four-step as ONE emitted function
          (emit-time rodata twiddles, natural order). N = positional arg. *)
-      print_string
+      print_kernel
         (C2c_split.emit_k1_mono
            ~isa
            ~n

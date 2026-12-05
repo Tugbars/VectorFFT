@@ -379,61 +379,97 @@ let emit_top ~(untangle : bool) ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uar
     ~label:"the self-mirrored columns 0 and count";
   Cx_render.mir_main_vw := 4;
   let buf = Buffer.create 16384 in
+  Kernel_header.main_body
+    ~what:
+      (if wide8
+       then "one iteration of the main loop: 4 columns"
+       else "one iteration of the main loop: 2 columns")
+    (Buffer.contents body_w);
   Buffer.add_string
     buf
-    (Emit_render.provenance_block
-       ~family:(Printf.sprintf "full-IL (interleaved-complex) %s, radix-%d %s" kname radix dname)
-       [ Printf.sprintf "ISA: %s; %d complex per vector" isa.Isa.name (vw / 2)
-       ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
+    (Kernel_header.make
+       ~isa
+       ~symbol:(Printf.sprintf "radix%d_z_%s_%s_%s" radix kname dname isa.Isa.name)
+       ~title:
+         (Printf.sprintf
+            "the %s stage, of radix %d, of a real transform of N = R1 x R2 points: %s"
+            (if dir = Fwd then "last forward" else "first backward")
+            radix
+            (match dir, untangle with
+             | Fwd, true -> "from the transforms of the packed columns to the half spectrum"
+             | Fwd, false -> "from the half spectra of the real columns to the half spectrum"
+             | Bwd, true -> "from the half spectrum to the transforms of the packed columns"
+             | Bwd, false -> "from the half spectrum to the half spectra of the real columns"))
+       [ (match dir, untangle with
+          | Fwd, true ->
+            Printf.sprintf
+              "R1 = %d is the radix of this stage. The real input, read two points at a time as \
+               complex values, is R1/2 packed columns of R2 points, and the stage before left \
+               the transform of each: a packed column holds the transforms of two real columns \
+               together. For each column p this stage takes the packed values at p and at the \
+               mirror R2 - p apart into the two real transforms, multiplies each leg by its \
+               twiddle, and takes the forward DFT of the R1 legs. Output q goes to X[q*R2 + p] \
+               for q below R1/2, and otherwise, conjugated, to the mirror X[(R1 - q)*R2 - p]. \
+               The result is the half spectrum X[0..N/2], the bins that a real input does not \
+               repeat. The stage works in place: zout may be zin."
+              radix
+          | Fwd, false ->
+            Printf.sprintf
+              "R1 = %d is the radix of this stage. Its input is the plane that the real first \
+               stage (r2z) left: R1 rows, Ls apart, each the half spectrum of one real column \
+               of R2 points, with R2/2 slots stored. For each column p this stage multiplies \
+               each leg by its twiddle and takes the forward DFT of the R1 legs. Output q goes \
+               to X[q*R2 + p] for q below R1/2, and otherwise, conjugated, to the mirror \
+               X[(R1 - q)*R2 - p], which lies in the unused half of a row. The result is the \
+               half spectrum X[0..N/2], the bins that a real input does not repeat. The stage \
+               works in place: zout may be zin."
+              radix
+          | Bwd, true ->
+            Printf.sprintf
+              "R1 = %d is the radix of this stage. Its input is the half spectrum X[0..N/2]. For \
+               each column p the legs are the bins X[q*R2 + p], read directly for q below R1/2 \
+               and, conjugated, from the mirror bin above. The stage takes the backward DFT of \
+               the R1 legs, multiplies each output by its twiddle, and joins the two real \
+               results into the packed values at p and at the mirror R2 - p. They are stored \
+               turned, column p and packed leg c at zout[2*(p*OLs + c)], for the backward \
+               kernel n1 of the next stage. Not normalized."
+              radix
+          | Bwd, false ->
+            Printf.sprintf
+              "R1 = %d is the radix of this stage. Its input is the half spectrum X[0..N/2]. For \
+               each column p the legs are the bins X[q*R2 + p], read directly for q below R1/2 \
+               and, conjugated, from the mirror bin above. The stage takes the backward DFT of \
+               the R1 legs and multiplies each output by its twiddle. The R1 results are stored \
+               turned, column p and leg j at zout[2*(p*OLs + j)], for the backward real kernel \
+               r2z of the next stage. Not normalized."
+              radix)
        ; Printf.sprintf
-           "Form: the real pair's Hermitian top stage, %s (real_il.ml)"
-           (if untangle then "untangling the packed leaf" else "over the real leaf's half spectra")
+           "tw_re holds the twiddle records: one set for each %s of columns, in sequence, and \
+            then the set of the two columns that are their own mirrors, at index %s. A set is %d \
+            records of %d values: the cosines of the columns, each twice, and then their sines \
+            with alternating sign.%s Ls and OLs are the distances between the legs of the input \
+            and of the output. tw_im, Gs and OGs are not used."
+           (if wide8 then "group of 4" else "pair")
+           (if wide8 then "(count + 2) / 4" else "count / 2")
+           (radix - 1)
+           (2 * vw)
+           (match dir, untangle with
+            | Fwd, true ->
+              " The records are halved: they carry the factor 1/2 of taking a packed value \
+               apart, and leg 0 takes it as a real scale."
+            | Fwd, false -> ""
+            | Bwd, _ -> " The caller passes them conjugated.")
+       ; Printf.sprintf
+           "`count` is R2/2, the number of stored columns. The columns 1 to count - 1 run %s. \
+            The columns 0 and count are their own mirrors: they run together, as one pass of two \
+            lanes%s."
+           (if wide8
+            then
+              "four for each iteration of the main loop, then two at 256 bits and a last one in \
+               128-bit vectors"
+            else "two for each iteration of the main loop, and a last one in 128-bit vectors")
+           (if wide8 then " at 256 bits" else "")
        ]);
-  Buffer.add_string
-    buf
-    (Printf.sprintf
-       (if wide8
-        then
-          format_of_string
-            "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-            \ * PIPELINE-HOSTED (real_il.ml). radix-%d %s %s: %s\n\
-            \ * tw_re = the record sets: per column quad (4s+1 .. 4s+4), then the special\n\
-            \ * set at index (count+2)/4 (its lanes 0, 1 = the columns 0, count); each (R-1)\n\
-            \ * records of 16 doubles, a column a pair: [c c] x4 then [-s +s] x4,\n\
-            \ * %s. Ls = the leg pitch in, OLs = the leg pitch out,\n\
-            \ * count = R2/2 (the half-stored columns). Gs, OGs, tw_im unused.\n\
-            \ * Columns 1..count-1 in quads, then a pair at 256 bits and a last column at\n\
-            \ * VEX-128 as count leaves them (each at its lanes of the quad's record), then\n\
-            \ * the self-mirrored columns 0 and count as one 2-lane pass at 256 bits. */\n"
-        else
-          "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-          \ * PIPELINE-HOSTED (real_il.ml). radix-%d %s %s: %s\n\
-          \ * tw_re = the record sets: per column pair (2s+1, 2s+2), then the special\n\
-          \ * set at index count/2; each (R-1) records of [c c c' c'][-s +s -s' +s'],\n\
-          \ * %s. Ls = the leg pitch in, OLs = the leg pitch out,\n\
-          \ * count = R2/2 (the half-stored columns). Gs, OGs, tw_im unused.\n\
-          \ * Columns 1..count-1 in pairs (the last one at VEX-128 when count is even),\n\
-          \ * then the self-mirrored columns 0 and count as one 2-lane pass. */\n")
-       radix
-       kname
-       dname
-       (match dir, untangle with
-        | Fwd, true ->
-          "the packed leaf plane (R2 legs per packed column) -> the CCE\n\
-          \ * half spectrum X[0..N/2], in place (zin == zout is the shipped call)."
-        | Fwd, false ->
-          "the real leaf's half spectra (R1 rows of R2/2 packed slots at\n\
-          \ * pitch R2) -> the CCE half spectrum X[0..N/2], in place (zin == zout)."
-        | Bwd, true ->
-          "the CCE half spectrum -> the packed leaf plane, corner-turned\n\
-          \ * (column p, packed leg c) -> zout[2*(p*OLs + c)] for the stock n1 bwd."
-        | Bwd, false ->
-          "the CCE half spectrum -> the real legs' half spectra, corner-turned\n\
-          \ * (column p, leg j) -> zout[2*(p*OLs + j)] for the r2z bwd leaf.")
-       (match dir, untangle with
-        | Fwd, true -> "halved (the untangle's 1/2; leg 0 takes it as a real scale)"
-        | Fwd, false -> "unhalved"
-        | Bwd, _ -> "conjugated, applied POST-butterfly, unhalved"));
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (Isa.im_mask_decl isa "_M_IM");
   Buffer.add_string buf "  /* negate im lanes: conj, x*(-i) */\n";
@@ -753,41 +789,55 @@ let emit_leaf ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : st
   if wide8 then emit_group ~body:body_y ~nisa:Isa.avx2 ~label:"four real columns at 256 bits";
   emit_group ~body:body_n ~nisa:Isa.sse2 ~label:"the two-column remainder at VEX-128";
   let buf = Buffer.create 16384 in
+  Kernel_header.main_body
+    ~what:(Printf.sprintf "one iteration of the main loop: %d real columns" vw)
+    (Buffer.contents body_w);
   Buffer.add_string
     buf
-    (Emit_render.provenance_block
-       ~family:(Printf.sprintf "full-IL (interleaved-complex) r2z, radix-%d %s" radix dname)
-       [ Printf.sprintf "ISA: %s; %d real columns per vector" isa.Isa.name vw
-       ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
-       ; "Form: the real pair's real leaf (real_il.ml, cx_real.ml)"
+    (Kernel_header.make
+       ~isa
+       ~symbol:(Printf.sprintf "radix%d_z_r2z_%s_%s" radix dname isa.Isa.name)
+       ~title:
+         (if dir = Fwd
+          then
+            Printf.sprintf
+              "the forward DFT of %d real points down each column, stored as a packed half \
+               spectrum"
+              radix
+          else
+            Printf.sprintf
+              "the backward DFT from a packed half spectrum to %d real points down each column"
+              radix)
+       [ (if dir = Fwd
+          then
+            Printf.sprintf
+              "For each of `count` real columns k: the forward DFT of the %d real values \
+               zin[l*Ls + k], l = 0..%d (real numbers, so no factor 2 in the address), in real \
+               arithmetic throughout. Only the half of the spectrum that a real input does not \
+               repeat is stored, at zout[2*(k*OLs + p)]: slot 0 holds the two real bins X[0] \
+               and X[%d] as one pair, and slot p, for p = 1..%d, holds X[p]."
+              radix
+              (radix - 1)
+              (radix / 2)
+              ((radix / 2) - 1)
+          else
+            Printf.sprintf
+              "For each of `count` columns k: the input is the half spectrum of the column, \
+               stored turned: slot p is at zin[2*(p*Ls + k)], and slot 0 holds the two real \
+               bins X[0] and X[%d] as one pair. The backward real DFT gives the %d real values \
+               zout[l*OLs + k], l = 0..%d (real numbers, so no factor 2 in the address). Not \
+               normalized: forward and then backward gives %d times the input."
+              (radix / 2)
+              radix
+              (radix - 1)
+              radix)
+       ; "No twiddle table: tw_re, tw_im, Gs and OGs are not used."
+       ; Printf.sprintf
+           "`count` is a multiple of 2. The main loop takes %d columns for each iteration%s; two \
+            columns that are left run in 128-bit vectors."
+           vw
+           (if wide8 then ", then four at 256 bits" else "")
        ]);
-  Buffer.add_string
-    buf
-    (Printf.sprintf
-       (if wide8
-        then
-          format_of_string
-            "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-            \ * PIPELINE-HOSTED (real_il.ml). radix-%d r2z %s: %s\n\
-            \ * count = the real columns (a multiple of 2; eight per wide iteration,\n\
-            \ * then four at 256 bits and a two-column remainder at VEX-128 as count\n\
-            \ * leaves them). tw_re, tw_im, Gs, OGs unused. */\n"
-        else
-          "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-          \ * PIPELINE-HOSTED (real_il.ml). radix-%d r2z %s: %s\n\
-          \ * count = the real columns (a multiple of 2; four per wide iteration,\n\
-          \ * a two-column remainder at VEX-128). tw_re, tw_im, Gs, OGs unused. */\n")
-       radix
-       dname
-       (if dir = Fwd
-        then
-          "real columns (leg l at zin[l*Ls + k]) -> each column's packed half\n\
-          \ * spectrum, slot p at zout[2*(c*OLs + p)]: slot 0 = (X[0], X[R/2]),\n\
-          \ * slots 1..R/2-1 = X[p]; real arithmetic throughout (cx_real.ml)."
-        else
-          "the corner-turned half spectra (slot p of column c at\n\
-          \ * zin[2*(p*Ls + c)], slot 0 packed) -> R real rows zout[l*OLs + k],\n\
-          \ * the unnormalized inverse (R times x)."));
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (emit_const_decls isa tbl);
   Buffer.add_string buf "\n";
@@ -1072,41 +1122,34 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   if wide8 then emit_group ~body:body_y ~nisa:Isa.avx2 ~label:"four rows at 256 bits";
   emit_group ~body:body_n ~nisa:Isa.sse2 ~label:"two rows at VEX-128";
   let buf = Buffer.create 16384 in
+  Kernel_header.main_body
+    ~what:(Printf.sprintf "one iteration of the main loop: %d rows" vw)
+    (Buffer.contents body_w);
   Buffer.add_string
     buf
-    (Emit_render.provenance_block
-       ~family:(Printf.sprintf "full-IL (interleaved-complex) r2zr, radix-%d fwd" radix)
-       [ Printf.sprintf "ISA: %s; %d rows per vector" isa.Isa.name vw
-       ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
-       ; "Form: the real rows (real_il.ml, cx_real.ml)"
+    (Kernel_header.make
+       ~isa
+       ~symbol:(Printf.sprintf "radix%d_z_r2zr_fwd_%s" radix isa.Isa.name)
+       ~title:
+         (Printf.sprintf "the forward DFT of %d real points of each row of a batch" radix)
+       [ Printf.sprintf
+           "Each of `count` rows is one whole real transform. The %d real values of row k are \
+            zin[k*Ls + j], j = 0..%d, and its bins 0..%d, the half of the spectrum that a real \
+            input does not repeat, go to zout[2*(k*OLs + p)]. The arithmetic is real \
+            throughout, and the bins 0 and %d are stored with an imaginary part of zero. A lane \
+            is a row. In place is legal, with zout = zin and Ls = 2*OLs."
+           radix
+           (radix - 1)
+           h
+           h
+       ; "No twiddle table: tw_re, tw_im, Gs and OGs are not used."
+       ; Printf.sprintf
+           "Any count of at least 1. The main loop takes %d rows for each iteration%s; the rows \
+            that are left run two at a time in 128-bit vectors, and a single last row runs in \
+            both lanes."
+           vw
+           (if wide8 then ", then four at 256 bits" else "")
        ]);
-  Buffer.add_string
-    buf
-    (Printf.sprintf
-       (if wide8
-        then
-          format_of_string
-            "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-            \ * PIPELINE-HOSTED (real_il.ml). radix-%d r2zr fwd: the real %d-point DFT of every\n\
-            \ * ROW of a row-major plane (row k's samples at zin[k*Ls + j]) -> its CCE\n\
-            \ * bins 0..%d at zout[2*(k*OLs + p)]; real arithmetic throughout (cx_real.ml),\n\
-            \ * the DC and Nyquist bins stored with a zero imaginary part.\n\
-            \ * count = the rows, at least one: eight per wide iteration, then four at\n\
-            \ * 256 bits and two at VEX-128 as count leaves them (a lone last row runs\n\
-            \ * in both lanes on its own row). In place (zin == zout, Ls = 2 OLs) or out\n\
-            \ * of place. tw_re, tw_im, Gs, OGs unused. */\n"
-        else
-          "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-          \ * PIPELINE-HOSTED (real_il.ml). radix-%d r2zr fwd: the real %d-point DFT of every\n\
-          \ * ROW of a row-major plane (row k's samples at zin[k*Ls + j]) -> its CCE\n\
-          \ * bins 0..%d at zout[2*(k*OLs + p)]; real arithmetic throughout (cx_real.ml),\n\
-          \ * the DC and Nyquist bins stored with a zero imaginary part.\n\
-          \ * count = the rows, at least one: four per wide iteration, then two at\n\
-          \ * VEX-128 (a lone last row runs in both lanes on its own row). In place\n\
-          \ * (zin == zout, Ls = 2 OLs) or out of place. tw_re, tw_im, Gs, OGs unused. */\n")
-       radix
-       radix
-       h);
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (emit_const_decls isa tbl);
   Buffer.add_string buf "\n";
@@ -1354,42 +1397,37 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   if wide8 then emit_group ~body:body_y ~nisa:Isa.avx2 ~label:"four rows at 256 bits";
   emit_group ~body:body_n ~nisa:Isa.sse2 ~label:"two rows at VEX-128";
   let buf = Buffer.create 16384 in
+  Kernel_header.main_body
+    ~what:(Printf.sprintf "one iteration of the main loop: %d rows" vw)
+    (Buffer.contents body_w);
   Buffer.add_string
     buf
-    (Emit_render.provenance_block
-       ~family:(Printf.sprintf "full-IL (interleaved-complex) r2zr, radix-%d bwd" radix)
-       [ Printf.sprintf "ISA: %s; %d rows per vector" isa.Isa.name vw
-       ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
-       ; "Form: the real rows, backward (real_il.ml, cx_real.ml)"
+    (Kernel_header.make
+       ~isa
+       ~symbol:(Printf.sprintf "radix%d_z_r2zr_bwd_%s" radix isa.Isa.name)
+       ~title:
+         (Printf.sprintf
+            "the backward DFT from a half spectrum to %d real points, of each row of a batch"
+            radix)
+       [ Printf.sprintf
+           "Each of `count` rows is one whole real transform. The bins 0..%d of row k are \
+            zin[2*(k*Ls + p)], and its %d real values go to zout[k*OLs + j], j = 0..%d. The \
+            arithmetic is real throughout, and the imaginary parts of the bins 0 and %d are \
+            never read. Not normalized: forward and then backward gives %d times the input. A \
+            lane is a row. In place is legal, with zout = zin and OLs = 2*Ls."
+           h
+           radix
+           (radix - 1)
+           h
+           radix
+       ; "No twiddle table: tw_re, tw_im, Gs and OGs are not used."
+       ; Printf.sprintf
+           "Any count of at least 1. The main loop takes %d rows for each iteration%s; the rows \
+            that are left run two at a time in 128-bit vectors, and a single last row runs in \
+            both lanes."
+           vw
+           (if wide8 then ", then four at 256 bits" else "")
        ]);
-  Buffer.add_string
-    buf
-    (Printf.sprintf
-       (if wide8
-        then
-          format_of_string
-            "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-            \ * PIPELINE-HOSTED (real_il.ml). radix-%d r2zr bwd: the CCE bins 0..%d of every\n\
-            \ * ROW of a row-major plane (row k's bins at zin[2*(k*Ls + p)]) -> its %d real\n\
-            \ * samples at zout[k*OLs + j], unnormalized (%d times x); real arithmetic\n\
-            \ * throughout (cx_real.ml), the DC and Nyquist imaginary parts never used.\n\
-            \ * count = the rows, at least one: eight per wide iteration, then four at\n\
-            \ * 256 bits and two at VEX-128 as count leaves them (a lone last row runs\n\
-            \ * in both lanes on its own row). In place (zin == zout, OLs = 2 Ls) or out\n\
-            \ * of place. tw_re, tw_im, Gs, OGs unused. */\n"
-        else
-          "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-          \ * PIPELINE-HOSTED (real_il.ml). radix-%d r2zr bwd: the CCE bins 0..%d of every\n\
-          \ * ROW of a row-major plane (row k's bins at zin[2*(k*Ls + p)]) -> its %d real\n\
-          \ * samples at zout[k*OLs + j], unnormalized (%d times x); real arithmetic\n\
-          \ * throughout (cx_real.ml), the DC and Nyquist imaginary parts never read.\n\
-          \ * count = the rows, at least one: four per wide iteration, then two at\n\
-          \ * VEX-128 (a lone last row runs in both lanes on its own row). In place\n\
-          \ * (zin == zout, OLs = 2 Ls) or out of place. tw_re, tw_im, Gs, OGs unused. */\n")
-       radix
-       h
-       radix
-       radix);
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (emit_const_decls isa tbl);
   Buffer.add_string buf "\n";
@@ -1591,35 +1629,59 @@ let emit_rleaf ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : s
   emit_group ~body:body_n ~nisa:Isa.sse2 ~lanes:2 ~label:"two columns at VEX-128";
   emit_group ~body:body_1 ~nisa:Isa.sse2 ~lanes:1 ~label:"the last lone column";
   let buf = Buffer.create 16384 in
+  Kernel_header.main_body
+    ~what:(Printf.sprintf "one iteration of the main loop: %d real columns" vw)
+    (Buffer.contents body_w);
   Buffer.add_string
     buf
-    (Emit_render.provenance_block
-       ~family:(Printf.sprintf "full-IL (interleaved-complex) r1c, radix-%d %s" radix dname)
-       [ Printf.sprintf "ISA: %s; %d real columns per vector" isa.Isa.name vw
-       ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
-       ; "Form: the real flat DIT's leaf (real_il.ml, cx_real.ml)"
+    (Kernel_header.make
+       ~isa
+       ~symbol:(Printf.sprintf "radix%d_z_r1c_%s_%s" radix dname isa.Isa.name)
+       ~title:
+         (if dir = Fwd
+          then
+            Printf.sprintf
+              "the first stage, of radix %d, of a real flat chain: the forward DFT of %d real \
+               points down each column"
+              radix
+              radix
+          else
+            Printf.sprintf
+              "the last backward stage, of radix %d, of a real flat chain: back to %d real \
+               points down each column"
+              radix
+              radix)
+       [ (if dir = Fwd
+          then
+            Printf.sprintf
+              "For each of `count` adjacent columns k: the forward DFT of the %d real values \
+               zin[l*Ls + k], l = 0..%d, in real arithmetic. The output of a real input repeats \
+               itself, so only the outputs 0..%d exist. Output 0 is real, and goes to zout[k]. \
+               Output p, for p = 1..%d, is complex, and goes to zout[2*p*OLs + 2*k]: block p of \
+               the plane of the complex flat chain, whose stages then run on these blocks as \
+               they stand. The second half of block 0 is not used."
+              radix
+              (radix - 1)
+              h
+              h
+          else
+            Printf.sprintf
+              "For each of `count` adjacent columns k: the input is output 0 of the forward \
+               stage, real, at zin[k], and its outputs p = 1..%d, complex, at zin[2*p*Ls + 2*k]. \
+               The backward real DFT gives the %d real values zout[l*OLs + k], l = 0..%d. Not \
+               normalized: forward and then backward gives %d times the input."
+              h
+              radix
+              (radix - 1)
+              radix)
+       ; "Out of place only: the outputs of a block land on columns that the loop has not read \
+          yet. No twiddle table: tw_re, tw_im, Gs and OGs are not used."
+       ; Printf.sprintf
+           "Any count. The main loop takes %d columns for each iteration%s; then two in 128-bit \
+            vectors, and then a single last column."
+           vw
+           (if vw = 8 then ", then four at 256 bits" else "")
        ]);
-  Buffer.add_string
-    buf
-    (Printf.sprintf
-       "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-       \ * PIPELINE-HOSTED (real_il.ml). radix-%d r1c %s: %s\n\
-       \ * count = the columns (any: %s,\n\
-       \ * then the lone last one). Out of place. tw_re, tw_im, Gs, OGs unused. */\n"
-       radix
-       dname
-       (if dir = Fwd
-        then
-          "R real legs (leg l at zin[l*Ls + k]) -> the digit runs of the\n\
-          \ * real R-point DFT of each column: digit 0 real at zout[k], digit p in\n\
-          \ * 1..(R-1)/2 complex at zout[2p*OLs + 2k]; real arithmetic (cx_real.ml)."
-        else
-          "the digit runs (digit 0 real at zin[k], digit p complex at\n\
-          \ * zin[2p*Ls + 2k]) -> R real legs zout[l*OLs + k], the unnormalized\n\
-          \ * inverse (R times x).")
-       (if vw = 8
-        then "eight per wide iteration, then four at 256 bits,\n * then two at VEX-128"
-        else "four per wide iteration, then two at VEX-128"));
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (emit_const_decls isa tbl);
   Buffer.add_string buf "\n";

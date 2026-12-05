@@ -2100,160 +2100,484 @@ let emit
    | _ (* narrow: the shipped avx2 behaviour, byte-identical at vw=4 *) ->
      tail_arm ~nisa:Isa.sse2 ~msuf:"_n" ~mode:Isa.LS_vector ~lane_off:false body_n);
   let buf = Buffer.create 8192 in
-  (* M12b: the machine-readable regen recipe, IN the artifact — the cil
-     family shipped headerless for its whole life (233 files recovered by
-     derivation in the reproducibility campaign). *)
-  Buffer.add_string
-    buf
-    (Emit_render.provenance_block
-       ~family:
-         (Printf.sprintf
-            "full-IL (interleaved-complex) %s, radix-%d %s"
-            (kind_name kind)
-            radix
-            (match dir with
-             | Fwd -> "fwd"
-             | Bwd -> "bwd"))
-       ([ Printf.sprintf "ISA: %s; %d complex per vector" isa.Isa.name per
-       ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
-       ; Printf.sprintf
-           "Form: blocked=%b split=%s turnst=%b turnst_gs=%b pretw=%b \
-            log3=%b             tangent=%b%s"
-           blocked
-           (match split with
-            | Some (a, b) -> Printf.sprintf "%d.%d" a b
-            | None -> "-")
-           turnst
-           turnst_gs
-           pretw
-           log3
-           ctx.tangent
-           (if odd_blocked
+  (* the function that holds the loops; with the loop over groups (t2csgn) the exported
+     function is the wrapper below it *)
+  let body_symbol =
+    (if grouploop
+     then Printf.sprintf (if herm then (if transposed then "_t2csght%d_body" else "_t2csgh%d_body") else "_t2csgn%d_body") radix
+     else
+       Printf.sprintf
+       "radix%d_z_%s_%s_%s"
+       radix
+       (kind_name kind
+        ^ (if blocked then "b" else "")
+        ^ (if ctx.tw_pre && (dir = Bwd || kind = T2C) && not ctx.colstride then "p" else "")
+        ^ (if ctx.colstride then "cs" else "")
+        ^ (if ctx.tw_gen2 then "g" else "")
+        ^ (if transposed then "t" else "")
+        ^ (if ctx.tw_gen2 && ctx.tw_gen2_pol <> "" then "_" ^ ctx.tw_gen2_pol else "")
+        ^ (if ctx.st_turn then "t" else "")
+        ^ (if ctx.st_turn_gs then "g" else "")
+        ^ (if rowloop then "r" else "")
+        (* "ct" = dft_small FACTORED this odd composite instead of taking
+           dft_cx_odd's direct O(n^2/2) form. Tagged only where the two
+           constructions actually differ: a pow2/even/odd-PRIME radix
+           emits the identical body either way, and giving that a second
+           name would put a duplicate in the registry. *)
+        ^ (if !odd_ct_enabled
+              && radix mod 2 = 1
+              && odd_spf radix <> radix
+           then "_ct"
+           else "")
+        ^ (match split3 with
+           | Some (m, m2, q) when form_tag -> Printf.sprintf "%d%d%d" m m2 q
+           | _ -> form_tag_of ~on:form_tag ~blocked ~tangent:ctx.tangent ~split)
+        ^ (if conj then "conj" else "")
+        ^ (if lazy_ then "lazy" else "")
+        ^ (if st128 then "h" else "")
+        ^ if ctx.tw_log3 then "_log3" else "")
+       (if dir = Fwd then "fwd" else "bwd")
+       isa.Isa.name)
+  in
+  let symbol =
+    if grouploop
+    then
+      Printf.sprintf
+        "radix%d_z_t2csg%s%s%s_%s_%s"
+        radix
+        (if herm then "h" else "n")
+        (if transposed then "t" else "")
+        (if ctx.tw_gen2_pol <> "" then "_" ^ ctx.tw_gen2_pol else "")
+        (if dir = Fwd then "fwd" else "bwd")
+        isa.Isa.name
+    else body_symbol
+  in
+  (* ── the header (Kernel_header): what the kernel computes, in the words of its caller ── *)
+  let fwd = dir = Fwd in
+  let dft = if fwd then "forward DFT" else "backward DFT" in
+  let unnorm = if fwd then "" else " The backward DFT is not normalized." in
+  let in_addr = if ctx.colstride then "zin[2*(l*Ls + k*Gs)]" else "zin[2*(l*Ls + k)]" in
+  let out_addr =
+    if ctx.st_turn_gs
+    then "zout[2*(k*OLs + p*OGs)]"
+    else if kind = N1T || ctx.st_turn
+    then "zout[2*(k*OLs + p)]"
+    else if ctx.colstride
+    then "zout[2*(p*OLs + k*OGs)]"
+    else "zout[2*(p*OLs + k)]"
+  in
+  let turned_note =
+    if ctx.st_turn_gs
+    then
+      " The outputs of one column stand OGs apart: this is a middle stage of a backward chain, \
+       and the next stage reads its legs at that stride."
+    else if kind = N1T || ctx.st_turn
+    then
+      " The outputs of one column are adjacent, so the next pass reads whole columns and no pass \
+       transposes."
+    else ""
+  in
+  let alias_note =
+    if (kind = T2 && fwd) || (kind = N1 && not fwd) || kind = N1C || kind = T2C || kind = RN1
+    then " zout may be zin: an iteration loads all its inputs before it stores."
+    else ""
+  in
+  let an = Kernel_header.an radix in
+  let title =
+    match kind with
+    | N1 -> Printf.sprintf "%s %d-point %s on interleaved complex data, without twiddles" an radix dft
+    | N1C when ctx.colstride ->
+      Printf.sprintf
+        "a batch of whole %d-point %ss that stand a pitch apart, without twiddles"
+        radix
+        dft
+    | N1C ->
+      Printf.sprintf "%s %d-point %s down the columns of a plane, without twiddles" an radix dft
+    | N1T ->
+      Printf.sprintf "%s %d-point %s on interleaved complex data, stored transposed" an radix dft
+    | T2 ->
+      Printf.sprintf
+        "%s %d-point %s with twiddles%s%s%s%s%s"
+        an
+        radix
+        dft
+        (if ctx.tw_gen2 then " that the kernel generates" else "")
+        (if ctx.colstride then ", on columns that stand a stride apart" else "")
+        (if grouploop then ", for all the groups of a stage in one call" else "")
+        (if ctx.st_turn_gs
+         then ", stored transposed with its outputs a stride apart"
+         else if ctx.st_turn
+         then ", stored transposed"
+         else "")
+        (if herm then ", at the edge of a half spectrum" else "")
+    | T2C ->
+      Printf.sprintf
+        "one %s stage of radix %d, in place, with one twiddle for each leg and group"
+        (if fwd then "forward" else "backward")
+        radix
+    | RN1 ->
+      if fwd
+      then Printf.sprintf "the whole forward transform of %d real points" radix
+      else Printf.sprintf "the whole backward transform to %d real points" radix
+  in
+  (* the data: where the inputs are read and the outputs written *)
+  let data =
+    match kind with
+    | N1 | N1T ->
+      [ Printf.sprintf
+          "For each of `count` columns k: the %s of the %d values %s, l = 0..%d. Output p of \
+           column k goes to %s.%s%s No twiddle table: tw_re and tw_im are not used.%s"
+          dft
+          radix
+          in_addr
+          (radix - 1)
+          out_addr
+          turned_note
+          unnorm
+          alias_note
+      ]
+    | N1C when ctx.colstride ->
+      [ Printf.sprintf
+          "Column k is one whole transform: the %s of the %d points %s, l = 0..%d, with output p \
+           at %s. With Ls = OLs = 1 the points of a transform are adjacent and the transforms \
+           stand Gs apart: the rows of a plane, or the transforms of a batch. The lanes of a \
+           vector hold different transforms.%s No twiddle table: tw_re and tw_im are not used. \
+           In place: zout may be zin."
+          dft
+          radix
+          in_addr
+          (radix - 1)
+          out_addr
+          unnorm
+      ]
+    | N1C ->
+      [ Printf.sprintf
+          "For each of `count` adjacent columns k of a plane whose rows are Ls apart: the %s of \
+           the %d values %s, l = 0..%d. Output p of column k goes to %s.%s No twiddle table: \
+           tw_re and tw_im are not used. The stage works in place: zout may be zin."
+          dft
+          radix
+          in_addr
+          (radix - 1)
+          out_addr
+          unnorm
+      ]
+    | T2 ->
+      [ Printf.sprintf
+          "For each of `count` columns k: %s Output p of column k goes to %s.%s%s%s%s"
+          (if pre_tw
+           then
+             Printf.sprintf
+               "leg l, for l = 1..%d, is multiplied by its twiddle, and then the %s of the %d \
+                legs %s is taken."
+               (radix - 1)
+               dft
+               radix
+               in_addr
+           else
+             Printf.sprintf
+               "the %s of the %d legs %s is taken, and then output p, for p = 1..%d, is \
+                multiplied by its twiddle."
+               dft
+               radix
+               in_addr
+               (radix - 1))
+          out_addr
+          turned_note
+          (if ctx.colstride
+           then
+             " A column is one block of a stage of the flat chain: the columns stand Gs apart in \
+              the input and OGs apart in the output."
+           else "")
+          unnorm
+          alias_note
+      ]
+    | T2C ->
+      [ Printf.sprintf
+          "One call is one stage, in place, over OGs groups that stand Gs apart. For group d the \
+           %d legs start at zin + 2*(l*Ls + d*Gs), l = 0..%d, and `count` is the number of \
+           adjacent columns of a group. %s Output p goes to the place of leg p.%s A column chain \
+           of a 2D plan passes the digits of its stage as the groups, with Gs the distance \
+           between two rows; the flat chain passes its blocks."
+          radix
+          (radix - 1)
+          (if pre_tw
+           then
+             Printf.sprintf
+               "Leg l, for l = 1..%d, is multiplied by its twiddle, and then the %s of the legs \
+                is taken."
+               (radix - 1)
+               dft
+           else
+             Printf.sprintf
+               "The %s of the legs is taken, and then output p, for p = 1..%d, is multiplied by \
+                its twiddle."
+               dft
+               (radix - 1))
+          unnorm
+      ]
+    | RN1 ->
+      [ (if fwd
+         then
+           Printf.sprintf
+             "For each of `count` columns k: the forward DFT of the %d real values zin[l*Ls + k], \
+              l = 0..%d (real numbers, so no factor 2 in the address). The outputs 0..%d are \
+              stored, output p at zout[2*(p*OLs + k)]: the half of the spectrum that a real input \
+              does not repeat. No twiddle table. With count = 1 the kernel is one whole real \
+              transform."
+             radix
+             (radix - 1)
+             half
+         else
+           Printf.sprintf
+             "For each of `count` columns k: the backward DFT that gives %d real values. Its \
+              input is the half spectrum, bin p at zin[2*(p*Ls + k)] for p = 0..%d; a bin above \
+              %d is the conjugate of its mirror. The real output l goes to zout[l*OLs + k], \
+              l = 0..%d. Not normalized. No twiddle table. With count = 1 the kernel is one \
+              whole real transform."
+             radix
+             half
+             half
+             (radix - 1))
+      ]
+  in
+  (* the twiddles: the table that the caller passes *)
+  let twiddles =
+    match kind with
+    | T2 when ctx.tw_gen2 ->
+      [ Printf.sprintf
+          "The twiddles are generated from two tables. tw_re, for the stage: for each group of \
+           %d columns, %s for each base twiddle of the radix (%d of them), with the step of the \
+           twiddle from column to column raised to the base. tw_im, for the call: the twiddle of \
+           the first column raised to each base. The kernel forms a base twiddle as the product \
+           of the two, and the twiddles of the other legs from the bases. A record is %d values: \
+           the cosines of the columns, each twice, then their sines with alternating sign."
+          per
+          "one record"
+          nb2
+          (2 * vw)
+      ]
+    | T2 ->
+      [ Printf.sprintf
+          "tw_re is a stream of twiddle records, one set for each group of %d columns: for each \
+           leg 1..%d one record of %d values, the cosines of the columns, each twice, and then \
+           their sines with alternating sign, [c c ..][-s +s ..]. A set is %d values, and the \
+           kernel reads the set of its group of columns. A twiddle costs one fused multiply-add \
+           and one swap of the real and the imaginary parts.%s%s tw_im is not used."
+          per
+          (radix - 1)
+          (2 * vw)
+          ((radix - 1) * 2 * vw)
+          (if fwd
+           then ""
+           else
+             " The caller passes the conjugated table: the conjugation is in the table, not in \
+              the kernel.")
+          (if ctx.tw_log3
+           then
+             " The kernel loads the records of the legs that are powers of two, and derives the \
+              others from them."
+           else "")
+      ]
+    | T2C ->
+      [ Printf.sprintf
+          "tw_re holds, for each group d and each leg 1..%d, one record [c, s] of two %s: the \
+           twiddle c + i s, which the kernel broadcasts to all the columns. The caller builds \
+           the table%s. tw_im is not used."
+          (radix - 1)
+          (if f32 then "floats" else "doubles")
+          (if fwd then "" else ", conjugated, and runs the stages of a chain in reverse")
+      ]
+    | N1 | N1C | N1T | RN1 -> []
+  in
+  (* the loops around the columns *)
+  let loops =
+    (if grouploop
+     then
+       [ Printf.sprintf
+           "The exported function runs a whole stage in one call: Gs groups of `count` columns. \
+            Group g reads its columns from zin + 2*g*count*%d*Ls and writes them at \
+            zout + 2*obase[g*count], where obase is a table of positions that is passed as the \
+            second argument; its part of tw_im starts %d*g values in. All this is repeated for \
+            the Ls positions inside a block.%s"
+           radix
+           (nb2 * 2 * vw)
+           (if herm && not transposed
             then
-              Printf.sprintf
-                " oddblk=%d%s%s%s"
-                oddblk_bw
-                (if tail_policy = "narrow" then "" else " tail=" ^ tail_policy)
-                (if odd_p1 then " p1" else "")
-                (if odd_roll then " roll" else "")
-            else "")
+              " This is the last stage of a real transform: the stores write the half spectrum, \
+               and an output of the other half is stored as its conjugate at the mirror \
+               position, which the fourth argument locates."
+            else if herm
+            then
+              " This is the first backward stage of a real transform: the loads read the half \
+               spectrum, and an input of the other half is the conjugate of its mirror, which \
+               the fourth argument locates."
+            else
+              " When the fourth argument is not null it is a table of group numbers, and the \
+               groups run in that sequence: the caller passes the sequence of the output \
+               positions, so that consecutive groups fill adjacent cache lines of the output.")
        ]
-       @ (if f32 then [ Printf.sprintf "FP32 tail: %s" tail_policy ] else [])
-       @
-       if port > 0
+     else [])
+    @ (if rowloop
+       then
+         [ "One call runs count / Ls rows: `count` is the total number of columns, the rows \
+            times Ls, and Ls is both the stride between the legs and the number of columns of a \
+            row. A row of the input starts Gs after the one before it, and a row of the output \
+            OGs after."
+         ]
+       else [])
+  in
+  (* the columns that the main loop leaves *)
+  let rest_of_count =
+    let leftover =
+      match tail_policy with
+      | "f32_ladder" -> "two columns in one 128-bit pass, and then one in a 64-bit pass"
+      | "f32_blk_ladder" ->
+        "two columns in one 128-bit pass and then one in a 64-bit pass, each with the same passes"
+      | "f32_masked" -> Printf.sprintf "1 to %d columns in one masked 512-bit pass" (per - 1)
+      | "f32_blk_masked" ->
+        Printf.sprintf "1 to %d columns in one masked 512-bit pass, with the same passes" (per - 1)
+      | "f32_col" -> "one column at a time, 64 bits for each leg"
+      | "masked" when vw <= 4 -> "the last column in one masked 256-bit pass"
+      | "masked" -> Printf.sprintf "1 to %d columns in one masked 512-bit pass" (per - 1)
+      | "blk_narrow" when vw > 4 && kind = RN1 ->
+        "one column at a time in 128-bit vectors, with the same passes"
+      | "blk_narrow" -> "the last column in 128-bit vectors, with the same passes"
+      | "blk_masked" -> "the last column in one masked 256-bit pass, with the same passes"
+      | "hyb2" ->
+        "up to two columns in one masked 256-bit pass, three columns in one masked 512-bit pass"
+      | "ladder" -> "two columns in one 256-bit pass, and then one in a 128-bit pass"
+      | "ladder_m3" ->
+        "three columns in one masked 512-bit pass; otherwise two in one 256-bit pass, and then \
+         one in a 128-bit pass"
+      | "overrun" | "blk_overrun" | "zunmasked" ->
+        "one unmasked pass that reads and writes past the data: a kernel for measurement only"
+      | _ -> "one column at a time in 128-bit vectors"
+    in
+    [ Printf.sprintf
+        "Any count of at least 1%s. The main loop takes %d columns for each iteration; what it \
+         leaves: %s."
+        (if kind = T2C then ", for each group" else "")
+        per
+        leftover
+    ]
+  in
+  (* how the transform itself is built, where it is not the plain one-pass body *)
+  let construction =
+    (match split3, split with
+     | Some (m, m2, q), _ when blocked ->
+       [ Printf.sprintf
+           "Blocked, %d x %d x %d: the kernel takes its transform in three passes inside itself, \
+            with the values between the passes in the array S[] on its stack. No pass holds more \
+            than %d values, where a body of one pass holds %d."
+           m
+           m2
+           q
+           (max m (max m2 q))
+           radix
+       ]
+     | _, Some (m, p) when blocked ->
+       [ Printf.sprintf
+           "Blocked, %d x %d: the kernel takes its transform in two passes inside itself. Pass 1 \
+            runs %d transforms of %d points, each on the legs of one residue modulo %d, and \
+            parks their results in the array S[] on its stack; pass 2 runs the %d transforms of \
+            %d points across them, and stores. A pass holds at most %d values, where a body of \
+            one pass holds %d and the compiler moves the excess to and from the stack."
+           m
+           p
+           m
+           p
+           m
+           p
+           m
+           (max m p)
+           radix
+       ]
+     | _ when blocked ->
+       [ "Blocked: the kernel takes its transform in two passes inside itself, with the values \
+          between the passes in the array S[] on its stack, so that a pass holds half of the \
+          values of a body of one pass."
+       ]
+     | _ -> [])
+    @ (if odd_blocked
        then
          [ Printf.sprintf
-             "FMA port: --cil-port %d: %d of the %d plain data add/sub (all arms) rendered as \
-              fmadd(b, 1, a) / fnmadd(b, 1, a), bit-identical to the add"
-             port
-             !Cx_render.port_conv
-             !Cx_render.port_seen
+             "The odd transform is taken in passes. Pass 1 forms the sums and the differences \
+              of the pairs of legs l and %d - l, stores output 0, and parks the pairs in the \
+              array S[] on the stack. The later passes each take a block of %d pairs of outputs \
+              p and %d - p and read the parked values back. So the kernel holds about %d values \
+              at once, where a body of one pass opens the sums of all %d outputs together.%s%s"
+             radix
+             oddblk_bw
+             radix
+             (2 * oddblk_bw)
+             radix
+             (if odd_p1 then " Pass 1 loads the legs pair by pair." else "")
+             (if odd_roll
+              then
+                " The loops over the parked values are kept as loops, and S[] is aligned to 64 \
+                 bytes."
+              else "")
          ]
-       else []));
+       else [])
+    @ (if ctx.tangent
+       then
+         [ "Tangent form: a rotation by a twiddle is taken as cos x (1 + i tan), so that the \
+            shear by the tangent is one fused multiply-add and the cosine is folded into the \
+            fused multiply-adds of the next butterfly. The butterflies then have no add or \
+            subtract without a multiply."
+         ]
+       else [])
+    @ (if conj
+       then
+         [ "Built on the cosine and the sine parts of its values, so that the two outputs of a \
+            pair share one swap of the real and the imaginary parts."
+         ]
+       else [])
+    @ (if lazy_
+       then
+         [ "Built on pending scales: a constant twiddle leaves a real scale on its value, and \
+            the fused multiply-add of the next butterfly takes it in. The separate multiplies \
+            of the plain body are gone."
+         ]
+       else [])
+    @ (if st128
+       then
+         [ "The stores to the plane leave as two 128-bit halves. On a plane with an odd number \
+            of columns in a row, a 256-bit store of two columns crosses a cache line on every \
+            other row; a 128-bit store of one complex value never does."
+         ]
+       else [])
+    @ (if !odd_ct_enabled && radix mod 2 = 1 && odd_spf radix <> radix
+       then
+         [ Printf.sprintf
+             "The radix is taken as the product of its factors, %d x %d, not as one direct \
+              transform of %d points."
+             (odd_spf radix)
+             (radix / odd_spf radix)
+             radix
+         ]
+       else [])
+    @
+    if port > 0
+    then
+      [ Printf.sprintf
+          "--cil-port %d: %d of the %d plain additions and subtractions of the data are written \
+           as fused multiply-adds by 1, fmadd(b, 1, a), which gives the same bits and runs on \
+           the multiplier ports."
+          port
+          !Cx_render.port_conv
+          !Cx_render.port_seen
+      ]
+    else []
+  in
   Buffer.add_string
     buf
-    (Printf.sprintf
-       "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-       \ * PIPELINE-HOSTED (codelet_cil.ml; docs/roadmap/zil_pipeline_port.md §11).\n\
-       \ * radix-%d %s: %d complex per %d-bit vector. Body scheduled by the\n\
-       \ * SHARED SR scheduler (Schedule.Make over the complex IR) and rendered\n\
-       \ * through the ISA layer, so the same source emits AVX2 / AVX-512.\n\
-       \ * %s\n\
-       \ * %s */\n"
-       radix
-       (match kind with
-        | N1 -> "solo n1 (natural order in/out, twiddle-free)"
-        | N1C ->
-          if ctx.colstride
-          then
-            "BATCHED leaf n1ccs (n1 math; lane k = ONE WHOLE transform at pitch Gs: \
-             zin[2*(l*Ls + k*Gs)], Ls = 1 for contiguous rows; two transforms per \
-             vector via loadu2/storeu2 pairs; in-place same-slot)"
-          else
-            "2D column-stage leaf n1c (n1 math; count = adjacent plane columns, \
-             in-place same-slot)"
-        | N1T -> "bailey2 stage-1 leaf n1t (four-step TRANSPOSE fused into the stores)"
-        | T2 -> "bailey2 stage-2 mid t2 (streamed VTW2 twiddles, BYTW2 apply)"
-        | T2C when f32 ->
-          "2D column-stage mid t2c (same-slot DIF stage; one 8-byte twiddle \
-           record [c, s] (2 floats) per (d,leg), broadcast at each use)"
-        | T2C ->
-          "2D column-stage mid t2c (same-slot DIF stage; one 16-byte twiddle \
-           record per (d,leg), broadcast at each use)"
-        | RN1 ->
-          "the REAL MONO rn1: the whole small real transform as one n1 body -- fwd: \
-           real input lanes (x, 0), the CCE bins 0..R/2 stored; bwd: bins 0..R/2 \
-           loaded, R/2+1..R-1 the conjugates of their mirrors, real lanes stored. \
-           count = 1 is the K=1 solo (the VEX-128 tail); 2 rows per vector wide")
-       per
-       (Isa.bits isa)
-       (match kind with
-        | N1 | N1C | RN1 -> "tw_re/tw_im unused."
-        | T2C when f32 ->
-          "tw_re = the stage table, d-major: per digit d in [0,OGs), per leg \
-           1..R-1 one 8-byte record [c, s] (2 floats), the twiddle c + i*s, DRIVER-built. \
-           fwd applies it POST-butterfly (DIF); bwd is the HERMITIAN-TRANSPOSE stage — \
-           conjugated table applied PRE-butterfly, stages run in REVERSE order by the \
-           driver. Ls = D*N2, Gs = N2 row pitch, OGs = D; one call = one stage over one \
-           block. tw_im unused."
-        | T2 when f32 ->
-          Printf.sprintf
-            "tw_re = VTW2 records, cos-first and sign-folded: per group of %d columns, per\n\
-            \ * leg 1..R-1, one %d-float record [c0 c0 c1 c1 .. x%d][-s0 +s0 -s1 +s1 ..].\n\
-            \ * Cursor advances %d floats per group; BYTW2 = fmadd(c, x, mul(s, cflip x)).\n\
-            \ * The tail reads the group's record at its column's lane. tw_im unused."
-            per
-            (2 * vw)
-            per
-            ((radix - 1) * 2 * vw)
-        | T2C ->
-          "tw_re = the stage table, d-major: per digit d in [0,OGs), per leg \
-           1..R-1 one 16-byte record [c, s], the twiddle c + i*s, DRIVER-built. fwd \
-           applies it POST-butterfly (DIF); bwd is the HERMITIAN-TRANSPOSE \
-           stage — conjugated table applied PRE-butterfly, stages run in \
-           REVERSE order by the driver (bwd consumes fwd's comb: matched \
-           roundtrip). Ls = D*N2, Gs = N2 row pitch, OGs = D; one call = one \
-           stage over one block. tw_im unused."
-        | N1T ->
-          "Stores are corner-turned: output (leg p, column k) -> zout[2*(k*OLs + p)],\n\
-          \ * so stage 2 reads whole columns contiguously and no separate transpose\n\
-          \ * pass is needed. tw_re/tw_im unused."
-        | T2 ->
-          Printf.sprintf
-            "tw_re = VTW2 records, cos-first and sign-folded: per column-group, per\n\
-            \ * leg 1..R-1, one %d-double record [c x%d][-s,+s ...]. Cursor advances\n\
-            \ * %d doubles per group; BYTW2 = fmadd(c, x, mul(s, cflip x)) — ONE\n\
-            \ * data-side shuffle, zero table-side work. tw_im unused."
-            (2 * vw)
-            vw
-            ((radix - 1) * 2 * vw))
-       (* Both forms carry the inline VEX-128 narrow arm (il_odd_count_tail.md
-          §3); blocked gained it alongside the monolithic family, gated at
-          counts 1..9 by benches/blocked_tail_gate.c. The only difference the
-          contract states is the word BLOCKED, which is load-bearing:
-          CODELET_TAXONOMY.md reads this line to tell the two apart, because
-          blocked-ness is invisible in every other descriptive line. *)
-       (if f32
-        then
-          Printf.sprintf
-            "count: ANY >= 1 — %s%d columns per wide iteration; the 1..%d leftover\n\
-            \ * columns: %s."
-            (if blocked then "BLOCKED, " else "")
-            per
-            (per - 1)
-            (match tail_policy with
-             | "f32_ladder" -> "one 128-bit pass of 2 complex, then one 64-bit pass of 1"
-             | "f32_blk_ladder" ->
-               "the blocked passes at 128 bits (2 complex), then at 64 bits (1)"
-             | "f32_masked" -> "ONE k-masked zmm pass (__mmask16)"
-             | "f32_blk_masked" -> "the blocked passes in ONE k-masked zmm pass (__mmask16)"
-             | _ -> "one column per pass at 64 bits (one complex per leg)")
-        else
-          Printf.sprintf
-            "count: ANY >= 1 — %s%d columns per wide iteration, inline VEX-128\n\
-            \ * odd-count tail for the leftover (il_odd_count_tail.md §3)."
-            (if blocked then "BLOCKED, " else "")
-            per));
+    (Kernel_header.make
+       ~isa
+       ~symbol
+       ~title
+       (data @ twiddles @ loops @ rest_of_count @ construction));
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   (* Only the quarter-turn mask this direction actually uses — emitting both
      would leave an unused static const (warning noise). The monolithic tail
@@ -2334,42 +2658,7 @@ let emit
           || kind = N1C
           || kind = T2C
           || kind = RN1)
-       ~symbol:
-         (if grouploop
-          then Printf.sprintf (if herm then (if transposed then "_t2csght%d_body" else "_t2csgh%d_body") else "_t2csgn%d_body") radix
-          else
-            Printf.sprintf
-            "radix%d_z_%s_%s_%s"
-            radix
-            (kind_name kind
-             ^ (if blocked then "b" else "")
-             ^ (if ctx.tw_pre && (dir = Bwd || kind = T2C) && not ctx.colstride then "p" else "")
-             ^ (if ctx.colstride then "cs" else "")
-             ^ (if ctx.tw_gen2 then "g" else "")
-             ^ (if transposed then "t" else "")
-             ^ (if ctx.tw_gen2 && ctx.tw_gen2_pol <> "" then "_" ^ ctx.tw_gen2_pol else "")
-             ^ (if ctx.st_turn then "t" else "")
-             ^ (if ctx.st_turn_gs then "g" else "")
-             ^ (if rowloop then "r" else "")
-             (* "ct" = dft_small FACTORED this odd composite instead of taking
-                dft_cx_odd's direct O(n^2/2) form. Tagged only where the two
-                constructions actually differ: a pow2/even/odd-PRIME radix
-                emits the identical body either way, and giving that a second
-                name would put a duplicate in the registry. *)
-             ^ (if !odd_ct_enabled
-                   && radix mod 2 = 1
-                   && odd_spf radix <> radix
-                then "_ct"
-                else "")
-             ^ (match split3 with
-                | Some (m, m2, q) when form_tag -> Printf.sprintf "%d%d%d" m m2 q
-                | _ -> form_tag_of ~on:form_tag ~blocked ~tangent:ctx.tangent ~split)
-             ^ (if conj then "conj" else "")
-             ^ (if lazy_ then "lazy" else "")
-             ^ (if st128 then "h" else "")
-             ^ if ctx.tw_log3 then "_log3" else "")
-            (if dir = Fwd then "fwd" else "bwd")
-            isa.Isa.name)
+       ~symbol:body_symbol
        ~target_attr:(Isa.cx_target_attr isa)
        ());
   Buffer.add_string
@@ -2427,6 +2716,7 @@ let emit
        per
        (if rowloop then "cnt_" else "count")
        per);
+  let main_lo = Buffer.length buf in
   (* T2's streamed cursor: one record-set per column-group. *)
   if kind = T2
   then
@@ -2533,6 +2823,9 @@ let emit
           turned_group_store buf ~l0:!l (Array.sub outs !l r);
           l := !l + r
         done));
+  Kernel_header.main_body
+    ~what:(Printf.sprintf "one iteration of the main loop: %d columns" per)
+    (Buffer.sub buf main_lo (Buffer.length buf - main_lo));
   Buffer.add_string buf "    }\n";
   (* ─── ODD-COUNT TAIL loop (monolithic only): resumes k after the wide
      bulk. `for (; k < count; ++k)` rather than `if` so it generalises when
@@ -3281,48 +3574,82 @@ let emit_k1_f32
          [ 4; 8; 16; 32; 64 ])
   in
   let buf = Buffer.create 65536 in
+  Kernel_header.main_body ~what:"the whole transform, each statement once" (Buffer.contents body);
   Buffer.add_string
     buf
-    (Emit_render.provenance_block
-       ~family:
+    (Kernel_header.make
+       ~isa
+       ~symbol:sym
+       ~title:
          (Printf.sprintf
-            "full-IL fused K=1 mono (FP32, lazy terms), N=%d (%dx%d, %s, %s)"
+            "the whole %d-point %s DFT in one call, as %d x %d"
             n
+            (if bwd then "backward" else "forward")
             a
-            m
-            (if not buffered then "fused" else if plane then "buffered, its own plane" else "buffered")
-            (if bwd then "bwd" else "fwd"))
-       ([ Printf.sprintf "ISA: %s; %d complex per vector" isa.Isa.name per
-        ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
-        ; Printf.sprintf "Constructions (fewest operations per size): %s" strat_line
+            m)
+       ([ Printf.sprintf
+            "One call is one transform of %d single-precision complex points in natural order: \
+             zin is the input and zout the output, and no other argument is used.%s"
+            n
+            (if bwd then " The backward DFT is not normalized." else "")
+        ; (if not buffered
+           then
+             Printf.sprintf
+               "Both passes are one straight-line body. Pass 1 takes, for each group of %d \
+                columns, the DFT of %d points across the registers, multiplies each output by its \
+                twiddle, and transposes the registers. Pass 2 takes the DFT of %d points across \
+                the rows, and stores. Every twiddle is a constant of the file. Every output \
+                depends on every input, so all the loads come before the first store: zout may \
+                be zin."
+               per
+               a
+               m
+           else if plane
+           then
+             Printf.sprintf
+               "The transform is two loops with a work plane between them, an array on the stack \
+                of the kernel. Loop 1, over the groups of %d columns: the DFT of %d points, the \
+                twiddles from a table of the file, the transpose, and the rows stored to the \
+                plane. Loop 2: the DFT of %d points across the rows of the plane, stored to zout. \
+                Loop 1 has read all of zin before loop 2 stores, so zout may be zin: this is the \
+                in-place kernel of the size."
+               per
+               a
+               m
+           else
+             Printf.sprintf
+               "The transform is two loops with a work plane between them, and the plane is zout. \
+                Loop 1, over the groups of %d columns: the DFT of %d points, the twiddles from a \
+                table of the file, the transpose, and the rows stored to zout. Loop 2: the DFT of \
+                %d points across those rows, in place in zout. Loop 1 writes rows that later \
+                groups have not read yet, so the kernel runs out of place only: zout must not be \
+                zin."
+               per
+               a
+               m)
+        ; Printf.sprintf
+            "The transforms inside it are built on pending scales: a constant twiddle leaves a \
+             real scale on its value, and the fused multiply-add of the next butterfly takes it \
+             in. For each size the construction with the fewest operations is taken: %s."
+            strat_line
         ]
-        @ if port > 0 then [ Printf.sprintf "FMA port: --cil-port %d" port ] else []));
-  Buffer.add_string
-    buf
-    (Printf.sprintf
-       "/* Auto-generated by vfft_v2 -- FULL-IL FUSED K=1, FP32 (c2c_il.ml emit_k1_f32, cx_lazy.ml).\n\
-       \ * The whole N = %d transform in ONE call: %d x %d, %s.\n\
-       \ * Natural order in and out, %s. One transform per call: zin, zout the planes,\n\
-       \ * every other argument of the 11-argument z ABI ignored.\n\
-       \ * %s */\n\
-        #include <immintrin.h>\n\
-        #include <stddef.h>\n\n"
-       n
-       a
-       m
-       (if not buffered
+        @ (if ymm512
+           then
+             [ "This is the 256-bit kernel under the name of the 512-bit build: the same body, \
+                with 32 registers to hold its values."
+             ]
+           else [])
+        @
+        if port > 0
         then
-          "both stages in one scheduled DAG, the stage boundary a register transpose, every \
-           twiddle a compile-time constant"
-        else if plane
-        then
-          "two loops through the kernel's own plane (level 1: the leg DFTs, the table twiddles, \
-           rows into the plane; level 2: the row DFTs from the plane into zout)"
-        else
-          "two loops through zout (level 1: the leg DFTs, the table twiddles, rows into zout; \
-           level 2: the row DFTs in zout)")
-       (if buffered && not plane then "OUT OF PLACE ONLY (zin != zout)" else "zin == zout is legal")
-       (if bwd then "Backward: the conjugate roots (unnormalised)." else "Forward."));
+          [ Printf.sprintf
+              "--cil-port %d: that share, in percent, of the plain additions and subtractions of \
+               the data is written as fused multiply-adds by 1, which gives the same bits and \
+               runs on the multiplier ports."
+              port
+          ]
+        else []));
+  Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (emit_const_decls isa tbl);
   Buffer.add_buffer buf table;
   Buffer.add_string buf "\n";
@@ -3364,7 +3691,7 @@ let emit_k1_f32
  *                [a b]: 15 operations.
  * Every load precedes every store: zin == zout is legal. The same 256-bit text under both FP32
  * ISA names. The 11-argument z ABI, every argument but zin and zout ignored. *)
-let emit_k1_f32_small ~(dir : dir) ~(a : int) ~(m : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
+let emit_k1_f32_small ~(dir : dir) ~(a : int) ~(m : int) ~(isa : Isa.t) ~uarch:(_ : Uarch.t) : string =
   if not (Isa.is_f32 isa && Isa.bits isa = 256)
   then failwith "codelet_cil: the FP32 small K=1 kernels are 256-bit text (emit_k1 passes that form)";
   let n = a * m in
@@ -3428,35 +3755,32 @@ let emit_k1_f32_small ~(dir : dir) ~(a : int) ~(m : int) ~(isa : Isa.t) ~(uarch 
         \    _mm256_storeu_ps(zout + 8, _mm256_fnmadd_ps(h, _KF, p));   /* X4 X5 X6 X7 */\n" )
   in
   let buf = Buffer.create 4096 in
+  Kernel_header.main_body ~what:"the whole transform" body;
   Buffer.add_string
     buf
-    (Emit_render.provenance_block
-       ~family:
+    (Kernel_header.make
+       ~isa
+       ~symbol:sym
+       ~title:
          (Printf.sprintf
-            "full-IL fused K=1 mono (FP32, the points in the lanes), N=%d (%dx%d, %s)"
+            "the whole %d-point %s DFT in one call, in the lanes of %s"
             n
-            a
-            m
-            (if bwd then "bwd" else "fwd"))
-       [ Printf.sprintf "ISA: %s; 4 complex per 256-bit vector" isa.Isa.name
-       ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
+            (if bwd then "backward" else "forward")
+            (match n with
+             | 2 -> "one 128-bit vector"
+             | 4 -> "two 128-bit vectors"
+             | _ -> "two 256-bit vectors"))
+       [ Printf.sprintf
+           "One call is one transform of %d single-precision complex points in natural order: zin \
+            is the input and zout the output, and no other argument is used. There are too few \
+            points for a transform across registers, so the stages run inside the vectors, \
+            through exchanges of halves and interleaves, and every sign and quarter turn is the \
+            constant of a fused multiply-add. All the loads come before the first store: zout \
+            may be zin.%s"
+           n
+           (if bwd then " The backward DFT is not normalized." else "")
        ]);
-  Buffer.add_string
-    buf
-    (Printf.sprintf
-       "/* Auto-generated by vfft_v2 -- FULL-IL SMALL K=1, FP32 (c2c_il.ml emit_k1_f32_small).\n\
-       \ * The whole N = %d transform in ONE call, the points in the lanes of %s.\n\
-       \ * Natural order in and out, zin == zout is legal. One transform per call: zin, zout the\n\
-       \ * planes, every other argument of the 11-argument z ABI ignored.\n\
-       \ * %s */\n\
-        #include <immintrin.h>\n\
-        #include <stddef.h>\n\n"
-       n
-       (match n with
-        | 2 -> "one 128-bit vector"
-        | 4 -> "two 128-bit vectors"
-        | _ -> "two 256-bit vectors")
-       (if bwd then "Backward: the conjugate roots (unnormalised)." else "Forward."));
+  Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf consts;
   Buffer.add_string buf "\n";
   Buffer.add_string
@@ -3740,37 +4064,40 @@ let emit_k1
           (Printf.sprintf "    %s;\n" (render_store isa ad (Printf.sprintf "z%d" e.tag))))
   done;
   let buf = Buffer.create 32768 in
+  Kernel_header.main_body ~what:"the whole transform, each statement once" (Buffer.contents body);
   Buffer.add_string
     buf
-    (Emit_render.provenance_block
-       ~family:
+    (Kernel_header.make
+       ~isa
+       ~symbol:
          (Printf.sprintf
-            "full-IL fused K=1 mono, N=%d (%dx%d four-step, %s)"
+            "vfft_cil_%d_%s_%s_%s"
             n
+            chain_tag
+            (if dir = Fwd then "fwd" else "bwd")
+            isa.Isa.name)
+       ~title:
+         (Printf.sprintf
+            "the whole %d-point %s DFT in one function, as %d x %d"
+            n
+            (if dir = Fwd then "forward" else "backward")
             n1
-            n2
-            (match dir with
-             | Fwd -> "fwd"
-             | Bwd -> "bwd"))
-       [ Printf.sprintf "ISA: %s; %d complex per vector" isa.Isa.name (vw / 2)
-       ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
+            n2)
+       [ Printf.sprintf
+           "One call is one transform of %d complex points in natural order, from zin to zout, \
+            which must be different arrays.%s"
+           n
+           (if dir = Fwd then "" else " The backward DFT is not normalized.")
+       ; Printf.sprintf
+           "Stage A takes, for each pair of adjacent columns, the DFT of %d points, and keeps the \
+            results in the array P[] on the stack. A transpose in the registers regroups them, \
+            each value is multiplied by its twiddle, and stage B takes the DFT of %d points and \
+            stores. Every twiddle is a constant of the file: there is no table at run time, and \
+            no pass that reorders."
+           n1
+           n2
        ]);
-  Buffer.add_string
-    buf
-    (Printf.sprintf
-       "/* Auto-generated by vfft_v2 — FULL-IL FUSED K=1 (codelet_cil.ml).\n\
-       \ * N=%d as ONE function: %d x %d four-step, both stages fused, the\n\
-       \ * stage boundary is a REGISTER transpose (permute2f128), and every\n\
-       \ * twiddle is a compile-time constant — no runtime table, no staged\n\
-       \ * codelet ABI, no split conversion anywhere. Natural order in/out.\n\
-       \ * Interior is interleaved end to end: %d complex per %d-bit vector. */\n\
-        #include <immintrin.h>\n\
-        #include <stddef.h>\n\n"
-       n
-       n1
-       n2
-       (vw / 2)
-       (vw * 64));
+  Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string
     buf
     (if dir = Fwd
@@ -4278,124 +4605,114 @@ let emit_row
        | None -> "")
     ^ if turnst then "t" else ""
   in
-  let turned_note =
+  let buf = Buffer.create 32768 in
+  let symbol =
+    Printf.sprintf
+      "radix%d_z_row%s_%s_%s"
+      radix
+      tag
+      (if dir = Fwd then "fwd" else "bwd")
+      isa.Isa.name
+  in
+  let dft = if dir = Fwd then "forward DFT" else "backward DFT" in
+  let out_where =
     if turnst
     then
-      " turned stores (the 2D turn route: point l of row k at zout[2*(l*OLs + k*OGs)], OLs = the point pitch, OGs = 1)"
-    else ""
+      "Its output is stored turned: point l of row k goes to zout[2*(l*OLs + k*OGs)], where OLs is \
+       the distance between the points in the buffer of the turn and OGs = 1, so that the values \
+       of one point from adjacent rows are adjacent."
+    else "Its output goes to the row that starts at zout + 2*k*OGs."
   in
-  let buf = Buffer.create 32768 in
+  Kernel_header.main_body
+    ~what:
+      (if step > 1
+       then Printf.sprintf "one iteration of the main loop: %d rows" step
+       else "one iteration of the loop: one row")
+    (Buffer.contents body);
   Buffer.add_string
     buf
-    (Emit_render.provenance_block
-       ~family:
+    (Kernel_header.make
+       ~isa
+       ~symbol
+       ~title:
          (Printf.sprintf
-            "full-IL (interleaved-complex) row, radix-%d %s"
+            "%s %d-point %s of each row of a batch%s"
+            (Kernel_header.an radix)
             radix
-            (match dir with
-             | Fwd -> "fwd"
-             | Bwd -> "bwd"))
-       [ Printf.sprintf "ISA: %s; %d complex per vector" isa.Isa.name per
-       ; Printf.sprintf "Uarch: %s" uarch.Uarch.name
-       ; (if whole
-          then
-            Printf.sprintf
-              "Form: row, whole-vector loads and swaps (lanes = rows, %d rows per iteration, %d leftover point(s) per row the lane-gather way)%s"
+            dft
+            (if turnst then ", stored turned" else ""))
+       ([ Printf.sprintf
+            "Each of `count` rows is one whole transform of %d adjacent points: row k starts at \
+             zin + 2*k*Gs. %s Natural order in and out. No twiddle table: tw_re and tw_im are not \
+             used, and neither %s. zout may be zin.%s"
+            radix
+            out_where
+            (if turnst then "is Ls" else "are Ls and OLs")
+            (if dir = Fwd then "" else " The backward DFT is not normalized.")
+        ]
+        @
+        if whole
+        then
+          [ Printf.sprintf
+              "A lane is a row: the main loop takes %d rows for each iteration. The vectors of a \
+               row are loaded whole, and the %d loads of one position are transposed in the \
+               registers into %d legs, with one exchange of 128-bit halves for each vector. The \
+               transform of %d points then runs across the registers, all lanes alike. %s"
               per
-              (radix mod per)
-              turned_note
-          else
-            Printf.sprintf
-              "Form: row %d x %d (stage 1 across %d registers, one turn per %d, stage 2 across %d)%s%s%s"
+              per
+              per
+              radix
+              (if turnst
+               then
+                 "Each output is then already the vector of one point from the rows of the \
+                  iteration, and is stored whole."
+               else "The outputs are transposed back, and stored as whole vectors of a row.")
+          ]
+          @ (if radix mod per > 0
+             then
+               [ (if radix mod per = 1
+                  then
+                    "The last point of a row, which fills no whole vector, is loaded and stored \
+                     in halves, one row to a lane."
+                  else
+                    Printf.sprintf
+                      "The last %d points of a row, which fill no whole vector, are loaded and \
+                       stored in halves, one row to a lane."
+                      (radix mod per))
+               ]
+             else [])
+          @ [ "The rows that the main loop leaves run one at a time." ]
+        else
+          [ Printf.sprintf
+              "A lane is a point of the row: the row is %d adjacent vectors, and nothing is \
+               gathered. Stage 1 is the transform of %d points across those vectors, all lanes \
+               alike%s. Then one transpose of %d x %d complex values for each block of %d \
+               registers puts the outputs of stage 1 in the lanes. The twiddles between the \
+               stages vary with the lane, and are constants of the file. Stage 2 is the transform \
+               of %d points across each block."
               p
-              per
               p
-              per
-              per
-              (if rows > 1 then Printf.sprintf " rows=%d" rows else "")
               (match split with
-               | Some (a, b) -> Printf.sprintf " split=%d.%d (stage 1 through S[], 128-bit scatter)" a b
+               | Some (a, b) ->
+                 Printf.sprintf
+                   ", taken as %d transforms of %d points whose results wait in the array S[] on \
+                    the stack"
+                   a
+                   b
                | None -> "")
-              turned_note)
-       ]);
-  Buffer.add_string
-    buf
-    (if whole
-     then
-       Printf.sprintf
-         "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-         \ * PIPELINE-HOSTED (codelet_cil.ml emit_row, --cil-rowswap%s).\n\
-         \ * radix-%d BATCHED ROW kernel, WHOLE-VECTOR LOADS AND SWAPS: iteration k = the rows\n\
-         \ * k .. k+%d at zin + 2*k*Gs, %s (the pitches in complex; count =\n\
-         \ * rows; Ls = OLs = 1: the points of a row are contiguous). A lane is a ROW, as in n1ccs,\n\
-         \ * but a row's vectors are loaded whole and the %d loads of one vector position are\n\
-         \ * transposed in registers into %d legs (one 128-bit-lane exchange per vector); the\n\
-         \ * radix-%d n1 math runs lane-parallel; %s\n\
-         \ * The leftover rows (count %% %d) run one at a time. %d complex per %d-bit vector.\n\
-         \ * tw_re/tw_im unused. In place (zin == zout) is legal. */\n\
-          #include <immintrin.h>\n\
-          #include <stddef.h>\n\n"
-         (if turnst then " --cil-turnst" else "")
-         radix
-         (per - 1)
-         (if turnst
-          then "stored TURNED: point l of row k at zout + 2*(l*OLs + k*OGs), OGs = 1"
-          else "stored at zout + 2*k*OGs")
-         per
-         per
-         radix
-         (if turnst
-          then
-            Printf.sprintf
-              "every leg is already the point's lanes = rows vector and stores whole.\n * The %d leftover point(s) of a row load the n1ccs way."
-              (radix mod per)
-          else
-            Printf.sprintf
-              "the outputs are transposed back and stored as\n * whole row vectors. The %d leftover point(s) of a row load and store the n1ccs way."
-              (radix mod per))
-         per
-         per
-         (vw * 64)
-     else
-       Printf.sprintf
-         "/* Auto-generated by vfft_v2 — INTERLEAVED-COMPLEX (full-IL) family,\n\
-         \ * PIPELINE-HOSTED (codelet_cil.ml emit_row%s).\n\
-         \ * radix-%d BATCHED ROW kernel: iteration k = %s of %d complex at\n\
-         \ * zin + 2*k*Gs, %s (the pitches in complex; count = rows;\n\
-         \ * %s ignored). A lane is a POINT: the row is %d contiguous\n\
-         \ * vectors, stage 1 is DFT_%d lane-parallel across them%s, one %dx%d complex\n\
-         \ * transpose per block of %d, the twiddles W_%d^(j*k1) are lane-varying\n\
-         \ * constants, stage 2 is DFT_%d across each block; natural order in%s.\n\
-         \ * %d complex per %d-bit vector. Body scheduled by the SHARED SR scheduler\n\
-         \ * (Schedule.Make over the complex IR) and rendered through the ISA layer.\n\
-         \ * tw_re/tw_im unused. In place (zin == zout) is legal. */\n\
-          #include <immintrin.h>\n\
-          #include <stddef.h>\n\n"
-         (if turnst then ", --cil-turnst" else "")
-         radix
-         (if turnst && split = None
-          then Printf.sprintf "%d whole rows (one-row loop for the leftover)" per
-          else if rows > 1
-          then Printf.sprintf "%d whole rows (one-row loop for the leftover)" rows
-          else "ONE whole row")
-         radix
-         (if turnst
-          then "stored TURNED: point l of row k at zout + 2*(l*OLs + k*OGs), OGs = 1"
-          else "stored at zout + 2*k*OGs")
-         (if turnst then "Ls" else "Ls / OLs")
-         p
-         p
-         (match split with
-          | Some (a, b) -> Printf.sprintf " (as %d sub-DFTs of %d through S[])" a b
-          | None -> "")
-         per
-         per
-         per
-         radix
-         per
-         (if turnst then ", point-major out (one turn per vector position across the rows)" else " and out")
-         per
-         (vw * 64));
+              per
+              per
+              per
+              per
+          ; (if step > 1
+             then
+               Printf.sprintf
+                 "The main loop takes %d rows for each iteration; the rows that it leaves run one \
+                  at a time."
+                 step
+             else "The loop takes one row for each iteration, so any count is legal.")
+          ]));
+  Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string
     buf
     (if dir = Fwd
