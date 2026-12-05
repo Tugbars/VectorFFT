@@ -576,7 +576,7 @@ void vfft_destroy(vfft_plan h)
                 free(h->il2d_rxw);
             }
             vfft_child_store_free(h->il2d_rxS); //! the wisdom store of those row plans
-            _il2d_rax_free(h);                  //! the real axis on N1: planes, chain, batch, stores
+            _il2d_rax_free(h);                  //! the real axis on N1 and what it owns
             _il2d_tf_free(h);                   //! the fused walk's staging
             _il2d_rcsk_free(h);                 //! the skewed plane
         }

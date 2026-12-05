@@ -1,68 +1,74 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* zrf_mt.h - the real flat DIT's THREADED forms: the c2c flat DIT's tiles arm
- * (il/rank1/il_flatdit_mt.h) on the real engine's levels, in two arms.
+/*!
+ * @file zrf_mt.h
+ * @brief The real flat chain on several threads: the threaded tiles of the flat chain
+ *        (il/rank1/il_flatdit_mt.h) on the levels of the real engine, in two forms.
  *
- * Every cut is a loop restriction (same kernels, same tables, same
- * per-element order: the threaded output is bitwise the serial plan's,
- * gated in src/tools/gates/zrf_mt_gate.c). The units of a level:
- *   the leaf      by COLUMN ranges of whole vectors. A range's complex
- *                 digits land in their own columns of blocks 1..h; its real
- *                 digit-0 run cannot take the same pointer shift (one double
- *                 per column against two), so it lands inside the unused half
- *                 of block 0 at twice the range's start and is compacted after
- *                 the join (N/R0 doubles, serial). c2r spreads the run the
- *                 same way before its leaf.
- *   a wide stage  by COLUMN ranges of every block at once (a stage's twiddles
- *                 are constant along a block's run).
- *   the tiles     by ranges of the WALK ORDER (zrf.h: ascending min(Q, P - Q));
- *                 a contiguous range of a level's walk owns a contiguous set
- *                 of that level's output residues, so the workers' last
- *                 stages write disjoint lines of the half spectrum.
- * The two arms, raced at the plan's T and banked on the threaded plan's row
- * (eng=zrf ... mt=1|2):
- *   mt=1 FIRST    the first level's units cut; the levels under it (the real
- *                 run of N/R0, 1/R0 of the work) run serial on the caller
- *                 inside the tiles dispatch, which takes that much less of
- *                 the tiles. One fork-join for the leaf, one per wide stage,
- *                 one for the tiles.
- *   mt=2 LEVELS   every level with a tile per worker is cut: the leaves
- *                 level by level, every level's wide records of one index in
- *                 one dispatch, then ONE tiles dispatch over all those
- *                 levels' walks, the ranges balanced by tile work (the small
- *                 levels and the mono serial on slot 0, charged to it). More
- *                 fork-joins, no serial run on the critical path.
- * Measured 2026-09-30 at N = 531441, T = 8 (with the order sweep the
- * Hermitian last stage has since replaced): under FIRST the caller's slot
- * ran 181 us (the serial levels) where the others ran 122 for r2c, while
- * c2r's tile jobs balanced against it by themselves; LEVELS took r2c from
- * 354 to 309 us and c2r from 227 to 250. Hence two arms, the race decides.
+ * Every cut only limits a loop: the kernels, the tables and the order inside an element are
+ * the same, so the threaded output equals that of the serial plan bit for bit. The units of
+ * a level:
+ * @verbatim
+ *   the first stage  by ranges of columns, in whole vectors. The complex digits of a range
+ *                    go to their own columns of the blocks 1 .. h. Its real run of digit 0
+ *                    cannot take the same shift of the pointer (one double for a column,
+ *                    against two), so it goes into the unused half of block 0, at twice
+ *                    the start of the range, and is moved together after the join (N/R0
+ *                    doubles, serial). C2R spreads the run in the same way before its
+ *                    first stage
+ *   a wide stage     by ranges of columns of every block at once: the twiddles of a stage
+ *                    are constant along the run of a block
+ *   the tiles        by ranges of the order of the walk (il/real/zrf.h: ascending
+ *                    min(Q, P - Q)). A contiguous range of the walk of a level has a
+ *                    contiguous set of the output residues of that level, so the last
+ *                    stages of the workers write separate lines of the half spectrum
+ * @endverbatim
+ * The two forms are raced at the thread count of the plan, and recorded on the row of the
+ * threaded plan (eng=zrf ... mt=1|2):
+ * @verbatim
+ *   1  first level  the units of the first level are cut. The levels under it (the real
+ *                   run of N/R0: 1/R0 of the work) run serial on the calling thread,
+ *                   inside the hand-out of the tiles, and that thread takes that much
+ *                   less of the tiles. One hand-out for the first stage, one for each
+ *                   wide stage, and one for the tiles
+ *   2  levels       every level that has a tile for each worker is cut: the first stages
+ *                   level by level; the wide calls of one index of every level in one
+ *                   hand-out; and then one hand-out of the tiles over the walks of all
+ *                   those levels, with the ranges balanced by the work of the tiles. The
+ *                   small levels and the one-kernel transform run serial on worker 0,
+ *                   and are counted as its work. More hand-outs, and no serial run that
+ *                   the other workers wait for
+ * @endverbatim
+ * Why two forms. Under the first, the calling thread also runs the serial levels, and can
+ * take longer than the others; under the second, the extra hand-outs cost time. Which wins
+ * differs between R2C and C2R at the same length, so the race decides.
  *
- * This header is the execution only. Included by vfft.c ONLY, after zrf.h
- * and the pool (the pool's state is per translation unit). Nesting is
- * forbidden by the pool's law: this runs on the caller thread of a plan
- * whose own nthreads > 1, never from a worker.
+ * This file is the execute only. Only vfft.c includes it, after il/real/zrf.h and the thread
+ * pool, whose state belongs to one translation unit. It runs on the calling thread of a plan
+ * with more than one thread, never from a worker: the thread pool does not nest.
  */
 #ifndef VFFT_ZRF_MT_H
 #define VFFT_ZRF_MT_H
 
 #include "zrf.h"
 
-extern long _vfft_zrf_mt_count;   /* vfft.c: the engagement counter */
+extern long _vfft_zrf_mt_count; //!< defined in vfft.c: counts the threaded runs
 
 #if defined(__AVX2__)
+//! The work of one worker in one hand-out.
 typedef struct {
     const vfft_zrf_plan_t *p;
-    const _zrf_level_t *lv;        /* kinds 0, 1: the level; kind 2 under FIRST: the first level */
-    const double *in;              /* the leaf's input (r2c) or the half spectrum (c2r) */
-    double *out;                   /* the half spectrum (r2c) or the leaf's output (c2r) */
-    const vfft_ilfd_call_t *rec;   /* kind 1: the wide record */
-    size_t lo, hi;                 /* kinds 0, 1: columns; kind 2 under FIRST: the walk range */
-    const size_t *tlo, *thi;       /* kind 2 under LEVELS: this worker's walk range per threaded level */
-    int kind, bwd, deep, arm;      /* 0 the leaf, 1 a wide stage, 2 tiles; deep = this slot runs the serial levels */
+    const _zrf_level_t *lv;      //!< kinds 0, 1: the level; kind 2, form 1: the first level
+    const double *in;            //!< the first stage's input (R2C), or the half spectrum (C2R)
+    double *out;                 //!< the half spectrum (R2C), or the first stage's output (C2R)
+    const vfft_ilfd_call_t *rec; //!< kind 1: the wide call
+    size_t lo, hi;               //!< kinds 0, 1: columns; kind 2, form 1: the range of the walk
+    const size_t *tlo, *thi;     //!< kind 2, form 2: the range of this worker in each level
+    //! kind: 0 the first stage, 1 a wide stage, 2 the tiles. deep: it runs the serial levels too.
+    int kind, bwd, deep, arm;
 } _zrf_mt_arg;
 
-/* the serial levels and the mono, forward from level j0 - 1's real run */
+//! Runs the serial levels and the one-kernel transform, forward, from the real run of level j0 - 1.
 static inline void _zrf_serial_tail_fwd(const vfft_zrf_plan_t *p, int j0, double *out)
 {
     const double *src = p->lv[j0 - 1].plane;
@@ -76,7 +82,7 @@ static inline void _zrf_serial_tail_fwd(const vfft_zrf_plan_t *p, int j0, double
     }
     p->mf(src, NULL, out, NULL, NULL, NULL, 1, 0, p->MJ, 0, 1);
 }
-/* and backward, down to level j0 - 1's real run */
+//! The same backward, down to the real run of level j0 - 1.
 static inline void _zrf_serial_tail_bwd(const vfft_zrf_plan_t *p, int j0, const double *in)
 {
     int j;
@@ -89,7 +95,7 @@ static inline void _zrf_serial_tail_bwd(const vfft_zrf_plan_t *p, int j0, const 
     }
 }
 
-/* the tiles at walk entries [k0, k1) of one level, this direction */
+//! Runs the tiles at the entries [k0, k1) of the walk of one level, in one direction.
 static inline void _zrf_mt_tiles_run(const _zrf_level_t *lv, const double *in, double *out, size_t k0, size_t k1,
                                      int bwd)
 {
@@ -97,6 +103,7 @@ static inline void _zrf_mt_tiles_run(const _zrf_level_t *lv, const double *in, d
     else _zrf_tiles_bwd(lv, in, k0, k1);
 }
 
+//! Runs the work of one worker.
 static void _zrf_mt_tramp(void *v)
 {
     const _zrf_mt_arg *a = (const _zrf_mt_arg *)v;
@@ -119,7 +126,7 @@ static void _zrf_mt_tramp(void *v)
     }
     {
         const vfft_zrf_plan_t *p = a->p;
-        const int j0 = a->arm == 2 ? p->mt_lv : 1;   /* the first serial level */
+        const int j0 = a->arm == 2 ? p->mt_lv : 1; //! the first serial level
         int j;
         if (a->deep && a->bwd) _zrf_serial_tail_bwd(p, j0, a->in);
         if (a->arm == 2)
@@ -131,17 +138,17 @@ static void _zrf_mt_tramp(void *v)
     }
 }
 
-/* a level can run threaded when it is tiled with at least one tile per worker */
+//! Tells whether a level can run threaded: it has tiles, and a tile or more for each worker.
 static inline int _zrf_mt_level_ok(const _zrf_level_t *lv, int T)
 {
     return lv->tw && lv->t1 - lv->t0 >= (size_t)T;
 }
 
-/* Bind an arm for the plan's T. FIRST needs the first level tiled with two
- * tiles; LEVELS the first level with a tile per worker, and cuts every
- * worker's walk range of each threaded level, balanced by tile work (a
- * tile's width times its stages plus its sweep) with the serial levels'
- * work charged to slot 0. 0 = declined. */
+/*! Sets the threaded form of the plan for T threads. Form 1 needs a first level with two tiles
+ *  or more. Form 2 needs a first level with a tile for each worker; it cuts the range of the
+ *  walk of each worker in each threaded level, balanced by the work of the tiles (the width
+ *  of a tile times its stages), with the work of the serial levels counted for worker 0.
+ *  Returns 0 when the form is refused. */
 static inline int vfft_zrf_mt_bind(vfft_zrf_plan_t *p, int T, int arm)
 {
     p->mt = 0; p->mt_t = 0; p->mt_lv = 0;
@@ -160,17 +167,20 @@ static inline int vfft_zrf_mt_bind(vfft_zrf_plan_t *p, int T, int arm)
         for (j = 0; j < p->mt_lv; j++)
         {
             const _zrf_level_t *lv = &p->lv[j];
-            wt[j] = (double)lv->tw * (double)(lv->ns - lv->nwide);       /* per tile: its stages */
+            //! The work of one tile: its width times its stages.
+            wt[j] = (double)lv->tw * (double)(lv->ns - lv->nwide);
             W += wt[j] * (double)(lv->t1 - lv->t0);
         }
+        //! The work of the serial levels (first stage and stages), and of the one-kernel transform.
         for (j = p->mt_lv; j < p->J; j++)
-            deep += (double)p->lv[j].Nj * (double)(p->lv[j].ns + 1) / 2.0;   /* a serial level: leaf and stages */
+            deep += (double)p->lv[j].Nj * (double)(p->lv[j].ns + 1) / 2.0;
         deep += (double)p->NJ * 4.0;
         s0 = (W + deep) / (double)T - deep;
         if (s0 < 0.0) s0 = 0.0;
         rest = W - s0;
-        /* the concatenated walks of the threaded levels, in level order, cut at every
-         * worker's [lo, hi) of the work axis; then made exact and contiguous */
+        /* The walks of the threaded levels, one after another in the order of the levels, are
+         * cut at the range [lo, hi) of each worker on the axis of the work. The cuts are then
+         * made exact and contiguous. */
         for (w = 0; w < T; w++)
         {
             const double lo = w == 0 ? 0.0 : s0 + rest * (double)(w - 1) / (double)(T - 1);
@@ -211,9 +221,10 @@ static inline int vfft_zrf_mt_bind(vfft_zrf_plan_t *p, int T, int arm)
     return 1;
 }
 
-/* column ranges in whole vectors of VW (the kernels' wide iteration): worker w takes
- * [VW*(q*w/T), VW*(q*(w+1)/T)), the last one the remainder, so every range runs the
- * serial plan's vectors and the threaded output stays bitwise the serial plan's */
+/*! Sets ranges of columns in whole vectors of VFFT_IL_VW, the wide iteration of the kernels:
+ *  worker w takes [VW (q w / T), VW (q (w + 1) / T)), and the last worker the rest. So every
+ *  range runs the vectors of the serial plan, and the threaded output has the same bits
+ *  as the serial one. */
 static inline void _zrf_mt_cols(_zrf_mt_arg *a, int T, size_t D)
 {
     const size_t q = D / VFFT_IL_VW;
@@ -225,29 +236,29 @@ static inline void _zrf_mt_cols(_zrf_mt_arg *a, int T, size_t D)
     }
 }
 
-/* the leaf of one level by column ranges, then the real run compacted (r2c) */
+//! R2C: the first stage of one level, by ranges of columns; then the real run is moved together.
 static inline void _zrf_mt_leaf_fwd(const _zrf_level_t *lv, const double *src, _zrf_mt_arg *a, int T)
 {
     int w;
     for (w = 0; w < T; w++) { a[w].kind = 0; a[w].lv = lv; a[w].in = src; a[w].rec = NULL; }
     _zrf_mt_cols(a, T, lv->D);
     thread_pool_run(T, _zrf_mt_tramp, a, sizeof a[0]);
-    for (w = 0; w < T; w++)   /* compact: ascending, a range never lands on a later one's source */
+    for (w = 0; w < T; w++) //! ascending: no range lands on the source of a later one
         if (a[w].lo && a[w].hi > a[w].lo)
             memmove(lv->plane + a[w].lo, lv->plane + 2 * a[w].lo, (a[w].hi - a[w].lo) * sizeof(double));
 }
-/* the real run spread, then the leaf of one level by column ranges into dst (c2r) */
+//! C2R: the real run is spread, and then the first stage of one level runs by ranges of columns.
 static inline void _zrf_mt_leaf_bwd(const _zrf_level_t *lv, double *dst, _zrf_mt_arg *a, int T)
 {
     int w;
     for (w = 0; w < T; w++) { a[w].kind = 0; a[w].lv = lv; a[w].out = dst; a[w].rec = NULL; }
     _zrf_mt_cols(a, T, lv->D);
-    for (w = T - 1; w >= 1; w--)   /* spread: descending, the mirror of the compaction */
+    for (w = T - 1; w >= 1; w--) //! descending: the mirror of the move above
         if (a[w].lo && a[w].hi > a[w].lo)
             memmove(lv->plane + 2 * a[w].lo, lv->plane + a[w].lo, (a[w].hi - a[w].lo) * sizeof(double));
     thread_pool_run(T, _zrf_mt_tramp, a, sizeof a[0]);
 }
-/* one wide record of one level by column ranges */
+//! Hands out one wide call of one level, by ranges of columns.
 static inline void _zrf_mt_wide(const _zrf_level_t *lv, const vfft_ilfd_call_t *rec, _zrf_mt_arg *a, int T)
 {
     int w;
@@ -256,9 +267,9 @@ static inline void _zrf_mt_wide(const _zrf_level_t *lv, const vfft_ilfd_call_t *
     thread_pool_run(T, _zrf_mt_tramp, a, sizeof a[0]);
 }
 
-/* Returns 1 when it ran threaded, 0 when the caller must run serial (no arm
- * bound, or a live pool clamped below the bound T: the verdict was raced at
- * that T). */
+/*! The threaded execute. Returns 1 when it ran threaded, and 0 when the caller has to run
+ *  serial: no form is set, or the thread pool gives fewer threads than the count that the
+ *  form was raced for. */
 static inline int vfft_zrf_execute_mt(const vfft_zrf_plan_t *p, const double *in, double *out, int bwd)
 {
     const int T = thread_pool_workers_for(p->mt_t);
@@ -272,9 +283,10 @@ static inline int vfft_zrf_execute_mt(const vfft_zrf_plan_t *p, const double *in
         a[w].p = p; a[w].lv = lv; a[w].in = in; a[w].out = out; a[w].rec = NULL; a[w].bwd = bwd; a[w].deep = 0; a[w].arm = p->mt;
         a[w].tlo = p->mt_lo[w]; a[w].thi = p->mt_hi[w];
     }
+    /* Form 1: worker 0 runs the serial levels (1/R0 of the work), and that much less of the
+     * tiles; the others share the rest evenly. */
     if (p->mt == 1)
-    {   /* FIRST: slot 0 runs the serial levels (1/R0 of the work) and that much less of
-         * the tiles; the others share the rest evenly */
+    {
         const size_t nt = lv->t1 - lv->t0;
         const double f = 1.0 / (double)lv->R, s0 = 1.0 / (double)T - f;
         const size_t n0 = s0 > 0.0 ? (size_t)((double)nt * s0 / (1.0 - f)) : 0, rest = nt - n0;
@@ -308,8 +320,9 @@ static inline int vfft_zrf_execute_mt(const vfft_zrf_plan_t *p, const double *in
         thread_pool_run(T, _zrf_mt_tramp, a, sizeof a[0]);
         memcpy(b, a, sizeof b);
         for (w = 0; w < T; w++) b[w].deep = 0;
+        //! In ct the transposed wide calls follow the tiled ones: index ntl + i.
         for (i = 0; ; i++)
-        {   /* the transposed wide records follow the tiled ones in ct: index ntl + i */
+        {
             int any = 0;
             for (j = 0; j < nlv; j++)
             {
@@ -331,4 +344,4 @@ static inline int vfft_zrf_execute_mt(const vfft_zrf_plan_t *p, const double *in
 { (void)p; (void)in; (void)out; (void)bwd; return 0; }
 #endif
 
-#endif /* VFFT_ZRF_MT_H */
+#endif // VFFT_ZRF_MT_H

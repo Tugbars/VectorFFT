@@ -1,132 +1,115 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* plane_queue.h - the 2D plane queue (howmany > 1), and one rank up the
- * VOLUME QUEUE (2026-10-18): the same wrapper over the single-volume rank-3
- * plan, K contiguous volumes at the per-volume distances. "Plane" below
- * reads "volume" at rank 3.
+/*!
+ * @file plane_queue.h
+ * @brief A contiguous batch of 2D planes, of 3D volumes or of blocks of a higher rank: K
+ *        transforms of one plan, run as a loop, as a queue or as groups.
  *
- * THREE MODES, RACED AT CREATE
- * ----------------------------
- *   SERIAL  loop the PRIMARY plan over the K planes. Note this is NOT "the
- *           single-threaded option": each plane still intra-threads according
- *           to its own banked verdicts. It is the option where parallelism
- *           lives INSIDE one plane at a time.
- *   QUEUE   an atomic plane counter; worker t pulls whole planes onto its own
- *           SERIAL clone. Plane-per-worker, zero barriers, and no nested pool
- *           dispatch by construction.
- *   GROUPS  (2026-10-19, the volume queue) K groups of G = T / K threads, one
- *           volume each, all at once in ONE pool run: slot s is group s / G,
- *           member s % G, and every member runs its group's volume on the
- *           group's own G-thread clone through the tier's COOPERATIVE
- *           execute (fftnd_real_il.h, _ilndr_execute_group): the threaded
- *           walk's phase bodies over the same partition, each fork-join a
- *           wait on the group's own barrier -- no member ever asks the pool
- *           for anything. The arm exists at 2 <= K <= T / 2 (G >= 2: at
- *           G = 1 it IS the queue; policy_il.h, vfft_policy_pq_groups_ok),
- *           for the rank-3 real tier (the other tiers get it when they get a
- *           cooperative execute); the remainder T - K G idles, since a batch
- *           takes as long as its slowest group. Measured 64x64x64 x 4 at
- *           T = 8 R2C before the arm: loop 274 us, queue 353, MKL 190.
+ * The batch is a wrapper over the plan of one transform (pq_inner), run K times at the
+ * distance from one transform to the next. "Plane" below stands for a volume at rank 3 and
+ * for a block at rank 4 to 7.
  *
- * IN PLACE (2026-10-18)
- * ---------------------
- * An in-place inner (the real tiers' padded plane or volume, the c2c tiers'
- * one buffer) is probed and raced in == out, as the queue runs it: an
- * in-place real plan refuses a distinct destination at the execute door, so
- * the probe runs every instance on its own copy of the seed, and the race's
- * one buffer is re-laid from its seed before every timed sample (an in-place
- * arm walks its own output).
+ * Why three ways. Threads can be spent inside a plane or across the planes, and which is
+ * faster depends on the shape, on K and on the thread count. So the ways are raced at create
+ * (_pq_mt_race), and the plan keeps the fastest (pq_mt):
+ * @verbatim
+ *   0  loop    the inner plan over the K planes, one after another. It is not a serial run:
+ *              the inner plan is built for the T threads of the caller, and every plane
+ *              threads inside as that plan does.
+ *   1  queue   a shared counter of planes: every worker takes the next whole plane and runs
+ *              it on a serial clone of its own. No worker waits for another.
+ *   2  groups  K groups of G = T / K threads, one group to a plane, all at once in one run
+ *              of the pool. Slot s is member s % G of group s / G. Every member runs the
+ *              plane of its group on the clone of the group, a plan for G threads, through
+ *              the group execute of that plan (_ilndr_execute_group in
+ *              il/rank3/fftnd_real_il.h, _ilnd_execute_group in il/rank3/fftnd_il.h): the
+ *              passes of the threaded plan over the same ranges, where every join is a wait
+ *              on the barrier of the group. No member asks the pool for anything.
+ * @endverbatim
+ * The groups exist only where the policy allows them (vfft_policy_pq_groups_ok in
+ * il/planning/policy_il.h) and where the plan for G threads can run as a group.
  *
- * WHY THE CLONES MUST BE SERIAL
- * -----------------------------
- * A queue worker is already a pool thread. If its clone threaded again it
- * would dispatch to the pool from inside the pool, and a worker dispatching to
- * itself deadlocks the wait. Serial clones make that structurally impossible
- * rather than merely unlikely.
+ * Why the clones of the queue are serial. A worker of the queue is a thread of the pool. A
+ * clone that threads would ask the pool for workers from inside the pool, and a worker that
+ * waits for itself never returns. With serial clones that cannot happen.
  *
- * WHICH MT CLASS THIS IS
- * ----------------------
- * ONE TRANSFORM PER CORE: each worker owns whole planes, so nothing about any
- * single plane's plan depends on the thread count. The VERDICT does: K planes
- * over T workers leave K mod T of them a plane short (at K = 9 on 8 threads
- * one worker runs two planes while seven wait), and the groups arm exists
- * only at 2 <= K <= T / 2. So the verdict is keyed by K and by T.
+ * Why the choice depends on K and on T. In the queue every worker has whole planes, so the
+ * plan of a plane does not depend on the thread count. The time of the batch does: K planes
+ * over T workers come out uneven unless T divides K (with 9 planes on 8 threads, one worker
+ * runs a second plane while seven wait), and the groups exist only for K from 2 to T / 2.
  *
- * BANKED
- * ------
- * The loop-vs-queue-vs-groups verdict has the batch's OWN row (2026-11-01;
- * il/wisdom/wisdom2_2d_il_reader.h, vw2_pq_bank): key t = the request's
- * transform, n = the plane's shape, q = K, the request's order class,
- * placement and layout, nthreads = T; payload pq=<0|1|2> (2 = the groups
- * arm, G = T / K). One verdict per shape, K, thread count, placement, order
- * and direction: racing another K, placement or direction banks another row
- * and displaces none, so an r2c batch and a c2r batch of one cell never
- * replay each other's way. A banked 2 also needs this plan's G clone set,
- * else the race decides again. The K = 1 rows carry no queue verdict.
- * Kill/force switch VFFT_PQ_NO_MT pins and never replays or banks: 1 kills
- * (the loop), 0 pins the queue, 2 pins the groups (an absent set: the
- * loop). Engagement counters: vfft_pq_mt_passes() for the queue,
- * vfft_pq_grp_passes() for the groups.
+ * In place. A plan that runs in place is checked and raced with its input as its output, as
+ * the queue runs it: a real plan in place refuses a destination of its own. A transform in
+ * place overwrites its input, so the buffer of the race is laid again from a saved copy
+ * before every timed sample.
  *
- * INCLUSION CONTRACT
- * ------------------
- * Include after the engine prelude and after vfft_internal.h, as vfft.c does
- * (and after il/rank2/il2d_tier.h: the in-place race's reset hook is its).
+ * The stored row. The choice has a row of its own (vw2_pq_bank in
+ * il/wisdom/wisdom2_2d_il_reader.h), keyed by the transform, the shape, K, the thread count,
+ * the placement, the order and the layout. A stored 2 needs the clones of the groups of this
+ * plan; without them the race decides again. The environment variable VFFT_PQ_NO_MT sets the
+ * way, and then no row is read or recorded: 1 is the loop, 0 the queue, and 2 the groups, or
+ * the loop when their clones do not exist. vfft_pq_mt_passes() counts the executes that ran
+ * as the queue, and vfft_pq_grp_passes() those that ran as the groups.
+ *
+ * Include it after vfft_internal.h, after il/rank2/il2d_tier.h (the reset of a race in
+ * place) and after the plans of rank 3 and above (their group executes), as vfft.c does.
  */
 #ifndef VFFT_TRANSFORMS_FFT2D_PLANE_QUEUE_H
 #define VFFT_TRANSFORMS_FFT2D_PLANE_QUEUE_H
 
 #include <stdlib.h>
 
-#include "vfft_internal.h"     /* struct vfft_plan_s */
-#include "common/support/threads.h"   /* the pool: dispatch, wait_all */
+#include "vfft_internal.h"          // the plan
+#include "common/support/threads.h" // the thread pool and its barrier
 
-/* DEFINED in vfft.c with external linkage: a counter incremented from a
- * header must not be defined in one (each including TU would count into its
- * own copy). */
+/*! Counts the executes that ran as the queue (vfft_pq_mt_passes). Both counters are defined in
+ *  vfft.c, with external linkage: defined in a header, a counter would be one copy for each
+ *  translation unit that includes it. */
 extern long _vfft_pq_mt_count;
-extern long _vfft_pq_grp_count;   /* the groups arm's executes (vfft_pq_grp_passes) */
+extern long _vfft_pq_grp_count; //!< the executes that ran as the groups (vfft_pq_grp_passes)
 
-/* the GROUPS arm's per-slot argument: slot s = group s / G, member s % G, the group's
- * G-thread clone, its volume, and its barrier */
+//! The argument of one slot of the groups: slot s is member s % G of group s / G.
 typedef struct
 {
-    struct vfft_plan_s *plan; /* the group's clone at G threads */
-    const double *src;        /* the group's volume */
+    struct vfft_plan_s *plan; //!< the clone of the group, a plan for G threads
+    const double *src;        //!< the plane of the group
     double *dst;
-    int member, G;
-    _vfft_grp_barrier_t *bar;
-    vfft_dir_t dir;           /* a complex group's direction (a real plan has one of its own) */
+    int member, G;            //!< the number of this thread in its group, and the size of a group
+    _vfft_grp_barrier_t *bar; //!< the barrier of the group
+    vfft_dir_t dir;           //!< of a complex transform; a real plan has its own
 } _pq_grp_arg;
 
+//! Runs one member of a group: the group execute of the plan of its group.
 static void _pq_grp_tramp(void *v)
 {
     _pq_grp_arg *a = (_pq_grp_arg *)v;
-    if (a->plan->ilnd)   /* a complex transform of rank 4 to 7 (rank3/fftnd_il.h, 2026-11-22) */
+    if (a->plan->ilnd) //! a complex transform of rank 4 to 7 (il/rank3/fftnd_il.h)
         _ilnd_execute_group(a->plan->ilnd, a->dir, a->src, a->dst, a->member, a->G, a->bar);
     else
         _ilndr_execute_group(a->plan->ilndr, a->src, a->dst, a->member, a->G, a->bar);
 }
 
-/* the shared plane counter: 64 bits, as the plane count (pq_n, size_t) is -- a batch may hold more than
- * 2^31 planes, and a 32-bit counter (Windows' LONG) wraps there: it went negative and every worker
- * stopped, so no plane from 2^31 on was run */
+/* The shared counter of planes. It has 64 bits, as the number of planes has (pq_n, a size_t):
+ * a batch may hold more than 2^31 planes. A 32-bit counter wraps there and turns negative,
+ * which stops every worker, so that no plane from 2^31 on is run. */
 #ifdef _WIN32
 typedef LONG64 _pq_counter_t;
 #else
 typedef long long _pq_counter_t;
 #endif
 
+//! The argument of one worker of the queue.
 typedef struct
 {
-    struct vfft_plan_s *plan; /* this worker's serial clone */
-    struct vfft_plan_s *h;    /* the queue handle (dists, count) */
+    struct vfft_plan_s *plan;     //!< the serial clone of this worker
+    struct vfft_plan_s *h;        //!< the plan of the batch: its distances and its count
     vfft_dir_t dir;
     const double *src;
     double *dst;
-    volatile _pq_counter_t *next;   /* the shared plane counter */
+    volatile _pq_counter_t *next; //!< the shared counter of planes
 } _pq_arg;
 
+//! Runs one worker of the queue: it takes planes off the shared counter until none is left.
 static void _pq_tramp(void *v)
 {
     _pq_arg *a = (_pq_arg *)v;
@@ -146,15 +129,25 @@ static void _pq_tramp(void *v)
     }
 }
 
+/*!
+ * @brief Runs the batch in the way that the plan holds (pq_mt): the groups, the queue or the
+ *        loop.
+ *
+ * @param h    the plan of the batch
+ * @param dir  the direction of a complex transform
+ * @param sre  the source: K planes, pq_sdist doubles from one to the next
+ * @param dre  the destination, pq_ddist doubles from one to the next; NULL means the source
+ */
 static void _pq_execute(struct vfft_plan_s *h, vfft_dir_t dir,
                         const double *sre, double *dre)
 {
     if (!dre)
-        dre = (double *)sre; /* in-place convenience (C2C) */
+        dre = (double *)sre; //! NULL: in place
+    /* The groups: one run of the pool over K G slots, with the barrier of every group set
+     * again first. A group never runs short of a member: when the pool has fewer than K G
+     * workers, this execute is the loop. */
     if (h->pq_mt == 2 && h->pq_gn > 0 && (size_t)h->pq_gn == h->pq_n && h->pq_G >= 2)
-    {   /* GROUPS: one pool run of K G slots, every group's barrier re-armed first. Never a
-         * partial group: a live pool below K G (it cannot shrink under a live plan, but the
-         * clamp is the queue's idiom) hands this execute to the loop. */
+    {
         const int G = h->pq_G, K = h->pq_gn, Tg = K * G;
         if (thread_pool_workers_for(h->nthreads) >= Tg)
         {
@@ -174,7 +167,7 @@ static void _pq_execute(struct vfft_plan_s *h, vfft_dir_t dir,
                 a[s].dir = dir;
             }
             thread_pool_run(Tg, _pq_grp_tramp, a, sizeof a[0]);
-            _vfft_pq_grp_count++; /* engagement, vfft_pq_grp_passes() */
+            _vfft_pq_grp_count++; //! counted for vfft_pq_grp_passes()
             return;
         }
     }
@@ -182,9 +175,8 @@ static void _pq_execute(struct vfft_plan_s *h, vfft_dir_t dir,
     {
         _pq_arg a[THREAD_POOL_MAX_DISPATCH];
         volatile _pq_counter_t next = 0;
-        /* pq_wn = the clones built at create (the plan's own snapshot); the
-         * pool's one clamp bounds it by the LIVE pool too, so a pool that
-         * shrank since create can no longer be over-dispatched. */
+        /* pq_wn is the number of clones built at create. The pool bounds it by the workers that
+         * it has now, so a pool that shrank since create is not asked for more than it has. */
         int T = thread_pool_workers_for(h->pq_wn);
         int t;
         if ((size_t)T > h->pq_n)
@@ -199,9 +191,10 @@ static void _pq_execute(struct vfft_plan_s *h, vfft_dir_t dir,
             a[t].next = &next;
         }
         thread_pool_run(T, _pq_tramp, a, sizeof a[0]);
-        _vfft_pq_mt_count++; /* engagement, see vfft.h */
+        _vfft_pq_mt_count++; //! counted for vfft_pq_mt_passes()
         return;
     }
+    //! The loop: the inner plan on every plane.
     {
         size_t p;
         for (p = 0; p < h->pq_n; p++)
@@ -211,33 +204,36 @@ static void _pq_execute(struct vfft_plan_s *h, vfft_dir_t dir,
     }
 }
 
-/* ── the loop-vs-queue(-vs-groups) race (create-time, on scratch, the 1D
- * batch race's protocol: samples of about 32768 points, the minimum of 7
- * rounds, 9 in place). The queue also self-gates: no pool, no clones, or a
- * clone failing the BITWISE probe against the primary => pq_mt stays 0 and
- * the loop serves (the primary keeps its own intra-MT verdicts); the groups
- * arm is in the race only when its clone set was built (pq_gn == K). */
-/* the arms of the plane-queue race: one handle, pq_mt toggled */
+/* The race of the three ways, at create, on buffers of its own. The queue is a candidate only
+ * when the pool has workers and every clone was built and gave the output that the check of
+ * the create wants (il/rank2/fft2d_create_il.h); else pq_mt stays 0 and the loop runs, where
+ * the inner plan threads as it was measured to. The groups are a candidate only when their
+ * clones were built (pq_gn == K). */
+
+//! The context of the candidates: the one plan, on which every candidate sets its way.
 typedef struct { struct vfft_plan_s *h; vfft_dir_t dir; double *src, *dst; } _pq_mt_arm_t;
+//! The candidate that runs the loop.
 static void _pq_mt_arm_loop(void *v)
 {
     _pq_mt_arm_t *c = (_pq_mt_arm_t *)v;
     c->h->pq_mt = 0;
     _pq_execute(c->h, c->dir, c->src, c->dst);
 }
+//! The candidate that runs the queue.
 static void _pq_mt_arm_queue(void *v)
 {
     _pq_mt_arm_t *c = (_pq_mt_arm_t *)v;
     c->h->pq_mt = 1;
     _pq_execute(c->h, c->dir, c->src, c->dst);
 }
+//! The candidate that runs the groups.
 static void _pq_mt_arm_groups(void *v)
 {
     _pq_mt_arm_t *c = (_pq_mt_arm_t *)v;
     c->h->pq_mt = 2;
     _pq_execute(c->h, c->dir, c->src, c->dst);
 }
-/* the queue's rank and extents off its handle: N, N2, ... up to N7, the first zero ends them */
+//! Copies the seven extents of the plan to n and returns the rank: the first zero ends them.
 static int _pq_extents(const struct vfft_plan_s *h, int *n)
 {
     const int e[7] = { h->N, h->N2, h->N3, h->N4, h->N5, h->N6, h->N7 };
@@ -247,7 +243,7 @@ static int _pq_extents(const struct vfft_plan_s *h, int *n)
     memcpy(n, e, sizeof e);
     return r;
 }
-/* the cell's shape for the log lines: N1xN2 at rank 2, N1xN2xN3 at rank 3, ... */
+//! Writes the shape for the log lines into b, as 64x64 or 32x32x32, and returns b.
 static const char *_pq_shape(const struct vfft_plan_s *h, char *b, size_t n)
 {
     int e[7], i;
@@ -264,8 +260,8 @@ static const char *_pq_shape(const struct vfft_plan_s *h, char *b, size_t n)
     }
     return b;
 }
-/* the batch's own row (vw2__pq_key): the request's transform, order class, placement and layout, the
- * plane's shape, q = K, nthreads = the plan's T */
+/*! Builds the key of the row of the batch (vw2__pq_key): the transform of the request, its
+ *  order, placement and layout, the shape of one plane, q = K, and nthreads = T. */
 static void _pq_row_key(const struct vfft_plan_s *h, const vfft_cfg_t *cfg, vw2_key_t *k)
 {
     const int t = h->transform == VFFT_C2C ? VW2_T_C2C : h->transform == VFFT_R2C ? VW2_T_R2C : VW2_T_C2R;
@@ -273,13 +269,15 @@ static void _pq_row_key(const struct vfft_plan_s *h, const vfft_cfg_t *cfg, vw2_
     const int r = _pq_extents(h, e);
     vw2__pq_key(k, t, r, h->N, h->N2, h->N3, h->pq_n, vfft_policy_ord_rankn(cfg),
                 h->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP, _vw2_lay_of(cfg), h->nthreads);
-    for (i = 3; i < r; i++)   /* rank 4 to 7: the extents after the third */
+    for (i = 3; i < r; i++) //! rank 4 to 7: the extents after the third
         k->n[i] = e[i];
 }
 
 static double _pq_mt_race(struct vfft_plan_s *h);
 
-/* replay-or-race on the batch's own row */
+/*! Sets the way of the batch (pq_mt): from its stored row, or else by the race, whose result is
+ *  then recorded. A request to recalibrate skips the stored row. With VFFT_PQ_NO_MT set,
+ *  nothing is read or recorded. */
 static void _pq_mt_replay_or_race(struct vfft_plan_s *h,
                                   struct vfft_wisdom_s *W,
                                   const vfft_cfg_t *cfg)
@@ -292,7 +290,7 @@ static void _pq_mt_replay_or_race(struct vfft_plan_s *h,
     if (W && !pin && !cfg->recalibrate)
     {
         const int pv = vw2_pq_lookup(&W->vw2, &k);
-        /* a banked 2 (the groups arm) needs this plan's G clone set; without it the race decides again */
+        //! A stored 2 needs this plan's clones of the groups; without them the race decides.
         if (pv >= 0 && (pv != 2 || (h->pq_gn > 0 && (size_t)h->pq_gn == h->pq_n)))
         {
             h->pq_mt = pv == 2 ? 2 : pv ? 1 : 0;
@@ -314,24 +312,27 @@ static void _pq_mt_replay_or_race(struct vfft_plan_s *h,
     }
 }
 
-/* the race; returns the winning way's time a batch, 0 when no race ran (pinned, no buffers, no workers) */
+/*! Races the ways and sets pq_mt to the fastest. Returns the time of one batch in that way, in
+ *  nanoseconds; 0 when no race ran: VFFT_PQ_NO_MT set the way, a buffer could not be
+ *  allocated, or the queue has no clones. */
 static double _pq_mt_race(struct vfft_plan_s *h)
 {
     const size_t sb = h->pq_n * h->pq_sdist, db = h->pq_n * h->pq_ddist;
-    const int ip = (h->placement == VFFT_INPLACE);   /* in place (2026-10-18): one buffer, in == out, as the queue runs it */
+    const int ip = (h->placement == VFFT_INPLACE); //! in place: the input is the output
     double *src = (double *)vfft_aligned_alloc(sb * sizeof(double));
     double *dst = ip ? src : (double *)vfft_aligned_alloc(db * sizeof(double));
     double *seed = ip ? (double *)vfft_aligned_alloc(sb * sizeof(double)) : NULL;
     double tl = 1e300, tq = 1e300, tg = 1e300;
     const vfft_dir_t dir =
         (h->transform == VFFT_C2R) ? VFFT_BACKWARD : VFFT_FORWARD;
-    const int grp = (h->pq_gn > 0 && (size_t)h->pq_gn == h->pq_n);   /* the groups arm's clone set exists */
+    const int grp = (h->pq_gn > 0 && (size_t)h->pq_gn == h->pq_n); //! the groups are a candidate
     int r;
     size_t i;
     char shp[96];
     const char *ce = getenv("VFFT_PQ_NO_MT");
+    //! VFFT_PQ_NO_MT sets the way: 1 the loop, 0 the queue, 2 the groups. No race runs.
     if (ce)
-    {   /* 1 kills (the loop); 0 pins the queue, 2 the groups -- an absent set is the loop */
+    {
         const int cv = atoi(ce);
         h->pq_mt = (cv == 0 && h->pq_wn > 0) ? 1 : (cv == 2 && grp) ? 2 : 0;
         vfft_aligned_free(src);
@@ -344,42 +345,46 @@ static double _pq_mt_race(struct vfft_plan_s *h)
         vfft_aligned_free(src);
         if (!ip) vfft_aligned_free(dst);
         vfft_aligned_free(seed);
-        return 0.0; /* loop serves */
+        return 0.0; //! no race: the loop
     }
     for (i = 0; i < sb; i++)
         src[i] = 1.0 + 1e-6 * (double)(i & 511);
     if (ip)
         memcpy(seed, src, sb * sizeof(double));
     h->pq_mt = 0;
-    _pq_execute(h, dir, src, dst); /* warm the loop arm */
+    _pq_execute(h, dir, src, dst); //! an untimed pass of the loop
     h->pq_mt = 1;
-    _pq_execute(h, dir, src, dst); /* warm the queue arm */
+    _pq_execute(h, dir, src, dst); //! an untimed pass of the queue
     if (grp)
     {
         if (ip) memcpy(src, seed, sb * sizeof(double));
         h->pq_mt = 2;
-        _pq_execute(h, dir, src, dst); /* warm the groups arm */
+        _pq_execute(h, dir, src, dst); //! an untimed pass of the groups
     }
     {
         _pq_mt_arm_t c = { h, dir, src, dst };
         const vfft_race_arm_t arms[3] = { { "loop", _pq_mt_arm_loop, &c },
                                           { "queue", _pq_mt_arm_queue, &c },
                                           { "groups", _pq_mt_arm_groups, &c } };
-        /* the 1D batch race's protocol (_tc_mt_decide, vfft.c): out of place a sample runs the batch until it
-         * covers about 32768 points (some 30 us), in place one pass after the reset; the minimum of 7 rounds
-         * (9 in place), the order reversed every other round, one untimed pass first. With one pass a sample a
-         * tiny batch is timed at the clock's step, and each loop sample pays for pulling the batch back from the
-         * queue's cores: at 2D 8x8 x 8 on 8 threads the loop was timed at 1500 ns against 330 ns steady and the
-         * queue won, three times slower (2026-10-31). THREADED arms: never paused (VFFT_RACE_PACE_MS). */
+        /* The protocol of the race of a 1D batch (_tc_mt_decide in vfft.c). Out of place, a
+         * sample runs the batch until it has covered about 32768 points; in place it is one
+         * pass, after the reset. The minimum of 7 rounds counts (9 in place), the order is
+         * reversed every other round, and one untimed pass comes first. With one pass to a
+         * sample, a tiny batch is timed at the step of the clock, and every sample of the loop
+         * pays for bringing the batch back from the cores of the queue: the loop is then timed
+         * several times slower than it runs, and the queue wins where it is the slower way.
+         * The candidates are threaded: no pause comes before the race (VFFT_RACE_PACE_MS). */
         const size_t pts = h->pq_n * (h->pq_sdist / 2);
         vfft_race_proto_t proto = { ip ? 9 : 7, ip ? 1 : (int)(32768u / (pts ? pts : 1)) + 1, VFFT_RACE_MIN, 1, 1,
                                     NULL, NULL, 0, 0 };
         _il2d_ip_reset_t rs;
         double ns[3];
         (void)r;
+        /* In place there is one buffer, laid again from its saved copy before every timed
+         * sample: a candidate in place transforms its own output, and a repeated C2R grows by
+         * the number of points with every pass. */
         if (ip)
-        {   /* the one buffer, re-laid from its seed before every timed sample: an in-place
-             * arm walks its own output (a repeated c2r in place grows by N1 N2 N3 a pass) */
+        {
             rs.p = src; rs.seed = seed; rs.n = sb;
             proto.reset = _il2d_ip_reset;
             proto.reset_ctx = &rs;
@@ -389,7 +394,7 @@ static double _pq_mt_race(struct vfft_plan_s *h)
         tq = ns[1];
         if (grp) tg = ns[2];
     }
-    /* the fastest of the three; the loop keeps a tie, then the queue */
+    //! The fastest of the three. On a tie the loop stays, and then the queue.
     h->pq_mt = (tg < tl && tg < tq) ? 2 : (tq < tl) ? 1 : 0;
     if (getenv("VFFT_IL2D_LOG"))
     {
@@ -404,4 +409,4 @@ static double _pq_mt_race(struct vfft_plan_s *h)
     return h->pq_mt == 2 ? tg : h->pq_mt ? tq : tl;
 }
 
-#endif /* VFFT_TRANSFORMS_FFT2D_PLANE_QUEUE_H */
+#endif // VFFT_TRANSFORMS_FFT2D_PLANE_QUEUE_H

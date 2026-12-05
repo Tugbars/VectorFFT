@@ -1,34 +1,32 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* real_create_il.h — the r2c / c2r CREATE, interleaved tier.
+/*!
+ * @file real_create_il.h
+ * @brief The create of a 1D real transform, R2C or C2R, in the interleaved layout.
  *
- * K==1, INTERLEAVED, no caller-supplied batch. The door's engine pick is by
- * the parity of N:
- *   even  il/real/zrp_build.h: zr2c (the CCE plane reinterpreted as z[N/2],
- *         a c2c child, and the Hermitian fold), zrp (the real pair), zttr
- *         (ZTT-r), zfsr (the real four-step) and zrm (the real mono);
- *   odd   il/real/odd_build.h: zrm (the real mono), zrf (the real flat DIT)
- *         and zrb (the real Bluestein), both placements.
- * The cell's engine is banked in the real shard (wisdom2_real_il.h); a miss
- * races. The door below (_vfft_create_real_door) holds the gate and calls
- * this only for a matching request.
+ * One transform for a plan. The engines depend on the parity of N:
+ * @verbatim
+ *   even  il/real/zrp_build.h: zr2c (the half spectrum read as z[N/2], a complex child
+ *         plan, and the fold of a real transform), zrp (the real pair), zttr (the real
+ *         ZTURN-T), zfsr (the real four-step) and zrm (the one-kernel real transform)
+ *   odd   il/real/odd_build.h: zrm (the one-kernel real transform), zrf (the real flat
+ *         chain) and zrb (the real Bluestein), in both placements
+ * @endverbatim
+ * The engine of a length is on the real row of the store (il/wisdom/wisdom2_real_il.h); when
+ * the row is missing, the engines are raced. _vfft_create_real_door, at the end of this
+ * file, is what vfft.c calls: it decides what can be built, and warns when it refuses.
  *
- * Returns the handle, or NULL when no engine could be built at N -- never
- * another library's engine. *refused=1 says this door already warned (an
- * in-place request, any odd request); *refused=0 leaves the warning to the
- * door, which refuses an even out-of-place cell the same way.
+ * A batch does not come here. A contiguous batch is a wrapper in vfft.c that runs K of these
+ * plans, and a lane-major batch is created in il/rank1/lm_batch_il.h.
  *
- * It runs BEFORE the split-path calibrate-on-miss blocks on purpose: a
- * zr2c-served cell must not pay for (or bank) c2c(N/2, K)/rfft rows it never
- * reads — the child rides the K=1 engine tables through its own recursive
- * create.
- *
- * POSITION IN vfft.c IS LOAD-BEARING: calls file-scope statics of vfft.c, so
- * it is included (via the dispatcher) after those are defined.
+ * It calls statics of vfft.c, which includes it after those are defined.
  */
 #ifndef VFFT_IL_REAL_CREATE_IL_H
 #define VFFT_IL_REAL_CREATE_IL_H
 
+/*! Creates the plan by the parity of N. Returns the plan, or NULL when no engine could be
+ *  built for N. *refused is set to 1 when a warning was given here (out of memory, an odd N,
+ *  a request in place); with *refused = 0 the caller warns. */
 static struct vfft_plan_s *_vfft_create_real_il(const vfft_cfg_t *cfg,
                                                 struct vfft_wisdom_s *W,
                                                 int N, int *refused)
@@ -37,9 +35,10 @@ static struct vfft_plan_s *_vfft_create_real_il(const vfft_cfg_t *cfg,
     struct vfft_plan_s *hz = (N & 1) ? _real_il_odd_build(cfg, N, W) : _real_il_build(cfg, N, W, &oom);
     *refused = 0;
     if (hz)
-        return hz; /* the banked engine, or the race's winner: banks its own cell */
+        return hz; //! the engine of the row, or the winner of the race, which recorded its row
+    //! Out of memory: the race has warned, and that warning stands.
     if (oom)
-    {   /* out of memory: the race recorded the reason; the door keeps it */
+    {
         *refused = 1;
         return NULL;
     }
@@ -52,16 +51,11 @@ static struct vfft_plan_s *_vfft_create_real_il(const vfft_cfg_t *cfg,
         *refused = 1;
         return NULL;
     }
-    /* 🔴 NO SILENT DEGRADE TO OUT-OF-PLACE. The in-place refusal in create
-     * ADMITTED this shape, so falling through would stamp
-     * h->placement = INPLACE onto a handle whose executor is the OOP
-     * CCE path -- engines that stream an N-double real plane into an
-     * N+2-double CCE plane and were never gated for aliasing. The
-     * caller then makes the documented (z,NULL,z,NULL) call and gets
-     * an out-of-place executor whose source aliases its destination.
-     * The interleaved engines are the ONLY in-place real path, so if none
-     * could be built there is no in-place plan to give: refuse loudly.
-     * Out-of-place callers keep the fall-through unchanged. */
+    /* An even N in place is refused here, with a warning of its own: the warning of the caller
+     * says "out of place". The engines of this file are the only real engines that run in
+     * place, so without one there is no in-place plan to give. Nothing else may run in its
+     * place: an out-of-place engine writes N + 2 doubles from N reals, and was never checked
+     * with its source as its destination. */
     if (cfg->placement == VFFT_INPLACE)
     {
         _vfft_warn("vfft_create: in-place %s N=%d could not build the zr2c route "
@@ -73,25 +67,26 @@ static struct vfft_plan_s *_vfft_create_real_il(const vfft_cfg_t *cfg,
     return NULL;
 }
 
-/* ── the door's ONE exit: the bound 1D real dispatch (il/il_execute.h) ── */
+//! Defined in il/il_execute.h: binds the executor of a 1D real plan.
 static vfft_plan _vfft_real_bind_exec(vfft_plan hp);
+//! The one exit of the creates of this file: the plan with its executor bound.
 static vfft_plan _real_finish(struct vfft_plan_s *h)
 {
     return _vfft_real_bind_exec((vfft_plan)h);
 }
 
-/* THE LANE BLUESTEIN'S CREATE (il/real/zrb_lanes.h): the interleaved real
- * batch in its lane-major geometry, K > 1, out of place, at an odd N without
- * a chain. The plan inputs -- the length M, the column chain at M with its
- * forms, the column window -- are swept at create: the column pool's lengths
- * at or above the bound (the smallest power of two, the three smallest
- * smooth lengths, the two smallest with a chain), every chain the enumerator
- * yields at each (the no-silent-caps law is the enumerator's), the window
- * ladder on the two fastest; every candidate gated against K one-lane
- * transforms through the doors' independent reference and burst-timed; the two fastest race
- * (the library body, paced) and the winner is banked on the cell's q=K row.
- * VFFT_ZRBL=0 keeps it out; NULL = nothing built (the request goes where it
- * went). */
+/* The real Bluestein over K lanes (il/real/zrb_lanes.h): a lane-major batch of real transforms
+ * of an odd N that has no chain, K > 1, out of place. What the plan is given (the length M,
+ * the column chain of M with the forms of its kernels, and the lane tile) is tried at create.
+ * The lengths: from the bound up, the smallest power of two, the three smallest lengths of
+ * the form 2^a q, and the two smallest lengths that have a chain. The chains: every chain
+ * that the enumeration of the column pass gives for each length. The lane tiles: those of a
+ * list, on the two fastest candidates. Every candidate is checked against K transforms of
+ * one lane through the reference, and timed in bursts; the two fastest are then raced, and
+ * the winner is recorded on the real row at q = K. */
+
+/*! Builds the plan of the real Bluestein over K lanes for one M, one chain with its forms, and
+ *  one lane tile. Returns NULL when it cannot be built. */
 static struct vfft_plan_s *_zrbl_build_plan(const vfft_cfg_t *cfg, int N, int K, int M,
                                             const int *Rs, int nst, const char *forms, int wc)
 {
@@ -114,6 +109,8 @@ static struct vfft_plan_s *_zrbl_build_plan(const vfft_cfg_t *cfg, int N, int K,
     h->zrbl = zp;
     return h;
 }
+/*! Lists the column chains of M into ch and lens, and returns their count. With warn, the
+ *  enumeration reports a list that did not fit. */
 static int _zrbl_nchains(int M, int (*ch)[8], int *lens, int warn)
 {
     int cur[8], n = 0, dropped = 0;
@@ -122,6 +119,10 @@ static int _zrbl_nchains(int M, int (*ch)[8], int *lens, int warn)
     else _il2d_enum_rec_body(M, 0, cur, ch, lens, &n, &dropped);
     return n;
 }
+/*! Lists the candidate lengths M for N, and returns their count. From the bound of the real
+ *  Bluestein up to the next power of two: the three smallest of the form 2^a q (q = 3, 5,
+ *  7, 9, 15) that have a chain; the two smallest other lengths that have a chain; and that
+ *  power of two itself. */
 static int _zrbl_m_cands(int N, int *out)
 {
     static const int q[5] = { 3, 5, 7, 9, 15 };
@@ -146,6 +147,10 @@ static int _zrbl_m_cands(int N, int *out)
     out[n++] = p2;
     return n;
 }
+/*! Tries one candidate: builds it, checks it against the reference (it is dropped, with a
+ *  message, at a relative error of 1e-10 or more), times it in three bursts, and keeps it
+ *  when it is among the two fastest so far (out and bns, the fastest first). Returns 1 when
+ *  the candidate was built. */
 static int _zrbl_try(const vfft_cfg_t *cfg, int N, int K, int M, const int *Rs, int nst, const char *forms, int wc,
                      const double *a, const double *ref, double *b, size_t nout,
                      struct vfft_plan_s *out[2], double bns[2])
@@ -197,6 +202,9 @@ static int _zrbl_try(const vfft_cfg_t *cfg, int N, int K, int M, const int *Rs, 
         vfft_destroy((vfft_plan)h);
     return 1;
 }
+/*! Tries every chain of every candidate length, with all the lanes in one pass; and then, for
+ *  the two fastest, the lane tiles of the list that are below K. Returns the count of the
+ *  plans kept in out, 0 to 2. */
 static int _zrbl_sweep(const vfft_cfg_t *cfg, int N, int K, const double *a, const double *ref, double *b,
                        size_t nout, struct vfft_plan_s *out[2])
 {
@@ -229,6 +237,14 @@ static int _zrbl_sweep(const vfft_cfg_t *cfg, int N, int K, const double *a, con
             _zrbl_try(cfg, N, K, sM[i], sR[i], sn[i], sf[i], wins[w], a, ref, b, nout, out, bns);
     return (out[0] != NULL) + (out[1] != NULL);
 }
+/*! Creates the plan of a lane-major batch of real transforms of an odd N that has no chain.
+ *  With a row at q = K, the plan is built from it: eng=zrbl, the form on the column pass; or
+ *  eng=zrb at q = K, the transform of one row run over the lanes, with its edge passes at
+ *  the stride of the lanes. Without a row, the candidates are raced: the two fastest of the
+ *  sweep on the column pass, and the transform of one row over the lanes, built from the
+ *  choice for one transform of N (which is raced now when its row is missing). The winner is
+ *  recorded on the row at q = K. VFFT_ZRBL=0 turns this create off. Returns NULL when
+ *  nothing was built. No create calls it at present. */
 static vfft_plan _vfft_create_real_lanes(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, int N, int K)
 {
     const int c2r = cfg->transform == VFFT_C2R;
@@ -253,9 +269,10 @@ static vfft_plan _vfft_create_real_lanes(const vfft_cfg_t *cfg, struct vfft_wisd
             if (h)
                 return _real_finish(h);
         }
+        //! The transform of one row over the lanes, its edge passes at the stride of the lanes.
         if (vw2_real_il_lookup_zrb_q(&W->vw2, N, K, c2r, 0, Tk, &M, kind, sizeof kind, shape, sizeof shape, &tw, NULL) &&
             _ilprime_desc_parse(&d, kind, shape, tw))
-        {   /* the one-row engine over the lanes, its edges at the lane stride */
+        {
             struct vfft_plan_s *h = _zrb_build_plan(cfg, N, M, &d);
             if (h)
             {
@@ -266,8 +283,8 @@ static vfft_plan _vfft_create_real_lanes(const vfft_cfg_t *cfg, struct vfft_wisd
     }
     if (!W || W->vw2_off_oop)
         return NULL;
-    /* the reference: K one-lane transforms through the doors' independent
-     * reference (_real_il_ref, il/real/zrp_build.h) */
+    /* The reference: K transforms of one lane, each through the reference of the 1D real
+     * create (_real_il_ref in il/real/zrp_build.h). */
     c1 = *cfg;
     c1.howmany = 1;
     c1.batch_geom = VFFT_BATCH_DEFAULT;
@@ -290,10 +307,11 @@ static vfft_plan _vfft_create_real_lanes(const vfft_cfg_t *cfg, struct vfft_wisd
             a[i] = (double)(sd >> 8) / (double)(1u << 24) - 0.5;
         }
         if (c2r)
-            for (int t = 0; t < K; t++) a[2 * t + 1] = 0.0;   /* a CCE spectrum: real DC in every lane */
+            for (int t = 0; t < K; t++) a[2 * t + 1] = 0.0; //! bin 0 is real in every lane
         memset(ref, 0, nout * sizeof(double));
+        //! Lane t goes out, through the reference of one transform, and back into its lane.
         for (int t = 0; t < K && !refbad; t++)
-        {   /* lane t out, through the one-lane reference, back into its lane */
+        {
             if (c2r)
             {
                 for (size_t f = 0; f < hp1; f++) { ti[2 * f] = a[2 * (f * (size_t)K + t)]; ti[2 * f + 1] = a[2 * (f * (size_t)K + t) + 1]; }
@@ -317,9 +335,10 @@ static vfft_plan _vfft_create_real_lanes(const vfft_cfg_t *cfg, struct vfft_wisd
         return NULL;
     }
     {
-        /* THE ARMS: the column form's podium (two), and the one-row engine
-         * over the lanes with its edges at the lane stride -- built from the
-         * cell's one-row verdict (raced now when the q=1 row is a miss) */
+        /* The candidates: the two fastest of the form on the column pass, and the transform of
+         * one row over the lanes, with its edge passes at the stride of the lanes. The latter
+         * is built from the choice for one transform of N, which is raced now when its row at
+         * q = 1 is missing. */
         struct vfft_plan_s *arm[3];
         double ns[3];
         int narm = 0, win = 0;
@@ -329,7 +348,8 @@ static vfft_plan _vfft_create_real_lanes(const vfft_cfg_t *cfg, struct vfft_wisd
             if (hz[1]) arm[narm++] = hz[1];
         }
         {
-            struct vfft_plan_s *h1 = _real_il_odd_build(&c1, N, W); /* the cell's one-row verdict (il/real/odd_build.h) */
+            //! The choice for one transform of N (il/real/odd_build.h).
+            struct vfft_plan_s *h1 = _real_il_odd_build(&c1, N, W);
             if (h1 && h1->zrb)
             {
                 _ilprime_inner_desc_t d;
@@ -419,16 +439,13 @@ static vfft_plan _vfft_create_real_lanes(const vfft_cfg_t *cfg, struct vfft_wisd
     }
 }
 
-/* ── THE 1D REAL DOOR (2026-11-06: the bridge to the split real engines is
- * deleted; the split library is C2C only) ──────────────────────────────────
- * A 1D INTERLEAVED real request at K == 1: the odd door (the mono, the flat
- * DIT, the Bluestein) or the even door (zr2c, the pair, ZTT-r, the four-step,
- * the mono), each serving or refusing in the request's name. A batch never
- * reaches here: the transform-contiguous wrapper (vfft.c) runs K of these,
- * the lane-major batch has its own door (il/rank1/lm_batch_il.h) or is
- * refused before this with its reason (no native interleaved engine serves
- * the real lane-major geometry yet; the lane Bluestein's create above is the
- * odd-N piece of that engine, not reached today). */
+/*! Creates the plan of one 1D interleaved real transform: this is what vfft.c calls. An odd N
+ *  goes to the engines of an odd length (the one-kernel transform, the real flat chain, the
+ *  real Bluestein), and an even N to those of an even length (zr2c, the real pair, the real
+ *  ZTURN-T, the real four-step, the one-kernel transform). Each builds the plan, or the
+ *  request is refused with a warning that names it. A batch does not reach this function: a
+ *  contiguous batch is a wrapper in vfft.c that runs K of these plans, and a lane-major
+ *  batch is created in il/rank1/lm_batch_il.h; K > 1 here is refused. */
 static vfft_plan _vfft_create_real_door(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, int N, size_t K)
 {
     int refused = 0;
@@ -440,14 +457,16 @@ static vfft_plan _vfft_create_real_door(const vfft_cfg_t *cfg, struct vfft_wisdo
                    _vfft_tname(cfg->transform), N, K);
         return NULL;
     }
+    //! An odd N that has an engine: built, or refused with the warning of that create.
     if (_real_il_odd_admits(N, cfg->transform == VFFT_C2R))
-    {   /* an odd cell with an IL real engine: the odd door serves it or refuses */
+    {
         h = _vfft_create_real_il(cfg, W, N, &refused);
         return h ? _real_finish(h) : NULL;
     }
+    /* An odd N that no engine takes: no one-kernel transform (up to 64), no flat chain, and
+     * the inner length of the real Bluestein, (3N-1)/2, is above VFFT_POLICY_INNER_MAX_N. */
     if (N & 1)
-    {   /* an odd cell no IL real engine admits (the mono to 64, the flat chain,
-         * the real Bluestein within its inner ceiling (3N-1)/2 <= VFFT_POLICY_INNER_MAX_N) */
+    {
         _vfft_warn("vfft_create: %s odd N=%d %s: no IL real engine serves this cell (no mono "
                    "kernel at N, no flat chain, and the real Bluestein's inner (3N-1)/2 = %ld "
                    "passes the %d inner ceiling); unsupported",
@@ -456,7 +475,7 @@ static vfft_plan _vfft_create_real_door(const vfft_cfg_t *cfg, struct vfft_wisdo
                    (3L * N - 1) / 2, VFFT_POLICY_INNER_MAX_N);
         return NULL;
     }
-    /* an even cell: the even door serves it or refuses */
+    //! An even N: built, or refused.
     h = _vfft_create_real_il(cfg, W, N, &refused);
     if (h)
         return _real_finish(h);
@@ -466,4 +485,4 @@ static vfft_plan _vfft_create_real_door(const vfft_cfg_t *cfg, struct vfft_wisdo
     return NULL;
 }
 
-#endif /* VFFT_IL_REAL_CREATE_IL_H */
+#endif // VFFT_IL_REAL_CREATE_IL_H

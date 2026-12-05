@@ -1,62 +1,60 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il2d_real_axis.h -- THE REAL AXIS ON N1 (2026-10-07): a whole-plan FORM of
- * the interleaved 2D r2c plan at an even N1 and an odd N2
- * (docs/roadmap/il2d_real_axis_n1.md).
+/*!
+ * @file il2d_real_axis.h
+ * @brief A form of the 2D R2C plan with the real transform along N1, for an even N1 and an
+ *        odd N2.
  *
- * The standard walk puts the real transform on the rows (N1 real rows of N2
- * points: the row plan, at an odd N2 the odd door's engine per row) and the
- * complex chain on the columns. This form puts the real axis on N1:
- *   1. PACK    W[m][n] = x[2m][n] + i x[2m+1][n], m < M = N1/2: a complex
- *              M x N2 plane at pitch N2.
- *   2. COLUMNS the c2c column chain of length M down every column of W, in
- *              place, the SCRAMBLED class (the chain the 2D c2c tier would
- *              serve at (M, N2), raced in this plan's role on the form's own
- *              store, rax_* on the real row; a prime M takes the column
- *              Bluestein or the turned prime pass, natural out).
- *   3. FOLD    for every column, with Z the column spectrum of W (read through
- *              the chain's permutation, which un-scrambles it for free):
- *              A[0] = Re Z[0] + Im Z[0], A[M] = Re Z[0] - Im Z[0], and for
- *              k = 1..M/2: E = (Z[k] + conj Z[M-k]) / 2, O = -i (Z[k] - conj
- *              Z[M-k]) / 2, A[k] = E + w^k O, A[M-k] = conj(E - w^k O),
- *              w = e^{-2 pi i / N1}. A = the real column spectra, rows 0..M,
- *              an (M+1) x N2 plane in natural order.
- *   4. ROWS    c2c(N2) on the M+1 rows of A: a transform-contiguous batch at
- *              N2 x (M+1), raced in this plan's role (raxr_* on the real row),
- *              out of place into T.
- *   5. OUT     CCE row k (k <= M) = bins 0..hp1-1 of T[k]; CCE row N1-k
- *              (0 < k < M) = conj of bins (N2 - f) mod N2 of T[k].
- * The row work halves (M+1 complex transforms of N2 instead of N1 real ones,
- * which at a prime N2 each cost nearly a c2c); the fold is elementwise across
- * a row. FFTW has no such form (rank>=2 rdft2 takes the real transform on the
- * last dimension).
+ * Why. The standard walk puts the step from real to complex on the rows: N1 real rows of N2
+ * points, and at an odd N2 each row runs as a complex transform, which at a prime N2 costs
+ * nearly a full complex transform. This form puts that step on the columns, and halves the
+ * row work: M + 1 complex transforms of N2, with M = N1 / 2, in place of N1.
+ * @verbatim
+ *   1  pack     W[m][n] = x[2m][n] + i x[2m+1][n], m < M: a complex plane of M x N2, at the
+ *               pitch N2
+ *   2  columns  the complex column chain of length M down every column of W, in place and
+ *               in scrambled order: the column pass that a 2D complex plan of M x N2 has,
+ *               built as a child of this plan on a private store (the rax_ tokens on the
+ *               row of the real plan). A prime M takes the Bluestein or the turned prime
+ *               pass, and comes out natural
+ *   3  fold     for every column, with Z its spectrum in W (read through the map of the
+ *               chain, which puts it in natural order at no cost):
+ *                 A[0] = Re Z[0] + Im Z[0],   A[M] = Re Z[0] - Im Z[0]
+ *                 for k = 1 .. M/2:  E = (Z[k] + conj Z[M-k]) / 2
+ *                                    O = -i (Z[k] - conj Z[M-k]) / 2
+ *                                    A[k] = E + w^k O,   A[M-k] = conj(E - w^k O)
+ *               with w = e^(-2 pi i / N1). A holds the spectra of the real columns, rows
+ *               0 .. M: a plane of (M + 1) x N2 in natural order
+ *   4  rows     complex transforms of N2 on the M + 1 rows of A: a contiguous batch, built
+ *               as a child of this plan (the raxr_ tokens), out of place into T
+ *   5  out      row k of the half-spectrum plane, k <= M, is the bins 0 .. hp1-1 of T[k];
+ *               row N1 - k, 0 < k < M, is the conjugate of the bins (N2 - f) mod N2 of T[k]
+ * @endverbatim
+ * The fold works across a row, value by value.
  *
- * PLANNING. A candidate, never a default: raced at create against the
- * standard walk on the whole transform (the plan's own row and column plans,
- * as it serves them), its plane gated against the standard walk's at 1e-10,
- * the race's margin (VFFT_RACE_HYST) toward the standard walk; banked
- * raxis=n1 (the form serves) or raxis=n2 (the standard walk) on the real row
- * at the plan's T. VFFT_IL2D_RAXIS=n1|n2 pins (beats wisdom, never banks).
- * Admission is the policy's law (vfft_policy_il2d_raxis_ok,
- * planning/policy_il.h: r2c, interleaved, out of place, one thread, an even
- * N1 >= 4, an odd N2) with the standard walk present to race against. The
- * threaded form and the c2r twin are their own pieces (the owner's rule: r2c
- * and c2r are separate).
+ * The form is a candidate, and never a default. It is raced at create against the standard
+ * walk on the whole transform, with the row pass and the column pass of the plan as the plan
+ * runs them, after a check that the two give the same plane to 1e-10, and it has to win by
+ * the margin of the races (VFFT_RACE_HYST). The choice is recorded on the row of the real
+ * plan, at its thread count: raxis=n1 for this form, raxis=n2 for the standard walk.
+ * VFFT_IL2D_RAXIS=n1 or n2 sets it by hand, and nothing is then recorded. Which requests
+ * are candidates is the rule vfft_policy_il2d_raxis_ok (il/planning/policy_il.h): R2C,
+ * interleaved, out of place, one thread, an even N1 of at least 4, and an odd N2.
  *
- * Included after il2d_real_plan.h (the row and column plans the standard
- * walk's arm runs) and before vfft_execute.h (the dispatch and the destroy).
+ * vfft.c includes it after il/rank2/il2d_real_plan.h, whose row pass and column pass the
+ * standard walk of the race runs, and before vfft_execute.h, which runs and frees the form.
  */
 #ifndef VFFT_IL2D_REAL_AXIS_H
 #define VFFT_IL2D_REAL_AXIS_H
 
-/* the form's admission at this plan: the policy's law of the request
- * (planning/policy_il.h), and the standard walk present to race against */
+/*! Tells whether the plan is a candidate for the form: by the rule of the request
+ *  (il/planning/policy_il.h), and with a standard walk to race against. */
 static int _il2d_rax_admits(const struct vfft_plan_s *h, const vfft_cfg_t *cfg)
 {
     return h->il2d_row && h->il2d_oddn2 && vfft_policy_il2d_raxis_ok(cfg, h->nthreads, h->N, h->N2);
 }
 
-/* everything the form owns, back to nothing (the plan's standard walk untouched) */
+//! Frees everything that the form owns; the standard walk of the plan is untouched.
 static void _il2d_rax_free(struct vfft_plan_s *h)
 {
     vfft_aligned_free(h->il2d_rax_W);
@@ -68,7 +66,7 @@ static void _il2d_rax_free(struct vfft_plan_s *h)
         vfft_destroy((vfft_plan)h->il2d_rax_row);
     vfft_child_store_free(h->il2d_rax_col.tpcS);
     h->il2d_rax_col.tpcS = NULL;
-    _il2d_col_free(&h->il2d_rax_col);   /* the chain's tables, the Bluestein's planes; zeroes the descriptor */
+    _il2d_col_free(&h->il2d_rax_col); //! its tables and planes; zeroes the descriptor
     vfft_child_store_free(h->il2d_raxS);
     vfft_child_store_free(h->il2d_rax_rowS);
     h->il2d_rax_W = h->il2d_rax_A = h->il2d_rax_T = h->il2d_rax_tw = NULL;
@@ -79,9 +77,7 @@ static void _il2d_rax_free(struct vfft_plan_s *h)
     h->il2d_rax_M = 0;
 }
 
-/* ── the passes ─────────────────────────────────────────────────────── */
-
-/* 1. PACK: row pairs into one complex row */
+//! Step 1, the pack: two real rows into one complex row.
 static void _il2d_rax_pack(const double *x, double *W, size_t M, size_t N2)
 {
     size_t m, n;
@@ -91,7 +87,8 @@ static void _il2d_rax_pack(const double *x, double *W, size_t M, size_t N2)
         double *w = W + 2 * m * N2;
         n = 0;
 #if defined(__AVX512F__)
-        {   /* eight columns a step: the two rows' samples interleaved by one two-source permute per vector */
+        //! Eight columns in a step: one permute of two sources interleaves the two rows.
+        {
             const __m512i lo = _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11), hi = _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15);
             for (; n + 8 <= N2; n += 8)
             {
@@ -118,7 +115,8 @@ static void _il2d_rax_pack(const double *x, double *W, size_t M, size_t N2)
     }
 }
 
-/* 3. FOLD: W's column spectra (rows read through perm) -> A, rows 0..M natural */
+/*! Step 3, the fold: from the column spectra in W, read through perm, to the rows 0 .. M of
+ *  A, in natural order. */
 static void _il2d_rax_fold(const double *W, double *A, size_t M, size_t N2, const int *perm, const double *tw)
 {
     const double *Z0 = W + 2 * (perm ? (size_t)perm[0] : 0) * N2;
@@ -141,15 +139,17 @@ static void _il2d_rax_fold(const double *W, double *A, size_t M, size_t N2, cons
         const int mirror = (2 * k < M);
         n = 0;
 #if defined(__AVX512F__)
-        {   /* four columns a step, the 256-bit step's operations */
+        //! Four columns in a step, with the operations of the 256-bit step.
+        {
             const __m512d cj = _mm512_setr_pd(0.0, -0.0, 0.0, -0.0, 0.0, -0.0, 0.0, -0.0), half = _mm512_set1_pd(0.5);
             const __m512d vwr = _mm512_set1_pd(wr), vwi = _mm512_setr_pd(-wi, wi, -wi, wi, -wi, wi, -wi, wi);
             for (; n + 4 <= N2; n += 4)
             {
                 const __m512d P = _mm512_loadu_pd(Pk + 2 * n), Q = _mm512_xor_pd(_mm512_loadu_pd(Pm + 2 * n), cj);
                 const __m512d E = _mm512_mul_pd(half, _mm512_add_pd(P, Q)), D = _mm512_mul_pd(half, _mm512_sub_pd(P, Q));
-                const __m512d O = _mm512_xor_pd(_mm512_permute_pd(D, 0x55), cj);                          /* -i D */
-                const __m512d T = _mm512_fmadd_pd(O, vwr, _mm512_mul_pd(_mm512_permute_pd(O, 0x55), vwi)); /* w^k O */
+                //! O = -i D, and T = w^k O.
+                const __m512d O = _mm512_xor_pd(_mm512_permute_pd(D, 0x55), cj);
+                const __m512d T = _mm512_fmadd_pd(O, vwr, _mm512_mul_pd(_mm512_permute_pd(O, 0x55), vwi));
                 _mm512_storeu_pd(Ak + 2 * n, _mm512_add_pd(E, T));
                 if (mirror)
                     _mm512_storeu_pd(Am + 2 * n, _mm512_xor_pd(_mm512_sub_pd(E, T), cj));
@@ -164,8 +164,9 @@ static void _il2d_rax_fold(const double *W, double *A, size_t M, size_t N2, cons
             {
                 const __m256d P = _mm256_loadu_pd(Pk + 2 * n), Q = _mm256_xor_pd(_mm256_loadu_pd(Pm + 2 * n), cj);
                 const __m256d E = _mm256_mul_pd(half, _mm256_add_pd(P, Q)), D = _mm256_mul_pd(half, _mm256_sub_pd(P, Q));
-                const __m256d O = _mm256_xor_pd(_mm256_permute_pd(D, 0x5), cj);                          /* -i D */
-                const __m256d T = _mm256_fmadd_pd(O, vwr, _mm256_mul_pd(_mm256_permute_pd(O, 0x5), vwi)); /* w^k O */
+                //! O = -i D, and T = w^k O.
+                const __m256d O = _mm256_xor_pd(_mm256_permute_pd(D, 0x5), cj);
+                const __m256d T = _mm256_fmadd_pd(O, vwr, _mm256_mul_pd(_mm256_permute_pd(O, 0x5), vwi));
                 _mm256_storeu_pd(Ak + 2 * n, _mm256_add_pd(E, T));
                 if (mirror)
                     _mm256_storeu_pd(Am + 2 * n, _mm256_xor_pd(_mm256_sub_pd(E, T), cj));
@@ -176,7 +177,7 @@ static void _il2d_rax_fold(const double *W, double *A, size_t M, size_t N2, cons
         {
             const double pr = Pk[2 * n], pi = Pk[2 * n + 1], qr = Pm[2 * n], qi = -Pm[2 * n + 1];
             const double er = 0.5 * (pr + qr), ei = 0.5 * (pi + qi), dr = 0.5 * (pr - qr), di = 0.5 * (pi - qi);
-            const double orr = di, oi = -dr;   /* -i D */
+            const double orr = di, oi = -dr; //! -i D
             const double tr = orr * wr - oi * wi, ti = orr * wi + oi * wr;
             Ak[2 * n] = er + tr;
             Ak[2 * n + 1] = ei + ti;
@@ -189,7 +190,7 @@ static void _il2d_rax_fold(const double *W, double *A, size_t M, size_t N2, cons
     }
 }
 
-/* 5. OUT: dst[j] = conj(src[(n - j) mod n]) for j < cnt (the mirror row) */
+//! Step 5, the mirror of a row: dst[j] = conj(src[(n - j) mod n]) for j < cnt.
 static void _il2d_rax_mirror(double *dst, const double *src, size_t n, size_t cnt)
 {
     size_t j = 0;
@@ -200,10 +201,12 @@ static void _il2d_rax_mirror(double *dst, const double *src, size_t n, size_t cn
         j = 1;
     }
 #if defined(__AVX512F__)
-    {   /* four points a step: the source vector reversed whole by one 128-bit-lane shuffle */
+    //! Four values in a step: one shuffle of 128-bit lanes reverses the source vector.
+    {
         const __m512d cj = _mm512_setr_pd(0.0, -0.0, 0.0, -0.0, 0.0, -0.0, 0.0, -0.0);
+        //! dst[j .. j+3] = the conjugates of src[n-j], src[n-j-1], src[n-j-2], src[n-j-3].
         for (; j + 4 <= cnt; j += 4)
-        {   /* dst[j .. j+3] <- conj src[n-j], src[n-j-1], src[n-j-2], src[n-j-3] */
+        {
             const __m512d v = _mm512_loadu_pd(src + 2 * (n - j - 3));
             _mm512_storeu_pd(dst + 2 * j, _mm512_xor_pd(_mm512_shuffle_f64x2(v, v, 0x1B), cj));
         }
@@ -212,8 +215,9 @@ static void _il2d_rax_mirror(double *dst, const double *src, size_t n, size_t cn
 #if defined(__AVX2__)
     {
         const __m256d cj = _mm256_setr_pd(0.0, -0.0, 0.0, -0.0);
+        //! dst[j], dst[j+1] = the conjugates of src[n-j], src[n-j-1].
         for (; j + 2 <= cnt; j += 2)
-        {   /* dst[j], dst[j+1] <- conj src[n-j], conj src[n-j-1] */
+        {
             const __m256d v = _mm256_loadu_pd(src + 2 * (n - j - 1));
             _mm256_storeu_pd(dst + 2 * j, _mm256_xor_pd(_mm256_permute2f128_pd(v, v, 0x01), cj));
         }
@@ -225,6 +229,7 @@ static void _il2d_rax_mirror(double *dst, const double *src, size_t n, size_t cn
         dst[2 * j + 1] = -src[2 * (n - j) + 1];
     }
 }
+//! Step 5, the output: the rows 0 .. M copied, and the rows N1 - k as mirrors of the rows k.
 static void _il2d_rax_out(const double *T, double *z, size_t N1, size_t N2, size_t M, size_t hp1)
 {
     size_t k;
@@ -234,7 +239,7 @@ static void _il2d_rax_out(const double *T, double *z, size_t N1, size_t N2, size
         _il2d_rax_mirror(z + 2 * (N1 - k) * hp1, T + 2 * k * N2, N2, hp1);
 }
 
-/* THE FORM'S EXECUTE: x (N1 x N2 real) -> z (the N1 x hp1 CCE plane) */
+//! Runs the form: from x, N1 x N2 reals, to z, the half-spectrum plane of N1 x hp1.
 static void _il2d_rax_exec_fwd(struct vfft_plan_s *h, const double *x, double *z)
 {
     const size_t N1 = (size_t)h->N, N2 = (size_t)h->N2, M = (size_t)h->il2d_rax_M, hp1 = N2 / 2 + 1;
@@ -245,13 +250,14 @@ static void _il2d_rax_exec_fwd(struct vfft_plan_s *h, const double *x, double *z
     _il2d_rax_out(h->il2d_rax_T, z, N1, N2, M, hp1);
 }
 
-/* ── the build: the two children in role, the planes, the twiddles ───── */
+/*! Builds the form: its two child plans, its planes and its twiddles. Returns 0 when a part
+ *  does not build; the caller then frees what was built (_il2d_rax_free). */
 static int _il2d_rax_build(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int ord, int T)
 {
     const int N1 = h->N, N2 = h->N2, M = N1 / 2;
     const size_t rn2 = (size_t)N2;
     const char *log = getenv("VFFT_IL2D_LOG");
-    struct vfft_wisdom_s *const W0 = _il2d_blu_ctx.W;   /* the create in progress: restored after the children */
+    struct vfft_wisdom_s *const W0 = _il2d_blu_ctx.W; //! the context of this create, put back later
     const vfft_cfg_t *const c0 = _il2d_blu_ctx.cfg;
     vw2_ilcol_key_t pck;
     vw2_key_t pk;
@@ -266,9 +272,10 @@ static int _il2d_rax_build(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
     if (!h->il2d_raxS || !h->il2d_rax_rowS)
         return 0;
     h->il2d_rax_M = M;
-    {   /* 2. the column chain at M down the N2 columns, in role: the shared column
-         * builder against the form's private store (rax_*), the scrambled class,
-         * one thread; nothing of it is persisted from here (wisdom_write = 0) */
+    /* Step 2, the column pass of M down the N2 columns, as a child: the shared builder of a
+     * column pass, against the private store of the form (rax_), in scrambled order, on one
+     * thread. Nothing is saved from here (wisdom_write = 0). */
+    {
         vfft_cfg_t cc = *cfg;
         vw2_ilcol_key_t ck;
         char forms[64];
@@ -299,9 +306,11 @@ static int _il2d_rax_build(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
         h->il2d_rax_col.nat = 0;
         h->il2d_rax_col.colmt = 0;
     }
+    /* The order of the rows after the scrambled pass: the map of the chain gives the natural
+     * row of each row of the pass, and the fold reads row k where the pass has left it, at
+     * the row that the map names. */
     if (!h->il2d_rax_col.blu && h->il2d_rax_col.nst >= 2)
-    {   /* the scrambled pass's row order: the chain's digit-reversal comb (natural row of
-         * each pass row); the fold reads row k at the pass row that holds it */
+    {
         int *np = _il2d_nat_perm(h->il2d_rax_col.R, h->il2d_rax_col.nst, M);
         if (!np)
         {
@@ -319,8 +328,9 @@ static int _il2d_rax_build(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
             h->il2d_rax_perm[np[k]] = k;
         free(np);
     }
-    {   /* 4. the c2c(N2) batch over the M+1 folded rows, in role (raxr_*): transform-
-         * contiguous, natural, out of place, one thread */
+    /* Step 4, the batch of complex transforms of N2 over the M + 1 folded rows, as a child
+     * (raxr_): contiguous, natural order, out of place, one thread. */
+    {
         vfft_cfg_t rc;
         memset(&rc, 0, sizeof rc);
         rc.transform = VFFT_C2C;
@@ -337,7 +347,7 @@ static int _il2d_rax_build(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
         rc.wisdom_write = 0;
         rc.recalibrate = cfg->recalibrate;
         h->il2d_rax_row = (struct vfft_plan_s *)_vfft_create_cfg(&rc);
-        _il2d_blu_ctx.W = W0;   /* a nested create sets the context to its own store */
+        _il2d_blu_ctx.W = W0; //! a create inside this one sets the context to its own store
         _il2d_blu_ctx.cfg = c0;
         if (!h->il2d_rax_row)
         {
@@ -352,8 +362,9 @@ static int _il2d_rax_build(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
     h->il2d_rax_tw = (double *)vfft_aligned_alloc(2 * ((size_t)M + 1) * sizeof(double));
     if (!h->il2d_rax_W || !h->il2d_rax_A || !h->il2d_rax_T || !h->il2d_rax_tw)
         return 0;
+    //! w^k = e^(-2 pi i k / N1), each rounded once (common/math/tw_exact.h).
     for (k = 0; k <= M; k++)
-    {   /* w^k = e^{-2 pi i k / N1}, once-rounded (common/math/tw_exact.h) */
+    {
         double c, s;
         vfft_cs2pi_exact((long long)k, (long long)N1, &c, &s);
         h->il2d_rax_tw[2 * k] = c;
@@ -362,7 +373,8 @@ static int _il2d_rax_build(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
     return 1;
 }
 
-/* the verdict onto the real row (the row is made when the cell has none yet) */
+/*! Records the choice on the row of the real plan, and saves the store. Where the plan has no
+ *  row yet, the row is made first. */
 static void _il2d_rax_bank(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, struct vfft_plan_s *h,
                            int N1, int N2, int ord, int T, const char *val)
 {
@@ -381,27 +393,32 @@ static void _il2d_rax_bank(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, struc
     _vw2_persist(W, cfg);
 }
 
-/* ── the race: the standard walk against the form, on the whole transform ── */
+//! The race: the standard walk against the form, on the whole transform.
+
+//! The context of the two candidates.
 typedef struct
 {
     struct vfft_plan_s *h;
     const double *x;
     double *z;
 } _il2d_rax_arm_t;
+//! Candidate: the standard walk, the rows and then the columns.
 static void _il2d_rax_arm_std(void *v)
 {
     _il2d_rax_arm_t *a = (_il2d_rax_arm_t *)v;
     _il2d_real_rows_fwd(a->h, a->x, a->z);
     _il2d_real_cols(a->h, a->z, a->z, /*reverse=*/0);
 }
+//! Candidate: the form with the real transform along N1.
 static void _il2d_rax_arm_rax(void *v)
 {
     _il2d_rax_arm_t *a = (_il2d_rax_arm_t *)v;
     _il2d_rax_exec_fwd(a->h, a->x, a->z);
 }
 
-/* THE FORM'S PLAN: env pin, the banked raxis=, or the race. Runs after the
- * standard walk's row and column plans are bound (the race runs them). */
+/*! Sets the form on the plan: by the environment, by raxis= on the row, or by the race. It
+ *  runs after the row pass and the column pass of the standard walk are planned, because
+ *  the race runs both of them. */
 static void _il2d_rax_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                            int N1, int N2, int ord, int T)
 {
@@ -409,8 +426,9 @@ static void _il2d_rax_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
     h->il2d_rax_on = 0;
     if (!_il2d_rax_admits(h, cfg))
         return;
+    //! Set by hand: it goes before the store, and nothing is recorded.
     if (e && e[0])
-    {   /* the pin: beats wisdom, never banks */
+    {
         if (!strcmp(e, "n2") || !strcmp(e, "0"))
             return;
         if (!strcmp(e, "n1") || !strcmp(e, "1"))
@@ -429,23 +447,25 @@ static void _il2d_rax_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
     }
     if (!W || W->vw2_off_2d)
         return;
+    //! The choice on the row.
     if (!cfg->recalibrate)
-    {   /* the banked verdict */
+    {
         const char *tok = vw2_2d_rl_tok_gets(&W->vw2, N1, N2, ord, T, "raxis", h->il2d_ip);
         if (tok)
         {
             if (strcmp(tok, "n1"))
-                return;   /* n2: the standard walk */
+                return; //! n2: the standard walk
             if (_il2d_rax_build(h, W, cfg, ord, T))
             {
                 h->il2d_rax_on = 1;
                 return;
             }
-            _il2d_rax_free(h);   /* a banked form that no longer builds: the race */
+            _il2d_rax_free(h); //! it no longer builds: the race decides again
         }
     }
+    //! It does not build: nothing is recorded, since it may build at another time.
     if (!_il2d_rax_build(h, W, cfg, ord, T))
-    {   /* nothing banked: the form may build another day */
+    {
         _il2d_rax_free(h);
         return;
     }
@@ -475,7 +495,7 @@ static void _il2d_rax_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
         }
         as.h = h; as.x = x; as.z = zr;
         ar.h = h; ar.x = x; ar.z = z;
-        /* the gate: the form's plane against the standard walk's */
+        //! The check: the plane of the form against that of the standard walk.
         memset(zr, 0, (CN + 8) * sizeof(double));
         memset(z, 0, (CN + 8) * sizeof(double));
         _il2d_rax_arm_std(&as);
@@ -497,11 +517,12 @@ static void _il2d_rax_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
         reps = (int)(3.0e5 / (est > 1.0 ? est : 1.0));
         if (reps < 1) reps = 1;
         if (reps > 4096) reps = 4096;
-        {   /* 9 rounds alternated, median, paced: the row plan race's protocol */
+        //! The median of 9 alternated rounds, with a pause first, as the race of the row pass.
+        {
             const vfft_race_proto_t proto = { 9, reps, VFFT_RACE_MEDIAN, 1, 1, NULL, NULL, 1, 0 };
             vfft_race_run(&proto, arms, 2, ns);
         }
-        win = vfft_race_beats(ns[1], ns[0], VFFT_RACE_HYST);   /* the race's margin toward the standard walk */
+        win = vfft_race_beats(ns[1], ns[0], VFFT_RACE_HYST); //! it has to win by the margin
         if (log)
         {
             char cs[48];
@@ -521,4 +542,4 @@ static void _il2d_rax_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
     }
 }
 
-#endif /* VFFT_IL2D_REAL_AXIS_H */
+#endif // VFFT_IL2D_REAL_AXIS_H

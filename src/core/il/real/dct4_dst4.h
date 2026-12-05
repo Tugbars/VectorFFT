@@ -1,101 +1,132 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* dct4_dst4.h -- DCT-IV and DST-IV (VFFT_DCT4, VFFT_DST4): 1D, N reals in and N reals out, any N, one
- * transform: at an even N on the interleaved complex FFT of half the length, at an odd N on the interleaved
- * real FFT of the same length.
+/*!
+ * @file dct4_dst4.h
+ * @brief DCT-IV and DST-IV (VFFT_DCT4, VFFT_DST4): 1D, N reals in and N reals out, any N, one
+ *        transform.
  *
- * THE DEFINITIONS (include/vfft.h; unnormalized, each its own inverse up to 2N):
+ * At an even N it runs on the interleaved complex transform of half the length; at an odd N,
+ * on the interleaved real transform of the same length.
+ *
+ * The definitions (include/vfft.h), without normalization; each is its own inverse, up to
+ * the factor 2N:
+ * @verbatim
  *   DCT-IV   Y[k] = 2 sum_{n=0..N-1} x[n] cos(pi (2k+1)(2n+1) / 4N)
  *   DST-IV   Y[k] = 2 sum_{n=0..N-1} x[n] sin(pi (2k+1)(2n+1) / 4N)
- * The sine transform is the cosine transform of the input read backwards, with every other output negated:
- * DST-IV(x)[k] = (-1)^k DCT-IV(x reversed)[k]. Both of those ride in the passes below.
+ * @endverbatim
+ * The sine transform is the cosine transform of the input read backward, with every other
+ * output negated: DST-IV(x)[k] = (-1)^k DCT-IV(x reversed)[k]. Both of those are done inside
+ * the passes below.
  *
- * THE METHOD: one FFT between two passes. Every step is a permutation, a sign, or a rotation
- * by a unit complex number, so the error stays that of the FFT at every length; no step multiplies or divides
- * by a cosine that passes through zero (the route through a same-length DCT-II or DCT-III and a running
- * difference does, and loses digits as N grows).
+ * The method: one transform between two passes. Every step is a permutation, a sign, or a
+ * rotation by a complex number of modulus 1, so the error stays that of the inner transform
+ * at every length. No step multiplies or divides by a cosine that passes through zero. The
+ * way through a DCT-II or a DCT-III of the same length, with a running difference, does
+ * that, and loses digits as N grows.
  *
- * EVEN N, M = N/2. The kernel factors over the pairs z[m] = x[2m] + i x[N-1-2m]:
- *   U[k] = sum_m z[m] e^(-i pi (4m+1)(4k+1) / 4N),   Y[2k] = 2 Re U[k],   Y[N-1-2k] = -2 Im U[k],
- * and (4m+1)(4k+1) = 16mk + 4m + 4k + 1 makes U a length-M complex DFT between two rotations:
- *   U[k] = e^(-i pi (4k+1) / 4N) Z[k],   Z = DFT_M( z[m] e^(-i pi m / N) ).
- * In reals, with alpha_k = pi (4k+1) / 4N:
- *   pre      t[m] = z[m] e^(-i pi m/N):  Re t[m] = x[2m] cos(pi m/N) + x[N-1-2m] sin(pi m/N)
- *                                        Im t[m] = x[N-1-2m] cos(pi m/N) - x[2m] sin(pi m/N)
- *   C2C at M Z[0 .. M-1], forward
- *   post     Y[2k]     = 2 (cos alpha_k Re Z[k] + sin alpha_k Im Z[k])
- *            Y[N-1-2k] = 2 (sin alpha_k Re Z[k] - cos alpha_k Im Z[k])
- * DST-IV: the pairs are x[N-1-2m] + i x[2m], and Y[N-1-2k] changes sign.
+ * Even N, with M = N/2. The kernel factors over the pairs z[m] = x[2m] + i x[N-1-2m]:
+ * @verbatim
+ *   U[k] = sum_m z[m] e^(-i pi (4m+1)(4k+1) / 4N),   Y[2k] = 2 Re U[k],   Y[N-1-2k] = -2 Im U[k]
+ * @endverbatim
+ * and (4m+1)(4k+1) = 16mk + 4m + 4k + 1 makes U a complex DFT of length M between two
+ * rotations: U[k] = e^(-i pi (4k+1) / 4N) Z[k], with Z = DFT_M( z[m] e^(-i pi m / N) ). In
+ * reals, with alpha_k = pi (4k+1) / 4N:
+ * @verbatim
+ *   before    t[m] = z[m] e^(-i pi m/N):  Re t[m] = x[2m] cos(pi m/N) + x[N-1-2m] sin(pi m/N)
+ *                                         Im t[m] = x[N-1-2m] cos(pi m/N) - x[2m] sin(pi m/N)
+ *   C2C of M  Z[0 .. M-1], forward
+ *   after     Y[2k]     = 2 (cos alpha_k Re Z[k] + sin alpha_k Im Z[k])
+ *             Y[N-1-2k] = 2 (sin alpha_k Re Z[k] - cos alpha_k Im Z[k])
+ * @endverbatim
+ * DST-IV: the pairs are x[N-1-2m] + i x[2m], and Y[N-1-2k] changes its sign.
  *
- * ODD N. The kernel cos(2 pi a b / 8N), a = 2n+1 and b = 2k+1 both odd, splits by the Chinese remainder
- * theorem, 8 and N being coprime: 1/8N = s/8 + t/N (mod 1) with s = N^-1 mod 8 (= N mod 8) and t = 8^-1 mod N.
- * The mod-8 part is an odd multiple of pi/4, so its cosine and sine are +-1/sqrt 2, and each is a character
- * of the odd residues mod 8 (it factors over a, b and s). What remains is a length-N DFT of the input in
- * the order j = a t mod N, at the frequency l = b mod N:
- *   Y[k] = sqrt 2 ( +-Re W[l] +- Im W[l] ),   W = R2C_N(w),   w[j] = +-x[n] or +-x[N-1-n].
- * The cosine sum needs the even part of the input so ordered with one sign pattern, the sine sum the odd part
- * with another; n and N-1-n land on j and -j, and the two patterns agree on one of the two samples and cancel
- * on the other, so w is the input permuted with signs: one real sequence, one real FFT. In the loops:
- *   pre      j ascending, a = 8j mod N made odd by adding N: the source index (a-1)/2 steps by 4 and the
- *            sign and the choice between x[n] and x[N-1-n] depend on a mod 8 alone, so the pass is a few
- *            strided copies, each with one sign
- *   R2C at N W[0 .. (N-1)/2]
- *   post     k ascending, l = (2k+1) mod N folded to the half spectrum (Im negated past the fold), the two
- *            signs from (2k+1) s mod 8
- * DST-IV: the source index reversed, and the odd outputs negated.
+ * Odd N. The kernel cos(2 pi a b / 8N), with a = 2n+1 and b = 2k+1 both odd, splits by the
+ * Chinese remainder theorem, because 8 and N are coprime: 1/8N = s/8 + t/N (mod 1), with
+ * s = N^-1 mod 8 (which is N mod 8) and t = 8^-1 mod N. The part mod 8 is an odd multiple of
+ * pi/4, so its cosine and its sine are +-1/sqrt 2, and each is a character of the odd
+ * residues mod 8: it factors over a, b and s. What remains is a DFT of length N of the input
+ * in the order j = a t mod N, at the frequency l = b mod N:
+ * @verbatim
+ *   Y[k] = sqrt 2 ( +-Re W[l] +- Im W[l] ),   W = R2C_N(w),   w[j] = +-x[n] or +-x[N-1-n]
+ * @endverbatim
+ * The cosine sum needs the even part of the input, in that order, with one pattern of signs;
+ * the sine sum needs the odd part, with another. n and N-1-n go to j and -j, and the two
+ * patterns agree on one of the two samples and cancel on the other. So w is the input,
+ * permuted, with signs: one real sequence, and one real transform. In the loops:
+ * @verbatim
+ *   before    j ascending, a = 8j mod N, made odd by adding N. The source index (a-1)/2
+ *             steps by 4, and the sign, and the choice between x[n] and x[N-1-n], depend
+ *             on a mod 8 alone. So the pass is a few strided copies, each with one sign
+ *   R2C of N  W[0 .. (N-1)/2]
+ *   after     k ascending, l = (2k+1) mod N folded to the half spectrum (Im negated beyond
+ *             the fold), with the two signs from (2k+1) s mod 8
+ * @endverbatim
+ * DST-IV: the source index is reversed, and the odd outputs are negated.
  *
- * THE PLAN holds its FFT, out of place -- at an even N a C2C at N/2 (a plan of the complex door, natural order),
- * at an odd N an R2C at N (a plan of the real door) -- the tables of an even N and two work buffers allocated
- * at create: V, N doubles, the FFT's input; W, N + 2 doubles, its output. Either transform takes out == in.
- * A plan of T threads threads inside its FFT; the passes run on the calling thread. Forward and backward are
- * the same transform.
+ * The plan holds its inner transform, out of place: at an even N a C2C of N/2 (a 1D complex
+ * plan in natural order), and at an odd N an R2C of N (a plan from the create of a 1D real
+ * transform). It also holds the tables of an even N, and two work buffers that are
+ * allocated at create: V, N doubles, the input of the inner transform; and W, N + 2 doubles,
+ * its output. Both transforms accept out == in. A plan for T threads threads inside its
+ * inner transform; the passes run on the calling thread. Forward and backward are the same
+ * transform.
  *
- * THE WISDOM: the cell has its own row in the real shard --
- *   t=dct4 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dct and its FFT under dct_
- *   t=dst4 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dst and its FFT under dst_
- * (vw2_r2r_key, il/wisdom/wisdom2_real_il.h). The FFT is a CHILD IN ROLE (il/wisdom/wisdom2_child.h): created
- * against a private store seeded from the cell's row, it replays the recipe there or races, and what it banked
- * goes back onto the cell's row; the cell never reads or writes a c2c, an r2c or a c2r row. The R2C of an odd
- * N races in the cell's role (il/real/real_child.h, real_role.h): every candidate FFT is timed as one whole
- * transform, the passes with that FFT between them. The C2C of an even N races in its private store as the
- * complex door races a component, the way the 2D tier's row plan does. The plan is placement-blind, so one
- * row serves both placements. Under VFFT_FLAG_ESTIMATE the FFT is planned by formulas, nothing is measured
- * and no store is read or written.
+ * The store. The transform has a row of its own among the real rows:
+ * @verbatim
+ *   t=dct4 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dct, with its inner transform under dct_
+ *   t=dst4 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dst, with its inner transform under dst_
+ * @endverbatim
+ * (vw2_r2r_key in il/wisdom/wisdom2_real_il.h). The inner transform is a child plan
+ * (il/wisdom/wisdom2_child.h): it is created on a private store that is filled from that row;
+ * it reads its rows there, or races; and what it recorded goes back on the row. A C2C, an
+ * R2C or a C2R row is never read or written. The R2C of an odd N races in the role of the
+ * transform (il/real/real_child.h, il/real/real_role.h): every candidate is timed as one
+ * whole transform, the passes with the candidate between them. The C2C of an even N races on
+ * its private store as any 1D complex child plan does, like the row plan of a 2D plan. The
+ * plan is the same for both placements, so one row is used for both. Under
+ * VFFT_FLAG_ESTIMATE the inner transform is planned by formulas: nothing is measured, and no
+ * store is read or written.
  *
- * POSITION IN vfft.c: after il/real/real_create_il.h (the real door) and before the front door's create. */
+ * vfft.c includes it after il/real/real_create_il.h, and before vfft_create.
+ */
 #ifndef VFFT_IL_REAL_DCT4_DST4_H
 #define VFFT_IL_REAL_DCT4_DST4_H
-#ifndef VFFT_FLOAT   /* FP64 only: the FP32 unit serves 1D C2C */
+#ifndef VFFT_FLOAT // double precision only: the float library has 1D complex transforms only
 
 #include <immintrin.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "common/math/tw_exact.h"   /* the rotation tables, each entry rounded once */
-#include "il/real/real_child.h"     /* the real FFT as a child in role of the cell's row */
+#include "common/math/tw_exact.h" // the tables of the rotations, each entry rounded once
+#include "il/real/real_child.h"   // the real transform as a child plan, on the row of the transform
 
+//! The state of a DCT-IV or DST-IV plan; the plan struct holds it as type4.
 typedef struct vfft_type4_s
 {
     int N;
-    int sine;                    /* 1: DST-IV; 0: DCT-IV */
-    struct vfft_plan_s *fft;     /* the FFT, out of place (owned): the C2C at N/2 of an even N, the R2C at N of
-                                  * an odd one; NULL at N = 1 and N = 2 */
-    struct vfft_wisdom_s *S;     /* its private store: owned, never saved; NULL under VFFT_FLAG_ESTIMATE and
-                                  * where there is no FFT */
-    double *W;                   /* N + 2 doubles: the FFT's output */
-    double *V;                   /* N doubles: the FFT's input */
-    double *tab;                 /* even N: the four tables below, one allocation, N/2 entries each */
-    double *pc, *ps;             /* cos, sin(pi m / N) */
-    double *ac, *as;             /* 2 cos, 2 sin(pi (4k+1) / 4N) */
-    int s8;                      /* odd N: N^-1 mod 8 */
-    double psign;                /* odd N: the sign of the picks of x[N-1-n] at a = 3 mod 8 negated, at a = 7
-                                  * mod 8 as it is: -1 at N = 1 mod 4, +1 at N = 3 mod 4 */
+    int sine;        //!< 1: DST-IV; 0: DCT-IV
+    /*! The inner transform, out of place: the C2C of N/2 at an even N, the R2C of N at an odd
+     *  N. NULL at N = 1 and at N = 2. */
+    struct vfft_plan_s *fft;
+    /*! Its private store, which is never saved. NULL under VFFT_FLAG_ESTIMATE, and where there
+     *  is no inner transform. */
+    struct vfft_wisdom_s *S;
+    double *W;       //!< N + 2 doubles: the output of the inner transform
+    double *V;       //!< N doubles: the input of the inner transform
+    double *tab;     //!< even N: the four tables below, in one allocation, N/2 each
+    double *pc, *ps; //!< cos and sin of pi m / N
+    double *ac, *as; //!< 2 cos and 2 sin of pi (4k+1) / 4N
+    int s8;          //!< odd N: N^-1 mod 8
+    /*! Odd N: the sign of the samples x[N-1-n] at a = 7 mod 8, and its negative at a = 3 mod 8.
+     *  It is -1 at N = 1 mod 4, and +1 at N = 3 mod 4. */
+    double psign;
 } vfft_type4_t;
 
-/* ── an even N: the passes ──────────────────────────────────────────────── */
+//! An even N: the passes.
 
-/* r[2m] = e c + o s, r[2m+1] = o c - e s, m = 0 .. N/2 - 1, with (e, o) = (x[2m], x[N-1-2m]) for the cosine
- * transform and (x[N-1-2m], x[2m]) for the sine one; c, s = cos, sin(pi m / N). x and r apart. */
+/*! The pass before the C2C: r[2m] = e c + o s and r[2m+1] = o c - e s, for m = 0 .. N/2 - 1,
+ *  with (e, o) = (x[2m], x[N-1-2m]) for the cosine transform and (x[N-1-2m], x[2m]) for the
+ *  sine transform, and (c, s) = (cos, sin)(pi m / N). x and r must not overlap. */
 static inline void _t4_pre_even(const double *x, double *r, const double *pc, const double *ps, int N, int sine)
 {
     const int M = N / 2;
@@ -138,10 +169,11 @@ static inline void _t4_pre_even(const double *x, double *r, const double *pc, co
     }
 }
 
-/* the complex spectrum Z (interleaved, N/2 bins) into the N outputs: Y[2k] = c Re Z[k] + s Im Z[k] and
- * Y[N-1-2k] = s Re Z[k] - c Im Z[k] (the sine transform: negated), c, s = ac[k], as[k], the doubled tables. Bin k
- * and bin N/2 - 1 - k fill the outputs 2k, 2k + 1 and their mirror, so the two ends are taken together and every
- * store is a whole vector. Z and y apart. */
+/*! The pass after the C2C: from the complex spectrum Z (interleaved, N/2 bins) to the N
+ *  outputs. Y[2k] = c Re Z[k] + s Im Z[k], and Y[N-1-2k] = s Re Z[k] - c Im Z[k] (negated for
+ *  the sine transform), with (c, s) = (ac[k], as[k]), the doubled tables. Bin k and bin
+ *  N/2 - 1 - k fill the outputs 2k and 2k + 1 and their mirror, so the two ends are taken
+ *  together, and every store is a whole vector. Z and y must not overlap. */
 static inline void _t4_post_even(const double *Z, double *y, const double *ac, const double *as, int N, int sine)
 {
     const int M = N / 2;
@@ -154,17 +186,19 @@ static inline void _t4_post_even(const double *Z, double *y, const double *ac, c
         const __m512d SG = _mm512_set1_pd(sine ? -0.0 : 0.0);
         for (; 2 * k + 16 <= M; k += 8)
         {
-            const int j = M - 8 - k;   /* the mirror block's first bin */
+            const int j = M - 8 - k; //! the first bin of the mirror block
             const __m512d a0 = _mm512_loadu_pd(Z + 2 * k), a1 = _mm512_loadu_pd(Z + 2 * k + 8);
             const __m512d b0 = _mm512_loadu_pd(Z + 2 * j), b1 = _mm512_loadu_pd(Z + 2 * j + 8);
             const __m512d ar = _mm512_permutex2var_pd(a0, RE, a1), ai = _mm512_permutex2var_pd(a0, IM, a1);
             const __m512d br = _mm512_permutex2var_pd(b0, RE, b1), bi = _mm512_permutex2var_pd(b0, IM, b1);
             const __m512d ca = _mm512_loadu_pd(ac + k), sa = _mm512_loadu_pd(as + k);
             const __m512d cb = _mm512_loadu_pd(ac + j), sb = _mm512_loadu_pd(as + j);
-            const __m512d ea = _mm512_fmadd_pd(ca, ar, _mm512_mul_pd(sa, ai));                       /* Y[2 (k + i)] */
-            const __m512d eb = _mm512_fmadd_pd(cb, br, _mm512_mul_pd(sb, bi));                       /* Y[2 (j + i)] */
-            const __m512d oa = _mm512_xor_pd(_mm512_fmsub_pd(sa, ar, _mm512_mul_pd(ca, ai)), SG);    /* Y[2 (j + 7 - i) + 1] */
-            const __m512d ob = _mm512_xor_pd(_mm512_fmsub_pd(sb, br, _mm512_mul_pd(cb, bi)), SG);    /* Y[2 (k + 7 - i) + 1] */
+            /* ea is Y[2 (k + i)], and eb is Y[2 (j + i)]. oa is Y[2 (j + 7 - i) + 1], and ob is
+             * Y[2 (k + 7 - i) + 1]. */
+            const __m512d ea = _mm512_fmadd_pd(ca, ar, _mm512_mul_pd(sa, ai));
+            const __m512d eb = _mm512_fmadd_pd(cb, br, _mm512_mul_pd(sb, bi));
+            const __m512d oa = _mm512_xor_pd(_mm512_fmsub_pd(sa, ar, _mm512_mul_pd(ca, ai)), SG);
+            const __m512d ob = _mm512_xor_pd(_mm512_fmsub_pd(sb, br, _mm512_mul_pd(cb, bi)), SG);
             const __m512d oar = _mm512_permutexvar_pd(REV, oa), obr = _mm512_permutexvar_pd(REV, ob);
             _mm512_storeu_pd(y + 2 * k, _mm512_permutex2var_pd(ea, LO, obr));
             _mm512_storeu_pd(y + 2 * k + 8, _mm512_permutex2var_pd(ea, HI, obr));
@@ -178,7 +212,7 @@ static inline void _t4_post_even(const double *Z, double *y, const double *ac, c
         const __m256d SG = _mm256_set1_pd(sine ? -0.0 : 0.0);
         for (; 2 * k + 8 <= M; k += 4)
         {
-            const int j = M - 4 - k;   /* the mirror block's first bin */
+            const int j = M - 4 - k; //! the first bin of the mirror block
             const __m256d a0 = _mm256_loadu_pd(Z + 2 * k), a1 = _mm256_loadu_pd(Z + 2 * k + 4);
             const __m256d b0 = _mm256_loadu_pd(Z + 2 * j), b1 = _mm256_loadu_pd(Z + 2 * j + 4);
             const __m256d ar = _mm256_permute4x64_pd(_mm256_unpacklo_pd(a0, a1), 0xD8);
@@ -187,10 +221,12 @@ static inline void _t4_post_even(const double *Z, double *y, const double *ac, c
             const __m256d bi = _mm256_permute4x64_pd(_mm256_unpackhi_pd(b0, b1), 0xD8);
             const __m256d ca = _mm256_loadu_pd(ac + k), sa = _mm256_loadu_pd(as + k);
             const __m256d cb = _mm256_loadu_pd(ac + j), sb = _mm256_loadu_pd(as + j);
-            const __m256d ea = _mm256_fmadd_pd(ca, ar, _mm256_mul_pd(sa, ai));                       /* Y[2 (k + i)] */
-            const __m256d eb = _mm256_fmadd_pd(cb, br, _mm256_mul_pd(sb, bi));                       /* Y[2 (j + i)] */
-            const __m256d oa = _mm256_xor_pd(_mm256_fmsub_pd(sa, ar, _mm256_mul_pd(ca, ai)), SG);    /* Y[2 (j + 3 - i) + 1] */
-            const __m256d ob = _mm256_xor_pd(_mm256_fmsub_pd(sb, br, _mm256_mul_pd(cb, bi)), SG);    /* Y[2 (k + 3 - i) + 1] */
+            /* ea is Y[2 (k + i)], and eb is Y[2 (j + i)]. oa is Y[2 (j + 3 - i) + 1], and ob is
+             * Y[2 (k + 3 - i) + 1]. */
+            const __m256d ea = _mm256_fmadd_pd(ca, ar, _mm256_mul_pd(sa, ai));
+            const __m256d eb = _mm256_fmadd_pd(cb, br, _mm256_mul_pd(sb, bi));
+            const __m256d oa = _mm256_xor_pd(_mm256_fmsub_pd(sa, ar, _mm256_mul_pd(ca, ai)), SG);
+            const __m256d ob = _mm256_xor_pd(_mm256_fmsub_pd(sb, br, _mm256_mul_pd(cb, bi)), SG);
             const __m256d oar = _mm256_permute4x64_pd(oa, 0x1B), obr = _mm256_permute4x64_pd(ob, 0x1B);
             const __m256d l0 = _mm256_unpacklo_pd(ea, obr), h0 = _mm256_unpackhi_pd(ea, obr);
             const __m256d l1 = _mm256_unpacklo_pd(eb, oar), h1 = _mm256_unpackhi_pd(eb, oar);
@@ -201,8 +237,9 @@ static inline void _t4_post_even(const double *Z, double *y, const double *ac, c
         }
     }
 #endif
+    //! The bins between the two ends.
     for (m = k; m < M - k; m++)
-    {   /* the bins between the two ends */
+    {
         const double zr = Z[2 * m], zi = Z[2 * m + 1];
         const double o = as[m] * zr - ac[m] * zi;
         y[2 * m] = ac[m] * zr + as[m] * zi;
@@ -210,25 +247,28 @@ static inline void _t4_post_even(const double *Z, double *y, const double *ac, c
     }
 }
 
-/* ── an odd N: the passes ───────────────────────────────────────────────── */
+//! An odd N: the passes.
 
-/* w[j] = +-x[n] or +-x[N-1-n], j = 0 .. N-1 ascending (the header: a = 8j mod N made odd, n = (a-1)/2). The j
- * of one run of a below N are a strided copy: the source steps by 4, up or down, with one sign. x and w
- * apart. */
+/*! The pass before the R2C: w[j] = +-x[n] or +-x[N-1-n], for j = 0 .. N-1 ascending; see the
+ *  file header: a = 8j mod N, made odd, and n = (a-1)/2. The values of j of one run of a
+ *  below N are a strided copy: the source steps by 4, up or down, with one sign. The arrays
+ *  x and w must not overlap. */
 static inline void _t4_pre_odd(const double *x, double *w, int N, int sine, double psign)
 {
     int j = 0, a = 0;
     while (j < N)
     {
-        const int cnt = (N - a + 7) / 8;                   /* the j until a reaches N */
-        const int a2 = (a & 1) ? a : a + N;                /* a made odd: the same residue mod N */
+        const int cnt = (N - a + 7) / 8;          //! the count of j until a reaches N
+        const int a2 = (a & 1) ? a : a + N;       //! a made odd: the same residue mod N
         const int r8 = a2 & 7;
-        const int partner = (r8 == 3 || r8 == 7);          /* the sample is x[N-1-n] */
+        const int partner = (r8 == 3 || r8 == 7); //! the sample is x[N-1-n]
         const double sign = r8 == 1 ? 1.0 : r8 == 5 ? -1.0 : r8 == 3 ? -psign : psign;
         const double *src = x + (a2 - 1) / 2;
         int step = 4, i;
+        /* The index runs backward for a sample x[N-1-n], or for the reversed input of the sine
+         * transform; with both, it runs forward. */
         if (partner != sine)
-        {   /* the index reversed: the partner's pick, or the sine transform's reversed input (both: neither) */
+        {
             src = x + (N - 1 - (a2 - 1) / 2);
             step = -4;
         }
@@ -243,11 +283,14 @@ static inline void _t4_pre_odd(const double *x, double *w, int N, int sine, doub
     }
 }
 
-/* Y[k] = sqrt 2 (+-Re W[l] +- Im W[l]), k = 0 .. N-1, from the half spectrum W (interleaved, (N+1)/2 bins):
- * l = (2k+1) mod N folded to the half spectrum, the signs from (2k+1) s8 mod 8 (the header). W and y apart. */
+/*! The pass after the R2C: Y[k] = sqrt 2 (+-Re W[l] +- Im W[l]), for k = 0 .. N-1, from the
+ *  half spectrum W (interleaved, (N+1)/2 bins). l is (2k+1) mod N folded to the half
+ *  spectrum, and the signs come from (2k+1) s8 mod 8; see the file header. The arrays W
+ *  and y must not overlap. */
 static inline void _t4_post_odd(const double *W, double *y, int N, int sine, int s8)
 {
-    static const double SR[4] = { 1.0, -1.0, -1.0, 1.0 }, SI[4] = { 1.0, 1.0, -1.0, -1.0 };   /* q = 1, 3, 5, 7 */
+    //! The signs of Re and Im, for q = 1, 3, 5, 7.
+    static const double SR[4] = { 1.0, -1.0, -1.0, 1.0 }, SI[4] = { 1.0, 1.0, -1.0, -1.0 };
     const double SQ2 = 1.41421356237309504880168872420969808;
     const int h = (N - 1) / 2;
     int k;
@@ -266,31 +309,32 @@ static inline void _t4_post_odd(const double *W, double *y, int N, int sine, int
             sr = -sr;
             si = -si;
         }
-        y[k] = l ? sr * W[2 * l] + si * W[2 * l + 1] : sr * W[0];   /* bin 0 is real */
+        y[k] = l ? sr * W[2 * l] + si * W[2 * l + 1] : sr * W[0]; //! bin 0 is real
     }
 }
 
-/* ── execute ────────────────────────────────────────────────────────────── */
+//! The execute.
 
-/* the transform of x into y (y may be x) */
+//! The transform of x into y; y may be x.
 static inline void _t4_run(const vfft_type4_t *d, const double *x, double *y)
 {
     const int N = d->N;
     if (N == 1)
     {
-        y[0] = 1.41421356237309504880168872420969808 * x[0];   /* 2 cos(pi/4) = 2 sin(pi/4) */
+        y[0] = 1.41421356237309504880168872420969808 * x[0]; //! 2 cos(pi/4) = 2 sin(pi/4)
         return;
     }
     if (N & 1)
     {
-        double *in = (y != x) ? y : d->V;   /* the caller's output holds the FFT's input when it is free */
+        //! The input of the R2C goes into the output of the caller when it is not the input.
+        double *in = (y != x) ? y : d->V;
         _t4_pre_odd(x, in, N, d->sine, d->psign);
         _vfft_exec6((vfft_plan)d->fft, VFFT_FORWARD, in, NULL, d->W, NULL);
         _t4_post_odd(d->W, y, N, d->sine, d->s8);
     }
     else
     {
-        const double *Z = d->V;             /* N = 2: the DFT of one point is the point */
+        const double *Z = d->V; //! N = 2: the DFT of one point is the point
         _t4_pre_even(x, d->V, d->pc, d->ps, N, d->sine);
         if (d->fft)
         {
@@ -301,8 +345,8 @@ static inline void _t4_run(const vfft_type4_t *d, const double *x, double *y)
     }
 }
 
-/* the bound executor (vfft_plan_s.k1_exec, k1_go): never declines, either pointer pattern, either direction
- * (each transform is its own inverse) */
+/*! The executor that the plan binds (k1_exec and k1_go). It never turns a transform down, and
+ *  runs the same in both directions: each transform is its own inverse. */
 static int _k1x_type4(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
 {
     (void)dir;
@@ -310,16 +354,17 @@ static int _k1x_type4(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zi
     return 0;
 }
 
-/* ── the role, the children, create and destroy ───────────────────────── */
+//! The role, the child plans, the create and the free.
 
-/* THE ROLE OF AN ODD N (il/real/real_role.h): one whole transform with the candidate R2C h inside, on the
- * create's own buffers x (the input) and y (the output) and the plan's work buffer. What every candidate of the
- * real door's races is timed as while the transform's FFT is created. */
+/*! The role at an odd N (il/real/real_role.h): one whole transform with the candidate R2C h
+ *  inside, on buffers of the create (x the input, y the output), with the work buffer of the
+ *  plan. While the R2C is created, every candidate of its races is timed in this way. */
 typedef struct
 {
     const vfft_type4_t *d;
     double *x, *y;
 } _t4_role_t;
+//! One whole transform with the candidate h inside.
 static void _t4_role_run(void *ctx, struct vfft_plan_s *h)
 {
     const _t4_role_t *r = (const _t4_role_t *)ctx;
@@ -329,6 +374,7 @@ static void _t4_role_run(void *ctx, struct vfft_plan_s *h)
     _t4_post_odd(d->W, r->y, d->N, d->sine, d->s8);
 }
 
+//! Frees the state of the plan.
 static void _vfft_type4_destroy(vfft_type4_t *d)
 {
     if (!d)
@@ -342,11 +388,14 @@ static void _vfft_type4_destroy(vfft_type4_t *d)
     free(d);
 }
 
-/* The C2C at N/2 of an even N, out of place, natural order, for the request cfg. est: planned by formulas. Else a
- * child in role (il/wisdom/wisdom2_child.h): its private store d->S seeded from the cell's row in W (empty when
- * the row carries no recipe, or there is no store), the create against it with nothing persisted; where the child
- * raced, or the row did not carry it yet, the cell's row is banked afresh with the child's rows under its prefix
- * (*changed = 1: the caller saves). NULL: the complex door's reason is on the record. */
+/*! Creates the C2C of N/2 of an even N, out of place, in natural order, for the request cfg.
+ *  With est, it is planned by formulas. Else it is a child plan (il/wisdom/wisdom2_child.h).
+ *  Its private store d->S is filled from the row of the transform in W; it is empty when the
+ *  row holds no rows of the child, or when there is no store. The create runs on that store
+ *  and saves nothing. Where the child raced, or the row did not hold its rows yet, the row
+ *  of the transform is recorded anew, with the rows of the child under its prefix, and
+ *  *changed is set to 1: the caller saves. Returns NULL when the create of the complex
+ *  transform refused, and its warning stands. */
 static struct vfft_plan_s *_t4_c2c_child(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, vfft_type4_t *d, int est,
                                          int *changed)
 {
@@ -377,7 +426,7 @@ static struct vfft_plan_s *_t4_c2c_child(const vfft_cfg_t *cfg, struct vfft_wisd
             return NULL;
         }
         c.wisdom = (vfft_wisdom *)d->S;
-        c.wisdom_write = 0;   /* a private store's plan never saves (il/wisdom/wisdom2_child.h) */
+        c.wisdom_write = 0; //! a plan on a private store never saves
         ch = (struct vfft_plan_s *)_vfft_create_cfg(&c);
         if (ch && usable && d->S->vw2.nrec > 0 &&
             (vfft_child_store_raced(d->S) || !vfft_child_row_has(vfft_child_parent_row(&W->vw2, &pk), pre)))
@@ -391,9 +440,10 @@ static struct vfft_plan_s *_t4_c2c_child(const vfft_cfg_t *cfg, struct vfft_wisd
     }
 }
 
-/* THE DCT-IV / DST-IV DOOR: a VFFT_DCT4 or VFFT_DST4 request, 1D, one transform. est = 1
- * (VFFT_FLAG_ESTIMATE): the FFT planned by formulas, nothing measured, no store (W unused); est = 0: a child in
- * role of the cell's row in W. NULL with the reason on the error record. */
+/*! Creates the plan of a VFFT_DCT4 or VFFT_DST4 request: 1D, one transform. est = 1
+ *  (VFFT_FLAG_ESTIMATE): the inner transform is planned by formulas, nothing is measured,
+ *  and W is not used. est = 0: it is a child plan on the row of the transform in W. Returns
+ *  NULL, with a warning, when the request is refused. */
 static vfft_plan _vfft_create_type4_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, int est)
 {
     const int N = cfg->n[0], sine = cfg->transform == VFFT_DST4;
@@ -449,9 +499,10 @@ static vfft_plan _vfft_create_type4_il(const vfft_cfg_t *cfg, struct vfft_wisdom
             d->ps = d->tab + M;
             d->ac = d->tab + 2 * M;
             d->as = d->tab + 3 * M;
-            vfft_cs2pi_table(2LL * N, (long long)M, d->pc, d->ps);   /* cos, sin(2 pi m / 2N) */
+            vfft_cs2pi_table(2LL * N, (long long)M, d->pc, d->ps); //! cos and sin of 2 pi m / 2N
+            //! alpha_k = 2 pi (4k+1) / 8N; its cosine and sine, doubled.
             for (size_t k = 0; k < M; k++)
-            {   /* alpha_k = 2 pi (4k+1) / 8N, the two doubled */
+            {
                 vfft_cs2pi_exact(4LL * (long long)k + 1, 8LL * N, d->ac + k, d->as + k);
                 d->ac[k] *= 2.0;
                 d->as[k] *= 2.0;
@@ -461,10 +512,10 @@ static vfft_plan _vfft_create_type4_il(const vfft_cfg_t *cfg, struct vfft_wisdom
         }
         else
         {
-            double *x = NULL, *y = NULL;   /* the race's input and output (measured plans) */
+            double *x = NULL, *y = NULL; //! the input and the output of the race (measuring plans)
             _t4_role_t role;
             _real_child_t rc;
-            d->s8 = N & 7;                             /* an odd N is its own inverse mod 8 */
+            d->s8 = N & 7;               //! an odd N is its own inverse mod 8
             d->psign = (N & 3) == 1 ? -1.0 : 1.0;
             if (!est)
             {
@@ -505,9 +556,10 @@ static vfft_plan _vfft_create_type4_il(const vfft_cfg_t *cfg, struct vfft_wisdom
             vfft_aligned_free(y);
         }
         if (changed)
-            _vw2_persist(W, cfg);   /* the row banked is the cell's, whatever follows */
+            _vw2_persist(W, cfg); //! the row recorded stands, whatever follows
+        //! The warning of the create of the inner transform stands: it names what was not built.
         if (!d->fft && (!even || M > 1))
-        {   /* the door's own reason is on the record: it names the cell that could not be built */
+        {
             _vfft_type4_destroy(d);
             free(h);
             return NULL;
@@ -526,5 +578,5 @@ static vfft_plan _vfft_create_type4_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     return (vfft_plan)h;
 }
 
-#endif /* !VFFT_FLOAT */
-#endif /* VFFT_IL_REAL_DCT4_DST4_H */
+#endif // VFFT_FLOAT
+#endif // VFFT_IL_REAL_DCT4_DST4_H

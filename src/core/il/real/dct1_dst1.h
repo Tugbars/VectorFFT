@@ -1,65 +1,82 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* dct1_dst1.h -- DCT-I and DST-I (VFFT_DCT1, VFFT_DST1): 1D, N reals in and N reals out, any N, one transform,
- * on the interleaved real FFT of the input extended to twice its length.
+/*!
+ * @file dct1_dst1.h
+ * @brief DCT-I and DST-I (VFFT_DCT1, VFFT_DST1): 1D, N reals in and N reals out, any N, one
+ *        transform, on the interleaved real transform of the input extended to twice its
+ *        length.
  *
- * THE DEFINITIONS (include/vfft.h; unnormalized, each its own inverse):
- *   DCT-I   Y[k] = x[0] + (-1)^k x[N-1] + 2 sum_{n=1..N-2} x[n] cos(pi n k / (N-1))     scale 2 (N - 1)
- *   DST-I   Y[k] = 2 sum_{n=0..N-1} x[n] sin(pi (n+1)(k+1) / (N+1))                     scale 2 (N + 1)
- *
- * THE METHOD: the transform is the real FFT of the input extended by its own mirror image, exactly.
- *   DCT-I   M = N - 1, L = 2M. The input extended even:
+ * The definitions (include/vfft.h), without normalization; each is its own inverse, up to
+ * the factor given:
+ * @verbatim
+ *   DCT-I   Y[k] = x[0] + (-1)^k x[N-1] + 2 sum_{n=1..N-2} x[n] cos(pi n k / (N-1))     2 (N - 1)
+ *   DST-I   Y[k] = 2 sum_{n=0..N-1} x[n] sin(pi (n+1)(k+1) / (N+1))                     2 (N + 1)
+ * @endverbatim
+ * The method: the transform is exactly the real transform of the input extended by its own
+ * mirror image.
+ * @verbatim
+ *   DCT-I   M = N - 1, L = 2M. The input, extended even:
  *             e[0 .. M] = x[0 .. M],  e[M + j] = x[M - j], j = 1 .. M - 1
- *           R2C at L:  E[0 .. M], real;  Y[k] = Re E[k], k = 0 .. M
- *   DST-I   M = N + 1, L = 2M. The input extended odd:
+ *           R2C of L:  E[0 .. M], real;  Y[k] = Re E[k], k = 0 .. M
+ *   DST-I   M = N + 1, L = 2M. The input, extended odd:
  *             o[0] = 0,  o[j] = x[j - 1],  o[M] = 0,  o[M + j] = -x[N - j], j = 1 .. N
- *           R2C at L:  O[0 .. M], imaginary;  Y[k] = -Im O[k + 1], k = 0 .. N - 1
- * So a transform is one pass that extends, one R2C at L, one pass that takes the outputs from the half
- * spectrum. Each pass reads and writes whole vectors, 4 doubles at AVX2 and 8 at AVX-512, with a scalar tail.
- * The two shortest lengths have no FFT: DCT-I at N = 2 is (x0 + x1, x0 - x1), DST-I at N = 1 is 2 x0.
+ *           R2C of L:  O[0 .. M], imaginary;  Y[k] = -Im O[k + 1], k = 0 .. N - 1
+ * @endverbatim
+ * So a transform is one pass that extends, one R2C of L, and one pass that takes the outputs
+ * from the half spectrum. Each pass reads and writes whole vectors, 4 doubles at AVX2 and 8
+ * at AVX-512, with a scalar tail. The two shortest lengths need no real transform: DCT-I at
+ * N = 2 is (x0 + x1, x0 - x1), and DST-I at N = 1 is 2 x0.
  *
- * THE PLAN holds the R2C at L, out of place (a plan of the real door), and two work buffers allocated at
- * create: E, L doubles, the extended input; W, L + 2 doubles, its half spectrum. Either placement takes
- * out == in. A plan of T threads threads inside its real FFT; the passes run on the calling thread. Forward
+ * The plan holds the R2C of L, out of place (a plan from the create of a 1D real transform),
+ * and two work buffers that are allocated at create: E, L doubles, for the extended input;
+ * and W, L + 2 doubles, for its half spectrum. Both placements accept out == in. A plan for T
+ * threads threads inside its real transform; the passes run on the calling thread. Forward
  * and backward are the same transform.
  *
- * THE WISDOM (owner, 2026-11-14): the cell has its own row in the real shard --
- *   t=dct1 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dct and its real FFT under dct_
- *   t=dst1 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dst and its real FFT under dst_
- * (vw2_r2r_key, il/wisdom/wisdom2_real_il.h). The real FFT is a CHILD IN ROLE (il/real/real_child.h): created
- * against a private store seeded from the cell's row, it replays the recipe there or races, and what it banked
- * goes back onto the cell's row. Its race runs in the transform's role (il/real/real_role.h): every candidate
- * FFT is timed as one whole DCT-I or DST-I -- the extending pass, that FFT, the taking pass -- and the fastest
- * whole transform wins. The plan is placement-blind, so one row serves both placements. Under
- * VFFT_FLAG_ESTIMATE the FFT is planned by formulas, nothing is measured and no store is read or written.
+ * The store. The transform has a row of its own among the real rows:
+ * @verbatim
+ *   t=dct1 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dct, with its real transform under dct_
+ *   t=dst1 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dst, with its real transform under dst_
+ * @endverbatim
+ * (vw2_r2r_key in il/wisdom/wisdom2_real_il.h). The real transform is a child plan
+ * (il/real/real_child.h): it is created on a private store that is filled from that row; it
+ * reads its rows there, or races; and what it recorded goes back on the row. Its races run
+ * in the role of the transform (il/real/real_role.h): every candidate is timed as one whole
+ * DCT-I or DST-I (the pass that extends, the candidate, the pass that takes), and the
+ * fastest whole transform wins. The plan is the same for both placements, so one row is used
+ * for both. Under VFFT_FLAG_ESTIMATE the real transform is planned by formulas: nothing is
+ * measured, and no store is read or written.
  *
- * POSITION IN vfft.c: after il/real/dst.h and before the front door's create. */
+ * vfft.c includes it after il/real/dst.h, and before vfft_create.
+ */
 #ifndef VFFT_IL_REAL_DCT1_DST1_H
 #define VFFT_IL_REAL_DCT1_DST1_H
-#ifndef VFFT_FLOAT   /* FP64 only: the FP32 unit serves 1D C2C */
+#ifndef VFFT_FLOAT // double precision only: the float library has 1D complex transforms only
 
 #include <immintrin.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "il/real/real_child.h"   /* the real FFT as a child in role of the cell's row */
+#include "il/real/real_child.h" // the real transform as a child plan, on the row of the transform
 
-#define VFFT_TYPE1_NMAX 0x3FFFFFF0   /* the real FFT's length, 2 (N + 1), stays an int */
+#define VFFT_TYPE1_NMAX 0x3FFFFFF0 //!< so that 2 (N + 1), the real transform's length, fits an int
 
+//! The state of a DCT-I or DST-I plan; the plan struct holds it as type1.
 typedef struct vfft_type1_s
 {
-    int N;                     /* the transform's length */
-    int L;                     /* the real FFT's: 2 (N - 1) for DCT-I, 2 (N + 1) for DST-I */
-    int sine;                  /* 1 = DST-I, 0 = DCT-I */
-    struct vfft_plan_s *r2c;   /* the R2C at L, out of place (owned); NULL at the length served without one */
-    struct vfft_wisdom_s *S;   /* its private store: owned, never saved; NULL under VFFT_FLAG_ESTIMATE */
-    double *E;                 /* L doubles: the extended input */
-    double *W;                 /* L + 2 doubles: its half spectrum */
+    int N;                   //!< the length of the transform
+    int L;                   //!< the real transform's: 2 (N - 1) for DCT-I, 2 (N + 1) for DST-I
+    int sine;                //!< 1: DST-I; 0: DCT-I
+    struct vfft_plan_s *r2c; //!< the R2C of L, out of place; NULL at the length that needs none
+    struct vfft_wisdom_s *S; //!< its private store, never saved; NULL under VFFT_FLAG_ESTIMATE
+    double *E;               //!< L doubles: the extended input
+    double *W;               //!< L + 2 doubles: its half spectrum
 } vfft_type1_t;
 
-/* ── the extending passes ───────────────────────────────────────────────── */
+//! The passes that extend the input.
 
-/* DCT-I, M = N - 1: e[0 .. M] = x[0 .. M], e[M + j] = x[M - j], j = 1 .. M - 1. x and e apart. */
+/*! DCT-I, with M = N - 1: e[0 .. M] = x[0 .. M], and e[M + j] = x[M - j] for j = 1 .. M - 1. x
+ *  and e must not overlap. */
 static inline void _dct1_extend(const double *x, double *e, int N)
 {
     const int M = N - 1;
@@ -80,7 +97,8 @@ static inline void _dct1_extend(const double *x, double *e, int N)
         e[M + j] = x[M - j];
 }
 
-/* DST-I, M = N + 1: o[0] = 0, o[j] = x[j - 1], o[M] = 0, o[M + j] = -x[N - j], j = 1 .. N. x and o apart. */
+/*! DST-I, with M = N + 1: o[0] = 0, o[j] = x[j - 1], o[M] = 0, and o[M + j] = -x[N - j] for
+ *  j = 1 .. N. x and o must not overlap. */
 static inline void _dst1_extend(const double *x, double *o, int N)
 {
     const int M = N + 1;
@@ -107,9 +125,10 @@ static inline void _dst1_extend(const double *x, double *o, int N)
         o[M + j] = -x[N - j];
 }
 
-/* ── the taking passes ──────────────────────────────────────────────────── */
+//! The passes that take the outputs.
 
-/* DCT-I: y[k] = Re V[k], k = 0 .. N - 1, from the half spectrum V (interleaved, N bins). V and y apart. */
+/*! DCT-I: y[k] = Re V[k], for k = 0 .. N - 1, from the half spectrum V (interleaved, N bins).
+ *  V and y must not overlap. */
 static inline void _dct1_take(const double *V, double *y, int N)
 {
     int k = 0;
@@ -131,10 +150,11 @@ static inline void _dct1_take(const double *V, double *y, int N)
         y[k] = V[2 * k];
 }
 
-/* DST-I: y[k] = -Im V[k + 1], k = 0 .. N - 1, from the half spectrum V (interleaved, N + 2 bins). V and y apart. */
+/*! DST-I: y[k] = -Im V[k + 1], for k = 0 .. N - 1, from the half spectrum V (interleaved,
+ *  N + 2 bins). V and y must not overlap. */
 static inline void _dst1_take(const double *V, double *y, int N)
 {
-    const double *B = V + 2;   /* bin 1 */
+    const double *B = V + 2; //! bin 1
     int k = 0;
 #if defined(__AVX512F__)
     {
@@ -159,9 +179,9 @@ static inline void _dst1_take(const double *V, double *y, int N)
         y[k] = -B[2 * k + 1];
 }
 
-/* ── execute ────────────────────────────────────────────────────────────── */
+//! The execute.
 
-/* DCT-I of x into y (y may be x) */
+//! DCT-I of x into y; y may be x.
 static inline void _dct1_run(const vfft_type1_t *d, const double *x, double *y)
 {
     if (d->N == 2)
@@ -175,7 +195,7 @@ static inline void _dct1_run(const vfft_type1_t *d, const double *x, double *y)
     _vfft_exec6((vfft_plan)d->r2c, VFFT_FORWARD, d->E, NULL, d->W, NULL);
     _dct1_take(d->W, y, d->N);
 }
-/* DST-I of x into y (y may be x) */
+//! DST-I of x into y; y may be x.
 static inline void _dst1_run(const vfft_type1_t *d, const double *x, double *y)
 {
     if (d->N == 1)
@@ -188,14 +208,17 @@ static inline void _dst1_run(const vfft_type1_t *d, const double *x, double *y)
     _dst1_take(d->W, y, d->N);
 }
 
-/* the bound executors (vfft_plan_s.k1_exec, k1_go): never decline, either pointer pattern, either direction
- * (each transform is its own inverse) */
+/* The executors that the plan binds (k1_exec and k1_go). They never turn a transform down, and
+ * run the same in both directions: each transform is its own inverse. */
+
+//! DCT-I.
 static int _k1x_dct1(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
 {
     (void)dir;
     _dct1_run(h->type1, zin, zout);
     return 0;
 }
+//! DST-I.
 static int _k1x_dst1(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
 {
     (void)dir;
@@ -203,16 +226,17 @@ static int _k1x_dst1(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin
     return 0;
 }
 
-/* ── the role, create and destroy ───────────────────────────────────────── */
+//! The role, the create and the free.
 
-/* THE ROLE (il/real/real_role.h): one whole transform with the candidate FFT h inside, on the create's own
- * buffers x (the input) and y (the output) and the plan's work buffers. What every candidate of the real
- * door's races is timed as while the transform's FFT is created. */
+/*! The role (il/real/real_role.h): one whole transform with the candidate h inside, on buffers
+ *  of the create (x the input, y the output), with the work buffers of the plan. While the
+ *  real transform is created, every candidate of its races is timed in this way. */
 typedef struct
 {
     const vfft_type1_t *d;
     double *x, *y;
 } _type1_role_t;
+//! One whole DCT-I with the candidate h inside.
 static void _dct1_role_run(void *ctx, struct vfft_plan_s *h)
 {
     const _type1_role_t *r = (const _type1_role_t *)ctx;
@@ -221,6 +245,7 @@ static void _dct1_role_run(void *ctx, struct vfft_plan_s *h)
     _real_il_exec_any(h, d->E, d->W);
     _dct1_take(d->W, r->y, d->N);
 }
+//! One whole DST-I with the candidate h inside.
 static void _dst1_role_run(void *ctx, struct vfft_plan_s *h)
 {
     const _type1_role_t *r = (const _type1_role_t *)ctx;
@@ -230,6 +255,7 @@ static void _dst1_role_run(void *ctx, struct vfft_plan_s *h)
     _dst1_take(d->W, r->y, d->N);
 }
 
+//! Frees the state of the plan.
 static void _vfft_type1_destroy(vfft_type1_t *d)
 {
     if (!d)
@@ -242,9 +268,10 @@ static void _vfft_type1_destroy(vfft_type1_t *d)
     free(d);
 }
 
-/* THE DCT-I / DST-I DOOR: a VFFT_DCT1 or VFFT_DST1 request, 1D, one transform. est = 1 (VFFT_FLAG_ESTIMATE):
- * the real FFT planned by formulas, nothing measured, no store (W unused); est = 0: a child in role of the
- * cell's row in W. NULL with the reason on the error record. */
+/*! Creates the plan of a VFFT_DCT1 or VFFT_DST1 request: 1D, one transform. est = 1
+ *  (VFFT_FLAG_ESTIMATE): the real transform is planned by formulas, nothing is measured, and
+ *  W is not used. est = 0: it is a child plan on the row of the transform in W. Returns
+ *  NULL, with a warning, when the request is refused. */
 static vfft_plan _vfft_create_type1_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, int est)
 {
     const int N = cfg->n[0], sine = cfg->transform == VFFT_DST1, nmin = sine ? 1 : 2;
@@ -282,7 +309,7 @@ static vfft_plan _vfft_create_type1_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     d->L = sine ? 2 * (N + 1) : 2 * (N - 1);
     if (N > nmin)
     {
-        double *x = NULL, *y = NULL;   /* the races' input and output (measured plans) */
+        double *x = NULL, *y = NULL; //! the input and the output of the races (measuring plans)
         _type1_role_t role;
         _real_child_t rc;
         int changed = 0;
@@ -328,8 +355,9 @@ static vfft_plan _vfft_create_type1_il(const vfft_cfg_t *cfg, struct vfft_wisdom
         vfft_aligned_free(y);
         if (changed)
             _vw2_persist(W, cfg);
+        //! The warning of the create of the real transform stands: it names what was not built.
         if (!d->r2c)
-        {   /* the real door's own reason is on the record: it names the cell that could not be built */
+        {
             _vfft_type1_destroy(d);
             free(h);
             return NULL;
@@ -348,5 +376,5 @@ static vfft_plan _vfft_create_type1_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     return (vfft_plan)h;
 }
 
-#endif /* !VFFT_FLOAT */
-#endif /* VFFT_IL_REAL_DCT1_DST1_H */
+#endif // VFFT_FLOAT
+#endif // VFFT_IL_REAL_DCT1_DST1_H

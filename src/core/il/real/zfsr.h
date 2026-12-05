@@ -1,49 +1,52 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* zfsr.h - the real FOUR-STEP: the 1D real transform above ZTT-r's band on
- * the 1D c2c four-step's recipe (il/rank1/k1_fourstep.h), the Hermitian fold
- * acting on the mirror pairs through the Bailey plane.
+/*!
+ * @file zfsr.h
+ * @brief The real four-step: the 1D real transform above the lengths of the real ZTURN-T, on
+ *        the complex four-step, with the fold inside the pass that orders the output.
  *
- * x[N] is read as z[M], M = N/2, and the c2c four-step runs on it as it runs
- * for a 1D c2c request: the signal as N1 segments of N2 (M = N1 x N2), the
- * column chain across the segments, the inter-pass twiddle, the K=1 door's
- * plan on every segment (ZTURN-T at 2048 / 4096). Its SCRAMBLED class leaves
- * frequency k1(p) + N1*k2 at position k2 of segment p. The fold pairs bin f
- * with M - f, and there the pair is a SEGMENT PAIR at mirrored positions:
- *     (k1, k2)  <->  (N1 - k1, N2 - 1 - k2)      k1 > 0
- *     (0,  k2)  <->  (0,       N2 - k2)          the self-paired segment
- * so the fold is fused into the four-step's own order pass. r2c ends in ONE
- * sweep that reads a 16 x 16 block and its mirror block, folds, and writes
- * X[f] and X[M - f] as whole aligned runs in natural order; c2r starts with
- * the mirror sweep (runs of X in, the backward fold, both blocks into the
- * plane) and the four-step's last backward column stage writes the caller's
- * real plane. No fold pass, no natural transpose, no copy back: zr2c above
- * the ZTT band pays all three around the same child.
+ * x[N] is read as z[M], M = N/2, and the complex four-step (il/rank1/k1_fourstep.h) runs on
+ * it as it runs for a 1D complex request: the signal as N1 rows of N2 (M = N1 x N2), the
+ * column chain across the rows, the twiddle between the passes, and the 1D plan on every
+ * row. Its scrambled order leaves frequency k1(p) + N1 k2 at position k2 of row p. The fold
+ * of a real transform pairs bin f with bin M - f, and there the pair is a pair of rows, at
+ * mirrored positions:
+ * @verbatim
+ *   (k1, k2)  <->  (N1 - k1, N2 - 1 - k2)     k1 > 0
+ *   (0,  k2)  <->  (0,       N2 - k2)         the row that is paired with itself
+ * @endverbatim
+ * So the fold is done inside the pass that puts the output of the four-step in order. R2C
+ * ends in one sweep that reads a block of 16 x 16 and its mirror block, folds, and writes
+ * X[f] and X[M - f] as whole aligned runs, in natural order. C2R starts with the mirror of
+ * that sweep (runs of X in, the backward fold, both blocks into the plane), and the last
+ * backward column stage of the four-step writes the real output of the caller. There is no
+ * fold pass, no transpose to natural order and no copy back: zr2c at these lengths pays for
+ * all three, around the same child.
  *
- * THE SWEEP'S TWO LAWS (measured at 2^20, 2026-09-30: the c2c
- * order pass 361 us, zr2c's fold ~450; a first sweep with unaligned mirror
- * runs and the full pair tables cost ~1000):
- *   every output run leaves as whole aligned lines, streamed. X[f] for
- *     k1 = k1b..k1b+15 is an aligned run; its mirrors are the 15 upper
- *     entries of the aligned run [M-f0-16, M-f0-1], whose first entry is the
- *     mirror of k1b+16 -- so each block folds a SEVENTEENTH lane for that one
- *     entry (1/16 of the fold redone) and no store is ever split or read
- *     for ownership;
- *   the pair twiddle is factored, w^f = w^k1 * w^(N1*k2), from two small
- *     tables (N1 + 1 and N2/2 + 1 entries, once-rounded): the full pair
- *     tables are as large as the data and were two more memory streams.
+ * Two rules of the sweep. Without them it costs several times the order pass of the complex
+ * four-step.
+ * @verbatim
+ *   whole aligned lines  every output run leaves as whole aligned lines, streamed. X[f]
+ *                        for k1 = k1b .. k1b + 15 is an aligned run. Its mirrors are the 15
+ *                        upper entries of the aligned run [M - f0 - 16, M - f0 - 1], whose
+ *                        first entry is the mirror of k1b + 16. So each block folds a
+ *                        seventeenth lane for that one entry (1/16 of the fold is done
+ *                        twice), and no store is split, or has to read its line first
+ *   factored twiddles    the twiddle of a pair is w^f = w^k1 w^(N1 k2), from two small
+ *                        tables (N1 + 1 and N2/2 + 1 entries, each rounded once). Tables
+ *                        of the whole pairs are as large as the data: two more streams
+ *                        through memory
+ * @endverbatim
+ * The plane is the plan's own (M complex values), so both placements are the same sequence:
+ * the caller's buffer is read whole before it is written.
  *
- * The plane is the plan's own (M complex), so both placements are the same
- * pipeline: the caller's buffer is fully read before it is written.
- *
- * The plan input is the split (N1, N2) and the four-step's child: the real
- * door sweeps the splits of M at create, each split's child (the 2D plan at
- * N1 x N2, which carries its row plan at N2 as rp_*) racing into the plan's
- * own private store (k1_fourstep.h, _k1fs_store_new), races the best against
- * the other engines and banks eng=zfsr split=N1xN2 with the child's row in its
- * own words (fs_*; il/real/zrp_build.h, wisdom2_real_il.h).
- * Replay seeds the private store from that row: the shipped 2D and c2c
- * stores are never read or written.
+ * The plan is given the split (N1, N2) and the child of the four-step. The create of a 1D
+ * real transform tries the splits of M: the child of each split (the 2D plan of N1 x N2,
+ * which holds its row plan of N2 as rp_ tokens) races into a private store of the plan
+ * (_k1fs_store_new in il/rank1/k1_fourstep.h). The best split is raced against the other
+ * engines, and recorded as eng=zfsr split=N1xN2, with the rows of the child under fs_
+ * (il/real/zrp_build.h, il/wisdom/wisdom2_real_il.h). A later create fills the private store
+ * from that row. The 2D rows and the complex rows of the store are never read or written.
  */
 #ifndef VFFT_ZFSR_H
 #define VFFT_ZFSR_H
@@ -53,24 +56,26 @@
 #include <string.h>
 #include <immintrin.h>
 
-#include "k1_fourstep.h" /* the c2c four-step: plan, create, the scrambled class's execute */
-#include "tw_exact.h"    /* once-rounded cos/sin(2*pi*e/n) */
+#include "k1_fourstep.h" // the complex four-step: its plan, its create, its scrambled execute
+#include "tw_exact.h"    // cos and sin of 2 pi e / n, each rounded once
 
-#define VFFT_ZFSR_TB 16  /* the sweep's block: 16 x 16 complexes and its mirror block */
+#define VFFT_ZFSR_TB 16 //!< the block of the sweep: 16 x 16 complex values, and its mirror
 
-/* Defined in vfft.c with external linkage (the engagement counters' rule). */
+//! Counts the sweeps that ran threaded; defined in vfft.c.
 extern long _vfft_zfsr_mt_count;
 
+//! The plan of the real four-step. It frees everything that it points to.
 typedef struct vfft_zfsr_s
 {
     int N, M, N1, N2;
-    vfft_k1fs_plan_t *fs; /* the c2c four-step at M, SCRAMBLED class, out of place (owned) */
-    struct vfft_wisdom_s *S; /* the child's private store: the rows it serves from (owned) */
-    double *plane;        /* M complex: the four-step's plane (64-B aligned, owned) */
-    double *V;            /* (cos, sin)(2*pi*k1/N), k1 = 0..N1 (owned) */
-    double *U;            /* (cos, sin)(2*pi*N1*k2/N), k2 = 0..N2/2 (owned) */
+    vfft_k1fs_plan_t *fs;    //!< the complex four-step of M, in scrambled order, out of place
+    struct vfft_wisdom_s *S; //!< the private store of the child: the rows that it reads
+    double *plane;           //!< M complex values: the plane of the four-step, 64-byte aligned
+    double *V;               //!< (cos, sin)(2 pi k1 / N), k1 = 0 .. N1
+    double *U;               //!< (cos, sin)(2 pi N1 k2 / N), k2 = 0 .. N2/2
 } vfft_zfsr_plan_t;
 
+//! Frees the plan, with its child and the private store.
 static void vfft_zfsr_destroy(vfft_zfsr_plan_t *p)
 {
     if (!p) return;
@@ -82,16 +87,17 @@ static void vfft_zfsr_destroy(vfft_zfsr_plan_t *p)
     free(p);
 }
 
-/* does N have a real four-step at all: N/2 a power of two in the c2c
- * four-step's band (the fold sweep walks 16 x 16 blocks and their mirrors:
- * the c2c engine's non-pow2 splits, 2026-10-12, are not admitted here) */
+/*! Tells whether N has a real four-step at all: N/2 is a power of two among the lengths of the
+ *  complex four-step. The sweep of the fold walks blocks of 16 x 16 and their mirrors, so
+ *  the splits of the complex four-step that are not powers of two are not used here. */
 static inline int vfft_zfsr_band(int N)
 {
     return N >= 4 && (N & 1) == 0 && ((N / 2) & (N / 2 - 1)) == 0 && vfft_k1fs_band(N / 2);
 }
 
-/* S = the child's private store, empty (the child races into it) or seeded
- * (the child replays from it); the plan owns it from here, failure included */
+/*! Creates the plan. S is the private store of the child: empty (the child races into it), or
+ *  filled (the child reads its rows from it). The plan takes it over from here, and frees it
+ *  on a failure too. Returns NULL when the split cannot be used, or when memory runs out. */
 static vfft_zfsr_plan_t *vfft_zfsr_create(int N, int N1, int N2, struct vfft_wisdom_s *S,
                                           const vfft_cfg_t *cfg, int nthreads)
 {
@@ -113,7 +119,7 @@ static vfft_zfsr_plan_t *vfft_zfsr_create(int N, int N1, int N2, struct vfft_wis
     }
     p->N = N; p->M = M; p->N1 = N1; p->N2 = N2;
     p->S = S;
-    cc = *cfg;   /* the child's request: its own store, nothing persisted, nothing re-raced over it */
+    cc = *cfg; //! the request of the child: its own store, nothing saved, no new race
     cc.wisdom = (vfft_wisdom *)S;
     cc.wisdom_write = 0;
     cc.recalibrate = 0;
@@ -131,15 +137,15 @@ static vfft_zfsr_plan_t *vfft_zfsr_create(int N, int N1, int N2, struct vfft_wis
 }
 
 #if defined(__AVX512F__)
-#include "zfsr_avx512.h"   /* the gather, the scatter and the two sweeps at 512 bits, in place of the 256-bit ones */
+#include "zfsr_avx512.h" // the gather, the scatter and the two sweeps at 512 bits
 #else
-/* the block gathers and scatters. A block is k1 = k1b..k1b+15 (the segments
- * p_of_k1), k2 = k2b..k2b+15; its mirror block is the segments of N1 - k1 at
- * the positions N2-1-k2. Both land in a local buffer k2-major ([i][j] = the
- * bin k1b+j + N1*(k2b+i), and its partner at the same [i][j]): two complexes
- * turn as one 128-bit lane permute. The k1 = 0 lane of the mirror block
- * reads its own segment (a valid address); the self-paired segment is fixed
- * up after. */
+/*! Gathers a block and its mirror block. A block is k1 = k1b .. k1b + 15 (the rows p_of_k1)
+ *  and k2 = k2b .. k2b + 15; its mirror block is the rows of N1 - k1, at the positions
+ *  N2 - 1 - k2. Both go into a local buffer with k2 as the outer index: [i][j] is the bin
+ *  k1b + j + N1 (k2b + i), and its partner is at the same [i][j]. Two complex values are
+ *  transposed by one permute of 128-bit lanes. The lane k1 = 0 of the mirror block reads its
+ *  own row, which is a valid address; _zfsr_fix_fwd then corrects the row that is paired
+ *  with itself, after the sweep. */
 static inline void _zfsr_gather(const vfft_zfsr_plan_t *p, const double *plane, int k1b, int k2b,
                                 double *bufA, double *bufB)
 {
@@ -163,9 +169,9 @@ static inline void _zfsr_gather(const vfft_zfsr_plan_t *p, const double *plane, 
         }
     }
 }
-/* the scatter: both blocks into the plane, whole 32-B vectors at aligned
- * addresses (the plane is 64-B aligned, N2 and the block edges multiples of
- * 16 complexes), streamed */
+/*! Scatters both blocks into the plane: whole 32-byte vectors at aligned addresses, streamed.
+ *  The plane is aligned to 64 bytes, and both N2 and the edges of the blocks are multiples
+ *  of 16 complex values. */
 static inline void _zfsr_scatter(const vfft_zfsr_plan_t *p, double *plane, int k1b, int k2b,
                                  const double *bufA, const double *bufB)
 {
@@ -192,23 +198,29 @@ static inline void _zfsr_scatter(const vfft_zfsr_plan_t *p, double *plane, int k
     }
 }
 
-/* the block's lane twiddles w^(k1b + j), two lanes a vector, each value
- * doubled over its complex: (c_j, c_j, c_j+1, c_j+1) */
+/*! Loads the twiddles of the lanes of a block, w^(k1b + j): two lanes in a vector, each value
+ *  doubled over its complex value, as (c_j, c_j, c_j+1, c_j+1). */
 static inline void _zfsr_lane_tw(const vfft_zfsr_plan_t *p, int k1b, __m256d *vc, __m256d *vs)
 {
     int j;
     for (j = 0; j < VFFT_ZFSR_TB; j += 2)
     {
-        const __m256d v = _mm256_loadu_pd(p->V + 2 * (k1b + j));   /* (c_j, s_j, c_j+1, s_j+1) */
+        const __m256d v = _mm256_loadu_pd(p->V + 2 * (k1b + j)); //! (c_j, s_j, c_j+1, s_j+1)
         vc[j / 2] = _mm256_movedup_pd(v);
         vs[j / 2] = _mm256_permute_pd(v, 0xF);
     }
 }
 
-/* r2c's last sweep: the four-step's plane -> X (CCE, M + 1 bins, natural).
- * Per pair (f, m = M - f), A = Z[f], B = Z[m] (zr2c.h's fold), (c, s) =
- * cos/sin(2*pi*f/N):
- *     t = A - conj(B);  x = t * (1/2 - s/2, -c/2);  X[f] = conj(B) + x;  X[m] = conj(A - x) */
+/*!
+ * @brief The last sweep of R2C, over the rows k1 in [k1lo, k1hi): from the plane of the
+ *        four-step to X, the half spectrum of M + 1 bins, in natural order.
+ *
+ * For a pair (f, m = M - f), with A = Z[f] and B = Z[m] (the fold of il/real/zr2c.h), and
+ * with (c, s) = (cos, sin)(2 pi f / N):
+ * @verbatim
+ *   t = A - conj(B);   x = t (1/2 - s/2, -c/2);   X[f] = conj(B) + x;   X[m] = conj(A - x)
+ * @endverbatim
+ */
 static void _zfsr_sweep_fwd_range(const vfft_zfsr_plan_t *p, const double *plane, double *X, int k1lo, int k1hi)
 {
     const int N1 = p->N1, N2 = p->N2, M = p->M;
@@ -218,8 +230,10 @@ static void _zfsr_sweep_fwd_range(const vfft_zfsr_plan_t *p, const double *plane
     const int stream = (((uintptr_t)X & 31) == 0);
     __attribute__((aligned(64))) double bufA[VFFT_ZFSR_TB * VFFT_ZFSR_TB * 2];
     __attribute__((aligned(64))) double bufB[VFFT_ZFSR_TB * VFFT_ZFSR_TB * 2];
-    __attribute__((aligned(64))) double m16[VFFT_ZFSR_TB * 2];        /* the seventeenth lane's mirrors, per i */
-    __attribute__((aligned(64))) double mb[(VFFT_ZFSR_TB + 2) * 2];   /* one mirror run + the unused lane-0 slot */
+    /* m16 holds the mirrors of the seventeenth lane, for each i; mb holds one mirror run, and
+     * the slot of lane 0, which this run does not use. */
+    __attribute__((aligned(64))) double m16[VFFT_ZFSR_TB * 2];
+    __attribute__((aligned(64))) double mb[(VFFT_ZFSR_TB + 2) * 2];
     __m256d vc[VFFT_ZFSR_TB / 2], vs[VFFT_ZFSR_TB / 2];
     int k1b, k2b, i, j;
     for (k1b = k1lo; k1b < k1hi; k1b += VFFT_ZFSR_TB)
@@ -233,7 +247,7 @@ static void _zfsr_sweep_fwd_range(const vfft_zfsr_plan_t *p, const double *plane
         {
             const int cmax = N2 - 1 - k2b;
             _zfsr_gather(p, plane, k1b, k2b, bufA, bufB);
-            /* the seventeenth lane, k1 = k1b + 16: its mirrors only, two positions a vector */
+            //! The seventeenth lane, k1 = k1b + 16: its mirrors only, two positions in a vector.
             for (i = 0; i < VFFT_ZFSR_TB; i += 2)
             {
                 const __m256d a = _mm256_loadu_pd(a16row + 2 * (k2b + i));
@@ -267,10 +281,11 @@ static void _zfsr_sweep_fwd_range(const vfft_zfsr_plan_t *p, const double *plane
                     const __m256d xm = _mm256_xor_pd(_mm256_sub_pd(a, x), CONJ);
                     if (stream) _mm256_stream_pd(of + 2 * j, xf);
                     else _mm256_storeu_pd(of + 2 * j, xf);
-                    /* lanes (j, j+1) mirror to run slots (16-j, 15-j): slot 16 is lane 0's, not this run's */
+                    /* The lanes (j, j+1) go to the slots (16-j, 15-j) of the mirror run. Slot 16
+                     * belongs to lane 0, and not to this run. */
                     _mm256_storeu_pd(mb + 2 * (VFFT_ZFSR_TB - 1 - j), _mm256_permute2f128_pd(xm, xm, 0x01));
                 }
-                _mm_store_pd(mb, _mm_load_pd(m16 + 2 * i));   /* slot 0: the mirror of k1b + 16 */
+                _mm_store_pd(mb, _mm_load_pd(m16 + 2 * i)); //! slot 0: the mirror of k1b + 16
                 if (stream) for (j = 0; j < 2 * VFFT_ZFSR_TB; j += 4) _mm256_stream_pd(om + j, _mm256_load_pd(mb + j));
                 else        for (j = 0; j < 2 * VFFT_ZFSR_TB; j += 4) _mm256_storeu_pd(om + j, _mm256_load_pd(mb + j));
             }
@@ -278,8 +293,9 @@ static void _zfsr_sweep_fwd_range(const vfft_zfsr_plan_t *p, const double *plane
     }
     if (stream) _mm_sfence();
 }
-#endif /* the 256-bit gather, scatter and forward sweep */
-/* the self-paired segment k1 = 0: (0, k2) <-> (0, N2 - k2); its centre; DC and Nyquist */
+#endif // the 256-bit gather, scatter and forward sweep
+/*! The fold of the row that is paired with itself, k1 = 0, forward: (0, k2) with (0, N2 - k2);
+ *  its centre, bin M/2; and the bins 0 and M. */
 static void _zfsr_fix_fwd(const vfft_zfsr_plan_t *p, const double *plane, double *X)
 {
     const int N1 = p->N1, N2 = p->N2, M = p->M;
@@ -298,17 +314,23 @@ static void _zfsr_fix_fwd(const vfft_zfsr_plan_t *p, const double *plane, double
             X[2 * f] = Br + xr; X[2 * f + 1] = xi - Bi;
             X[2 * m] = Ar - xr; X[2 * m + 1] = xi - Ai;
         }
-        X[M] = r[2 * (N2 / 2)]; X[M + 1] = -r[2 * (N2 / 2) + 1];   /* bin M/2: conj(Z) */
+        X[M] = r[2 * (N2 / 2)]; X[M + 1] = -r[2 * (N2 / 2) + 1]; //! bin M/2: conj(Z)
         X[0] = z0r + z0i; X[1] = 0.0;
         X[2 * (size_t)M] = z0r - z0i; X[2 * (size_t)M + 1] = 0.0;
     }
 }
 
 #if !defined(__AVX512F__)
-/* c2r's first sweep: X (CCE) -> the four-step's plane, scaled 2x as zr2c's
- * backward fold is. Per pair, F = X[f], Mv = X[m]:
- *     t = F - conj(Mv);  cy = t * (s, -c);  E = F + conj(Mv)
- *     Zhat[f] = E - cy;  Zhat[m] = conj(E + cy) */
+/*!
+ * @brief The first sweep of C2R, over the rows k1 in [k1lo, k1hi): from X, the half spectrum,
+ *        to the plane of the four-step, scaled by 2 as the backward fold of zr2c is.
+ *
+ * For a pair, with F = X[f] and Mv = X[m]:
+ * @verbatim
+ *   t = F - conj(Mv);   cy = t (s, -c);   E = F + conj(Mv)
+ *   Zhat[f] = E - cy;   Zhat[m] = conj(E + cy)
+ * @endverbatim
+ */
 static void _zfsr_sweep_bwd_range(const vfft_zfsr_plan_t *p, const double *X, double *plane, int k1lo, int k1hi)
 {
     const int N1 = p->N1, N2 = p->N2, M = p->M;
@@ -349,8 +371,8 @@ static void _zfsr_sweep_bwd_range(const vfft_zfsr_plan_t *p, const double *X, do
     }
     _mm_sfence();
 }
-#endif /* the 256-bit backward sweep */
-/* the self-paired segment k1 = 0, the backward's */
+#endif // the 256-bit backward sweep
+//! The fold of the row that is paired with itself, k1 = 0, backward.
 static void _zfsr_fix_bwd(const vfft_zfsr_plan_t *p, const double *X, double *plane)
 {
     const int N1 = p->N1, N2 = p->N2, M = p->M;
@@ -369,17 +391,20 @@ static void _zfsr_fix_bwd(const vfft_zfsr_plan_t *p, const double *X, double *pl
             r[2 * k2] = Epr - yr; r[2 * k2 + 1] = Epi + yi;
             r[2 * (N2 - k2)] = Epr + yr; r[2 * (N2 - k2) + 1] = yi - Epi;
         }
-        r[2 * (N2 / 2)] = 2.0 * X[M]; r[2 * (N2 / 2) + 1] = -2.0 * X[M + 1];   /* bin M/2 */
+        r[2 * (N2 / 2)] = 2.0 * X[M]; r[2 * (N2 / 2) + 1] = -2.0 * X[M + 1]; //! bin M/2
         r[0] = X0 + XN; r[1] = X0 - XN;
     }
 }
 
-/* the sweep over the plan's threads: the k1 blocks cut evenly across the
- * workers (each block writes its own runs of X, or its own halves of the
- * plane's segments: disjoint, the output bitwise the serial walk), then the
- * self-paired segment. Runs on the caller thread only, before or after the
- * four-step -- never from a worker (the pool's nesting law). */
+/* The sweep on the threads of the plan: the blocks of k1 are cut evenly over the workers. Each
+ * block writes runs of X of its own, or its own halves of the rows of the plane, so the
+ * workers do not overlap, and the output equals that of the serial sweep bit for bit. Then
+ * comes the row that is paired with itself. The sweep runs on the calling thread only, before
+ * or after the four-step, and never from a worker: the thread pool does not nest. */
+
+//! The range of one worker.
 typedef struct { const vfft_zfsr_plan_t *p; const double *src; double *dst; int bwd, k1lo, k1hi; } _zfsr_sw_arg_t;
+//! Runs the range of one worker.
 static void _zfsr_sw_tramp(void *v)
 {
     const _zfsr_sw_arg_t *a = (const _zfsr_sw_arg_t *)v;
@@ -387,6 +412,7 @@ static void _zfsr_sw_tramp(void *v)
     if (a->bwd) _zfsr_sweep_bwd_range(a->p, a->src, a->dst, a->k1lo, a->k1hi);
     else _zfsr_sweep_fwd_range(a->p, a->src, a->dst, a->k1lo, a->k1hi);
 }
+//! Runs the sweep of one direction, serial or on the thread pool, and then the row k1 = 0.
 static void _zfsr_order_sweep(const vfft_zfsr_plan_t *p, const double *src, double *dst, int bwd)
 {
     const int T = thread_pool_workers_for(p->fs->nthreads);
@@ -413,17 +439,17 @@ static void _zfsr_order_sweep(const vfft_zfsr_plan_t *p, const double *src, doub
     else _zfsr_fix_fwd(p, src, dst);
 }
 
-/* r2c: x[N] (read as z[M]) -> X (N + 2 doubles). x == X is legal (the padded plane). */
+//! R2C: x[N], read as z[M], to X (N + 2 doubles). x == X is allowed: the padded array.
 static inline void vfft_zfsr_execute_fwd(const vfft_zfsr_plan_t *p, const double *x, double *X)
 {
     vfft_k1fs_execute_fwd(p->fs, x, p->plane);
     _zfsr_order_sweep(p, p->plane, X, 0);
 }
-/* c2r: X (N + 2 doubles) -> x[N], unnormalised (N * x). X == x is legal. */
+//! C2R: X (N + 2 doubles) to x[N], without normalization: N times x. X == x is allowed.
 static inline void vfft_zfsr_execute_bwd(const vfft_zfsr_plan_t *p, const double *X, double *x)
 {
     _zfsr_order_sweep(p, X, p->plane, 1);
     vfft_k1fs_execute_bwd(p->fs, p->plane, x);
 }
 
-#endif /* VFFT_ZFSR_H */
+#endif // VFFT_ZFSR_H

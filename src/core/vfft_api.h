@@ -1,54 +1,53 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* vfft_api.h - the public functions (include/vfft.h): vfft_create, vfft_execute,
- * vfft_execute_split, vfft_info and vfft_error. vfft_destroy is in vfft_execute.h, and
- * vfft_malloc and vfft_free are in vfft_memory.h.
+/*!
+ * @file vfft_api.h
+ * @brief The public functions of include/vfft.h: vfft_create, vfft_execute,
+ *        vfft_execute_split, vfft_info and vfft_error.
+ *
+ * vfft_destroy is in vfft_execute.h, and vfft_malloc and vfft_free are in vfft_memory.h.
  *
  * What is here, in reading order:
- *
+ * @verbatim
  *   _vfft_store_for_dir    the wisdom store of a directory, opened once for the process
  *   _vfft_api_translate    the caller's vfft_config_t into the internal request
  *   vfft_create            the CPU check, then _vfft_create_checked
  *   vfft_execute           the fast path, then _vfft_api_execute_slow
  *   vfft_execute_split     execute for a split plan
- *   vfft_info              a plan's buffer sizes, stride, thread count and engine
+ *   vfft_info              the buffer sizes of a plan, its stride, thread count and engine
  *   vfft_error             the reason of the last refusal on this thread
- *
- * The translation
- * ---------------
- * Nothing below this file reads a vfft_config_t. _vfft_api_translate turns it into a
- * vfft_cfg_t (common/plan/vfft_cfg.h), whose zero value means something else: a zeroed public
- * configuration is an interleaved, out-of-place transform in natural order on one thread.
- * The rules:
- *
- *   - Natural order is the default at every rank and in both layouts. Where a layout's own
- *     order is not natural (split complex transforms of rank 2 and above), the request names
- *     natural order.
+ * @endverbatim
+ * The translation. Nothing below this file reads a vfft_config_t. _vfft_api_translate turns
+ * it into a vfft_cfg_t (common/plan/vfft_cfg.h), whose zero value means something else: a
+ * zeroed public configuration is an interleaved, out-of-place transform in natural order on
+ * one thread. The rules:
+ * @verbatim
+ *   - Natural order is the default at every rank and in both layouts. Where the own order
+ *     of a layout is not natural (split complex transforms of rank 2 and above), the
+ *     request names natural order.
  *   - A real-to-real transform takes no layout, order or batch geometry.
- *   - The default batch is contiguous for interleaved complex transforms, and lane-major for
- *     real transforms and for the split layout.
+ *   - The default batch is contiguous for interleaved complex transforms, and lane-major
+ *     for real transforms and for the split layout.
  *   - A thread count of 0 or 1 is one thread.
  *   - A create without VFFT_FLAG_ESTIMATE plans by measuring. VFFT_FLAG_PATIENT names that
  *     default, and VFFT_FLAG_EXHAUSTIVE is refused.
  *   - VFFT_FLAG_ESTIMATE plans by formulas (il/estimate/). It serves the interleaved layout
  *     only, measures nothing and opens no wisdom store. It is refused together with
  *     VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE, and while an environment variable that
- *     selects a plan's choices is set.
+ *     selects a choice of a plan is set.
  *   - A C2R plan may overwrite its input unless VFFT_FLAG_PRESERVE_INPUT is set. Every
  *     other plan keeps its input unless VFFT_FLAG_DESTROY_INPUT is set. The two flags
  *     together are refused.
  *   - wisdom_dir names the store to use. It is loaded once for the process and kept, and a
  *     create saves its winners into it before it returns.
+ * @endverbatim
+ * Refusals. A function that refuses records why with _vfft_warn (common/support/diag.h). The
+ * text goes into a buffer of the calling thread, which vfft_error() returns. It is printed
+ * only under VFFT_FLAG_VERBOSE (for one create) or the environment variable VFFT_VERBOSE. A
+ * create starts with an empty buffer, and leaves it empty when it succeeds.
  *
- * Refusals
- * --------
- * A function that refuses records why with _vfft_warn (common/support/diag.h). The text goes
- * into a buffer of the calling thread, which vfft_error() returns. It is printed only under
- * VFFT_FLAG_VERBOSE (for one create) or the environment variable VFFT_VERBOSE. A create
- * starts with an empty buffer and leaves it empty when it succeeds.
- *
- * Where it sits: vfft.c includes this file after create, execute and the plan's reports, all
- * of which it calls.
+ * Where it sits. vfft.c includes this file after create, execute and the reports of a plan,
+ * all of which it calls.
  */
 #ifndef VFFT_API_H
 #define VFFT_API_H
@@ -62,7 +61,8 @@ static struct
     vfft_wisdom *w;
 } _vfft_api_stores[VFFT_API_MAX_STORES];
 static int _vfft_api_nstores = 0;
-//! The store of a directory, loaded on first use. The caller holds the create lock.
+/*! Returns the store of a directory, loaded on first use; NULL, with the reason recorded,
+ *  when it cannot be opened. The caller holds the create lock. */
 static vfft_wisdom *_vfft_store_for_dir(const char *dir)
 {
     int i;
@@ -95,8 +95,15 @@ static vfft_wisdom *_vfft_store_for_dir(const char *dir)
     return w;
 }
 
-/* Close the kept store of dir, so that the next create that names dir loads its files again.
- * A plan keeps nothing of a store once it is built, so this is safe while plans live. */
+/*!
+ * @brief Closes the kept store of a directory, so that the next create that names it loads
+ *        its files again.
+ *
+ * A plan keeps nothing of a store once it is built, so this is safe while plans live.
+ *
+ * @param dir  the directory
+ * @return 0; -1 when dir is NULL
+ */
 int vfft_wisdom_reread(const char *dir)
 {
     int i;
@@ -117,10 +124,17 @@ int vfft_wisdom_reread(const char *dir)
 // The estimate create. It stands after the table of stores, which it reads.
 #include "il/estimate/c2c_estimate_il.h"
 
-static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out); //!< defined below
+//! Defined below.
+static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out);
 
-/* _vfft_api_translate - the caller's configuration into the internal request. Returns 1, or
- * 0 when the configuration is refused, with the reason recorded. */
+/*!
+ * @brief Translates the caller's configuration into the internal request, by the rules of
+ *        the file header.
+ *
+ * @param p  the public configuration
+ * @param c  the internal request to fill
+ * @return 1; 0 when the configuration is refused, with the reason recorded
+ */
 static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
 {
     const unsigned known = VFFT_FLAG_PATIENT | VFFT_FLAG_EXHAUSTIVE | VFFT_FLAG_RECALIBRATE |
@@ -275,20 +289,21 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     c->rigor = VFFT_PATIENT;          //! every measuring create, with VFFT_FLAG_PATIENT or without
     c->recalibrate = (p->flags & VFFT_FLAG_RECALIBRATE) != 0;
     /* Out of place, a C2R plan may overwrite its input unless the caller keeps it. Every
-     * other plan keeps its input unless the caller lets it go. In place the input is the
-     * output. */
+     * other plan keeps its input unless the caller lets it go. In place, the input and the
+     * output are one buffer. */
     c->destroy_input = (p->flags & VFFT_FLAG_DESTROY_INPUT) != 0 ||
                        (p->transform == VFFT_C2R && !(p->flags & VFFT_FLAG_PRESERVE_INPUT));
     c->owned_buffers = (p->flags & VFFT_FLAG_OWN_PITCH) != 0;
     /* An empty path names no folder; most likely it is an unset variable read as "". It is
-     * refused, not taken for NULL, so that a winner never lands in a store that the caller
-     * did not name. */
+     * refused, and not taken for NULL: a winner must never land in a store that was not
+     * named by the caller. */
     if (p->wisdom_dir && !p->wisdom_dir[0])
     {
         _vfft_warn("vfft_create: wisdom_dir is an empty string: pass NULL for the library's own store, or a folder");
         return 0;
     }
-    if (p->wisdom_dir && !(p->flags & VFFT_FLAG_ESTIMATE)) //! the estimate reads no store, so none is opened
+    //! The estimate reads no store, so none is opened for it.
+    if (p->wisdom_dir && !(p->flags & VFFT_FLAG_ESTIMATE))
     {
         c->wisdom = _vfft_store_for_dir(p->wisdom_dir);
         if (!c->wisdom)
@@ -297,11 +312,20 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     return 1;
 }
 
-/* The executor entry of a plan created for more than one thread. It arms a pin for the
- * calling thread around the plan's executor, which is kept in k1_go_mt. The first fork-join
- * of the call places the thread on the core that the pool left for it, and the thread's
- * affinity is restored when the call returns (common/support/threads.h). A call that never
- * forks is not moved. */
+/*!
+ * @brief The executor entry of a plan created for more than one thread.
+ *
+ * It arms a pin for the calling thread around the executor of the plan, which is kept in
+ * k1_go_mt. The first hand-out of the call places the thread on the core that the pool left
+ * for it, and the affinity of the thread is restored when the call returns
+ * (common/support/threads.h). A call that never forks is not moved.
+ *
+ * @param h     the plan
+ * @param dir   the direction
+ * @param zin   the input
+ * @param zout  the output
+ * @return what the executor returns
+ */
 static int _vfft_k1_go_mt(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
 {
     thread_pool_pin_t *pin = thread_pool_caller_arm();
@@ -311,10 +335,19 @@ static int _vfft_k1_go_mt(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real
     return r;
 }
 
-/* vfft_create. The CPU check comes first (common/support/cpu_check.h): this function is
- * compiled for the baseline x86-64 instruction set, and it refuses on a CPU that lacks an
- * instruction set the library was built for, before any such instruction runs. */
+//! The create itself; defined after vfft_create.
 static vfft_plan _vfft_create_checked(const vfft_config_t *config);
+/*!
+ * @brief Creates a plan. The CPU check comes first.
+ *
+ * This function is compiled for the baseline x86-64 instruction set
+ * (common/support/cpu_check.h), and it refuses on a CPU that lacks an instruction set that
+ * the library was built for, before any such instruction runs. The create itself is
+ * _vfft_create_checked.
+ *
+ * @param config  the caller's configuration
+ * @return the plan; NULL when the request is refused, and vfft_error() then says why
+ */
 VFFT_BASELINE_FN vfft_plan vfft_create(const vfft_config_t *config)
 {
     const char *why;
@@ -325,6 +358,10 @@ VFFT_BASELINE_FN vfft_plan vfft_create(const vfft_config_t *config)
     }
     return _vfft_create_checked(config);
 }
+/*! The create itself. It translates the configuration, plans by measuring or by the estimate,
+ *  puts _vfft_k1_go_mt before the executors of a threaded plan, and notes the sizes of the
+ *  buffers, which the overlap test of vfft_execute reads. A create starts with an empty
+ *  reason buffer, and leaves it empty when it succeeds. */
 __attribute__((noinline)) static vfft_plan _vfft_create_checked(const vfft_config_t *config)
 {
     vfft_cfg_t c;
@@ -358,7 +395,8 @@ __attribute__((noinline)) static vfft_plan _vfft_create_checked(const vfft_confi
     if (h)
     {
         size_t a, b;
-        _vfft_api_sizes(h, &a, &b); //! the sizes that the overlap check reads; 0 when unknown, which checks nothing
+        //! The sizes that the overlap check reads; 0 when unknown, which checks nothing.
+        _vfft_api_sizes(h, &a, &b);
         h->span_in = a * sizeof(vfft_real);
         h->span_out = b * sizeof(vfft_real);
         _vfft_err_buf[0] = '\0';
@@ -366,17 +404,27 @@ __attribute__((noinline)) static vfft_plan _vfft_create_checked(const vfft_confi
     _vfft_verbose_tls = v0;
     return h;
 }
-//! 1 when the two buffers of an out-of-place call share no byte.
+//! Returns 1 when the two buffers of an out-of-place call share no byte.
 static inline int _vfft_api_disjoint(const struct vfft_plan_s *h, const vfft_real *in, const vfft_real *out)
 {
     const uintptr_t a = (uintptr_t)in, b = (uintptr_t)out;
     return a < b ? b - a >= h->span_in : a - b >= h->span_out;
 }
 
-/* Execute. vfft_execute serves interleaved and real-to-real plans, vfft_execute_split split
+/*!
+ * @brief The slow path of vfft_execute: every call that its fast path does not finish.
+ *
+ * vfft_execute serves interleaved and real-to-real plans, and vfft_execute_split serves split
  * plans. Both return 0 when the plan ran and -1 when the call was refused; vfft_error() says
- * why. A refusal further down is recognised by the reason that it recorded
- * (_vfft_warned_since, common/support/diag.h). */
+ * why. A refusal further down is known by the reason that it recorded (_vfft_warned_since,
+ * common/support/diag.h).
+ *
+ * @param h    the plan
+ * @param dir  the direction
+ * @param in   the input buffer
+ * @param out  the output buffer
+ * @return 0 when the plan ran; -1 when the call was refused
+ */
 static __attribute__((noinline)) int _vfft_api_execute_slow(vfft_plan h, vfft_dir_t dir, vfft_real *in, vfft_real *out)
 {
     const unsigned long long said = _vfft_warn_now();
@@ -391,7 +439,8 @@ static __attribute__((noinline)) int _vfft_api_execute_slow(vfft_plan h, vfft_di
      * overlap would corrupt it. */
     if (h && h->placement != VFFT_INPLACE && in && out && out != in && !_vfft_api_disjoint(h, in, out))
     {
-        const char *u = sizeof(vfft_real) == sizeof(float) ? "floats" : "doubles"; //! the element's name in the message
+        //! The name of the element in the message.
+        const char *u = sizeof(vfft_real) == sizeof(float) ? "floats" : "doubles";
         _vfft_warn("vfft_execute: the output buffer overlaps the input (it starts %td %s after it; this plan "
                    "reads %zu and writes %zu %s): an out-of-place plan takes two buffers that share no element, "
                    "or one buffer (out == in) -- nothing executed",
@@ -422,11 +471,20 @@ static __attribute__((noinline)) int _vfft_api_execute_slow(vfft_plan h, vfft_di
         thread_pool_caller_release(pin);
     return _vfft_warned_since(said) ? -1 : 0;
 }
-/* vfft_execute - the fast path. A plan with an executor that always completes the call
- * (k1_go) is entered after four compares, by a jump: this function keeps no stack frame, and
- * the executor's return value is the call's. Every other call goes to
- * _vfft_api_execute_slow. A plan created for more than one thread is entered through
- * _vfft_k1_go_mt. */
+/*!
+ * @brief Executes an interleaved or a real-to-real plan: the fast path.
+ *
+ * A plan with an executor that always completes the call (k1_go) is entered after four
+ * compares, by a jump: this function keeps no stack frame, and the return value of the
+ * executor is that of the call. Every other call goes to _vfft_api_execute_slow. A plan
+ * created for more than one thread is entered through _vfft_k1_go_mt.
+ *
+ * @param h    the plan
+ * @param dir  VFFT_FORWARD or VFFT_BACKWARD
+ * @param in   the input buffer
+ * @param out  the output buffer; equal to `in` for an in-place plan
+ * @return 0 when the plan ran; -1 when the call was refused, and vfft_error() says why
+ */
 int vfft_execute(vfft_plan h, vfft_dir_t dir, void *in, void *out)
 {
     vfft_real *s = (vfft_real *)in, *d = (vfft_real *)out;
@@ -440,6 +498,17 @@ int vfft_execute(vfft_plan h, vfft_dir_t dir, void *in, void *out)
     return _vfft_api_execute_slow(h, dir, s, d);
 }
 #ifndef VFFT_FLOAT // the float library has no split layout
+/*!
+ * @brief Executes a split plan.
+ *
+ * @param h       the plan
+ * @param dir     VFFT_FORWARD or VFFT_BACKWARD
+ * @param in_re   the real plane of the input
+ * @param in_im   the imaginary plane of the input
+ * @param out_re  the real plane of the output
+ * @param out_im  the imaginary plane of the output
+ * @return 0 when the plan ran; -1 when the call was refused, and vfft_error() says why
+ */
 int vfft_execute_split(vfft_plan h, vfft_dir_t dir,
                        const double *in_re, const double *in_im,
                        double *out_re, double *out_im)
@@ -461,8 +530,7 @@ int vfft_execute_split(vfft_plan h, vfft_dir_t dir,
 }
 #endif
 
-//! What vfft_info reports about a plan.
-//! a * b, or 0 with *ovf set when the product does not fit size_t.
+//! Returns a * b; 0, with *ovf set, when the product does not fit size_t.
 static size_t _vfft_api_mul(size_t a, size_t b, int *ovf)
 {
     if (a && b > (size_t)-1 / a)
@@ -472,8 +540,9 @@ static size_t _vfft_api_mul(size_t a, size_t b, int *ovf)
     }
     return a * b;
 }
-/* The doubles that an execute reads and writes (for a split plan, in each of its arrays).
- * Both are 0 when a product does not fit size_t; create has refused such a request already. */
+/*! Gives the number of elements that an execute reads (*in) and writes (*out); for a split
+ *  plan, in each of its arrays. Both are 0 when a product does not fit size_t; create has
+ *  refused such a request already. */
 static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out)
 {
     const int real = (h->transform == VFFT_R2C || h->transform == VFFT_C2R);
@@ -483,8 +552,8 @@ static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out
     const size_t Kp = K; //! the batch count of a split plan
     size_t lead = (size_t)h->N, last = (size_t)h->N, pts, half, a, b;
     int ovf = 0;
-    /* The last extent, and the product of the extents before it. Above rank 3 the first zero
-     * ends the extents. */
+    /* The last extent, and the product of the extents before it. Above rank 3, the first
+     * extent that is zero ends the list. */
     if (h->N4 > 0)
     {
         const int ext[7] = { h->N, h->N2, h->N3, h->N4, h->N5, h->N6, h->N7 };
@@ -538,9 +607,9 @@ static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out
     *in = a;
     *out = b;
 }
-/* The stride that vfft_info reports: the lane stride of a batch (in complex elements
- * interleaved, in doubles for a split array), or the row pitch in doubles of an in-place
- * real plan of rank 2 or 3. */
+/*! Returns the stride that vfft_info reports: the lane stride of a batch (in complex elements
+ *  for interleaved data, in doubles for a split array), or the row pitch in doubles of an
+ *  in-place real plan of rank 2 or 3. */
 static size_t _vfft_api_stride(const struct vfft_plan_s *h)
 {
     const int real = (h->transform == VFFT_R2C || h->transform == VFFT_C2R);
@@ -557,7 +626,17 @@ static size_t _vfft_api_stride(const struct vfft_plan_s *h)
     return h->K > 0 ? h->K : 1;
 }
 static int _vfft_info_checked(vfft_plan p, vfft_info_t *out);
-VFFT_BASELINE_FN int vfft_info(vfft_plan p, vfft_info_t *out) //!< the CPU check first, as in vfft_create
+/*!
+ * @brief Reports the buffer sizes, the stride, the thread count and the engine of a plan.
+ *
+ * The CPU check comes first, as in vfft_create. With p NULL it reports what does not depend
+ * on a plan: the version, the alignment and the number of cores.
+ *
+ * @param p    the plan, or NULL
+ * @param out  the report to fill
+ * @return 0; -1 when out is NULL, or the CPU check refuses
+ */
+VFFT_BASELINE_FN int vfft_info(vfft_plan p, vfft_info_t *out)
 {
     const char *why;
     if (vfft__cpu_lacks(&why))
@@ -567,6 +646,7 @@ VFFT_BASELINE_FN int vfft_info(vfft_plan p, vfft_info_t *out) //!< the CPU check
     }
     return _vfft_info_checked(p, out);
 }
+//! The report itself, behind the CPU check of vfft_info.
 __attribute__((noinline)) static int _vfft_info_checked(vfft_plan p, vfft_info_t *out)
 {
     const struct vfft_plan_s *h = (const struct vfft_plan_s *)p;
@@ -586,8 +666,11 @@ __attribute__((noinline)) static int _vfft_info_checked(vfft_plan p, vfft_info_t
     _vfft_api_sizes(h, &out->in_doubles, &out->out_doubles);
     return 0;
 }
-#ifndef VFFT_FLOAT                            // one vfft_error serves both precisions: the double library defines it
-VFFT_BASELINE_FN const char *vfft_error(void) //!< baseline code: it must run to report the CPU check's refusal
+#ifndef VFFT_FLOAT // one vfft_error serves both precisions: the double library defines it
+/*! Returns the reason of the last refusal on this thread; "" when there is none. It is
+ *  compiled for the baseline instruction set, so that it can report a refusal of the CPU
+ *  check on any CPU. */
+VFFT_BASELINE_FN const char *vfft_error(void)
 {
     return _vfft_err_buf;
 }

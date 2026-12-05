@@ -1,41 +1,57 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* lm_batch2d_il.h -- THE LANE-MAJOR 2D BATCH (docs/roadmap/lane_major_batch_design.md, step 6,
- * 2026-10-15): K >= 2 planes of N1 x N2 side by side, element (r, c) of transform t at
- * z[2 ((r N2 + c) K + t)]. Every axis is a column pass. The FIRST axis is one column pass of
- * N1 rows over N2 K lanes, the plane's full width: the 1D batch's descriptor (il2d_col at
- * rn = N2 K), walker, race and dense scratch, unchanged. The LAST axis is N1 blocks of the 1D
- * lane-major batch at (N2, K): block r is the contiguous N2 K complexes of row r of the first
- * axis, so the child is the 1D batch's own plan, in role on a private store (its recipe rides
- * on this cell's row as rp_*), run per block in place on the plane after the first axis. The
- * passes commute (no twiddle between them), so the backward runs the same order with the
- * backward kernels. Order: the first axis takes the cell's class (natural, or the scrambled
- * comb), the row child is natural, as the 2D tier's row child is. Threaded: the first axis
- * through its raced column forms, the blocks over the workers, each on its own clone of the
- * row child (a plan's scratch is not reentrant), the whole execute one threaded verdict
- * (cmt=) raced with the column pass's arms. Both placements: the column pass moves src -> dst
- * in its first stage, the rows run in place on dst. The 3D batch (rank3/lm_batch3d_il.h) runs
- * through the same walker and executor: its blocks are N2 N3 K complexes, its child this 2D
- * batch. Included after lm_batch_il.h (the 1D batch and the race) and before the door. */
+/*!
+ * @file lm_batch2d_il.h
+ * @brief The lane-major batch of 2D complex transforms: K planes of N1 x N2 side by side.
+ *
+ * Element (r, c) of transform t is at z[2 ((r N2 + c) K + t)]. Every axis is a column pass.
+ * The first axis is one column pass of N1 rows over N2 K lanes, the whole width of the
+ * plane: the descriptor of the 1D batch (il2d_col, with rn = N2 K), with its walk, its race
+ * and its dense scratch unchanged. The last axis is N1 blocks of the 1D lane-major batch of
+ * (N2, K): block r is the N2 K contiguous complex values of row r of the first axis. So the
+ * child plan is the plan of the 1D batch, built on a private store (its rows travel on the
+ * row of this plan, as rp_ tokens), and run for each block, in place on the plane, after
+ * the first axis.
+ *
+ * The two passes commute, since no twiddle lies between them: backward runs them in the same
+ * order, with the backward kernels. The first axis has the order of the request, natural or
+ * the scrambled order of the chain; the child is natural, as the row plan of a 2D plan is.
+ * On several threads the first axis runs in its raced threaded forms, and the blocks are
+ * split over the workers, each on a clone of the child, because the scratch of a plan
+ * cannot be shared. Whether the whole execute is threaded is one choice (cmt=), raced with
+ * the candidates of the column pass. Both placements: the column pass moves the data from
+ * the source to the destination in its first stage, and the blocks run in place on the
+ * destination.
+ *
+ * The batches of rank 3 and above (il/rank3/lm_batch3d_il.h) run through the same walk and
+ * the same executor: their blocks hold every extent after the first, times K, and their
+ * child is the batch one rank lower.
+ *
+ * vfft.c includes it after il/rank1/lm_batch_il.h, which holds the 1D batch and the race.
+ */
 #ifndef VFFT_IL_LM_BATCH2D_IL_H
 #define VFFT_IL_LM_BATCH2D_IL_H
 
-/* the row blocks: worker t runs blocks [lo, hi) of the plane through its own row plan (the
- * primary for the caller, clone t - 1 for a worker), each block in place */
+/*! The argument of one worker of the blocks. Worker t runs the blocks [lo, hi) of the plane,
+ *  each in place, through a child plan of its own: the child itself for the caller, and
+ *  clone t - 1 for another worker. */
 typedef struct { struct vfft_plan_s *h; double *z; vfft_dir_t dir; size_t lo, hi; int tid; } _lm2d_rows_arg_t;
+//! Runs the blocks of one worker.
 static void _lm2d_rows_tramp(void *v)
 {
     _lm2d_rows_arg_t *a = (_lm2d_rows_arg_t *)v;
     struct vfft_plan_s *h = a->h;
     struct vfft_plan_s *rp = a->tid > 0 ? h->lm_roww[a->tid - 1] : h->lm_row;
-    size_t blk = 2 * (size_t)h->N2 * (size_t)(h->N3 > 0 ? h->N3 : 1) * h->K;   /* the 3D batch's block: N2 N3 K */
+    //! A block: every extent after the first, times K, in doubles.
+    size_t blk = 2 * (size_t)h->N2 * (size_t)(h->N3 > 0 ? h->N3 : 1) * h->K;
     size_t r;
-    if (h->N4 > 0)   /* rank 4 to 7: every extent after the first */
+    if (h->N4 > 0)
         blk *= (size_t)h->N4 * (size_t)(h->N5 > 0 ? h->N5 : 1) * (size_t)(h->N6 > 0 ? h->N6 : 1) *
                (size_t)(h->N7 > 0 ? h->N7 : 1);
     for (r = a->lo; r < a->hi; r++)
         _vfft_exec6((vfft_plan)rp, a->dir, a->z + r * blk, NULL, a->z + r * blk, NULL);
 }
+//! Runs the child over the N1 blocks: on the workers, where the plan is threaded and has clones.
 static void _lm2d_rows(struct vfft_plan_s *h, double *z, vfft_dir_t dir)
 {
     _lm2d_rows_arg_t a[THREAD_POOL_MAX_DISPATCH];
@@ -60,8 +76,9 @@ static void _lm2d_rows(struct vfft_plan_s *h, double *z, vfft_dir_t dir)
     }
     thread_pool_run(T, _lm2d_rows_tramp, a, sizeof a[0]);
 }
-/* the executor (the lean door binds it: never declining): the first axis over the plane (the
- * volume), the blocks in place on the result */
+/*! The executor of the batch: the first axis over the plane (or the volume), and then the
+ *  blocks, in place on the result. il/il_execute.h binds it to the plan. It returns 0: it
+ *  never turns a transform down. */
 static int _lm2d_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
 {
     _lm_cols(h, zin, zout, dir == VFFT_BACKWARD);
@@ -69,9 +86,7 @@ static int _lm2d_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zi
     return 0;
 }
 
-/* the child's clones (the 2D batch's row child, the 3D batch's 2D child), T - 1 of them from its store (they replay what the primary banked),
- * each structurally equivalent to the primary (_tc_clone_equiv's lane-major branch); any failure
- * drops the set and the rows stay serial */
+//! Frees the clones of the child.
 static void _lm2d_clones_drop(struct vfft_plan_s *h)
 {
     int t;
@@ -82,6 +97,10 @@ static void _lm2d_clones_drop(struct vfft_plan_s *h)
     h->lm_roww = NULL;
     h->lm_roww_n = 0;
 }
+/*! Builds the clones of the child plan (the 1D batch of a 2D batch, the 2D batch of a 3D
+ *  batch): T - 1 of them, created from the store of the child, so that they repeat what the
+ *  child recorded. Each is checked to be equivalent to the child (_tc_clone_equiv). Any
+ *  failure frees the set, and the blocks then run on one thread. Returns 1 when built. */
 static int _lm2d_clones_build(struct vfft_plan_s *h, const vfft_cfg_t *rc, int T)
 {
     const int n = (T > THREAD_POOL_MAX_DISPATCH ? THREAD_POOL_MAX_DISPATCH : T) - 1;
@@ -115,11 +134,12 @@ static int _lm2d_clones_build(struct vfft_plan_s *h, const vfft_cfg_t *rc, int T
     return 1;
 }
 
-/* ── THE DOOR: the lane-major 2D c2c batch's create ──────────────────────── */
+/*! Creates the plan of a lane-major batch of 2D complex transforms. Returns NULL, with a
+ *  warning, when the request is refused. */
 static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, size_t K)
 {
     const int T = _vfft_plan_threads(cfg), N1 = cfg->n[0], N2 = cfg->n[1];
-    const int ord = vfft_policy_ord_rankn(cfg);   /* the cell's order class: the first axis carries it */
+    const int ord = vfft_policy_ord_rankn(cfg); //! the order of the request: the first axis has it
     const size_t lanes = (size_t)N2 * K;
     vw2_ilcol_key_t ck;
     vw2_key_t pk;
@@ -137,7 +157,7 @@ static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
     }
     memset(&ck, 0, sizeof ck);
     ck.rank = 2; ck.n0 = N1; ck.n1 = (size_t)N2; ck.n2 = K; ck.ord = ord; ck.nthreads = T; ck.lm = 1;
-    /* the Bluestein inner's chain provider for this create, as the 2D create sets it: the lanes are the width */
+    //! The context for the chain of a Bluestein, as a 2D create sets it: the row is the lanes.
     _il2d_blu_ctx.W = W;
     _il2d_blu_ctx.cfg = cfg;
     _il2d_blu_ctx.N2 = lanes;
@@ -147,7 +167,7 @@ static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
     if (!_il2d_col_build(W, cfg, &ck, N1, lanes, vfft_policy_lm_axis_nat(ord), &col, forms, sizeof forms,
                          &bwl, &btf, &bro, &bcmt, &bcmtt, &bblu, &oom))
     {
-        if (!oom)   /* out of memory: the builder's reason stands */
+        if (!oom) //! out of memory: the warning of the builder stands
             _vfft_warn("vfft_create: lane-major interleaved 2D batch %dx%d x %zu: no column pass serves the first axis "
                        "(the column builder refused); unsupported", N1, N2, K);
         return NULL;
@@ -169,12 +189,12 @@ static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
     h->il2d_col = col;
     h->il2d_col.N = N1;
     h->il2d_col.rn = lanes;
-    h->il2d_col.wl = 0;      /* the batch runs unbanded: the row axis is the child's, never fused here */
+    h->il2d_col.wl = 0; //! no bands: the last axis is the child's, and is never folded in
     h->il2d_col.cut = 0;
     h->il2d_col.tfuse = 0;
     h->il2d_col.wc = 0;
-    /* THE ROW CHILD IN ROLE (owner, 2026-10-02): the 1D lane-major batch at (N2, K) on its own
-     * store, seeded from this cell's row (rp_*); it never reads or writes a 1D row */
+    /* The child plan: the 1D lane-major batch of (N2, K), on a private store that is filled
+     * from the row of this plan (rp_). It never reads or writes a 1D row. */
     vw2__ilcol_key(&ck, &pk);
     h->lm_rowS = vfft_child_store_for(&W->vw2, &pk, "rp_");
     memset(&rc, 0, sizeof rc);
@@ -191,8 +211,9 @@ static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
     rc.wisdom = (vfft_wisdom *)h->lm_rowS;
     rc.recalibrate = cfg->recalibrate;
     h->lm_row = h->lm_rowS ? (struct vfft_plan_s *)_vfft_create_cfg(&rc) : NULL;
+    //! The warning gives the reason of the child first, and then says whose child it was.
     if (!h->lm_row)
-    {   /* the child's own reason first (an out of memory among them), then whose child it was */
+    {
         char why[VFFT_ERR_CAP];
         snprintf(why, sizeof why, "%s", h->lm_rowS ? _vfft_err_buf : "vfft_create: out of memory (the row child's store)");
         _vfft_warn("%s [the row child of the lane-major interleaved 2D batch %dx%d x %zu]", why, N1, N2, K);
@@ -201,24 +222,29 @@ static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
         free(h);
         return NULL;
     }
+    //! The clones come before the race: its threaded candidates run the blocks on them.
     if (T > 1)
-    {   /* the clones before the race: its threaded arms run the blocks over them */
-        rc.recalibrate = 0;   /* a clone replays what the primary banked */
+    {
+        rc.recalibrate = 0; //! a clone repeats what the child recorded
         (void)_lm2d_clones_build(h, &rc, T);
     }
+    //! The scratch of the serial dense lane tiles of the first axis.
     if (T <= 1 && !h->il2d_col.blu && !h->il2d_col.tpc)
-        (void)_lm_sscr_build(&h->il2d_col, N1, lanes, 1);   /* the first axis's serial dense tiles' scratch */
+        (void)_lm_sscr_build(&h->il2d_col, N1, lanes, 1);
+    /* Out of memory in the race, which has warned. The plan has not retained the thread pool
+     * yet (vfft_create retains it for the plan that it returns), so the destroy must not
+     * release it: nthreads = 1 skips the release. */
     if (_lm_race(h, W, cfg, &ck, bcmt))
-    {   /* OUT OF MEMORY in the race (its reason recorded). Not retained yet (the front door retains the plan it
-         * returns): its own release is skipped */
+    {
         h->nthreads = 1;
         vfft_destroy((vfft_plan)h);
         return NULL;
     }
     if (!h->il2d_col.colmt)
-        _lm2d_clones_drop(h);   /* a serial verdict runs the blocks on the primary alone */
+        _lm2d_clones_drop(h); //! serial: the blocks run on the child alone
+    //! The rows of the child go on the row of this plan; so do those of a turned prime pass.
     if (W && !W->vw2_off_2d)
-    {   /* the row child's recipe onto the cell's row (and a turned prime pass's, as the 1D create banks it) */
+    {
         int changed = vfft_child_row_update(&W->vw2, &pk, "rp_", h->lm_rowS);
         if (h->il2d_col.tpcS)
             changed |= vfft_child_row_update(&W->vw2, &pk, "tpc_", h->il2d_col.tpcS);
@@ -226,6 +252,6 @@ static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
             _vw2_persist(W, cfg);
     }
     (void)bcmtt; (void)bwl; (void)btf; (void)bro; (void)bblu;
-    return (vfft_plan)h;   /* the door binds _lm2d_exec (il_execute.h) */
+    return (vfft_plan)h; //! il/il_execute.h binds _lm2d_exec
 }
-#endif /* VFFT_IL_LM_BATCH2D_IL_H */
+#endif // VFFT_IL_LM_BATCH2D_IL_H

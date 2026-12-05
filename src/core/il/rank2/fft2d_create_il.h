@@ -1,25 +1,30 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* fft2d_create_il.h — the rank-2 CREATE, interleaved tier.
+/*!
+ * @file fft2d_create_il.h
+ * @brief The create of the interleaved 2D plans, complex and real, and of the contiguous
+ *        batches of rank 2 to 7.
  *
- * The native IL 2D serving (lay=il): the c2c tier (any placement) and the
- * real tier (out of place), plus the PLANE QUEUE that serves howmany > 1 —
- * and, since 2026-10-18, the same queue one rank up: the VOLUME QUEUE, a
- * contiguous rank-3 batch over the single-volume rank-3 plan (il_create.h
- * sends it here; the batch laws are policy_il.h's).
- * Split is not a fallback of IL: every cell here serves natively or refuses
- * loudly. The IL create (il/il_create.h) chooses the
- * tier; the passes, MT and racers live in il/rank2/il2d_tier.h.
+ * _vfft_create_2d_il builds the plan of one 2D transform: it settles the column pass, the
+ * row plan and every form that the plan can take, in an order in which each race runs on
+ * what the earlier ones chose, and records the choices on the row of the plan. The passes,
+ * their threaded forms and the races themselves are in il/rank2/il2d_tier.h; the row pass
+ * and the column plan of a real plan are in il/rank2/il2d_real_plan.h. _vfft_create_pq_il
+ * builds a contiguous batch (il/rank2/plane_queue.h) over the plan of one transform.
+ * il/il_create.h chooses between them.
  *
- * POSITION IN vfft.c IS LOAD-BEARING: calls file-scope statics of vfft.c, so
- * it is included (via the dispatcher) after those are defined.
+ * A request that cannot be served is refused with a warning. The split library is never
+ * used in place of the interleaved one.
+ *
+ * Its place in vfft.c matters: it calls static functions of vfft.c, so il/il_create.h
+ * includes it after they are defined.
  */
 #ifndef VFFT_IL_FFT2D_CREATE_IL_H
 #define VFFT_IL_FFT2D_CREATE_IL_H
 
-/* one instance over the probe seed: out of place seed -> buf; in place buf
- * re-laid from the seed and run in == out, as the queue runs it (an in-place
- * real plan refuses a distinct destination at the execute door, 2026-10-18) */
+/*! Runs one plan of the check on the seed plane: out of place, from the seed into buf; in
+ *  place, buf is laid from the seed and the plan runs with its input as its output, as the
+ *  batch runs it. A real plan in place refuses a destination of its own. */
 static void _pq_probe_run(struct vfft_plan_s *p, vfft_dir_t dir, int ip,
                           const vfft_real *seed, vfft_real *buf, size_t sn)
 {
@@ -31,10 +36,11 @@ static void _pq_probe_run(struct vfft_plan_s *p, vfft_dir_t dir, int ip,
     else
         _vfft_exec6((vfft_plan)p, dir, (vfft_real *)seed, NULL, buf, NULL);
 }
-/* the probe's compare over its region -- rows of cols doubles at pitch (one row
- * of the whole block, or an in-place c2r's real columns: the pad after a row's
- * reals is nobody's contract, and two plans leave it differently): the largest
- * magnitude, the largest difference, and whether the region is bitwise */
+/*! Compares two outputs of the check over its region: rows of cols doubles, at the given
+ *  pitch. The region is one row of the whole block; or, for C2R in place, the real columns:
+ *  the pad after the reals of a row belongs to no output, and two plans leave it differently.
+ *  It gives the largest magnitude, the largest difference, and whether the two regions are
+ *  the same bit for bit. */
 static void _pq_probe_cmp(const vfft_real *a, const vfft_real *b, size_t rows, size_t pitch,
                           size_t cols, vfft_real *mx, vfft_real *md, int *same)
 {
@@ -54,7 +60,7 @@ static void _pq_probe_cmp(const vfft_real *a, const vfft_real *b, size_t rows, s
     }
 }
 
-/* a clone set torn down: the plans destroyed, the array freed, the count zeroed */
+//! Frees a set of clones: the plans and the array; the count is set to zero.
 static void _pq_drop_clones(struct vfft_plan_s ***set, int *n)
 {
     int t;
@@ -67,22 +73,32 @@ static void _pq_drop_clones(struct vfft_plan_s ***set, int *n)
     *n = 0;
 }
 
-/* howmany > 1: the PLANE QUEUE at rank 2 and, one rank up, the VOLUME QUEUE
- * at rank 3 (2026-10-18): one primary K = 1 plan at the caller's T, run K
- * times at the per-transform distances (the dispatcher refused every layout,
- * geometry and transform it cannot express). Rank 4 to 7 (2026-11-22): the
- * same queue over the rank-N c2c tier's plan, and out of place over the real
- * plan of that rank (rank3/fftnd_realn_il.h). */
+/*!
+ * @brief Creates a contiguous batch of K transforms of rank 2 to 7 (il/rank2/plane_queue.h).
+ *
+ * The batch is a wrapper over one plan of a single transform, built for the thread count of
+ * the caller and run K times, at the distance from one transform to the next. The caller of
+ * this function has already refused every layout, geometry and transform that the wrapper
+ * cannot hold. Rank 2 is a batch of planes, rank 3 of volumes, and rank 4 to 7 of blocks:
+ * complex in either placement, and real out of place (il/rank3/fftnd_realn_il.h). On
+ * several threads, the clones of the queue and of the groups are built and checked here,
+ * and the way that the batch runs is read from its row or raced.
+ *
+ * @param cfg  the request
+ * @param W    the wisdom bundle
+ * @param K    the number of transforms
+ * @return the plan; NULL when the plan of a single transform cannot be created
+ */
 static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
                                     struct vfft_wisdom_s *W,
                                     size_t K)
 {
-    const int rankq = cfg->dims;   /* 2, 3; 4 to 7: c2c (the rank-N tier's plan) */
+    const int rankq = cfg->dims;      //! the rank: 2 to 7
     const int rank3 = (rankq == 3);
     const int N1q = cfg->n[0], N2q = cfg->n[1], N3q = rankq >= 3 ? cfg->n[2] : 0;
-    size_t leadq = 1;                                                         /* the extents before the last axis */
+    size_t leadq = 1;                 //! the product of the extents before the last
     const size_t lastq = (size_t)cfg->n[rankq - 1];
-    const size_t hlq = lastq / 2 + 1;                                         /* the CCE row's bins */
+    const size_t hlq = lastq / 2 + 1; //! the bins of a half-spectrum row
     const int ipq = (cfg->placement == VFFT_INPLACE);
     char shape[96];
     vfft_cfg_t ic;
@@ -102,16 +118,17 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
     }
     ic = *cfg;
     ic.howmany = 1;
-    ic.destroy_input = 0;   /* the permission is the K = 1 plan's own (policy_il.h): the queue's
-                             * primary and its serial clones must be ONE plan -- a threaded
-                             * queue's primary is not eligible while its clones would be -- and
-                             * the clone probe reads one plane through every instance */
+    /* The leave to overwrite the input belongs to the plan of a single transform
+     * (il/planning/policy_il.h). The first plan and its serial clones have to be one and the
+     * same plan, and with that leave a threaded first plan would not qualify where its
+     * clones would. The check of the clones also reads one plane through every plan. */
+    ic.destroy_input = 0;
     h = (struct vfft_plan_s *)calloc(1, sizeof *h);
     if (!h)
         return NULL;
-    _il2d_part_depth++;   /* a plane of a batch: its finished rows keep the streamed store (il2d_tier.h) */
+    _il2d_part_depth++;                              //! a plane of a batch (_il2d_part_depth)
     h->pq_inner =
-        (struct vfft_plan_s *)_vfft_create_cfg(&ic); /* warns itself */
+        (struct vfft_plan_s *)_vfft_create_cfg(&ic); //! it warns by itself
     _il2d_part_depth--;
     if (!h->pq_inner)
     {
@@ -124,8 +141,9 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
     h->N = N1q;
     h->N2 = N2q;
     h->N3 = N3q;
+    //! Rank 4 to 7: the extents after the third.
     if (rankq > 3)
-    {   /* rank 4 to 7: the extents after the third */
+    {
         h->N4 = cfg->n[3];
         h->N5 = rankq > 4 ? cfg->n[4] : 0;
         h->N6 = rankq > 5 ? cfg->n[5] : 0;
@@ -134,17 +152,18 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
     h->K = K;
     h->nthreads = _vfft_plan_threads(cfg);
     h->pq_n = K;
-    /* the per-transform distances in doubles: a block of the transform's own
-     * size, one after another (the geometry contract of include/vfft.h) */
+    /* The distance from one transform to the next, in doubles: a block of the size of one
+     * transform, one after another, which is the contiguous geometry of a batch. */
     if (cfg->transform == VFFT_C2C)
     {
         h->pq_sdist = 2 * leadq * lastq;
         h->pq_ddist = h->pq_sdist;
     }
     else if (ipq)
-    {   /* in place (2026-10-18): one padded plane or volume per transform,
-         * every row 2 (N_last/2 + 1) doubles, the reals first and the bins
-         * over them -- the K = 1 in-place contract, K times */
+    {
+        /* In place: one padded plane or volume for each transform, every row of
+         * 2 (N_last/2 + 1) doubles, with the reals first and the bins over them: the layout of
+         * a single transform in place, K times. */
         h->pq_sdist = 2 * leadq * hlq;
         h->pq_ddist = h->pq_sdist;
     }
@@ -158,25 +177,23 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
         h->pq_sdist = 2 * leadq * hlq;
         h->pq_ddist = leadq * lastq;
     }
-    /* queue clones: SERIAL instances (a queue worker must not
-     * nest-dispatch), wisdom-served from the verdicts the
-     * primary just banked, each BITWISE-verified on a probe
-     * plane — any mismatch tears the set down and the loop
-     * serves. */
+    /* The clones of the queue: serial plans, because a worker of the queue must not ask the
+     * pool for workers. They are created from the rows that the first plan has just recorded,
+     * and each is checked on one plane. Any mismatch frees the set, and the batch then runs
+     * as the loop over its transforms. */
     if (h->nthreads > 1 && K >= 2)
     {
-        /* h->nthreads is already <= the live setting
-         * (_vfft_plan_threads), so the pool's one clamp = the
-         * plan snapshot bounded by the pool and the dispatch
-         * array; _pq_execute takes the same clamp on pq_wn. */
+        /* h->nthreads is at most the live setting already (_vfft_plan_threads), so the pool
+         * bounds it by its workers and by the size of the argument array. _pq_execute bounds
+         * pq_wn in the same way. */
         int T = thread_pool_workers_for(h->nthreads);
         const vfft_dir_t pd = (cfg->transform == VFFT_C2R)
                                   ? VFFT_BACKWARD
                                   : VFFT_FORWARD;
         vfft_real *ps, *p0, *p1;
         int t, ok = 1;
-        /* the probe's compare region: the whole block, or an in-place c2r's real
-         * columns (leadq rows of lastq reals at the padded pitch) */
+        /* The region that the check compares: the whole block; or, for C2R in place, the real
+         * columns: leadq rows of lastq reals, at the padded pitch. */
         const int c2r_ip = ipq && cfg->transform == VFFT_C2R;
         const size_t prow = c2r_ip ? leadq : 1;
         const size_t ppitch = c2r_ip ? 2 * hlq : h->pq_ddist;
@@ -185,12 +202,10 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
             T = (int)K;
         ic.nthreads = 1;
         ic.wisdom_write = 0;
-        ic.recalibrate = 0;   /* the PRIMARY above kept the caller's flag
-                               * and has already re-raced and banked; a
-                               * clone that also carried it would re-race
-                               * the same cell T more times, against the
-                               * clones' law above ("wisdom-served from
-                               * the verdicts the primary just banked") */
+        /* The first plan kept the flag of the caller, and has raced and recorded already. A
+         * clone with the flag would race the same plan T more times, where a clone is meant
+         * to repeat what the first plan recorded. */
+        ic.recalibrate = 0;
         ps = (vfft_real *)vfft_aligned_alloc(h->pq_sdist * sizeof(vfft_real));
         p0 = (vfft_real *)vfft_aligned_alloc(h->pq_ddist * sizeof(vfft_real));
         p1 = (vfft_real *)vfft_aligned_alloc(h->pq_ddist * sizeof(vfft_real));
@@ -201,20 +216,19 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
             size_t i2;
             for (i2 = 0; i2 < h->pq_sdist; i2++)
                 ps[i2] = 1.0 + 1e-6 * (double)(i2 & 511);
-            /* THE PROBE (field trial V18, 2026-10-14): the clones replay
-             * the T=1 row and the primary its own T row -- two plans that
-             * may differ at the rounding level, so a bitwise match against
-             * the primary failed whenever the rows differed and the queue
-             * never engaged. What the queue needs is that every worker
-             * computes the SAME transform: the clones must agree bitwise
-             * among themselves (one plan, replayed), and with the primary
-             * to a tolerance that catches a broken clone, not a different
-             * rounding. An in-place inner runs every instance on its own
-             * copy of the seed, in == out (_pq_probe_run). */
+            /* The check. The clones are created from the row of one thread, and the first plan
+             * from the row of its own thread count: two plans that may differ in their
+             * rounding. A demand for the same bits as the first plan would fail whenever the
+             * rows differ, and the queue would never run. What the queue needs is that every
+             * worker computes the same transform. So the clones have to agree among
+             * themselves bit for bit (they are one plan, repeated), and with the first plan to
+             * a tolerance that catches a broken clone and not another rounding. A plan in
+             * place runs every one of them on its own copy of the seed, with its input as its
+             * output, as _pq_probe_run does. */
             _pq_probe_run(h->pq_inner, pd, ipq, ps, p0, h->pq_sdist);
             for (t = 0; t < T && ok; t++)
             {
-                _il2d_part_depth++;   /* a plane of the batch, as the primary */
+                _il2d_part_depth++; //! a plane of a batch, as the first plan
                 h->pq_w[t] =
                     (struct vfft_plan_s *)_vfft_create_cfg(&ic);
                 _il2d_part_depth--;
@@ -223,9 +237,9 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
                     ok = 0;
                     break;
                 }
+                //! The first clone: the reference for the rest, within 1e-10 of the first plan.
                 if (t == 0)
-                {   /* the first clone: the reference for the others, and
-                     * within 1e-10 of the primary */
+                {
                     double mx, md;
                     int same;
                     _pq_probe_run(h->pq_w[0], pd, ipq, ps, p1, h->pq_sdist);
@@ -259,16 +273,19 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
                 h->pq_w = NULL;
                 h->pq_wn = 0;
             }
-            /* THE GROUPS ARM's clones (2026-10-19; policy_il.h, vfft_policy_pq_groups_ok): K
-             * instances at G = T / K threads, each the one-volume cell's plan at G -- it reads
-             * the cell's nthreads=G row (the first races a miss and the rest replay it
-             * in-process; the rows ride the primary's persist, wisdom_write = 0 as the serial
-             * clones'; under RECALIBRATE the first carries the flag and re-races its G row, the
-             * rest replay) -- and must run as a group (fftnd_real_il.h, _ilndr_group_ok). The
-             * same probe: the first within 1e-10 of the primary, the rest bitwise the first. A
-             * declined plan, a clone that did not build, or a failed probe = no set: the arm
-             * is absent from the race. */
-            if (h->pq_wn > 0 && rankq >= 3 && vfft_policy_pq_groups_ok(cfg, K, h->nthreads))   /* real at rank 3; complex at rank 4 to 7 */
+            /* The clones of the groups, for a real batch of rank 3 and a complex batch of rank 4
+             * to 7 (vfft_policy_pq_groups_ok in il/planning/policy_il.h): K plans for
+             * G = T / K threads, each the plan of one volume at G threads. Such a plan reads
+             * the row of the single volume at nthreads = G: the first clone races where the
+             * row is missing, and the others repeat it; the rows are saved with those of the
+             * first plan, and the clones themselves save nothing. When the request
+             * recalibrates, the first clone holds the flag and races its row again, and the
+             * others repeat it. Every clone has to be able to run as a group
+             * (_ilndr_group_ok in il/rank3/fftnd_real_il.h). The check is the same: the first
+             * within 1e-10 of the first plan, the others bit for bit the first. A plan that
+             * cannot run as a group, a clone that does not build, or a failed check leaves no
+             * set: the groups are then no candidate of the race. */
+            if (h->pq_wn > 0 && rankq >= 3 && vfft_policy_pq_groups_ok(cfg, K, h->nthreads))
             {
                 const int G = h->nthreads / (int)K;
                 int okg = 1, declined = 0, ng = 0;
@@ -277,13 +294,14 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
                 if (h->pq_g && h->pq_bar)
                 {
                     ic.nthreads = G;
-                    _pq_probe_run(h->pq_inner, pd, ipq, ps, p0, h->pq_sdist);   /* the primary's output again */
+                    //! The output of the first plan, again.
+                    _pq_probe_run(h->pq_inner, pd, ipq, ps, p0, h->pq_sdist);
                     for (t = 0; t < (int)K && okg; t++)
                     {
                         double mx, md;
                         int same;
                         ic.recalibrate = (t == 0) ? cfg->recalibrate : 0;
-                        _il2d_part_depth++;   /* a plane of the batch, as the primary */
+                        _il2d_part_depth++; //! a plane of a batch, as the first plan
                         h->pq_g[t] = (struct vfft_plan_s *)_vfft_create_cfg(&ic);
                         _il2d_part_depth--;
                         ng = t + 1;
@@ -337,8 +355,8 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
         vfft_aligned_free(p0);
         vfft_aligned_free(p1);
         if (h->pq_wn > 0)
-            _pq_mt_replay_or_race(h, W, cfg); /* banked per (P,T) */
-        /* the losing arms' clone sets go: the verdict is the plan's for life (2026-10-19) */
+            _pq_mt_replay_or_race(h, W, cfg); //! a row for each shape, K and thread count
+        //! The clones of the ways that lost are freed: the plan keeps its way for its whole life.
         if (h->pq_mt != 1)
             _pq_drop_clones(&h->pq_w, &h->pq_wn);
         if (h->pq_mt != 2)
@@ -351,31 +369,39 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
     return h;
 }
 
-/* howmany == 1: the native IL 2D plan. */
+/*!
+ * @brief Creates the plan of one interleaved 2D transform, complex or real.
+ *
+ * @param cfg  the request
+ * @param W    the wisdom bundle
+ * @param K    the batch count, stored on the plan: 1 here
+ * @return the plan; NULL, with a warning, when the request is refused
+ */
 static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                                    struct vfft_wisdom_s *W,
                                    size_t K)
 {
     int N1 = cfg->n[0], N2 = cfg->n[1];
-    /* ── native IL 2D c2c tier — THE serving for IL callers (no
-     * convert wrapper: split is not a fallback of IL). Cold cells
-     * race the chain + axes and bank the lay=il verdict;
-     * inexpressible cells (no chain; child failure) REFUSE loudly.
-     * The split tplan below is built ONLY for split-layout callers. */
+    /* The 2D plan of the interleaved library. A plan without a row races its chain and its
+     * forms, and records them; a request that cannot be served is refused with a warning. The
+     * split library is never used in its place. */
     struct vfft_plan_s *il2d_row = NULL;
     struct vfft_wisdom_s *il2d_rowS = NULL, *il2d_turnS = NULL, *il2d_cskS = NULL, *il2d_tpcS = NULL;
-    vw2_key_t il2d_pk;        /* this cell's row key: the children's recipes ride on that row (wisdom2_child.h) */
-    char il2d_fm[64] = "";   /* the raced per-stage forms; re-banked once the chain row lands */
+    vw2_key_t il2d_pk;     //! the key of the row of this plan: the rows of its child plans go on it
+    char il2d_fm[64] = ""; //! the forms of the stages; recorded again once the row exists
     int il2d_nst = 0;
     int il2d_wc = 0;
     int il2d_wl = 0, il2d_cut = 0, il2d_tfuse = 0;
-    int il2d_bwl = -1, il2d_btf = -1, il2d_bro = -1; /* banked axes */
-    const int il2d_T = _vfft_plan_threads(cfg) > 0 ? _vfft_plan_threads(cfg) : 1;   /* the plan's thread count: its rows' key (v1.3) */
-    /* the IN-PLACE real plan (docs/roadmap/real_inplace_design.md, 2026-10-08): one padded
-     * plane, its own race, its own rows (pl=ip). The c2c tier's row is placement-blind.
-     * il2d_ipP = the plane's CCE pitch: the caller's hp1 (door 1), or the policy's pitch for
-     * the plan's own plane (door 2, owned_buffers = 1); a plan off hp1 is the cell's PITCH
-     * TWIN (il2d_ip = 2): its own pitch-sensitive verdicts, the _p token set on the row. */
+    //! What the row holds: the band, the folded rows, the way of the rows.
+    int il2d_bwl = -1, il2d_btf = -1, il2d_bro = -1;
+    //! The thread count of the plan: it is in the key of its rows.
+    const int il2d_T = _vfft_plan_threads(cfg) > 0 ? _vfft_plan_threads(cfg) : 1;
+    /* A real plan in place has one padded plane, races of its own and rows of its own
+     * (pl=ip); the row of a complex plan does not depend on the placement. il2d_ipP is the
+     * row pitch of that plane, in complex values: the hp1 of the caller, or the pitch of the
+     * rule for a plan that chooses its own pitch (owned_buffers = 1). A plan off hp1 is the
+     * plan at its own pitch (il2d_ip = 2): the choices that depend on the pitch are its own,
+     * under the tokens with _p on the row. */
     const size_t il2d_hp = (size_t)N2 / 2 + 1;
     const size_t il2d_ipP = (cfg->transform != VFFT_C2C && cfg->placement == VFFT_INPLACE)
                                 ? (cfg->owned_buffers ? vfft_policy_il2d_ip_pitch(il2d_hp) : il2d_hp) : 0;
@@ -383,59 +409,60 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     int il2d_staged = 0, il2d_pitch = 0;
     vfft_real *il2d_bandscr = NULL;
     vfft_real *il2d_rscr = NULL;
-    int il2d_oddn2 = 0;        /* odd-N2 real: c2c row child */
-    vfft_real *il2d_orbuf = NULL; /* its 2 x 2*N2 row pair buffer  */
-    int il2d_blu = 0;          /* odd/prime N1: column Bluestein M */
-    int il2d_bblu = -1;        /* banked N1-arm verdict; -1 = unraced */
-    int il2d_rowb = 0;         /* row route 2: the BATCHED rows */
-    vfft_il2p_fn il2d_rowb_f = NULL, il2d_rowb_b = NULL; /* its row kernel pair at N2 (vfft_il_row_fn), when the radix has one */
-    vfft_il2p_fn il2d_rowt_f = NULL, il2d_rowt_b = NULL; /* the turn route's n1ccs pair at N2 (turned stores) */
-    int il2d_rowb2 = 0;        /* row route 3: the batched TWO-PASS rows */
+    int il2d_oddn2 = 0;                                  //! 1: a real plan with an odd N2
+    vfft_real *il2d_orbuf = NULL;                        //! its buffer: two rows of 2 N2
+    int il2d_blu = 0;                                    //! the M of a Bluestein of the column axis
+    int il2d_bblu = -1;                                  //! blu= of the row; -1: not raced
+    int il2d_rowb = 0;                                   //! the way 2 of the rows: the row kernel
+    vfft_il2p_fn il2d_rowb_f = NULL, il2d_rowb_b = NULL; //! its kernels at N2
+    vfft_il2p_fn il2d_rowt_f = NULL, il2d_rowt_b = NULL; //! the kernels of the turned form at N2
+    int il2d_rowb2 = 0;                                  //! the way 3 of the rows: the two passes
     vfft_il2p_fn il2d_rowb2_leaf_f = NULL, il2d_rowb2_mid_f = NULL, il2d_rowb2_t2t_b = NULL, il2d_rowb2_n1_b = NULL;
     vfft_real *il2d_rowb2_scr = NULL;
-    int il2d_rowb2_ch = 0;     /* its tile in rows, from the banked rbk= / the env pin */
-    int il2d_turn = 0;         /* the TURN route: the whole plane through the 1D engine */
-    int il2d_csk = 0;          /* the SKEWED column pass */
+    int il2d_rowb2_ch = 0;                               //! the rows in a chunk of the two passes
+    int il2d_turn = 0;                                   //! the turned form
+    int il2d_csk = 0;                                    //! the skewed form
     vfft_real *il2d_csk_scr = NULL;
     struct vfft_plan_s *il2d_csk_row = NULL;
     vfft_il2p_fn il2d_csk_f = NULL, il2d_csk_b = NULL;
     struct vfft_plan_s *il2d_turn_plan = NULL;
     vfft_real *il2d_turn_scr = NULL;
-    int il2d_nat = 0;          /* NATURAL n1 via the leaf redirection */
+    int il2d_nat = 0; //! natural order: the last stage redirected
     int *il2d_natperm = NULL;
     vfft_real *il2d_natscr = NULL;
-    /* the wisdom ORDER axis of this cell: natural cells race their
-     * chain under the natural pass and bank on their own ord=nat row
-     * — never sharing the scr row's chain. */
+    /* The order in the key of the rows of this plan. A natural plan races its chain in the
+     * natural pass, and records on its own row, ord=nat. It never shares the chain of the
+     * row of the scrambled order. */
     const int il2d_ord = vfft_policy_ord_rankn(cfg);
-    int il2d_tbl_done = 0;     /* N1 tables built early (the N1-arm race) */
+    int il2d_tbl_done = 0;                 //! 1: the tables of N1 are built already
     vfft_real *il2d_bluchf = NULL, *il2d_bluchb = NULL;
     vfft_real *il2d_blukf = NULL, *il2d_blukb = NULL;
     vfft_real *il2d_bluscr = NULL;
-    int il2d_tpc = 0;                     /* the turned prime pass */
+    int il2d_tpc = 0;                      //! the turned prime pass
     struct vfft_plan_s *il2d_tpcplan = NULL;
-    struct vfft_plan_s **il2d_tpcw = NULL; /* ... and its clones for the threaded form */
+    struct vfft_plan_s **il2d_tpcw = NULL; //! its clones, for the threaded form
     int il2d_tpcw_n = 0;
-    void *il2d_rd0 = NULL;                /* the Rader stage at stage 0 (il2d_col.h rd0) */
-    int il2d_axis_raced = 0;   /* the cell's axes were raced in this create (a cold cell) */
-    int il2d_row_due = 0, il2d_turn_due = 0, il2d_csk_due = 0;   /* a child whose recipe is new to this cell: the plane's final (il2d_tier.h, _il2d_child_final) */
+    void *il2d_rd0 = NULL;                 //! the engine of a Rader stage (rd0 of the descriptor)
+    int il2d_axis_raced = 0;               //! 1: the race of the whole execute ran in this create
+    //! 1: the child plan is new to this plan, and the final of the child runs (_il2d_child_final).
+    int il2d_row_due = 0, il2d_turn_due = 0, il2d_csk_due = 0;
     vfft_real *il2d_tpcscr = NULL;
-    vfft_ilcol_t il2d_rcol;   /* the real tier's built column, its one owner until the plan takes it (il2d_rcol_own) */
+    //! The column pass of a real plan: held here (il2d_rcol_own) until the plan takes it.
+    vfft_ilcol_t il2d_rcol;
     int il2d_rcol_own = 0;
-    int il2d_bcmt = -1, il2d_bcmtt = -1; /* banked column-MT verdict
-                                          * and the T it was raced at */
+    int il2d_bcmt = -1, il2d_bcmtt = -1; //! cmt= and cmtt= of the row: the threaded column pass
     int il2d_R[8] = { 0 }, il2d_L[8] = { 0 };
     vfft_il2p_fn il2d_f[8] = { 0 }, il2d_b[8] = { 0 };
     vfft_real *il2d_tf[8] = { 0 }, *il2d_tb[8] = { 0 };
     if (cfg->transform == VFFT_C2C &&
         cfg->layout == VFI_LAYOUT_IL)
     {
-        {   /* THE COLUMN-AXIS PASS BUILD: chain (env > banked > raced),
-             * forms, Bluestein, the natural leaf
-             * redirection, the N1-arm race, tables — _il2d_col_build in
-             * il2d_tier.h, the same function a rank-N IL plan runs per
-             * column axis. The tier's locals below take its result; the
-             * plan commit further down copies them into h->il2d_col. */
+        /* The column pass (_il2d_col_build in il/rank2/il2d_tier.h, the function that a plan of
+         * rank 3 and above runs for each column axis): the chain, the forms, the Bluestein,
+         * natural order, the race between the chain and the Bluestein, and the tables. The
+         * locals of this function take its result, and they are copied to h->il2d_col where
+         * the plan is filled, further down. */
+        {
             const vw2_ilcol_key_t ck = { 2, N1, N2, 0, il2d_ord, 0, 0, il2d_T };
             vfft_ilcol_t col;
             memset(&col, 0, sizeof col);
@@ -444,9 +471,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                                  il2d_fm, sizeof il2d_fm, &il2d_bwl, &il2d_btf,
                                  &il2d_bro, &il2d_bcmt, &il2d_bcmtt, &il2d_bblu, NULL))
                 return NULL;
-            /* the plan's thread count is in the row's key (v1.3): a threaded
-             * plan reads its own row, complete on its own, through the same
-             * tokens as a one-thread plan */
+            /* The thread count of the plan is in the key of the row: a threaded plan reads a row
+             * of its own, complete in itself, through the same tokens as a plan on one thread. */
             il2d_nst = col.nst;
             memcpy(il2d_R, col.R, sizeof il2d_R);
             memcpy(il2d_L, col.L, sizeof il2d_L);
@@ -468,7 +494,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             il2d_nat = col.nat;
             il2d_natperm = col.natperm;
             il2d_natscr = col.natscr;
-            il2d_tbl_done = 1;         /* the builder built the tables */
+            il2d_tbl_done = 1; //! the builder made the tables
         }
         {
             vfft_cfg_t rc;
@@ -482,13 +508,15 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             rc.order = VFI_ORDER_NATURAL;
             rc.layout = VFI_LAYOUT_IL;
             rc.nthreads = 1;
-            {   /* THE ROW PLAN IN ROLE (owner, 2026-10-02): its own store, seeded
-                 * from this cell's row (rp_*); it never reads or writes a 1D row */
+            /* The row plan, as a child: a private store, filled from the row of this plan (the
+             * rp_ tokens). It never reads or writes a 1D row. */
+            {
                 const vw2_ilcol_key_t ck2 = { 2, N1, N2, 0, il2d_ord, 0, 0, il2d_T };
                 vw2__ilcol_key(&ck2, &il2d_pk);
                 il2d_rowS = vfft_child_store_for(&W->vw2, &il2d_pk, "rp_");
+                //! The child of a four-step (il/rank1/k1_fourstep.h) takes its rows from there.
                 if (il2d_rowS && il2d_rowS->vw2.nrec == 0)
-                {   /* a four-step's child (k1_fourstep.h): its row cells from the four-step's store */
+                {
                     struct vfft_wisdom_s *fsr = _k1fs_child_row_store(N1, N2);
                     if (fsr)
                     {
@@ -500,7 +528,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             rc.wisdom = (vfft_wisdom *)il2d_rowS;
             rc.wisdom_write = 0;
             rc.recalibrate = cfg->recalibrate;
-            il2d_row = il2d_rowS ? _il2d_child_create(W, cfg, &rc, &il2d_rowS, &il2d_row_due) : NULL;   /* il2d_tier.h: the shortlist */
+            il2d_row = il2d_rowS ? _il2d_child_create(W, cfg, &rc, &il2d_rowS, &il2d_row_due) : NULL;
             if (il2d_row && !il2d_blu && !il2d_tbl_done &&
                 _il2d_build_tables(N1, il2d_nst, il2d_R,
                                    il2d_L, il2d_tf, il2d_tb))
@@ -517,18 +545,16 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 vfft_child_store_free(il2d_rowS);
                 return NULL;
             }
-            /* the BATCHED row route (ro=2): the n1ccs pair
-             * at radix N2 -- one kernel call per run of rows, lane k =
-             * row k, two rows per vector, no per-row door. Bound
-             * whenever the radix has the pair; the axis race (or the
-             * banked verdict, or the env pin VFFT_IL2D_ROWOOP=2) decides
-             * whether it serves. A banked ro=2 this build has no kernel
-             * for is re-raced, never served by another route. */
-            il2d_rowb_f = vfft_il_row_fn(N2, 0);   /* the plain row passes: the row family's winner at N2 */
+            /* The row kernel (ro=2): the kernel of N2 that takes a run of rows in one call, with
+             * no call for each row. It is set wherever the length has one; the race of the
+             * whole execute, the row, or VFFT_IL2D_ROWOOP=2 decides whether the plan runs it.
+             * A row that holds ro=2 where this build has no such kernel is raced again, and
+             * no other way runs in its place. */
+            il2d_rowb_f = vfft_il_row_fn(N2, 0);  //! the row kernel of N2
             il2d_rowb_b = vfft_il_row_fn(N2, 1);
             if (!il2d_rowb_f || !il2d_rowb_b)
                 il2d_rowb_f = il2d_rowb_b = NULL;
-            il2d_rowt_f = vfft_il_rowt_fn(N2, 0);   /* the turn route: the turned-store twin at N2, else n1ccs */
+            il2d_rowt_f = vfft_il_rowt_fn(N2, 0); //! the row kernel of N2 that stores turned
             il2d_rowt_b = vfft_il_rowt_fn(N2, 1);
             if (!il2d_rowt_f || !il2d_rowt_b)
                 il2d_rowt_f = il2d_rowt_b = NULL;
@@ -542,12 +568,11 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             if (il2d_row && il2d_rowb_f && getenv("VFFT_IL2D_ROWOOP") &&
                 atoi(getenv("VFFT_IL2D_ROWOOP")) == 2)
                 il2d_rowb = 1;
-            /* the BATCHED TWO-PASS rows (ro=3): the row child's
-             * own two-pass factorization through the row-loop twins of its
-             * four stage kernels -- per chunk of rows one call per stage,
-             * staged through a per-worker contiguous scratch. Bound when the
-             * child is a two-pass plan whose kernels all have twins; the
-             * axis race (or the banked ro=3, or VFFT_IL2D_ROWOOP=3) decides. */
+            /* The two passes of the row plan (ro=3): the two stages of the row plan, through the
+             * forms of its four stage kernels that loop over rows: for each chunk of rows, one
+             * call for each stage, through a contiguous scratch for each worker. They are set
+             * when the row plan is a pair whose kernels all have such forms; the race of the
+             * whole execute, the row (ro=3), or VFFT_IL2D_ROWOOP=3 decides. */
             if (il2d_row && il2d_row->k1il2p)
             {
                 const vfft_il2p_plan_t *pp = il2d_row->k1il2p;
@@ -574,17 +599,16 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             if (il2d_row && il2d_rowb2_leaf_f && getenv("VFFT_IL2D_ROWOOP") &&
                 atoi(getenv("VFFT_IL2D_ROWOOP")) == 3)
                 il2d_rowb2 = 1;
-            /* the TURN route: the whole plane through the 1D
-             * engine -- the batched mono row kernel with TURNED stores into
-             * an N2 x N1 scratch, the N2 columns as its rows through the
-             * in-place K=1 natural plan at N1, one back-turn. NATURAL cells
-             * whose N2 has the n1ccs pair and whose N1 has an in-place K=1
-             * plan (the door creates that cell here: replayed or raced and
-             * banked like any 1D cell). The axis race decides (one arm);
-             * banked turn=1; VFFT_IL2D_ROWOOP=4 pins it. Where the pruning law
-             * takes the turn away (policy_il.h vfft_policy_il2d_turn_races: an odd
-             * column; a composite one at one thread above the L1d) neither the
-             * N1 plan nor the arm is built, and a row banked turn=1 re-races. */
+            /* The turned form: the whole plane through the 1D engine. The row kernel stores its
+             * results turned into a scratch of N2 x N1; the N2 columns run there as rows,
+             * through the in-place natural 1D plan of N1; and one pass turns the plane back.
+             * It is for a natural plan whose N2 has such a row kernel, and whose N1 has an
+             * in-place 1D plan, which is created here as a child. The race of the whole
+             * execute decides, with one candidate; the choice is recorded as turn=1, and
+             * VFFT_IL2D_ROWOOP=4 sets it by hand. Where the rule takes the turned form away
+             * (vfft_policy_il2d_turn_races in il/planning/policy_il.h: an odd column, or a
+             * composite one on one thread larger than the L1), neither the plan of N1 nor
+             * the candidate is built, and a row that holds turn=1 is raced again. */
             if (il2d_row && !il2d_blu && il2d_rowt_f && vfft_policy_rankn_axis_nat(2, 0, il2d_ord) &&
                 !vfft_policy_il2d_turn_races(N1, N2, il2d_T))
             {
@@ -604,7 +628,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 tc.order = VFI_ORDER_NATURAL;
                 tc.layout = VFI_LAYOUT_IL;
                 tc.nthreads = 1;
-                il2d_turnS = vfft_child_store_for(&W->vw2, &il2d_pk, "turn_");   /* the turn plan in role (turn_*) */
+                //! The turn plan, as a child: its tokens on the row are turn_.
+                il2d_turnS = vfft_child_store_for(&W->vw2, &il2d_pk, "turn_");
                 tc.wisdom = (vfft_wisdom *)il2d_turnS;
                 tc.wisdom_write = 0;
                 tc.recalibrate = cfg->recalibrate;
@@ -624,21 +649,21 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 if (il2d_turn_plan && getenv("VFFT_IL2D_ROWOOP") && atoi(getenv("VFFT_IL2D_ROWOOP")) == 4)
                     il2d_turn = 1;
             }
-            /* the SKEWED column pass (csk): a single-stage column
-             * chain writes the scratch at pitch N2 + 8, the rows move it into
-             * the plane. The scratch and the out-of-place K=1 plan at N2 (the
-             * per-row route from the scratch; the batched routes need none)
-             * are built whenever the chain is single-stage; the axis race
-             * decides (crossed with the row routes); banked csk=1;
-             * VFFT_IL2D_CSK=1 pins it. */
+            /* The skewed form (csk): a column chain of one stage writes a scratch at the pitch
+             * N2 + 8, and the rows move it into the plane. The scratch, and the out-of-place
+             * 1D plan of N2 (for a call for each row from the scratch; the row kernel and the
+             * two passes need none), are built whenever N1 has a kernel that is the whole
+             * column pass. The race of the whole execute decides, together with the ways of
+             * the rows; the choice is recorded as csk=1, and VFFT_IL2D_CSK=1 sets it by hand. */
             il2d_csk_f = vfft_k1_mono_ilc_fn(N1, 0);
             il2d_csk_b = vfft_k1_mono_ilc_fn(N1, 1);
             if (!il2d_csk_f || !il2d_csk_b)
                 il2d_csk_f = il2d_csk_b = NULL;
+            /* It has a column stage of its own, the kernel of radix N1, which is natural by
+             * construction: the form stands beside the chain of the row, whatever chain the
+             * chain race has chosen. */
             if (il2d_row && !il2d_blu && il2d_csk_f)
-            {   /* its own single column stage (the n1c pair at radix N1, natural
-                 * by construction): the route stands beside the banked chain
-                 * whatever the chain race picked */
+            {
                 il2d_csk_scr = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N1 * ((size_t)N2 + 8) * sizeof(vfft_real));
                 if (il2d_csk_scr)
                 {
@@ -653,7 +678,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     oc.order = VFI_ORDER_NATURAL;
                     oc.layout = VFI_LAYOUT_IL;
                     oc.nthreads = 1;
-                    il2d_cskS = vfft_child_store_for(&W->vw2, &il2d_pk, "csk_");   /* the skewed pass's row plan in role (csk_*) */
+                    //! The row plan of the skewed form, as a child: its tokens are csk_.
+                    il2d_cskS = vfft_child_store_for(&W->vw2, &il2d_pk, "csk_");
                     oc.wisdom = (vfft_wisdom *)il2d_cskS;
                     oc.wisdom_write = 0;
                     oc.recalibrate = cfg->recalibrate;
@@ -665,21 +691,22 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 if (il2d_csk_scr && getenv("VFFT_IL2D_CSK") && atoi(getenv("VFFT_IL2D_CSK")) == 1)
                     il2d_csk = 1;
             }
-            /* the ROWS-FIRST walk's out-of-place row plan (vfft_internal.h il2d_rfw; il2d_tier.h,
-             * _il2d_rfw_race_1t): a natural chain plan at one thread, out of place, moves its rows through
-             * the out-of-place K=1 plan at N2 -- the one the skewed pass builds above (csk_*). Where the
-             * skewed pass has none it is built here, when the cell's row names the walk (rfw=) or the cell
-             * is cold and the walk is an arm of its last race (the policy's widths); a cell that replays
-             * another walk builds none. */
+            /* The out-of-place row plan of the rows-first walk (il2d_rfw; _il2d_rfw_race_1t in
+             * il/rank2/il2d_tier.h). A plan with a natural chain, on one thread and out of
+             * place, moves its rows through the out-of-place 1D plan of N2: the one that the
+             * skewed form builds above (csk_). Where the skewed form has none, it is built
+             * here: when the row of the plan names the walk (rfw=), or when the plan has no
+             * row yet and the walk is a candidate of its last race (the widths of the rule).
+             * A plan whose row holds another walk builds none. */
             if (il2d_row && !il2d_blu && il2d_nat && il2d_nst >= 2 && !il2d_csk_row && !il2d_csk_scr &&
                 cfg->placement == VFFT_OUTOFPLACE && il2d_T <= 1 && W && !W->vw2_off_2d)
             {
                 int rw[3];
                 const int named = !cfg->recalibrate && vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rfw", 0) > 0;
-                /* cold: the axis race runs below (its own condition; a row banked ro=1 re-races) */
+                //! No row yet: the race of the whole execute runs below, also for a row with ro=1.
                 const int cold = (il2d_bwl < 0 || il2d_bro < 0 || il2d_bro == 1) && !getenv("VFFT_IL2D_WL") &&
                                  !getenv("VFFT_IL2D_CSK") && !getenv("VFFT_IL2D_ROWOOP") && !getenv("VFFT_IL2D_TFUSE");
-                const int pinned = getenv("VFFT_IL2D_RFW") && atoi(getenv("VFFT_IL2D_RFW")) > 0;   /* the probe pin */
+                const int pinned = getenv("VFFT_IL2D_RFW") && atoi(getenv("VFFT_IL2D_RFW")) > 0;
                 if (pinned || (!getenv("VFFT_IL2D_RFW") &&
                                (named || (cold && vfft_policy_il2d_rowsfirst_widths(N1, N2, il2d_T, rw, 3) > 0))))
                 {
@@ -694,15 +721,16 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     oc.order = VFI_ORDER_NATURAL;
                     oc.layout = VFI_LAYOUT_IL;
                     oc.nthreads = 1;
-                    il2d_cskS = vfft_child_store_for(&W->vw2, &il2d_pk, "csk_");   /* the out-of-place row plan in role (csk_*) */
+                    //! The out-of-place row plan, as a child: its tokens are csk_.
+                    il2d_cskS = vfft_child_store_for(&W->vw2, &il2d_pk, "csk_");
                     oc.wisdom = (vfft_wisdom *)il2d_cskS;
                     oc.wisdom_write = 0;
                     oc.recalibrate = cfg->recalibrate;
                     il2d_csk_row = il2d_cskS ? _il2d_child_create(W, cfg, &oc, &il2d_cskS, &il2d_csk_due) : NULL;
                 }
             }
-            /* the tile: the banked rbk= (KB of chunk scratch; 8 where a row
-             * carries no token), VFFT_IL2D_RB2_KB pinning it for probes */
+            /* The rows in a chunk of the two passes: from rbk= on the row, in KB of chunk (8 where
+             * the row holds none); VFFT_IL2D_RB2_KB sets it by hand. */
             if (il2d_rowb2_leaf_f)
             {
                 int kb = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rbk", 8);
@@ -710,34 +738,32 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     kb = atoi(getenv("VFFT_IL2D_RB2_KB"));
                 il2d_rowb2_ch = (int)_il2d_rb2_rows(kb, (size_t)N2);
             }
-            /* column-tile width: env override (env BEATS wisdom; the
-             * banked sw= below serves an unbanded serial verdict).
-             * 0/absent/invalid = untiled. */
+            /* The width of a column tile from the environment, which goes before the store; the
+             * sw= of the row, further down, is for a serial walk without bands. A value that is
+             * 0, absent or invalid means no tile. */
             {
                 const char *wce = getenv("VFFT_IL2D_WC");
                 il2d_wc = (wce && atoi(wce) > 0 && atoi(wce) < N2)
                               ? atoi(wce)
                               : 0;
             }
-            /* the row routes: 0 = the in-place child, 2 = the batched
-             * rows, 3 = the batched two-pass rows, raced below and banked
-             * as ro=; VFFT_IL2D_ROWOOP=2|3 pins one for a probe. There is
-             * no out-of-place child route (ro=1): the in-place K=1 tier
-             * serves every N2 (its last candidate is the prime engine); a
-             * row banked ro=1 re-races. */
+            /* The ways of the rows: 0 = one call of the row plan for each row; 2 = the row kernel;
+             * 3 = the two passes. They are raced below, and recorded as ro=; VFFT_IL2D_ROWOOP=2
+             * or 3 sets one by hand. There is no way 1: the in-place 1D plan serves every N2,
+             * so a row that holds ro=1 is raced again. */
             if (il2d_row && il2d_bro == 1)
                 il2d_bro = -1;
-            /* staged band route: VFFT_IL2D_STAGED=1 (needs a
-             * band; checked after the wl parse below). */
-            /* banded walk: VFFT_IL2D_WL = band width in ROWS (the
-             * width is the INPUT, the cut is DERIVED).
-             * Legal iff wl | N1 and some suffix stage has L_s | wl;
-             * anything else warns and stays unbanded. VFFT_IL2D_TFUSE
-             * =0 opts out of the per-band row pass (default ON when
-             * banded — the fusion is the point). */
+            /* The staged band: VFFT_IL2D_STAGED=1. It needs a band, and is checked after the band
+             * width is read, below.
+             *
+             * The banded walk: VFFT_IL2D_WL is the band width in rows. The width is given, and
+             * the cut follows from it. It is allowed when wl divides N1 and some stage has a
+             * sub-length that divides wl; anything else warns, and the walk has no bands.
+             * VFFT_IL2D_TFUSE=0 turns the folded rows off; with bands they are on, since to
+             * fold the rows in is what the bands are for. */
+            //! Natural plans too: the natural banded walk (il/il_execute.h) uses wl, cut and tfuse.
             if (il2d_row && !il2d_blu)
-            {   /* natural cells too: the natural banded walk in
-                 * vfft_execute.h honours wl / cut / tfuse */
+            {
                 const char *we = getenv("VFFT_IL2D_WL");
                 const char *tfe = getenv("VFFT_IL2D_TFUSE");
                 int wl = we ? atoi(we) : (il2d_bwl > 0 ? il2d_bwl : 0);
@@ -766,8 +792,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                         il2d_tfuse = !(tfe && atoi(tfe) == 0);
                     }
                 }
-                /* the banked strip width of an unbanded serial verdict
-                 * (il2d_large_plane_design.md); env beats it */
+                /* The width of a column tile that the row holds, for a serial walk without bands;
+                 * the environment goes before it. */
                 if (il2d_wl == 0 && il2d_bwl == 0 && !getenv("VFFT_IL2D_WC") && !getenv("VFFT_IL2D_WL") &&
                     !cfg->recalibrate && W)
                     il2d_wc = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T,
@@ -775,9 +801,9 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 if (il2d_wl > 0 && !il2d_nat && getenv("VFFT_IL2D_STAGED") &&
                     atoi(getenv("VFFT_IL2D_STAGED")) == 1)
                 {
-                    /* skew selection: smallest even pad where every
-                     * suffix stage's leg stride 16*D*pitch AND the
-                     * leaf stride 16*pitch are non-0 mod 4096. */
+                    /* The pad of the staged band: the smallest even pad for which the leg stride
+                     * of every stage from the cut on, 16 D pitch bytes, and the stride of the last
+                     * stage, 16 pitch bytes, are no multiple of 4096. */
                     int sk;
                     for (sk = 2; sk <= 32; sk += 2)
                     {
@@ -816,64 +842,58 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             }
         }
     }
-    /* ── native IL 2D REAL tier (docs/roadmap/fft2d_real_il_design.md)
-     * — THE serving for IL real 2D callers (split is not a fallback of
-     * IL — native or LOUD refusal). Pure IL end-to-end:
-     * rows = the per-row door (the K=1 1D real engine at N2) or the
-     * raced IL row plan (il2d_real_plan.h),
-     * columns = the n1c/t2c chain over hp1 = N2/2+1 columns with the
-     * raced banded walk. Two-phase law (§2.5): the Hermitian fold is
-     * R-linear and does not commute with the column stages — fwd
-     * rows complete before column stage 0, bwd rows follow the last
-     * column stage; no tfuse, and the c2c cells' banked wl/tf
-     * verdicts do not port. Out of place, and IN PLACE where the law
-     * admits the request (vfft_policy_il2d_ip_ok: r2c and c2r, every thread
-     * count; the padded-row plane, docs/roadmap/real_inplace_design.md, 2026-10-08).
-     * SPLIT-layout callers keep the split engine
-     * untouched. Inexpressible cells (chain/row failures) REFUSE
-     * loudly. */
+    /* The 2D real plan of the interleaved library. Its rows are the row-plan form (the 1D
+     * real plan of N2 for each row) or the raced row pass (il/rank2/il2d_real_plan.h), and
+     * its columns the complex chain over hp1 = N2/2 + 1 columns, with the raced banded walk.
+     * The two passes do not mix: the fold of a real row is linear over the reals only, and
+     * does not commute with the column stages. Forward, every row is done before column
+     * stage 0; backward, the rows follow the last column stage. So the rows are never folded
+     * into the bands, and what a complex plan records for its band width and its folded
+     * rows does not carry over. The plan runs out of place, and in place where the rule
+     * allows the request (vfft_policy_il2d_ip_ok: R2C and C2R, at every thread count, on the
+     * plane with padded rows). A request that cannot be served is refused with a warning:
+     * the split library is never used in its place. */
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
         cfg->layout == VFI_LAYOUT_IL &&
         (cfg->placement == VFFT_OUTOFPLACE || vfft_policy_il2d_ip_ok(cfg, il2d_T)))
     {
         int rok = 1;
         const int oddn2 = (N2 % 2) != 0;
-        /* ODD N2: the zr2c reinterpret needs even N2, so odd rows
-         * ride a K=1 c2c child instead — promote real -> complex ->
-         * keep hp1 bins fwd; Hermitian-extend -> inverse -> Re bwd.
-         * Any odd N2 (the child covers odd/prime/awkward via the
-         * pair/chain/prime engines). hp1 = N2/2+1 = (N2+1)/2 falls
-         * out of the same integer division, so the column pass and
-         * the rscr sizing below are the even path untouched. */
-        /* order=NATURAL: single-stage chains are natural-native;
-         * blu is natural by construction; multi-stage chains take
-         * the leaf redirection — resolved AFTER the chain builds
-         * (below), never refused up front. */
+        /* An odd N2. The 1D real engine needs an even length, so an odd row runs as a complex
+         * transform of N2: forward, the real row is promoted to complex, transformed, and its
+         * first hp1 bins are kept; backward, the half row is extended to the Hermitian row,
+         * transformed back, and the real parts are taken. It holds for any odd N2: the
+         * complex plan serves odd and prime lengths. hp1 = N2/2 + 1 comes out of the same
+         * integer division, so the column pass and the size of the work plane below are those
+         * of an even N2.
+         *
+         * Natural order: a chain of one stage is natural already, and so is a Bluestein; a
+         * chain of several stages has its last stage redirected. That is settled after the
+         * chain is built, below, and never refused beforehand. */
         if (rok)
         {
-            /* THE SHARED COLUMN BUILDER
-             * (il2d_real_on_shared_builder_design.md): the c2c builder's
-             * decision -- env pin > banked row > the chain race > the
-             * column-axis Bluestein, the forms, the natural leaf, the
-             * replay-rebuild, the N1-arm race -- serves the real tier
-             * too. The real tier's row IS the ilcol key with real = 1
-             * ({t=r2c rank 2 N1xN2 ord lay=il}, exactly vw2_2d_rl_*'s
-             * key); chain= and blu= are direction-shared on it. What is
-             * NOT shared -- rw= wl= cmt= cmtt=, spelled per direction by
-             * vw2__rl_tok -- the builder does not know: its plain-name
-             * out-params are ignored below and the four are re-read from
-             * this direction's tokens. */
+            /* The shared builder of a column pass (_il2d_col_build) serves a real plan too: the
+             * chain from the environment, from the row or from the chain race, else the
+             * Bluestein; the forms; natural order; the race between the chain and the
+             * Bluestein. The row of a real plan is the key of a column pass with real = 1,
+             * which is the key of vw2_2d_rl_lookup and vw2_2d_rl_bank. chain= and blu= on it
+             * are shared by the two directions. The band width and the threading (wl=, cmt=,
+             * cmtt=) are not: each direction has its own tokens (vw2__rl_tok), which the
+             * builder does not know. So what the builder gives for them under the plain
+             * names is ignored below, and they are read again further down, from the tokens
+             * of this direction of the plan. */
             const vw2_ilcol_key_t ck = { 2, N1, N2, 0, il2d_ord, 0, /*real=*/1, il2d_T, il2d_ip };
             vfft_ilcol_t col;
             int bwl_ = -1, btf_ = -1, bro_ = -1, bcmt_ = -1, bcmtt_ = -1;
             memset(&col, 0, sizeof col);
-            rok = _il2d_col_build(W, cfg, &ck, N1, il2d_ip ? il2d_ipP : il2d_hp,   /* the column pass over the plane's width */
+            //! The column pass runs over the width of the plane: its pitch in place, else hp1.
+            rok = _il2d_col_build(W, cfg, &ck, N1, il2d_ip ? il2d_ipP : il2d_hp,
                                   vfft_policy_rankn_axis_nat(2, 0, il2d_ord), &col,
                                   il2d_fm, sizeof il2d_fm, &bwl_, &btf_, &bro_,
                                   &bcmt_, &bcmtt_, &il2d_bblu, NULL);
             if (rok)
             {
-                /* the copy-out, as in the c2c branch */
+                //! The result goes to the locals, as for a complex plan.
                 il2d_nst = col.nst;
                 memcpy(il2d_R, col.R, sizeof il2d_R);
                 memcpy(il2d_L, col.L, sizeof il2d_L);
@@ -889,17 +909,17 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 il2d_natperm = col.natperm;
                 il2d_natscr = col.natscr;
                 il2d_rd0 = col.rd0;
-                il2d_tpc = col.tpc;   /* the turned prime pass (a Bluestein column whose verdict turned it) */
+                il2d_tpc = col.tpc; //! the turned prime pass, where it won over the Bluestein
                 il2d_tpcplan = col.tpcplan;
                 il2d_tpcw = col.tpcw;
                 il2d_tpcw_n = col.tpcw_n;
                 il2d_tpcscr = col.tpcscr;
                 il2d_tpcS = col.tpcS;
-                il2d_rcol = col;      /* a refusal below frees the column through its owner (_il2d_col_free) */
+                il2d_rcol = col; //! a refusal below frees it through il2d_rcol
                 il2d_rcol_own = 1;
-                /* the per-direction verdicts (wl cmt cmtt): from the
-                 * row, this direction's tokens, never under recalibrate;
-                 * -1 = unraced, and the wl race below fills it in */
+                /* The choices of this direction (wl, cmt, cmtt): from the row, under the tokens of
+                 * the direction; not when the request recalibrates. -1 means not raced, and the
+                 * race of the band width below sets it. */
                 if (!cfg->recalibrate)
                 {
                     int tR[8], tn = 0, tblu = -1;
@@ -912,10 +932,9 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         }
         if (rok && oddn2)
         {
-            /* the odd row child: K=1 c2c at N2, NATURAL (the CCE
-             * bins must come out in order), OOP into the row pair
-             * buffer. Serial — the row loop is plain (the odd rows
-             * are not threaded). */
+            /* The row plan of an odd N2: a 1D complex plan of N2, in natural order (the bins of
+             * the half spectrum have to come out in order), out of place into the buffer of two
+             * rows. It is serial: the loop over odd rows is not threaded. */
             vfft_cfg_t rc;
             memset(&rc, 0, sizeof rc);
             rc.transform = VFFT_C2C;
@@ -927,8 +946,9 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             rc.order = VFI_ORDER_NATURAL;
             rc.layout = VFI_LAYOUT_IL;
             rc.nthreads = 1;
-            {   /* THE ROW CHILD IN ROLE: its own store, seeded from this cell's real row
-                 * (rp_*, or rp_c2r_* for a c2r plan); it never reads or writes a 1D row */
+            /* The row plan, as a child: a private store, filled from the row of this real plan
+             * (rp_, or rp_c2r_ for C2R). It never reads or writes a 1D row. */
+            {
                 const vw2_ilcol_key_t ck2 = { 2, N1, N2, 0, il2d_ord, 0, 1, il2d_T, il2d_ip };
                 vw2__ilcol_key(&ck2, &il2d_pk);
                 il2d_rowS = vfft_child_store_for(&W->vw2, &il2d_pk, cfg->transform == VFFT_C2R ? "rp_c2r_" : "rp_");
@@ -936,7 +956,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             rc.wisdom = (vfft_wisdom *)il2d_rowS;
             rc.wisdom_write = 0;
             rc.recalibrate = cfg->recalibrate;
-            il2d_row = il2d_rowS ? _il2d_child_create(W, cfg, &rc, &il2d_rowS, NULL) : NULL;   /* il2d_tier.h: the row race shared by every plane with this row length */
+            //! Through the shortlist: one race of the row for every plane with this row length.
+            il2d_row = il2d_rowS ? _il2d_child_create(W, cfg, &rc, &il2d_rowS, NULL) : NULL;
             if (il2d_row)
             {
                 il2d_orbuf = (vfft_real *)vfft_aligned_alloc(
@@ -961,8 +982,10 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             }
             if (cfg->transform == VFFT_C2R)
             {
+                /* The work plane, at the pitch of the plane. It has room for a raced pitch of up
+                 * to 3 more complex values (il/rank2/il2d_real_pitch.h). */
                 il2d_rscr = (vfft_real *)vfft_aligned_alloc(
-                    (2 * (size_t)N1 * ((il2d_ip ? il2d_ipP : il2d_hp) + 3) + 8)   /* the plane's pitch (door 2 past hp1), room for the raced pitch + 3 (il2d_real_pitch.h) */
+                    (2 * (size_t)N1 * ((il2d_ip ? il2d_ipP : il2d_hp) + 3) + 8)
                     * sizeof(double));
                 if (!il2d_rscr)
                 {
@@ -980,21 +1003,21 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             vfft_cfg_t rc;
             memset(&rc, 0, sizeof rc);
             rc.transform = cfg->transform;
-            rc.placement = cfg->placement;   /* in place: the K = 1 in-place real plan per row, each on its padded row */
+            rc.placement = cfg->placement; //! in place: each row on its padded row
             rc.rigor = cfg->rigor;
             rc.dims = 1;
             rc.n[0] = N2;
             rc.howmany = (size_t)N1;
             rc.batch_geom = VFFT_BATCH_CONTIGUOUS;
             rc.layout = VFI_LAYOUT_IL;
-            /* the row pass IS a transform-contiguous batch of N1 whole
-             * rows — exactly the shape the TC clone MT threads (clones
-             * gated by _tc_inner_mt_safe: the zr2c route is pool-free,
-             * and _tc_clone_equiv proves each clone bit-equivalent), so
-             * the caller's thread budget passes straight through. */
+            /* The row pass is a contiguous batch of N1 whole rows, which is the shape that the
+             * clones of a 1D batch thread: the row engine never asks the pool for workers, and
+             * each clone is checked to be equivalent (_tc_clone_equiv). So the thread count of
+             * the caller goes straight to it. */
             rc.nthreads = cfg->nthreads;
-            {   /* THE ROW CHILD IN ROLE (the real batch at N2 x N1 and everything it
-                 * banks: its rows, its inner's); seeded from this cell's real row */
+            /* The row plan, as a child: the real batch of N2 x N1, with everything that it
+             * records, on a private store filled from the row of this real plan. */
+            {
                 const vw2_ilcol_key_t ck2 = { 2, N1, N2, 0, il2d_ord, 0, 1, il2d_T, il2d_ip };
                 vw2__ilcol_key(&ck2, &il2d_pk);
                 il2d_rowS = vfft_child_store_for(&W->vw2, &il2d_pk, cfg->transform == VFFT_C2R ? "rp_c2r_" : "rp_");
@@ -1002,14 +1025,12 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             rc.wisdom = (vfft_wisdom *)il2d_rowS;
             rc.wisdom_write = 0;
             rc.recalibrate = cfg->recalibrate;
-            il2d_row = il2d_rowS ? _il2d_child_create(W, cfg, &rc, &il2d_rowS, NULL) : NULL;   /* il2d_tier.h: the row race shared by every plane with this row length */
-            /* PURITY GATE: the TC inner must be one of the interleaved
-             * real engines — zr2c (the composite), the real pair, ZTT-r
-             * or the real mono (il/real/zrp_build.h: the door's four
-             * engines, banked per 1D cell) — because the 1D OOP real
-             * create quietly falls through to the split-interior CCE
-             * path when none builds, and serving that here would rebuild
-             * the veneer under a native flag (a hybrid IL/split route). */
+            //! Through the shortlist: one race of the row for every plane with this row length.
+            il2d_row = il2d_rowS ? _il2d_child_create(W, cfg, &rc, &il2d_rowS, NULL) : NULL;
+            /* The engine of the row plan has to be one of the interleaved real engines (the
+             * fields checked below). The 1D real create, out of place, can end in a plan that
+             * works on split data inside when none of them builds, and such a plan must not
+             * run inside an interleaved 2D plan: the two libraries are never mixed. */
             if (il2d_row &&
                 !(il2d_row->tcb && (il2d_row->tcb->zr2c_kid || il2d_row->tcb->zrp ||
                                     il2d_row->tcb->zttr || il2d_row->tcb->zrm || il2d_row->tcb->zfsr)))
@@ -1023,14 +1044,14 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             }
             if (il2d_row && cfg->transform == VFFT_C2R)
             {
-                /* the §2.6 contract: input-preserving OOP c2r — the
-                 * reversed column chain's first executed stage moves
-                 * the caller's z into this plane; the rows read it
-                 * and write the caller's real dst. */
-                /* +8 dbl pad: the fused c2r unzip reads full 4-wide
-                 * e-blocks past the last row's tail (benign lanes). */
+                /* C2R out of place keeps its input: the first stage of the reversed column chain
+                 * moves the caller's spectrum into this work plane, and the rows read it and
+                 * write the caller's real destination. The plane has the pitch of the plane of
+                 * the plan, with room for a raced pitch of up to 3 more, and 8 doubles of pad:
+                 * the row pass reads whole blocks of 4 past the end of the last row, and does
+                 * not use what it reads there. */
                 il2d_rscr = (vfft_real *)vfft_aligned_alloc(
-                    (2 * (size_t)N1 * ((il2d_ip ? il2d_ipP : il2d_hp) + 3) + 8)   /* the plane's pitch (door 2 past hp1), room for the raced pitch + 3 (il2d_real_pitch.h) */
+                    (2 * (size_t)N1 * ((il2d_ip ? il2d_ipP : il2d_hp) + 3) + 8)
                     * sizeof(double));
                 if (!il2d_rscr)
                 {
@@ -1038,11 +1059,11 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     il2d_row = NULL;
                 }
             }
-            /* ── the banded column walk's width (env VFFT_IL2D_WL,
-             * shared name with c2c; 0 pins unbanded) > banked wl= >
-             * the create-time race. Legality: wl | N1 and a suffix
-             * stage with L_s | wl (cut derived); illegal warns and
-             * stays unbanded. Rows are OUTSIDE the walk (§2.5). */
+            /* The band width of the column walk: VFFT_IL2D_WL (the same name as for a complex
+             * plan; 0 means no bands), else wl= on the row, else the race at create. A width is
+             * allowed when wl divides N1 and some stage has a sub-length that divides wl, from
+             * which the cut follows; another width warns, and the walk has no bands. The rows
+             * stay outside the walk. */
             if (il2d_row)
             {
                 const char *we = getenv("VFFT_IL2D_WL");
@@ -1075,9 +1096,11 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             if (!il2d_row)
                 rok = 0;
         }
+        /* A column pass that was built for a request that is then refused: il2d_rcol frees
+         * every table and scratch, the engine of a Rader stage, and the turned prime pass
+         * together with its clones. */
         if (!rok && il2d_rcol_own)
-        {   /* the column built for a cell that then refused: its owner frees every table, scratch, the Rader engine
-             * and the turned prime pass with its clones */
+        {
             _il2d_col_free(&il2d_rcol);
             il2d_rcol_own = 0;
             il2d_rd0 = NULL;
@@ -1085,10 +1108,11 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         }
         if (!rok && il2d_nst)
         {
-            /* tables built for a cell that then refused */
+            //! Tables that were built for a request that is then refused.
             int s2;
+            //! The engine of a Rader stage; its tags go with the tables below.
             if (il2d_rd0)
-            {   /* the Rader stage's engine (its tags go with the tables below) */
+            {
                 if (_il2d_rd0_free_hook) _il2d_rd0_free_hook(il2d_rd0);
                 il2d_rd0 = NULL;
             }
@@ -1102,9 +1126,9 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         }
         if (!rok)
         {
-            /* split is NOT a fallback of IL — no veneer.
-             * (row door / purity / chain / tables failed; the
-             * specific cause warned above.) */
+            /* The request is refused: the split library is never used in place of the interleaved
+             * one. The cause was warned of above: the row plan, its engine, the chain, or the
+             * tables of the stages. */
             _vfft_warn("vfft_create: IL 2D %s %dx%d — native tier "
                        "construction failed; unsupported for now "
                        "(no split fallback by owner law)",
@@ -1127,7 +1151,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             _il2d_col_free(&il2d_rcol);
         return NULL;
     }
-    il2d_rcol_own = 0;   /* the plan owns the column from here (h->il2d_col, freed at vfft_destroy) */
+    il2d_rcol_own = 0; //! from here the plan owns the column pass (h->il2d_col)
     h->transform = cfg->transform;
     h->placement = cfg->placement;
     h->layout = (int)cfg->layout;
@@ -1170,7 +1194,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     h->il2d_col.pitch = il2d_pitch;
     h->il2d_col.bandscr = il2d_bandscr;
     h->il2d_rscr = il2d_rscr;
-    h->il2d_rscr_P = il2d_ip ? il2d_ipP : il2d_hp;   /* the plane's CCE pitch until the pitch form races (il2d_real_pitch.h) */
+    h->il2d_rscr_P = il2d_ip ? il2d_ipP : il2d_hp; //! the pitch of the plane, until its race
     h->il2d_ip = il2d_ip;
     h->il2d_ipP = il2d_ipP;
     h->il2d_oddn2 = il2d_oddn2;
@@ -1180,12 +1204,15 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     h->il2d_col.natscr = il2d_natscr;
     h->il2d_col.natstage = NULL;
     h->il2d_col.natst = 1;
+    //! The staging of the last stage: one slot for each thread (natstage in il/rank2/il2d_col.h).
     if (il2d_nat && il2d_natscr && il2d_nst >= 1)
-    {   /* the leaf's staging, one slot per worker (il2d_col.h; il2d_natural_leaf_design.md) */
+    {
         const int Rl = il2d_R[il2d_nst - 1];
         const int T = h->nthreads > 0 ? h->nthreads : 1;
         h->il2d_col.natstage = _il2d_stage_alloc(T, Rl, h->il2d_col.rn);
-        /* its finished rows through the cache on a plane the caches hold (policy_il.h, vfft_policy_il2d_rows_cached) */
+        /* Its finished rows are stored through the cache where the caches hold the plane
+         * (vfft_policy_il2d_rows_cached in il/planning/policy_il.h). That is not done for a
+         * part of a larger plan. */
         h->il2d_rows_cached = !_il2d_part_depth && vfft_policy_il2d_rows_cached(N1, (long long)h->il2d_col.rn);
     }
     h->il2d_col.blu = il2d_blu;
@@ -1207,24 +1234,24 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     memcpy(h->il2d_col.b, il2d_b, sizeof il2d_b);
     memcpy(h->il2d_col.tf, il2d_tf, sizeof il2d_tf);
     memcpy(h->il2d_col.tb, il2d_tb, sizeof il2d_tb);
-    /* ── the AXIS RACE: wl and rowoop timed on the FULL
-     * execute (they involve the rows), the winner set on the plan
-     * and banked WITH the chain as one verdict. Runs only when the
-     * axes are unknown: no env override and no banked verdict.
-     * MUST sit AFTER the stage-array commits above — it executes h.
-     * c2c ONLY: the real tier has no banded walk / row route to race
-     * (fft2d_real_il_design.md §2.5 — banding+tfuse on a real plan is
-     * the illegal fusion). */
+    /* The race of the whole execute (_il2d_axis_race): the band width and the way of the rows
+     * are timed on the whole execute, since both involve the rows; the winner is set on the
+     * plan and recorded with the chain, as one choice. It runs only where they are not known:
+     * nothing set in the environment, and nothing on the row. It has to come after the
+     * stages are on the plan, above: it executes the plan. For a complex plan only: a real
+     * plan has neither folded rows nor a way of the rows to race. */
     if (h->transform == VFFT_C2C && h->il2d_row && !il2d_blu &&
         !getenv("VFFT_IL2D_WL") && !getenv("VFFT_IL2D_CSK") &&
         !getenv("VFFT_IL2D_ROWOOP") && !getenv("VFFT_IL2D_TFUSE") &&
         (il2d_bwl < 0 || il2d_bro < 0))
-    {   /* at T > 1 the T-aware race: every route's clone set
-         * first, every arm threaded, the unneeded sets dropped after */
+    {
+        /* On several threads: the clones of every form first, so that every candidate can run
+         * threaded; the sets that are not needed are freed afterwards. */
         if (h->nthreads > 1)
         {
             _il2d_c2c_build_clone_sets_all(h, cfg, h->nthreads);
-            _il2d_nat_sscr_build(&h->il2d_col, N1, N2, h->nthreads);   /* the strips' dense scratch before the race: its arms run the form that serves */
+            //! The dense scratch of the strips, before the race: its candidates run that form.
+            _il2d_nat_sscr_build(&h->il2d_col, N1, N2, h->nthreads);
         }
         _il2d_axis_arm_t axw;
         double axns = 1e300;
@@ -1233,33 +1260,33 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         il2d_axis_raced = 1;
         axmt = _il2d_axis_race(h, W, cfg, N1, N2, 0, &axw, &axns);
         if (h->nthreads > 1 && axmt && !getenv("VFFT_IL2D_CHAIN") && !getenv("VFFT_IL2D_FORMS"))
-            /* THE CHAIN RACE AT T: every other chain of the pool in its threaded forms on the whole transform,
-             * against this verdict; a new chain is installed and banked, its forms in il2d_fm */
+            /* The chain race on several threads: every other chain of the pool, in its threaded
+             * forms on the whole transform, against this choice. A new chain is put on the
+             * plan and recorded, with its forms in il2d_fm. */
             _il2d_chain_race_t(h, W, cfg, N1, N2, &axw, axns, il2d_fm, sizeof il2d_fm);
         if (h->nthreads > 1)
         {
             _il2d_c2c_drop_unneeded_clones(h);
-            /* the threading verdict was raced for the OLD route: a new
-             * route at this T re-races it (a stale strips verdict replayed
-             * onto the tiled rows made 128x256 slower at T=8 than at 1) --
-             * unless the axis race decided it WITH the route (axmt: its per-form
-             * champions and their final), banked on the row: replayed below */
+            /* What the row holds for the threading was raced for the old form: a new form at
+             * this thread count races it again, since a stale choice can be slower than one
+             * thread. Unless the race above chose the threading with the form (axmt): it is
+             * then on the row, and is read back below. */
             il2d_bcmt = axmt ? h->il2d_col.colmt : -1;
             il2d_bcmtt = axmt ? h->nthreads : -1;
         }
     }
-    /* c2c MT. Build the per-worker row clones (the serving
-     * row path mutates shared plan state), then serve the banked
-     * cmt verdict ONLY at the T it was raced at, else race and
-     * bank. Runs AFTER the axis race — the row route (rowoop) the
-     * clones must match is final only then. */
+    /* The threading of a complex plan. The clones of the row plan are built, one for each
+     * worker (a row plan runs through state of its own); then the choice on the row is taken,
+     * where the row has one, and else it is raced and recorded. It comes after the race of
+     * the whole execute: only then is the way of the rows, which the clones have to match,
+     * settled. A plan with a Bluestein axis races too, over its windows of columns; so do
+     * the turned form and the skewed form, each with one threaded walk. */
     if (h->transform == VFFT_C2C && h->il2d_row && h->nthreads > 1)
-    {   /* (Bluestein cells race too: the window pipeline; the turn and
-         * the skewed pass: their row-slab walks, one threaded arm each) */
+    {
         const char *ce = getenv("VFFT_IL2D_NO_COLMT");
-        const char *ae = getenv("VFFT_IL2D_MTARM");   /* the probe pin for the threaded arm: 0 block, 1 strips, 2 tile */
+        const char *ae = getenv("VFFT_IL2D_MTARM"); //! by hand: 0 blocks, 1 strips, 2 the tile
         _il2d_c2c_build_clones(h, cfg, h->nthreads);
-        _il2d_nat_sscr_build(&h->il2d_col, N1, N2, h->nthreads);   /* the strips' dense scratch */
+        _il2d_nat_sscr_build(&h->il2d_col, N1, N2, h->nthreads);
         if (ae)
         {
             h->il2d_col.colmt = 1;
@@ -1269,9 +1296,9 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         }
         else if (ce)
             h->il2d_col.colmt = (atoi(ce) == 0);
-        else if (il2d_bcmt >= 0)   /* the row is the plan's own T (v1.3) */
-        {   /* the verdict and its shape (mtarm/msw), at the T raced */
-            const int ord = il2d_ord;   /* the cell's order class (policy.h, L4) */
+        else if (il2d_bcmt >= 0)      //! the row is at the thread count of the plan
+        {
+            const int ord = il2d_ord; //! the order of the request
             h->il2d_col.colmt = il2d_bcmt;
             h->il2d_col.natarm = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "mtarm", 0) : 0;
             h->il2d_col.msw = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "msw", 0) : 0;
@@ -1281,19 +1308,24 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             _il2d_c2c_mt_race(h, W, cfg, N1, N2);
     }
     else if (h->transform == VFFT_C2C && h->il2d_row && h->il2d_col.nat && h->il2d_col.natstage && W && !W->vw2_off_2d)
-        /* one thread: the leaf the row names, else staged. The measuring planner races no leaf at one thread and
-         * writes no nls there; the estimate's recipe carries its LEAF rule's (est__leaf_staged, estimate_nd_il.h) */
+        /* One thread: the form of the last stage that the row names (nls=), else staged. The
+         * race below writes that token; so does the estimate (il/estimate/estimate_nd_il.h),
+         * by its rule for the last stage. */
         h->il2d_col.natst = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "nls", 1) != 0;
-    /* THE LEAF AT ONE THREAD (il2d_tier.h, _il2d_leaf_race_1t): a cell whose axes were raced in this create times
-     * its natural leaf staged and strided on the whole transform and banks nls= */
+    /* The last stage on one thread (_il2d_leaf_race_1t in il/rank2/il2d_tier.h): a plan whose
+     * race of the whole execute ran in this create times its last stage staged and at its
+     * natural stride, on the whole transform, and records nls=. */
     if (il2d_axis_raced && h->transform == VFFT_C2C && h->il2d_row && h->nthreads <= 1)
         _il2d_leaf_race_1t(h, W, cfg, N1, N2);
-    /* THE ROWS-FIRST WALK (il2d_tier.h, _il2d_rfw_race_1t): a cell whose axes were raced in this create times the
-     * walk it stands with against the rows-first walk on the whole transform and banks rfw=; a cell that replays
-     * its row takes the width it names */
+    /* The rows-first walk (_il2d_rfw_race_1t in il/rank2/il2d_tier.h): a plan whose race of the
+     * whole execute ran in this create times the walk that it has against the rows-first
+     * walk, on the whole transform, and records rfw=. A plan that reads its row takes the
+     * width that the row names. */
     if (h->transform == VFFT_C2C && h->il2d_row && h->nthreads <= 1 && W && !W->vw2_off_2d)
-    {   /* VFFT_IL2D_RFW=w pins the strip width for a PROBE (0 = the walk the axes name): env beats wisdom and
-         * never writes it; the other walk pins (WL, CSK, ROWOOP, TFUSE) keep the walk they name */
+    {
+        /* VFFT_IL2D_RFW=w sets the strip width by hand (0: the walk that the plan has): it goes
+         * before the store, and nothing is recorded. The other variables that set a walk (WL,
+         * CSK, ROWOOP, TFUSE) keep the walk that they name. */
         const char *re = getenv("VFFT_IL2D_RFW");
         if (re)
             _il2d_rfw_set(h, atoi(re));
@@ -1303,52 +1335,55 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                  !getenv("VFFT_IL2D_TFUSE"))
             _il2d_rfw_set(h, vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rfw", 0));
     }
-    /* THE CHILD'S FINAL (il2d_tier.h, _il2d_child_final): the plan's form is settled -- the candidates of the
-     * shortlist behind the 1D plan its route runs, timed on the whole transform; the winner stays */
+    /* The final of the child plan (_il2d_child_final in il/rank2/il2d_tier.h). The form of the
+     * plan is settled: the candidates of the shortlist for the 1D plan that the form runs are
+     * timed on the whole transform, and the winner stays. */
     if (h->transform == VFFT_C2C && h->il2d_row && W)
     {
         _il2d_child_final(h, W, cfg, N1, N2, il2d_row_due, il2d_turn_due, il2d_csk_due);
-        il2d_row = h->il2d_row; il2d_rowS = h->il2d_rowS;   /* the create's own names for them */
+        il2d_row = h->il2d_row; il2d_rowS = h->il2d_rowS; //! the locals follow the plan
         il2d_turn_plan = h->il2d_turn_plan; il2d_turnS = h->il2d_turnS;
         il2d_csk_row = h->il2d_csk_row; il2d_cskS = h->il2d_cskS;
     }
-    /* the raced per-stage forms land on the c2c chain row HERE, the twin
-     * of the real tier's re-bank below: the column build raced them
-     * before the axis race wrote the row (vw2_2d_forms_rebank) */
+    /* The forms of the stages go on the row of the chain here, as for a real plan below
+     * (vw2_2d_forms_rebank): the build of the column pass raced them before the race of the
+     * whole execute wrote the row. */
     if (h->transform == VFFT_C2C && W && !W->vw2_off_2d && !getenv("VFFT_IL2D_FORMS") &&
         vw2_2d_forms_rebank(&W->vw2, 0, N1, N2, il2d_fm, il2d_ord, il2d_T, 0))
         _vw2_persist(W, cfg);
-    /* ── the REAL tier's wl race (the banded column walk's width): runs
-     * only when env is FULLY silent (an env-pinned chain skips the
-     * banked-row read AND must never bank — env beats wisdom, never writes
-     * it) and the rl cell carries no wl= verdict; banks chain+wl
-     * direction-shared. Same after-the-commits law as the c2c axis race —
-     * it executes h. */
+    /* The race of the band width of a real plan. It runs only when the environment sets
+     * nothing: a chain set by hand skips the row, and must never record, since what is set
+     * by hand goes before the store and is never written to it. And only when the row holds
+     * no wl=. It records the chain and the width. It comes after the stages are on the plan,
+     * as the race of a complex plan does: it executes the plan. Not for an odd N2, whose rows
+     * run as complex transforms: the banded walk is not raced there. The race of the
+     * threaded column pass, further down, has no such condition, and that is intended: a
+     * threaded column pass holds for an odd N2 too. */
     if ((h->transform == VFFT_R2C || h->transform == VFFT_C2R) &&
         h->il2d_row && !il2d_oddn2 && !il2d_blu && !il2d_nat &&
         !getenv("VFFT_IL2D_CHAIN") && !getenv("VFFT_IL2D_WL") &&
         il2d_bwl < 0)
-    {   /* at T > 1 the race decides the column verdict too (every width under both modes): the
-         * colmt block below serves it as a banked one */
+    {
+        //! It returns -1: the threading is left to the race of the threaded column pass below.
         const int m = _il2d_real_wlrace(h, W, cfg, N1, N2);
         if (m >= 0)
             il2d_bcmt = m;
     }
-    /* the raced per-stage forms land on the real chain row HERE: on a
-     * cold real cell that row is first written by the wl race's rl bank
-     * above, after the forms step ran — without this re-bank the next
-     * create (a column-MT clone, the replay) would re-race the forms and
-     * could serve different kernels than this handle (MT != ST). */
+    /* The forms of the stages go on the row of the chain of a real plan here. For a plan
+     * without a row, that row is first written by the race of the band width, above, after
+     * the forms were raced. Without this, the next create (a clone for the threaded column
+     * pass, or a later plan) would race the forms again, and could run other kernels than
+     * this plan: a threaded run would then differ from the serial one. */
     if ((h->transform == VFFT_R2C || h->transform == VFFT_C2R) &&
         il2d_fm[0] && W && !W->vw2_off_2d && !getenv("VFFT_IL2D_FORMS"))
     {
         int ok = vw2_2d_forms_bank(&W->vw2, 1, N1, N2, il2d_fm, il2d_ord, il2d_T, il2d_ip);
+        /* No row of the real plan yet: the race of the band width did not run (the width was
+         * set in the environment) or was refused. The forms still get a row: one with the
+         * chain of the plan and no band width. Nothing is lost: a later race of the width
+         * adds its tokens to this row. */
         if (!ok)
-        {   /* no real row yet: the wl race did not run (an env pin on the
-             * axis, e.g. a gate's VFFT_IL2D_WL) or refused. The forms
-             * verdict still has a home — the row with the served chain and
-             * NO axis tokens (wl unraced, never erased: a later wl race
-             * MERGES into this row). */
+        {
             vw2_2d_rl_bank(&W->vw2, N1, N2, h->transform == VFFT_C2R,
                            h->il2d_col.R, h->il2d_col.nst, -1, -1, 0,
                            (N1 & (N1 - 1)) ? h->il2d_col.blu : -1, 0.0, il2d_ord, il2d_T, il2d_ip);
@@ -1360,17 +1395,18 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             fprintf(stderr, "[il2d] forms %dx%d: %s could not be banked on the real row\n",
                     N1, N2, il2d_fm);
     }
-    /* the column-MT verdict. Serve a banked one ONLY when it was
-     * raced at THIS thread count; otherwise race and bank. A
-     * single-threaded plan never threads columns and never races. Before
-     * the row and column plans (2026-10-06): at T > 1 their races run their
-     * forms under this verdict, the pass each cell serves. */
-    int il2d_cmt_race = 0;   /* a cold cell at T > 1: the column-verdict race runs AFTER the row plan is bound (2026-10-09) */
+    /* The threaded column pass of a real plan. The choice on the row is taken only at the
+     * thread count at which it was raced; otherwise it is raced and recorded. A plan on one
+     * thread never threads its columns and never races. It is settled before the row pass
+     * and the column plan: on several threads their races run their forms under this
+     * choice, which is the pass that the plan runs. */
+    int il2d_cmt_race = 0; //! 1: the race of the threaded column pass runs after the row pass
     if ((h->transform == VFFT_R2C || h->transform == VFFT_C2R) &&
         h->il2d_row && h->nthreads > 1)
-    {   /* (Bluestein cells race too). The verdict's shape rides with it since the strips joined
-         * (2026-10-08): mtarm= msw= on the row (the direction's twins, _p at door 2) -- a row
-         * without them (banked before the strips, or by the width race alone) races once more */
+    {
+        /* A plan with a Bluestein axis races too. The threaded form goes with the choice: mtarm=
+         * and msw= on the row, under the names of the direction and of the pitch. A row
+         * without them races once more. */
         const char *ce = getenv("VFFT_IL2D_NO_COLMT");
         const int c2r = h->transform == VFFT_C2R;
         char tkb_a[16], tkb_w[16];
@@ -1379,7 +1415,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         const char *bm = (W && !W->vw2_off_2d && !cfg->recalibrate) ? vw2_2d_rl_tok_gets(&W->vw2, N1, N2, il2d_ord, il2d_T, tk_mtarm, il2d_ip) : NULL;
         if (ce)
             h->il2d_col.colmt = (atoi(ce) == 0);
-        else if (il2d_bcmt >= 0 && bm)   /* the row is the plan's own T (v1.3), its shape banked */
+        else if (il2d_bcmt >= 0 && bm) //! the row holds the choice and its form
         {
             const char *bw = vw2_2d_rl_tok_gets(&W->vw2, N1, N2, il2d_ord, il2d_T, tk_msw, il2d_ip);
             h->il2d_col.colmt = il2d_bcmt;
@@ -1389,10 +1425,12 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 (void)_il2d_real_sscr_build(&h->il2d_col, N1, h->il2d_col.rn, thread_pool_workers_for(h->nthreads));
         }
         else
-        {   /* the PROVISIONAL verdict the row plan races under: threaded, the matched partition (the
-             * dispatcher runs serial where it cannot engage); the race itself comes after the row
-             * plan, with the rows as the cell serves them -- a verdict taken under the door's rows
-             * (serial where the door's inner is not pool-free) misled 16x1024 / 32x1024 c2r in place */
+        {
+            /* A choice for the time being, under which the row pass is raced: threaded, by bands
+             * or by the stages and blocks of a natural chain; the pass runs serial where it
+             * cannot run threaded. The race itself comes after the row pass, with the rows as
+             * the plan runs them: a choice made under the rows of the row-plan form, which
+             * can be serial, has misled plans with long rows. */
             h->il2d_col.colmt = 1;
             h->il2d_col.natarm = 0;
             h->il2d_col.msw = 0;
@@ -1403,86 +1441,81 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     h->nthreads, ce ? "pinned" : il2d_cmt_race ? "raced after the row plan" : "banked",
                     il2d_bcmt, bm ? bm : "-");
     }
-    /* the r2c ROW ENGINE (il2d_real_plan.h): the plan's own row plan -- env
-     * pin, the banked rx=, or the row race in the row role. After the forms
-     * re-bank above, so the row it banks on is the cell's. Every N2 since
-     * 2026-10-07: an odd N2 races the odd door's engines (the real mono, the
-     * real flat DIT, the real Bluestein) in the row role against its c2c child
-     * route, which stays the route when nothing beats it. At every thread
-     * count since 2026-10-06 -- under T > 1 the pass threads by row ranges (an
-     * engine through its worker clones) and the verdict lands on the T row. */
+    /* The row pass of R2C (il/rank2/il2d_real_plan.h): from the environment, from rx= on the
+     * row, or by the race of the row pass, in the place of the rows. It comes after the forms
+     * are on the row, above, so that the row that it records on is that of the plan. For
+     * every N2: an odd N2 races the real engines of odd lengths against the row plan, which
+     * stays where nothing beats it. At every thread count: on several threads the pass is
+     * split into ranges of rows, a 1D real plan running through its clones, and the choice
+     * is recorded on the row of that thread count. */
     if (h->transform == VFFT_R2C && h->il2d_row)
         _il2d_real_rowplan(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* C2R'S COLUMN PASS ON THE CALLER'S PLANE (policy_il.h, 2026-12-02): in place at every thread count, out of place
-     * on T > 1 threads where the request lets the plan overwrite its input, the reverse column pass lands on the
-     * caller's CCE plane -- at one thread not where its one kernel would alias itself there (policy_il.h
-     * vfft_policy_il2d_onek_aliases). Set before the c2r races below: each times the whole transform as it serves
-     * (il2d_tier.h _il2d_c2r_whole) */
+    /* The column pass of C2R on the caller's plane (vfft_policy_il2d_c2r_cols_inplace_ok in
+     * il/planning/policy_il.h). In place, at every thread count, and out of place on several
+     * threads where the request lets the plan overwrite its input, the backward column pass
+     * writes onto the caller's half-spectrum plane. Not on one thread where its one kernel
+     * would alias itself there (vfft_policy_il2d_onek_aliases). It is set before the C2R
+     * races below, because each of them times the whole transform as the plan runs it: see
+     * _il2d_c2r_whole in il/rank2/il2d_tier.h for that walk. */
     if (h->transform == VFFT_C2R && h->il2d_row)
     {
         const vfft_ilcol_t *c = &h->il2d_col;
-        const int onek = c->nst == 1 && c->f[0] && !c->nat && !c->blu && !c->tpc;   /* one kernel (a Rader stage is none) */
+        //! 1: the column pass is one kernel; a Rader stage is no kernel.
+        const int onek = c->nst == 1 && c->f[0] && !c->nat && !c->blu && !c->tpc;
         h->il2d_cip = vfft_policy_il2d_c2r_cols_inplace_ok(cfg, h->nthreads, onek && vfft_policy_il2d_onek_aliases(N1, c->rn));
     }
-    /* its c2r twin (2026-10-05): the backward row pass's own plan, raced in
-     * the row role on a CCE plane and banked as the row's rx_c2r= / rxs_c2r=.
-     * Every N2 since 2026-11-25, as the r2c's: an odd N2 races the odd door's
-     * engines backward against the c2c child route (512 x 2039 at 8 threads:
-     * the route's rows ran on one thread, 0.17x MKL) */
+    /* The row pass of C2R: a choice of its own for the backward row pass, raced in the place
+     * of the rows on a half-spectrum plane, and recorded as rx_c2r= and rxs_c2r= on the row.
+     * For every N2, as for R2C: an odd N2 races the real engines of odd lengths, backward,
+     * against the row plan, whose rows would run on one thread. */
     if (h->transform == VFFT_C2R && h->il2d_row)
         _il2d_real_rowplan_c2r(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* THE COLUMN VERDICT (il2d_real_mt.md §6.4): the whole transform in serving order -- the rows as
-     * just bound, the columns serial / the matched partition / the column blocks at every width --
-     * raced here, after the row plan, banked cmt= mtarm= msw= (2026-10-09) */
+    /* The race of the threaded column pass: the whole transform as the plan runs it, with the
+     * rows as they were just chosen, and the columns serial, by bands or blocks, or by strips
+     * of every width. It runs here, after the row pass, and records cmt=, mtarm= and msw=. */
     if (il2d_cmt_race)
         _il2d_real_colmt_race(h, W, cfg, N1, N2);
-    /* the r2c COLUMN PLAN: the column pass's form (the chain's natural leaf
-     * strided or staged, or the one-kernel leaf at N1 = 128) and its stack
-     * states, raced on the cell's own column pass as it serves (any N2 parity;
-     * threaded under the colmt verdict at T > 1, one state for the pass there) */
+    /* The column plan of R2C: the form of the column pass (the last stage of the chain staged
+     * or at its natural stride, or the whole pass as one kernel call) and its stack
+     * alignments, raced on the column pass of the plan as the plan runs it. For any N2; on
+     * several threads it is threaded as the plan chose, with one alignment for the pass. */
     if (h->transform == VFFT_R2C && h->il2d_row)
         _il2d_real_colplan(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* THE REAL AXIS ON N1 (2026-10-07, il2d_real_axis.h): at an even N1 and an
-     * odd N2 the whole-plan form -- row pairs packed, the c2c chain at N1/2 on
-     * the columns, the fold, c2c(N2) on N1/2+1 rows -- raced against the
-     * standard walk just bound above (env pin, the banked raxis=, or the
-     * race); its children in role on the real row (rax_*, raxr_*). One thread. */
+    /* The real transform along N1 (il/rank2/il2d_real_axis.h), for an even N1 and an odd N2:
+     * the form is raced against the standard walk that was just planned, or set by the
+     * environment or by raxis= on the row. One thread. */
     if (h->transform == VFFT_R2C && h->il2d_row)
         _il2d_rax_plan(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* THE FUSED WALK (2026-10-07, il2d_real_fuse.h): the rows fused into
-     * column stage 0 by digit, the suffix tiled -- raced against the standard
-     * walk where that walk serves (a natural chain of two stages or more, the
-     * real axis on N1 not serving); env pin, the banked tf=, or the race. */
+    /* The fused form (il/rank2/il2d_real_fuse.h): the rows fused into column stage 0, by its
+     * digits, and the rest of the chain by tiles. It is raced against the standard walk
+     * where the plan runs that walk, or set by the environment or by tf= on the row. */
     if (h->transform == VFFT_R2C && h->il2d_row)
         _il2d_tf_plan(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* the r2c SKEWED plane (il2d_real_pitch.h): a one-kernel column pass on a private
-     * plane off the aliasing pitch, the rows copied out -- raced; csk= */
+    /* The skewed plane of R2C (il/rank2/il2d_real_pitch.h): a column pass of one kernel on a
+     * plane of the plan, off the bad pitch, with the rows copied out. Raced; csk= on the row. */
     if (h->transform == VFFT_R2C && h->il2d_row)
         _il2d_rcsk_plan(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* its c2r twin: the reverse column pass's form (the chain's natural leaf
-     * strided or staged, or the backward one-kernel leaf) and its stack
-     * states, raced on the cell's own reverse pass (cx_c2r= / cxs_c2r=) */
+    /* The column plan of C2R: the form of the backward column pass and its stack alignments,
+     * raced on the backward pass of the plan (cx_c2r=, cxs_c2r=). */
     if (h->transform == VFFT_C2R && h->il2d_row)
         _il2d_real_colplan_c2r(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* the DESTROYING c2r (2026-10-06): a request that permits its input to be
-     * overwritten (vfft_config_t.destroy_input) races the one-kernel column
-     * pass in place on the caller's plane against the scratch form, where the
-     * law admits the cell (policy_il.h); banked cxd_c2r= / cxds_c2r=. After
-     * the c2r row and column plans: the race runs the whole transform through
-     * them. */
-    if (h->transform == VFFT_C2R && h->il2d_row && (cfg->destroy_input || il2d_ip))   /* in place: destroyed by nature */
+    /* C2R in the caller's spectrum: a request that lets its input be overwritten
+     * (destroy_input), or runs in place, races the column pass of one kernel in place on the
+     * caller's plane against the form with the work plane, where the rule allows it
+     * (il/planning/policy_il.h); recorded as cxd_c2r= and cxds_c2r=. It comes after the row
+     * pass and the column plan of C2R: the race runs the whole transform through them. */
+    if (h->transform == VFFT_C2R && h->il2d_row && (cfg->destroy_input || il2d_ip))
         _il2d_real_destroyplan_c2r(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* the fused walk's c2r twin (il2d_real_fuse.h): the reverse leaf and the mids
-     * per tile, stage 0 by digit into the staging, the backward rows from it --
-     * raced against columns-then-rows where that walk serves (never beside the
-     * destroying form); env pin, the banked tf_c2r=, or the race. */
+    /* The fused form of C2R (il/rank2/il2d_real_fuse.h). It is raced against the walk of the
+     * columns and then the rows, where the plan runs that walk, and never beside the form
+     * in the caller's spectrum; or set by the environment or by tf_c2r= on the row. */
     if (h->transform == VFFT_C2R && h->il2d_row)
         _il2d_tf_plan(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* the c2r column-inverse plane's PITCH (il2d_real_pitch.h): hp1 + d off the
-     * aliasing pitch for a one-kernel pass -- raced; cxp_c2r= */
+    /* The pitch of the work plane of C2R (il/rank2/il2d_real_pitch.h): hp1 + d, off the bad
+     * pitch for a column pass of one kernel. Raced; cxp_c2r= on the row. */
     if (h->transform == VFFT_C2R && h->il2d_row)
         _il2d_cxp_plan(h, W, cfg, N1, N2, il2d_ord, il2d_T);
-    /* the children's recipes onto this cell's row (wisdom2_child.h) */
+    //! The rows of the child plans go on the row of this plan (il/wisdom/wisdom2_child.h).
     if (h->transform == VFFT_C2C)
         _il2d_children_put(W, cfg, h, N1, N2, il2d_ord, il2d_T);
     else
@@ -1490,4 +1523,4 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     return h;
 }
 
-#endif /* VFFT_IL_FFT2D_CREATE_IL_H */
+#endif // VFFT_IL_FFT2D_CREATE_IL_H

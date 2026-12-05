@@ -1,44 +1,75 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* lm_batch2dr_il.h -- THE LANE-MAJOR 2D REAL BATCH, r2c and c2r (docs/roadmap/lane_major_batch_design.md,
- * step 6, 2026-10-15): K real planes of N1 x N2 side by side, x[(r N2 + c) K + t]; the spectrum
- * z[2 ((r H + f) K + t)], f < H = N2 / 2 + 1. The 2D c2c batch's shape (lm_batch2d_il.h) with the
- * axes in the real order:
- *   r2c  the LAST axis first: N1 blocks of the 1D real lane-major batch at (N2, K) -- block r is
- *        the contiguous N2 K reals of row r (in place: its (N2 + 2) K-double plane), the child in
- *        role on a private store (rp_*), its fused strips -- into the spectrum's row-blocks; then
- *        the FIRST axis: one complex column pass of N1 rows over H K lanes, in place on the
- *        spectrum, natural (the cell's order; a real spectrum is natural);
- *   c2r  the mirror: the backward column pass over the spectrum, then the blocks through the 1D c2r
- *        batch. Out of place the caller's spectrum must survive, so the column pass moves it into
- *        a scratch of the spectrum's size (lm_W) and the blocks read from there; in place both
- *        passes run on the one padded plane (N1 blocks of (N2 + 2) K doubles).
- * The blocks go in GROUPS (_lm2dr_rows_grp): policy's count of blocks at a time through one dense scratch,
- * the group kernels around the child's chain, so a batch of few lanes still fills the registers and a short
- * row's setup is paid once a group; threaded, every worker groups its own blocks on its own scratch. Where
- * policy names no group (a long row of four lanes or more, a wide batch) the group is one block, through
- * the same walk: the child's door would cost the door, the child's executor and its strip logic once a
- * row. Only where the child runs a Rader, Bluestein or turned chain (the chains the group kernels do not
- * wrap) do the blocks go one at a time through the child's door.
- * Threaded: the column pass through its raced forms, the blocks over the workers on clones of the
- * row child, one threaded verdict (cmt=) raced with the column pass's arms (the arms run the whole
- * executor). The row: t=r2c n=N1xN2 q=K on the lay=lm axis, direction-shared as the 1D real row is,
- * the first axis's column tokens on it. The 3D real batch (rank3/lm_batch3dr_il.h) runs through the
- * same block walker and executors: its blocks are the planes of N2 (N3 + 2) K doubles, its child this
- * 2D real batch. Included after lm_batch2d_il.h and before the door. */
+/*!
+ * @file lm_batch2dr_il.h
+ * @brief The lane-major batch of 2D real transforms, R2C and C2R: K real planes of N1 x N2
+ *        side by side.
+ *
+ * The reals are at x[(r N2 + c) K + t], and the spectrum at z[2 ((r H + f) K + t)], for
+ * f < H = N2/2 + 1. It has the shape of the complex batch (il/rank2/lm_batch2d_il.h), with
+ * the axes in the order of a real transform:
+ * @verbatim
+ *   R2C   the last axis first: N1 blocks of the 1D real lane-major batch of (N2, K). Block
+ *         r is the N2 K contiguous reals of row r; in place, its plane of (N2 + 2) K
+ *         doubles. The child plan is built on a private store (rp_). The blocks go into
+ *         the row blocks of the spectrum. Then the first axis: one complex column pass of
+ *         N1 rows over H K lanes, in place on the spectrum, in natural order
+ *   C2R   the mirror: the backward column pass over the spectrum, and then the blocks
+ *         through the 1D C2R batch. Out of place, the spectrum of the caller has to
+ *         survive, so the column pass moves it into a scratch of the size of the spectrum
+ *         (lm_W), and the blocks read from there. In place, both passes run on the one
+ *         padded plane: N1 blocks of (N2 + 2) K doubles
+ * @endverbatim
+ * The blocks go in groups (_lm2dr_rows_grp): several blocks at a time through one dense
+ * scratch, with the group kernels around the chain of the child, so that a batch of few
+ * lanes still fills the registers, and the setup of a short row is paid once for a group
+ * (vfft_policy_lm_row_group in il/planning/policy_il.h). On several threads, every worker
+ * groups its own blocks on a scratch of its own. Where the rule gives a group of one, the
+ * block still takes the same walk: through the plan of the child, every row would pay for
+ * the call, the executor of the child and its choice of strips. Only where the child runs a
+ * chain that the group kernels do not hold (a Rader stage, a Bluestein or a turned prime
+ * pass) do the blocks go one at a time through the plan of the child.
+ *
+ * On several threads the column pass runs in its raced forms, and the blocks are split over
+ * the workers, on clones of the child. Whether the execute is threaded is one choice
+ * (cmt=), raced with the candidates of the column pass, which run the whole executor. The
+ * row of the plan is t=r2c n=N1xN2 q=K among the lane-major rows, shared by the two
+ * directions as the row of a 1D real batch is, with the tokens of the column pass of the
+ * first axis on it. The real batches of rank 3 and above (il/rank3/lm_batch3dr_il.h) run
+ * through the same walk of blocks and the same executors: their child is the real batch one
+ * rank lower.
+ *
+ * vfft.c includes it after il/rank2/lm_batch2d_il.h.
+ */
 #ifndef VFFT_IL_LM_BATCH2DR_IL_H
 #define VFFT_IL_LM_BATCH2DR_IL_H
 
-/* THE ROW BLOCKS IN GROUPS (the 2D batch whose child is the 1D real batch): blocks [lo, hi), lm_G at a
- * time, through one dense scratch -- the group kernels (rank1/lm_batch_il.h) around the row child's own
- * chain, run once over the group's lanes. A group consumes its blocks whole before it writes one, so the
- * in-place plane (the bins over the reals, block by block) needs nothing more. The group is policy's
- * (vfft_policy_lm_row_group; 1 = one block); the chain, its permutation and its twiddles are the child's and are only
- * read, so every worker runs them on a scratch of its own. The bins are the block-at-a-time form's within
- * the last bit (bit for bit at an even lane count). The body is compiled twice: for a group of one, with
- * G the constant 1, the group kernels lose their loop over the blocks, which a group of one has no use
- * for (at two and four lanes a row step is one or two vector steps, and that loop cost a fifth of the row
- * pass, 2026-11-19); for a group of two or more, with G the plan's. */
+/*!
+ * @brief Runs the row blocks [lo, hi) in groups of G, through one dense scratch.
+ *
+ * The group kernels (il/rank1/lm_batch_il.h) go around the chain of the child, which runs
+ * once over the lanes of the group. A group reads its blocks whole before it writes one, so
+ * the plane in place, where the bins lie over the reals block by block, needs nothing more.
+ * The chain, its map and its twiddles belong to the child and are only read, so every
+ * worker runs them on a scratch of its own. The bins are those of the walk by single blocks
+ * to within the last bit, and bit for bit at an even number of lanes.
+ *
+ * The body is compiled twice. For a group of one, G is the constant 1, and the group
+ * kernels lose their loop over the blocks, which a group of one does not need: at two and
+ * four lanes a step of a row is one or two vector steps, and that loop is a large part of
+ * the row pass. For a group of two or more, G is that of the plan.
+ *
+ * @param h     the plan of the batch
+ * @param in    the source blocks
+ * @param out   the destination blocks
+ * @param sblk  the size of a source block, in doubles
+ * @param dblk  the size of a destination block, in doubles
+ * @param c2r   1 for C2R
+ * @param lo    the first block
+ * @param hi    one past the last block
+ * @param scr   the scratch of the worker
+ * @param G     the blocks in a group
+ */
 static inline __attribute__((always_inline)) void _lm2dr_rows_grp_g(struct vfft_plan_s *h, const vfft_real *in, vfft_real *out,
                                                                     size_t sblk, size_t dblk, int c2r, size_t lo, size_t hi,
                                                                     vfft_real *scr, const size_t G)
@@ -64,6 +95,7 @@ static inline __attribute__((always_inline)) void _lm2dr_rows_grp_g(struct vfft_
         }
     }
 }
+//! Runs the row blocks [lo, hi) in the groups of the plan: the body for a group of one, or for G.
 static void _lm2dr_rows_grp(struct vfft_plan_s *h, const vfft_real *in, vfft_real *out, size_t sblk, size_t dblk, int c2r,
                             size_t lo, size_t hi, vfft_real *scr)
 {
@@ -72,10 +104,12 @@ static void _lm2dr_rows_grp(struct vfft_plan_s *h, const vfft_real *in, vfft_rea
     else
         _lm2dr_rows_grp_g(h, in, out, sblk, dblk, c2r, lo, hi, scr, (size_t)h->lm_G);
 }
-/* the row blocks: worker t runs blocks [lo, hi) -- in groups on its own scratch where the plan has a group
- * (lm_G >= 1), else (a Rader, Bluestein or turned chain) through its own row plan -- block r of the input at
- * in + r sblk, of the output at out + r dblk (the same base and block in place) */
+/*! The argument of one worker of the row blocks. Worker t runs the blocks [lo, hi): in groups
+ *  on a scratch of its own where the plan has a group (lm_G >= 1), and else, for a chain
+ *  that the group kernels do not hold, through a child plan of its own. Block r of the input
+ *  is at in + r sblk, and of the output at out + r dblk; in place they are the same. */
 typedef struct { struct vfft_plan_s *h; const vfft_real *in; vfft_real *out; size_t sblk, dblk, lo, hi; vfft_dir_t dir; int tid; } _lm2dr_rows_arg_t;
+//! Runs the row blocks of one worker.
 static void _lm2dr_rows_tramp(void *v)
 {
     _lm2dr_rows_arg_t *a = (_lm2dr_rows_arg_t *)v;
@@ -90,6 +124,7 @@ static void _lm2dr_rows_tramp(void *v)
     for (r = a->lo; r < a->hi; r++)
         _vfft_exec6((vfft_plan)rp, a->dir, (vfft_real *)a->in + r * a->sblk, NULL, a->out + r * a->dblk, NULL);
 }
+//! Runs the row blocks: on the workers, where the plan is threaded and has clones.
 static void _lm2dr_rows(struct vfft_plan_s *h, const vfft_real *in, vfft_real *out, size_t sblk, size_t dblk, vfft_dir_t dir)
 {
     _lm2dr_rows_arg_t a[THREAD_POOL_MAX_DISPATCH];
@@ -99,7 +134,7 @@ static void _lm2dr_rows(struct vfft_plan_s *h, const vfft_real *in, vfft_real *o
     if (T > h->lm_roww_n + 1)
         T = h->lm_roww_n + 1;
     if (h->lm_G > 0 && T > h->lm_gscr_n)
-        T = h->lm_gscr_n;   /* a scratch a worker */
+        T = h->lm_gscr_n; //! one scratch for each worker
     if ((size_t)T > N1)
         T = (int)N1;
     for (t = 0; t < (T < 2 ? 1 : T); t++)
@@ -113,8 +148,10 @@ static void _lm2dr_rows(struct vfft_plan_s *h, const vfft_real *in, vfft_real *o
     else
         thread_pool_run(T, _lm2dr_rows_tramp, a, sizeof a[0]);
 }
-/* a block's last extent L and the rows of it a block holds, M: rank 2 (the 1D child) L = N2, M = 1; rank 3 L = N3,
- * M = N2; rank 4 to 7 L the last extent, M the extents between the first and the last */
+/*! Gives the last extent of a block, L, and the rows of that extent that a block holds, M. At
+ *  rank 2, whose child is the 1D batch, L = N2 and M = 1; at rank 3, L = N3 and M = N2; at
+ *  rank 4 to 7, L is the last extent, and M is the product of the extents that lie between
+ *  the first one and the last one. */
 static void _lm2dr_LM(const struct vfft_plan_s *h, size_t *L, size_t *M)
 {
     const int e[6] = { h->N2, h->N3, h->N4, h->N5, h->N6, h->N7 };
@@ -126,10 +163,14 @@ static void _lm2dr_LM(const struct vfft_plan_s *h, size_t *L, size_t *M)
         *M *= (size_t)e[i];
     *L = (size_t)e[r - 1];
 }
-/* the executors (bound at create: a direction each, the other refused by the door). The blocks are the
- * child's: at rank 2 the 1D real batch's rows (L = N2 reals a lane, M = 1), at rank 3 (the 3D real batch,
- * rank3/lm_batch3dr_il.h) the 2D real batch's planes (L = N3, M = N2 rows each) -- a real block M L K,
- * its spectrum block M (L + 2) K (2 (L / 2 + 1) = L + 2 at an even L), the padded block the same */
+/* The executors, one for each direction: the create binds the one of the plan, and the other
+ * direction is refused. The blocks are those of the child: at rank 2 the rows of the 1D real
+ * batch (L = N2 reals in a lane, M = 1); at rank 3 (il/rank3/lm_batch3dr_il.h) the planes of
+ * the 2D real batch (L = N3, with M = N2 rows each). A real block has M L K doubles, and its
+ * spectrum block M (L + 2) K: 2 (L/2 + 1) = L + 2 for an even L. The padded block in place
+ * has the same size. */
+
+//! The R2C executor: the row blocks, and then the first axis over the spectrum.
 static int _lm2dr_exec_r2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *xin, vfft_real *zout)
 {
     const size_t K = h->K;
@@ -138,9 +179,10 @@ static int _lm2dr_exec_r2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_rea
     (void)dir;
     _lm2dr_LM(h, &L, &M);
     _lm2dr_rows(h, xin, zout, M * (ip ? L + 2 : L) * K, M * (L + 2) * K, VFFT_FORWARD);
-    _lm_cols(h, zout, zout, 0);   /* the first axis over the spectrum, in place */
+    _lm_cols(h, zout, zout, 0); //! the first axis over the spectrum, in place
     return 0;
 }
+//! The C2R executor: the backward first axis, and then the row blocks.
 static int _lm2dr_exec_c2r(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *xout)
 {
     const size_t K = h->K;
@@ -150,18 +192,20 @@ static int _lm2dr_exec_c2r(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_rea
     _lm2dr_LM(h, &L, &M);
     if (ip)
     {
-        _lm_cols(h, zin, xout, 1);   /* zin == xout: in place on the padded plane */
+        _lm_cols(h, zin, xout, 1); //! zin is xout: in place on the padded plane
         _lm2dr_rows(h, xout, xout, M * (L + 2) * K, M * (L + 2) * K, VFFT_BACKWARD);
     }
     else
-    {   /* the caller's spectrum survives: the backward column pass moves it into the scratch */
+    {
+        //! The spectrum of the caller survives: the backward column pass moves it into the scratch.
         _lm_cols(h, zin, h->lm_W, 1);
         _lm2dr_rows(h, h->lm_W, xout, M * (L + 2) * K, M * L * K, VFFT_BACKWARD);
     }
     return 0;
 }
 
-/* ── THE DOOR: the lane-major 2D real batch's create, r2c or c2r by the request ─────── */
+/*! Creates the plan of a lane-major batch of 2D real transforms, R2C or C2R by the request.
+ *  Returns NULL, with a warning, when the request is refused. */
 static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, size_t K)
 {
     const int T = _vfft_plan_threads(cfg), N1 = cfg->n[0], N2 = cfg->n[1], c2r = cfg->transform == VFFT_C2R;
@@ -188,11 +232,11 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     _il2d_blu_chain_hook = _il2d_blu_m_chain;
     memset(&col, 0, sizeof col);
     forms[0] = 0;
-    /* the first axis: a complex column pass over the spectrum's width, natural (the leaf redirection) */
+    //! The first axis: a complex column pass over the width of the spectrum, in natural order.
     if (!_il2d_col_build(W, cfg, &ck, N1, lanes, /*nat_req=*/1, &col, forms, sizeof forms,
                          &bwl, &btf, &bro, &bcmt, &bcmtt, &bblu, &oom))
     {
-        if (!oom)   /* out of memory: the builder's reason stands */
+        if (!oom) //! out of memory: the warning of the builder stands
             _vfft_warn("vfft_create: lane-major interleaved 2D %s batch %dx%d x %zu: no column pass serves the first axis "
                        "(the column builder refused); unsupported", _vfft_tname(cfg->transform), N1, N2, K);
         return NULL;
@@ -218,8 +262,9 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     h->il2d_col.cut = 0;
     h->il2d_col.tfuse = 0;
     h->il2d_col.wc = 0;
-    /* THE ROW CHILD IN ROLE: the 1D real lane-major batch at (N2, K), the request's direction and
-     * placement, on its own store seeded from this cell's row (rp_*) */
+    /* The child plan: the 1D real lane-major batch of (N2, K), in the direction and the
+     * placement of the request, on a private store that is filled from the rp_ tokens on the
+     * row of this plan. */
     vw2__ilcol_key(&ck, &pk);
     h->lm_rowS = vfft_child_store_for(&W->vw2, &pk, "rp_");
     memset(&rc, 0, sizeof rc);
@@ -236,8 +281,9 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     rc.wisdom = (vfft_wisdom *)h->lm_rowS;
     rc.recalibrate = cfg->recalibrate;
     h->lm_row = h->lm_rowS ? (struct vfft_plan_s *)_vfft_create_cfg(&rc) : NULL;
+    //! The warning gives the reason of the child first, and then says whose child it was.
     if (!h->lm_row)
-    {   /* the child's own reason first (an out of memory among them), then whose child it was */
+    {
         char why[VFFT_ERR_CAP];
         snprintf(why, sizeof why, "%s", h->lm_rowS ? _vfft_err_buf : "vfft_create: out of memory (the row child's store)");
         _vfft_warn("%s [the row child of the lane-major interleaved 2D %s batch %dx%d x %zu]", why,
@@ -247,11 +293,13 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
         free(h);
         return NULL;
     }
+    //! The scratch that the backward column pass writes: the size of the spectrum.
     if (c2r && cfg->placement != VFFT_INPLACE)
-    {   /* the scratch the backward column pass lands in: the spectrum's size */
+    {
         h->lm_W = (vfft_real *)vfft_aligned_alloc((2 * (size_t)N1 * lanes + 8) * sizeof(vfft_real));
+        //! Out of memory for that scratch: refused with that cause.
         if (!h->lm_W)
-        {   /* OUT OF MEMORY: the spectrum-sized scratch -- refused with that cause */
+        {
             _vfft_warn("vfft_create: lane-major interleaved 2D %s batch %dx%d x %zu: out of memory (its backward "
                        "column scratch needs %.1f MB)", _vfft_tname(cfg->transform), N1, N2, K,
                        (2.0 * (double)N1 * (double)lanes + 8.0) * sizeof(vfft_real) / 1048576.0);
@@ -262,20 +310,25 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
             return NULL;
         }
     }
-    {   /* the row pass in groups wherever the row child runs the plain chain (the chain the group kernels
-         * wrap: no Rader stage, no Bluestein or turned axis): policy's group, one block where policy names
-         * none; built before the race, whose arms run this plan's executor */
+    /* The row pass goes in groups wherever the child runs a plain chain, which the group
+     * kernels hold: no Rader stage, no Bluestein and no turned prime pass. The size of a group
+     * is that of the rule; a group of one is one block. It is set before the race, whose
+     * candidates run the executor of this plan. */
+    {
         const vfft_ilcol_t *rcol = &h->lm_row->il2d_col;
+        //! One scratch for each worker, each a whole number of cache lines.
         if (rcol->nst > 0 && !rcol->nat && !rcol->blu && !rcol->tpc && rcol->wl <= 0 &&
             (c2r ? rcol->b[0] : rcol->f[0]) != NULL)
-        {   /* a scratch a worker, each a whole number of cache lines */
-            const int G = vfft_policy_lm_row_group(N1, N2, K, vfft_cpu_l1d_bytes());   /* >= 1 */
+        {
+            const int G = vfft_policy_lm_row_group(N1, N2, K, vfft_cpu_l1d_bytes());
             const size_t sz = ((size_t)N2 * (size_t)G * K + 8 + 7) & ~(size_t)7;
             const int ns = T > 1 ? T : 1;
             h->lm_gscr = (vfft_real *)vfft_aligned_alloc((size_t)ns * sz * sizeof(vfft_real));
+            /* Out of memory for the scratch of the row pass: refused with that cause. The plan
+             * has not retained the thread pool yet, so the destroy must not release it:
+             * nthreads = 1 skips the release, as after the race below. */
             if (!h->lm_gscr)
-            {   /* OUT OF MEMORY: the row pass's scratch -- refused with that cause (not retained yet: its own
-                 * release is skipped, as after the race below) */
+            {
                 _vfft_warn("vfft_create: lane-major interleaved 2D %s batch %dx%d x %zu: out of memory (its row "
                            "scratch needs %.1f MB)", _vfft_tname(cfg->transform), N1, N2, K,
                            (double)ns * (double)sz * sizeof(vfft_real) / 1048576.0);
@@ -295,9 +348,11 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     }
     if (T <= 1 && !h->il2d_col.blu && !h->il2d_col.tpc)
         (void)_lm_sscr_build(&h->il2d_col, N1, lanes, 1);
+    /* Out of memory in the race, which has warned. The plan has not retained the thread pool
+     * yet (vfft_create retains it for the plan that it returns), so the destroy must not
+     * release it: nthreads = 1 skips the release. */
     if (_lm_race(h, W, cfg, &ck, bcmt))
-    {   /* OUT OF MEMORY in the race (its reason recorded). Not retained yet (the front door retains the plan it
-         * returns): its own release is skipped */
+    {
         h->nthreads = 1;
         vfft_destroy((vfft_plan)h);
         return NULL;
@@ -312,10 +367,10 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
         if (changed)
             _vw2_persist(W, cfg);
     }
-    h->k1_exec = c2r ? _lm2dr_exec_c2r : _lm2dr_exec_r2c;   /* the lean door: the direction's own executor */
+    h->k1_exec = c2r ? _lm2dr_exec_c2r : _lm2dr_exec_r2c; //! the executor of this direction
     h->k1_go[VFFT_FORWARD] = c2r ? NULL : _lm2dr_exec_r2c;
     h->k1_go[VFFT_BACKWARD] = c2r ? _lm2dr_exec_c2r : NULL;
     (void)bcmtt; (void)bwl; (void)btf; (void)bro; (void)bblu;
     return (vfft_plan)h;
 }
-#endif /* VFFT_IL_LM_BATCH2DR_IL_H */
+#endif // VFFT_IL_LM_BATCH2DR_IL_H
