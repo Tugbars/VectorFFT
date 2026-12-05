@@ -1,71 +1,85 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* vtw_avx512.h — every AVX-512 twiddle table of the IL runtime, and nothing else.
+/*!
+ * @file vtw_avx512.h
+ * @brief The twiddle tables of the interleaved engines for wide vectors, and nothing else.
  *
- * Included only when the build's ISA is avx512 (VFFT_IL_VW == 8, il_isa.h). Each
- * AVX2 table builder in the runtime has its AVX-512 counterpart here, taking the
- * same inputs; the call site keeps its AVX2 code as it was and calls the
- * counterpart under #if VFFT_IL_VW == 8. The AVX2 builders never see this file
- * and nothing here reads an AVX2 table.
+ * It is included when a vector holds 8 values or more (il/isa/il_isa.h): the double library
+ * with AVX-512, and the float library with either instruction set. Each builder of a table
+ * for 4 values in the engines has its counterpart here, with the same inputs. The site of the
+ * call keeps its narrow code as it was, and calls the counterpart under a test of
+ * VFFT_IL_VW. The narrow builders never see this file, and nothing here reads a narrow
+ * table.
  *
- * THE RECORDS (the contract the avx512 codelets state in their headers). A
- * record is 16 doubles, one zmm of cosines then one zmm of sines. For a
+ * The records. This is the contract that the wide kernels state in their headers. A record
+ * is one vector of cosines and then one vector of sines: 16 doubles with AVX-512. For a
  * twiddle w, c = Re w and t = Im w:
- *   PAIR   (VTW2: t2, t2t, t2tg, t2cs, t2csg T1, the pair and chain3 mids)
- *          4 complex columns per record, column j in slot j:
- *          [c0 c0 c1 c1 c2 c2 c3 c3][-t0 +t0 -t1 +t1 -t2 +t2 -t3 +t3]
- *   BCAST  (t2csg T2: one digit per record) the same twiddle in all four
- *          slots. The t2c kinds read no record of this file: their 16-byte
- *          record is the same at both ISAs (il_isa.h, vfft_il_t2c_fill).
- *   SPLAT  (msz) [c x8][t x8].
- *   LANE   (ZTURN-T stage streams) 8 columns per record, column i in lane i:
- *          [c0 .. c7][t0 .. t7].
- * A table of `cols` columns has ceil(cols / 4) pair records per leg; the
- * slots past the last column carry the next column's angle (valid values,
- * never read), as the AVX2 tables do. The odd-count tails read their columns
- * at the lane offset (il_odd_count_tail.md; docs/design/avx512_tail_handling.md).
+ * @verbatim
+ *   pair    4 complex columns in a record, column j in slot j:
+ *           [c0 c0 c1 c1 c2 c2 c3 c3] [-t0 +t0 -t1 +t1 -t2 +t2 -t3 +t3]
+ *           For the kinds t2, t2t, t2tg and t2cs, for the first table of t2csg, and for the
+ *           middle stages of the pair engine and of the chain of three.
+ *   bcast   the same twiddle in all four slots: one digit in a record. For the second
+ *           table of t2csg.
+ *   splat   [c x 8] [t x 8]. For msz.
+ *   lane    8 columns in a record, column i in lane i: [c0 .. c7] [t0 .. t7]. For the
+ *           streams of the stages of ZTURN-T.
+ * @endverbatim
+ * The t2c kinds read no record of this file: their record of 16 bytes is the same for both
+ * instruction sets (vfft_il_t2c_fill, il/isa/il_isa.h).
  *
- * Values: every angle goes through vfft_cs2pi_exact with the SAME integer
- * arguments the AVX2 builder passes, so a column's twiddle is bitwise the one
- * its AVX2 twin table carries; only the placement differs. The ZTURN-T pow2
- * streams expand from the baked quarter wave (ztt_qw16384.h), as ztt.h does. */
+ * A table of `cols` columns has ceil(cols / 4) pair records for each leg. The slots past the
+ * last column hold the angle of the next column: valid values that are never read, as in
+ * the narrow tables. The tails for an odd count read their columns at the offset of the
+ * lane.
+ *
+ * The values. Every angle goes through vfft_cs2pi_exact with the same integer arguments that
+ * the narrow builder passes, so the twiddle of a column has the bits that its narrow table
+ * holds; only the placement differs. The streams of ZTURN-T at powers of two are expanded
+ * from the stored quarter wave (common/math/ztt_qw16384.h), as il/rank1/ztt.h does.
+ */
 #ifndef VFFT_VTW_AVX512_H
 #define VFFT_VTW_AVX512_H
-#include "vfft_prec.h" /* vfft_real: the element type of this unit (FP32: vfftf.c) */
+#include "vfft_prec.h" // vfft_real: the element type of the library (float in vfftf.c)
 
 #include <stddef.h>
 #include "tw_exact.h"
 #include "ztt_qw16384.h"
 
 #ifdef VFFT_FLOAT
-/* FP32 (vfftf.c): the same records in floats, at the unit's lane count -- 8 floats per ymm at
- * avx2_f32 (the layouts below exactly, 4 complex per pair record), 16 per zmm at avx512_f32 (8);
- * the ZTURN-T LANE records follow ZTURN-T's own lane count (VFFT_ZTT_VW, il_isa.h) */
+/* The float library (vfftf.c): the same records in floats, at its count of lanes. With AVX2
+ * a vector holds 8 floats, and the layouts above hold exactly: 4 complex columns in a pair
+ * record. With AVX-512 it holds 16, and a pair record 8 columns. The lane records of ZTURN-T
+ * follow the lanes of ZTURN-T (VFFT_ZTT_VW, il/isa/il_isa.h). */
 #define VFFT_VTW512_VW  VFFT_IL_VW
 #define VFFT_VTW512_PER (VFFT_IL_VW / 2)
 #define VFFT_VTW512_REC (2 * VFFT_IL_VW)
 #define VFFT_VTW512_ZVW VFFT_ZTT_VW
 #define VFFT_VTW512_ZREC (2 * VFFT_ZTT_VW)
 #else
-#define VFFT_VTW512_VW  8    /* doubles per zmm */
-#define VFFT_VTW512_PER 4    /* complex columns per pair record */
-#define VFFT_VTW512_REC 16   /* doubles per record */
-#define VFFT_VTW512_ZVW 8    /* ZTURN-T's lanes */
-#define VFFT_VTW512_ZREC 16
+#define VFFT_VTW512_VW  8   //!< the doubles in a vector
+#define VFFT_VTW512_PER 4   //!< the complex columns of a pair record
+#define VFFT_VTW512_REC 16  //!< the doubles in a record
+#define VFFT_VTW512_ZVW 8   //!< the lanes of ZTURN-T
+#define VFFT_VTW512_ZREC 16 //!< the doubles in a lane record
 #endif
 
-/* the block -> natural index map of a table's sets (NULL = identity) */
+//! Maps a block to its natural index, for the sets of a table. NULL stands for the identity.
 typedef size_t (*vfft_vtw512_q_fn)(const void *ctx, size_t b);
 
-/* ── records ──────────────────────────────────────────────────────────── */
+/*!
+ * @name The records
+ * @{
+ */
 
-/* w = exp(-2*pi*i*p/n): *c = Re w, *t = Im w; conj gives the conjugate */
+//! Gives w = exp(-2 pi i p / n) as c = Re w and t = Im w; with conj, the conjugate.
 static inline void _vtw512_w(long long p, long long n, int conj, double *c, double *t)
 {
     double s;
     vfft_cs2pi_exact(p, n, c, &s);
     *t = conj ? s : -s;
 }
+//! Puts the twiddle (c, t) in slot j of a pair record.
 static inline void vfft_vtw512_pair_put(vfft_real *rec, int j, double c, double t)
 {
     rec[2 * j] = c;
@@ -73,28 +87,39 @@ static inline void vfft_vtw512_pair_put(vfft_real *rec, int j, double c, double 
     rec[VFFT_VTW512_VW + 2 * j] = -t;
     rec[VFFT_VTW512_VW + 2 * j + 1] = t;
 }
+//! Puts the twiddle (c, t) in every slot of a pair record: a bcast record.
 static inline void vfft_vtw512_bcast(vfft_real *rec, double c, double t)
 {
     int j;
     for (j = 0; j < VFFT_VTW512_PER; j++) vfft_vtw512_pair_put(rec, j, c, t);
 }
+//! Writes a splat record: c in every lane of the first vector, t in every lane of the second.
 static inline void vfft_vtw512_splat(vfft_real *rec, double c, double t)
 {
     int i;
     for (i = 0; i < VFFT_VTW512_VW; i++) { rec[i] = c; rec[VFFT_VTW512_VW + i] = t; }
 }
+//! Returns the pair records that `cols` columns need for each leg.
 static inline size_t vfft_vtw512_groups(size_t cols)
 {
     return (cols + VFFT_VTW512_PER - 1) / VFFT_VTW512_PER;
 }
 
-/* ── the pair engine (il2p.h create): the t2 mid's stream ─────────────────
- * column k in [0, R2), leg l in [1, R1): w = exp(-2*pi*i*l*k/N); record
- * (group k/4, leg l) at ((k/4)*(R1-1) + l-1)*16. */
+//! @}
+
+/*!
+ * @name For the pair engine and the chain of three (il/rank1/il2p.h)
+ * @{
+ */
+
+/*! The stream of the t2 middle stage of the pair engine. For column k in [0, R2) and leg l in
+ *  [1, R1), w = exp(-2 pi i l k / N). The record of group k / 4 and leg l is at
+ *  ((k / 4) (R1 - 1) + l - 1) x 16. Returns the size of the table in values. */
 static inline size_t vfft_vtw512_pair2p_doubles(int R1, int R2)
 {
     return vfft_vtw512_groups((size_t)R2) * (size_t)(R1 - 1) * VFFT_VTW512_REC;
 }
+//! Fills that stream; conj gives the table of the backward direction.
 static inline void vfft_vtw512_pair2p_fill(vfft_real *tw, int R1, int R2, int N, int conj)
 {
     const size_t ng = vfft_vtw512_groups((size_t)R2);
@@ -112,18 +137,21 @@ static inline void vfft_vtw512_pair2p_fill(vfft_real *tw, int R1, int R2, int N,
         }
 }
 
-/* ── the 3-stage chain (il2p.h, _vfft_il3p_vtw2): per block, cols columns ─
- * column = the GLOBAL index blk*cols + local; w = exp(-2*pi*i*l*k/modulus).
- * Laid per block with a ceiling group count, so a block's odd tail has its
- * record (the kernel pairs columns from its own base). */
+/*! The table of the chain of three stages (_vfft_il3p_vtw2): for each block, `cols` columns.
+ *  The column of a twiddle is the global index blk x cols + local, and
+ *  w = exp(-2 pi i l k / modulus). Each block has the ceiling of its count of groups, so the
+ *  odd tail of a block has a record of its own: the kernel pairs the columns from its own
+ *  base. Returns the pair records of one block and leg. */
 static inline size_t vfft_vtw512_il3p_recs(int cols)
 {
     return vfft_vtw512_groups((size_t)cols);
 }
+//! Returns the size of that table in values.
 static inline size_t vfft_vtw512_il3p_doubles(int legs, int blocks, int cols)
 {
     return (size_t)blocks * vfft_vtw512_il3p_recs(cols) * (size_t)(legs - 1) * VFFT_VTW512_REC;
 }
+//! Fills that table; conj gives the table of the backward direction.
 static inline void vfft_vtw512_il3p_fill(vfft_real *tw, int legs, int blocks, int cols,
                                          int modulus, int conj)
 {
@@ -145,13 +173,22 @@ static inline void vfft_vtw512_il3p_fill(vfft_real *tw, int legs, int blocks, in
             }
 }
 
-/* ── one twiddle per (block, leg), SPLAT: the flat DIT's msz stages ───────
- * Block b's natural index Q = q(ctx, b) (identity when q is NULL); record
- * (b, leg l) at (b*(R-1) + l-1)*16 carries w = exp(-2*pi*i*(l*Q mod L)/L). */
+//! @}
+
+/*!
+ * @name For the flat chain (il/rank1/il_flatdit.h)
+ * @{
+ */
+
+/*! One twiddle for each block and leg, as splat records: the msz stages of the flat chain.
+ *  Block b has the natural index Q = q(ctx, b), or b when q is NULL. The record of block b
+ *  and leg l is at (b (R - 1) + l - 1) x 16 and holds w = exp(-2 pi i (l Q mod L) / L).
+ *  Returns the size of the table in values. */
 static inline size_t vfft_vtw512_blocks_doubles(size_t nb, int R)
 {
     return nb * (size_t)(R - 1) * VFFT_VTW512_REC;
 }
+//! Fills that table; conj gives the table of the backward direction.
 static inline void vfft_vtw512_blocks_splat(vfft_real *tw, size_t nb, int R, size_t L,
                                             vfft_vtw512_q_fn q, const void *ctx, int conj)
 {
@@ -168,13 +205,15 @@ static inline void vfft_vtw512_blocks_splat(vfft_real *tw, size_t nb, int R, siz
     }
 }
 
-/* ── the flat DIT's t2csg T1: one pair record per 4 blocks of a group ─────
- * column jj in [0, G): w = exp(-2*pi*i*(W*jj mod L)/L) (the group-internal
- * step; the kernel forms W^1 = T1 x T2 and derives the higher legs). */
+/*! The first table of t2csg: one pair record for every 4 blocks of a group. For column jj in
+ *  [0, G), w = exp(-2 pi i (W jj mod L) / L): the step inside the group. The kernel forms
+ *  the first power from its two tables, and derives the higher legs from that power.
+ *  Returns the size of the table in values. */
 static inline size_t vfft_vtw512_step_doubles(size_t G)
 {
     return vfft_vtw512_groups(G) * VFFT_VTW512_REC;
 }
+//! Fills that table; conj gives the table of the backward direction.
 static inline void vfft_vtw512_step_fill(vfft_real *tw, size_t G, size_t W, size_t L, int conj)
 {
     const size_t ng = vfft_vtw512_groups(G);
@@ -191,16 +230,17 @@ static inline void vfft_vtw512_step_fill(vfft_real *tw, size_t G, size_t W, size
     }
 }
 
-/* ── the flat DIT's gen2 BASES: nb records per pair set and per group ─────
- * (vfft_il2p_gen2_bases: the radix's base powers b[0..nb)). T1: pair set g
- * holds nb records, record t = w^(b[t]*(W*jj mod L)) over the set's 4
- * columns jj; T2: group g holds nb records, record t = w^(b[t]*Q_g). The
- * record stride is what the kernel reads: nb*16 doubles per pair set and
- * per group. */
+/*! The tables of the base powers of t2csg; vfft_il2p_gen2_bases gives the powers b[0..nb) of
+ *  a radix. First table: pair set g holds nb records, and record t holds
+ *  w^(b[t] (W jj mod L)) over the 4 columns jj of the set. Second table: group g holds nb
+ *  records, and record t holds w^(b[t] Q_g). The stride of the records is what the kernel
+ *  reads: nb x 16 values for each pair set and for each group. Returns the size, in values,
+ *  of the first of the two tables. */
 static inline size_t vfft_vtw512_step_bases_doubles(size_t G, int nb)
 {
     return vfft_vtw512_groups(G) * (size_t)nb * VFFT_VTW512_REC;
 }
+//! Fills the first table of the base powers.
 static inline void vfft_vtw512_step_fill_bases(vfft_real *tw, size_t G, size_t W, size_t L,
                                                const int *b, int nb, int conj)
 {
@@ -218,10 +258,12 @@ static inline void vfft_vtw512_step_fill_bases(vfft_real *tw, size_t G, size_t W
             }
         }
 }
+//! Returns the size of the second table of the base powers, in values.
 static inline size_t vfft_vtw512_group_bases_doubles(size_t ngrp, int nb)
 {
     return ngrp * (size_t)nb * VFFT_VTW512_REC;
 }
+//! Fills the second table of the base powers, in bcast records.
 static inline void vfft_vtw512_group_bases_bcast(vfft_real *tw, size_t ngrp, size_t L,
                                                  vfft_vtw512_q_fn q, const void *ctx,
                                                  const int *b, int nb, int conj)
@@ -238,14 +280,15 @@ static inline void vfft_vtw512_group_bases_bcast(vfft_real *tw, size_t ngrp, siz
     }
 }
 
-/* ── the flat DIT's t2cs: columns = the G blocks of a group ───────────────
- * Per group g: ceil(G/4) pair records per leg, slot j of record pp = block
- * b2 = g*G + 4*pp + j (Q = q(b2), 0 past the last block);
- * w = exp(-2*pi*i*(l*Q mod L)/L). Forward only (t2cs has no backward twin). */
+/*! The table of t2cs: its columns are the G blocks of a group. Each group g has ceil(G / 4)
+ *  pair records for each leg. Slot j of record pp is block b2 = g G + 4 pp + j, with
+ *  Q = q(b2), and 0 past the last block; w = exp(-2 pi i (l Q mod L) / L). Forward only:
+ *  t2cs has no backward kernel. Returns the size of the table in values. */
 static inline size_t vfft_vtw512_groups_doubles(size_t ngrp, size_t G, int R)
 {
     return ngrp * vfft_vtw512_groups(G) * (size_t)(R - 1) * VFFT_VTW512_REC;
 }
+//! Fills that table.
 static inline void vfft_vtw512_groups_fill(vfft_real *tw, size_t ngrp, size_t G, size_t nb,
                                            int R, size_t L, vfft_vtw512_q_fn q, const void *ctx)
 {
@@ -266,17 +309,17 @@ static inline void vfft_vtw512_groups_fill(vfft_real *tw, size_t ngrp, size_t G,
             }
 }
 
-/* ── ZTURN-T: one stage's stream (ztt.h, _ztt_fill_stage) ─────────────────
- * Record (column block k/8, leg r >= 1) at ((k/8)*(R-1) + r-1)*16 =
- * [c(k..k+7)][s(k..k+7)] of w_RL^(r*b), b = k + lane; fwd s = -sin, bwd s =
- * +sin (plain sine, lane layout). L is a whole number of 8-column blocks (the
- * ZTURN-T law at this width). The values are ztt.h's: a 2^a*odd modulus
- * through vfft_cs2pi_exact, a pow2 modulus from the baked quarter wave (and
- * its fine table above the octave). Returns the doubles written, 2*(R-1)*L. */
-#define _VTW512_QW_M   16384L   /* the quarter wave's full circle, ztt_qw16384.h */
-#define _VTW512_QW_LGM 14
-#define _VTW512_QW_Q   4096L
-#define _VTW512_QW_LGQ 12
+//! @}
+
+/*!
+ * @name For ZTURN-T (il/rank1/ztt.h)
+ * @{
+ */
+#define _VTW512_QW_M   16384L //!< the whole circle of the stored quarter wave (ztt_qw16384.h)
+#define _VTW512_QW_LGM 14     //!< its base-2 logarithm
+#define _VTW512_QW_Q   4096L  //!< a quarter of the circle
+#define _VTW512_QW_LGQ 12     //!< its base-2 logarithm
+//! Returns sin(2 pi u / 16384) from the quarter wave, for u in [0, 16384).
 static inline double _vtw512_qsin(long u)
 {
     const long q = u >> _VTW512_QW_LGQ;
@@ -285,10 +328,28 @@ static inline double _vtw512_qsin(long u)
                              : VFFT_ZTT_QW16384_SIN[rem];
     return (q & 2) ? -v : v;
 }
+/*!
+ * @brief Fills the stream of one stage of ZTURN-T (_ztt_fill_stage, il/rank1/ztt.h).
+ *
+ * The record of the block of columns k / 8 and leg r >= 1 is at ((k / 8) (R - 1) + r - 1) x 16
+ * and holds [c(k .. k+7)] [s(k .. k+7)] of w_RL^(r b), with b = k + lane. Forward, s = -sin;
+ * backward, s = +sin: the plain sine, lane by lane. L is a whole number of blocks of 8
+ * columns, which is the condition of ZTURN-T at this width. The values are those of ztt.h: a
+ * modulus that is an odd number times a power of two goes through vfft_cs2pi_exact; a power
+ * of two is expanded from the stored quarter wave, with its fine table above 16384.
+ *
+ * @param tw   the table to fill
+ * @param L    the length of a run, in columns
+ * @param R    the radix of the stage
+ * @param RL   R x L, the modulus of the twiddles
+ * @param bwd  1 for the backward direction
+ * @return the values written: 2 (R - 1) L
+ */
 static inline size_t vfft_vtw512_ztt_stage(vfft_real *tw, long L, int R, long RL, int bwd)
 {
     long k;
     int r, lane;
+    //! Not a power of two: every value through vfft_cs2pi_exact.
     if (RL & (RL - 1)) {
         for (k = 0; k < L; k += VFFT_VTW512_ZVW)
             for (r = 1; r < R; r++) {
@@ -297,7 +358,7 @@ static inline size_t vfft_vtw512_ztt_stage(vfft_real *tw, long L, int R, long RL
                 for (lane = 0; lane < VFFT_VTW512_ZVW; lane++) {
                     const long b = k + lane;
                     long pw = ((long)r * b) % RL;
-                    double c, sn;   /* a = 2*pi*pw/RL */
+                    double c, sn; //! the angle is 2 pi pw / RL
                     if (2 * pw > RL) pw -= RL;
                     vfft_cs2pi_exact((long long)pw, (long long)RL, &c, &sn);
                     rec[lane] = c;
@@ -306,6 +367,7 @@ static inline size_t vfft_vtw512_ztt_stage(vfft_real *tw, long L, int R, long RL
             }
         return (size_t)2 * (size_t)(R - 1) * (size_t)L;
     }
+    //! A power of two: from the quarter wave; above 16384, times a fine value.
     {
         int lg = 0, up, sh;
         double fc[64], fs[64];
@@ -328,7 +390,7 @@ static inline size_t vfft_vtw512_ztt_stage(vfft_real *tw, long L, int R, long RL
                         const long idx = pw << sh;
                         s = _vtw512_qsin(idx);
                         c = _vtw512_qsin((idx + _VTW512_QW_Q) & (_VTW512_QW_M - 1));
-                    } else {   /* pw = a*2^up + bb: w = table(a) * fine(bb) */
+                    } else { //! pw = a x 2^up + bb: w = table(a) x fine(bb)
                         const long a = pw >> up, bb = pw & ((1L << up) - 1);
                         const double sa = _vtw512_qsin(a);
                         const double ca = _vtw512_qsin((a + _VTW512_QW_Q) & (_VTW512_QW_M - 1));
@@ -343,4 +405,6 @@ static inline size_t vfft_vtw512_ztt_stage(vfft_real *tw, long L, int R, long RL
     return (size_t)2 * (size_t)(R - 1) * (size_t)L;
 }
 
-#endif /* VFFT_VTW_AVX512_H */
+//! @}
+
+#endif // VFFT_VTW_AVX512_H

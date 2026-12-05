@@ -1,22 +1,36 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* cpu_check.h -- THE CPU CHECK (owner 2026-11-14): the library's entry points refuse to run on a CPU that lacks an
- * instruction set this build was compiled for, where they would otherwise stop the program with an illegal
- * instruction.
+/*!
+ * @file cpu_check.h
+ * @brief The CPU check: the entry points refuse a CPU that lacks an instruction set of the
+ *        build.
  *
- * WHAT IT CHECKS: every instruction-set extension the compiler was told to use for this translation unit, read
- * from the compiler's own predefined macros (__AVX2__, __FMA__, __AVX512F__, __BMI2__, ...; -march=native defines
- * those of the building CPU), against the CPU's CPUID bits and, for the vector registers, the operating system's
- * XCR0 (the OS must save the YMM / ZMM state). So an AVX-512 build on an AVX2 CPU, an AVX2 build on an older CPU,
- * and a -march=native build moved to a CPU without one of the building CPU's extensions are all named.
+ * Why. A library built for AVX-512, or with -march=native, and run on a CPU without one of
+ * those extensions stops the program with an illegal instruction and no word of the cause.
+ * So the entry points ask first, and fail with a message that names what is missing.
  *
- * WHERE IT RUNS: vfft_create, vfft_info and vfft_malloc (vfft_api.h, vfft_memory.h) call vfft__cpu_lacks() first;
- * those entries and everything here are compiled for the baseline x86-64 instruction set (VFFT_BASELINE_FN), so
- * the check runs before any instruction it guards. Nothing here calls a libc function that a fortified header
- * turns into an always-inline wrapper (snprintf, fprintf, memcpy, strcpy: glibc's _FORTIFY_SOURCE cannot inline
- * them into a function of another target): the text is copied by hand, CPUID is read with the instruction, and
- * stderr gets fputs. The answer is computed once per process. GCC and Clang only (the library's compilers);
- * elsewhere it reports nothing missing. */
+ * What is checked. Every instruction-set extension that the compiler was told to use for
+ * this translation unit, read from the compiler's own predefined macros (__AVX2__, __FMA__,
+ * __AVX512F__, __BMI2__ and so on; -march=native defines those of the building CPU),
+ * against the bits of CPUID. For the vector registers the operating system must save their
+ * state as well, which XCR0 tells. So an AVX-512 build on an AVX2 CPU, an AVX2 build on an
+ * older CPU, and a -march=native build moved to a CPU that lacks one extension of the
+ * building CPU are all named.
+ *
+ * Where it runs. vfft_create, vfft_info and vfft_malloc (vfft_api.h, vfft_memory.h) call
+ * vfft__cpu_lacks first. Those entries and everything in this file are compiled for the
+ * baseline x86-64 instruction set (VFFT_BASELINE_FN), so the check runs before any
+ * instruction that it guards.
+ *
+ * What the code here must not call: a C library function that a fortified header turns into
+ * a wrapper that is always inlined, such as snprintf, fprintf, memcpy or strcpy. The
+ * _FORTIFY_SOURCE of glibc cannot inline such a wrapper into a function of another target.
+ * So the text is copied by hand, CPUID is read with the instruction, and standard error
+ * gets fputs.
+ *
+ * The answer is computed once in a process. GCC and Clang only, which are the compilers of
+ * the library; with another compiler the check reports nothing missing.
+ */
 #ifndef VFFT_CPU_CHECK_H
 #define VFFT_CPU_CHECK_H
 
@@ -24,9 +38,10 @@
 #include <stdio.h>
 
 #if defined(__GNUC__) && defined(__x86_64__)
+//! Compiles a function for any x86-64 CPU, out of line, whatever the target of the build.
 #define VFFT_BASELINE_FN __attribute__((target("arch=x86-64"), noinline, unused))
 
-/* s appended to dst[cap] at *len (always terminated) */
+//! Appends s to dst, of capacity cap, at *len. The text is always terminated.
 VFFT_BASELINE_FN static void vfft__cat(char *dst, size_t cap, size_t *len, const char *s)
 {
     while (*s && *len + 1 < cap)
@@ -35,7 +50,7 @@ VFFT_BASELINE_FN static void vfft__cat(char *dst, size_t cap, size_t *len, const
         dst[*len < cap ? *len : cap - 1] = 0;
 }
 
-/* prefix and why into dst[cap]: the entry points' refusal for vfft_error() */
+//! Writes prefix and then why into dst: the message of an entry that refuses, for vfft_error.
 VFFT_BASELINE_FN static void vfft__errmsg(char *dst, size_t cap, const char *prefix, const char *why)
 {
     size_t len = 0;
@@ -43,12 +58,13 @@ VFFT_BASELINE_FN static void vfft__errmsg(char *dst, size_t cap, const char *pre
     vfft__cat(dst, cap, &len, why);
 }
 
+//! Reads CPUID leaf `leaf`, subleaf `sub`, into r as EAX, EBX, ECX, EDX.
 VFFT_BASELINE_FN static void vfft__cpuid(unsigned leaf, unsigned sub, unsigned r[4])
 {
     __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
 }
 
-/* the names of what this build needs and this CPU lacks, space-separated, into miss; their count */
+//! Writes into miss the names of what the build needs and the CPU lacks; returns their count.
 VFFT_BASELINE_FN static int vfft__cpu_lacks_compute(char *miss, size_t cap)
 {
     unsigned r[4], max = 0, maxe = 0, c1 = 0, b7 = 0, c7 = 0, a71 = 0, ce1 = 0, xlo = 0, xhi = 0;
@@ -62,9 +78,11 @@ VFFT_BASELINE_FN static int vfft__cpu_lacks_compute(char *miss, size_t cap)
     vfft__cpuid(0x80000000u, 0, r);
     maxe = r[0];
     if (maxe >= 0x80000001u) { vfft__cpuid(0x80000001u, 0, r); ce1 = r[2]; }
-    if (c1 & (1u << 27))   /* OSXSAVE: XCR0 says which register state the OS saves */
+    if (c1 & (1u << 27)) //! OSXSAVE: XCR0 tells which register state the system saves
         __asm__ volatile("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0));
+    //! A build that asks for few extensions leaves some of these unread.
     (void)xhi; (void)a71; (void)c7; (void)ce1; (void)b7;
+//! Adds name to the list when cond does not hold.
 #define VFFT__NEED(cond, name)                      \
     do                                              \
     {                                               \
@@ -88,6 +106,7 @@ VFFT_BASELINE_FN static int vfft__cpu_lacks_compute(char *miss, size_t cap)
     VFFT__NEED(c1 & (1u << 29), "F16C");
 #endif
 #ifdef __AVX__
+    //! The system must save the YMM state as well: XCR0 bits 1 and 2.
     VFFT__NEED((c1 & (1u << 28)) && (xlo & 0x6u) == 0x6u, "AVX");
 #endif
 #ifdef __FMA__
@@ -118,6 +137,7 @@ VFFT_BASELINE_FN static int vfft__cpu_lacks_compute(char *miss, size_t cap)
     VFFT__NEED(c7 & (1u << 10), "VPCLMULQDQ");
 #endif
 #ifdef __AVX512F__
+    //! The system must save the opmask and ZMM state as well: XCR0 bits 1, 2, 5, 6 and 7.
     VFFT__NEED((b7 & (1u << 16)) && (xlo & 0xE6u) == 0xE6u, "AVX-512F");
 #endif
 #ifdef __AVX512DQ__
@@ -154,11 +174,12 @@ VFFT_BASELINE_FN static int vfft__cpu_lacks_compute(char *miss, size_t cap)
     return n;
 }
 
-/* 1 = this CPU lacks what the build needs; why (for vfft_error) names it. Said once on standard error as well:
- * a program that does not test the NULL plan still learns why. */
+/*! Returns 1 when this CPU lacks what the build needs; *why then names it, for vfft_error.
+ *  The message goes to standard error once as well, so that a program that does not test
+ *  for the NULL plan still learns the cause. */
 VFFT_BASELINE_FN static int vfft__cpu_lacks(const char **why)
 {
-    static int state = -1;   /* -1 not asked yet, 0 fine, 1 lacking */
+    static int state = -1; //! -1 = not asked yet, 0 = fine, 1 = lacking
     static char msg[512];
     if (state < 0)
     {
@@ -184,6 +205,7 @@ VFFT_BASELINE_FN static int vfft__cpu_lacks(const char **why)
     return state;
 }
 #else
+//! Another compiler or another architecture: nothing is checked, and nothing is missing.
 #define VFFT_BASELINE_FN
 static inline void vfft__errmsg(char *dst, size_t cap, const char *prefix, const char *why)
 {
@@ -196,4 +218,4 @@ static inline int vfft__cpu_lacks(const char **why)
 }
 #endif
 
-#endif /* VFFT_CPU_CHECK_H */
+#endif // VFFT_CPU_CHECK_H

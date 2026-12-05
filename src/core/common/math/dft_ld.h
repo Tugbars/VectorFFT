@@ -1,38 +1,51 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* dft_ld.h -- THE LONG-DOUBLE DFT OF CREATE TIME (2026-10-17).
+/*!
+ * @file dft_ld.h
+ * @brief A DFT in long double, for the tables of a create.
  *
- * Some create-time tables are the DFT of a known sequence: the Rader kernel is the DFT of length
- * M = p - 1 of w[m] = e^(sign 2 pi i g^(-m) / p). Built by the engine's own double transform, such a table
- * carries that transform's rounding into every product of the convolution it feeds (one of a Rader
- * level's three passes of rounding). Here the same DFT runs in long double and each entry is rounded
- * once to double.
+ * Why. Some tables of a create are the DFT of a known sequence: the kernel of a Rader stage
+ * is the DFT of length M = p - 1 of w[m] = e^(sign 2 pi i g^(-m) / p). Built with the
+ * engine's own transform in double, such a table carries the rounding of that transform into
+ * every product of the convolution that it feeds: one of the three passes of rounding of a
+ * Rader stage. Here the same DFT runs in long double, and each entry is rounded to double
+ * once.
  *
- * The transform: Cooley-Tukey (decimation in time) by radix 4 where 4 divides the length, else over its
- * prime factors up to 64: radix 2 and 4 by their butterflies, a larger factor's by the definition (O(n r)
- * per level); a remaining part whose every factor is above 64 by the
- * definition up to 256 points, else by Bluestein over a radix-2 transform of a power of two; every
- * twiddle and chirp from tw_exact.h's fold, kept in long double. O(n log n) except the definition's small
- * pieces; memory a few arrays of n long double complex. Create-time only: nothing here runs on an
- * execute path. */
+ * The transform is Cooley-Tukey, decimation in time:
+ * @verbatim
+ *   radix 4            where 4 divides the length, by its butterfly
+ *   radix 2            by its butterfly
+ *   a prime up to 64   by the definition: O(n r) for a level
+ *   the rest           a length whose prime factors are all above 64: by the definition up
+ *                      to 256 points, else by Bluestein over a radix-2 transform of a power
+ *                      of two
+ * @endverbatim
+ * Every twiddle and every chirp comes from the fold of common/math/tw_exact.h, kept in long
+ * double. The cost is O(n log n), the small pieces by the definition aside. The memory is a
+ * few arrays of n complex values in long double. For a create only: nothing here runs on the
+ * path of an execute.
+ */
 #ifndef VFFT_DFT_LD_H
 #define VFFT_DFT_LD_H
 #include <stdlib.h>
 #include <string.h>
 #include "common/math/tw_exact.h"
 
+//! A complex value in long double.
 typedef struct
 {
     long double re, im;
 } vfft_cld_t;
 
-/* the table e^(2 pi i j / n), j in [0, count): each entry as vfft_cs2pi_ld(j, n) gives it, the first octant
- * evaluated and the rest taken by the fold's swap and flips (vfft_cs2pi_table's rule, in long double) */
+/*! Fills w[j] = e^(2 pi i j / n) for j below count. Each entry is what vfft_cs2pi_ld(j, n)
+ *  gives: the first eighth of the circle is evaluated, and the rest is taken by the exchange
+ *  and the signs of the fold, as vfft_cs2pi_table does in double. */
 static inline void vfft_cs2pi_ld_table(long long n, long long count, vfft_cld_t *w)
 {
     const long long nb = n / 8 + 1;
     vfft_cld_t *b = (vfft_cld_t *)malloc((size_t)nb * sizeof(vfft_cld_t));
     long long f;
+    //! Without memory for the first eighth, every entry is evaluated.
     if (!b)
     {
         for (f = 0; f < count; f++)
@@ -40,7 +53,7 @@ static inline void vfft_cs2pi_ld_table(long long n, long long count, vfft_cld_t 
         return;
     }
     for (f = 0; f < nb; f++)
-        vfft_cs2pi_ld(f, n, &b[f].re, &b[f].im); /* t = 8f <= n: no fold */
+        vfft_cs2pi_ld(f, n, &b[f].re, &b[f].im); //! t = 8f <= n: no fold
     for (f = 0; f < count; f++)
     {
         long long t = 8 * (f % n);
@@ -65,12 +78,14 @@ static inline void vfft_cs2pi_ld_table(long long n, long long count, vfft_cld_t 
     free(b);
 }
 
-/* radix 2 in place over a power of two L: x[k] = sum_j x[j] e^(sign 2 pi i j k / L); w = e^(2 pi i j / L), j < L/2 */
+/*! A radix-2 transform in place over a power of two L:
+ *  x[k] = sum_j x[j] e^(sign 2 pi i j k / L). w holds e^(2 pi i j / L) for j below L / 2. */
 static inline void _vfft_ld_fft2(long long L, vfft_cld_t *x, int sign, const vfft_cld_t *w)
 {
     long long i, j = 0, len, k;
+    //! The bit reversal.
     for (i = 1; i < L; i++)
-    {   /* bit reversal */
+    {
         long long bit = L >> 1;
         for (; j & bit; bit >>= 1)
             j ^= bit;
@@ -94,8 +109,9 @@ static inline void _vfft_ld_fft2(long long L, vfft_cld_t *x, int sign, const vff
     }
 }
 
-/* Bluestein: X[k] = sum_j x[j xs] e^(sign 2 pi i j k / n) for any n, over a radix-2 transform of L >= 2n - 1;
- * the chirp c_j = e^(sign pi i j^2 / n) from the integers (j^2 mod 2n). 0 when memory runs out. */
+/*! Bluestein: X[k] = sum_j x[j xs] e^(sign 2 pi i j k / n) for any n, over a radix-2
+ *  transform of L >= 2n - 1 points. The chirp c_j = e^(sign pi i j^2 / n) comes from the
+ *  integers: j^2 modulo 2n. Returns 0 when memory runs out. */
 static inline int _vfft_ld_bluestein(long long n, const vfft_cld_t *x, long long xs, vfft_cld_t *X, int sign)
 {
     long long L = 1, j;
@@ -132,8 +148,9 @@ static inline int _vfft_ld_bluestein(long long n, const vfft_cld_t *x, long long
         a[j].im = i;
     }
     _vfft_ld_fft2(L, a, 1, w);
+    //! X[k] = c_k x conv_k / L.
     for (j = 0; j < n; j++)
-    {   /* X_k = c_k conv_k / L */
+    {
         const long double r = a[j].re / (long double)L, i = a[j].im / (long double)L;
         X[j].re = c[j].re * r - c[j].im * i;
         X[j].im = c[j].re * i + c[j].im * r;
@@ -142,7 +159,7 @@ static inline int _vfft_ld_bluestein(long long n, const vfft_cld_t *x, long long
     return 1;
 }
 
-/* the smallest prime factor of n (n itself when prime) */
+//! Returns the smallest prime factor of n: n itself when n is prime.
 static inline long long _vfft_ld_spf(long long n)
 {
     long long r;
@@ -154,22 +171,23 @@ static inline long long _vfft_ld_spf(long long n)
     return n;
 }
 
-/* the radix of a level: 4 where 4 divides n, else the smallest prime factor */
+//! Returns the radix of a level: 4 where 4 divides n, else the smallest prime factor.
 static inline long long _vfft_ld_radix(long long n)
 {
     return n % 4 == 0 ? 4 : _vfft_ld_spf(n);
 }
 
-/* one level's twiddles: e^(2 pi i e / n) = w[e st], e < n */
+//! The twiddles of one level: e^(2 pi i e / n) = w[e st], for e below n.
 typedef struct
 {
     const vfft_cld_t *w;
     long long st;
 } _vfft_ld_lvl_t;
 
-/* y[k] = sum_j x[j xs] e^(sign 2 pi i j k / n), k < n; L = this level's twiddles, L + 1 the next level's.
- * Radix 2 and 4 combine by their butterflies, the others by the definition. A twiddle index q k stays
- * below n (q < r, k < n / r). */
+/*! One level: y[k] = sum_j x[j xs] e^(sign 2 pi i j k / n) for k below n. L holds the
+ *  twiddles of this level, and L + 1 those of the next. Radix 2 and radix 4 combine by their
+ *  butterflies, the other radices by the definition. A twiddle index q k stays below n,
+ *  because q < r and k < n / r. Returns 0 when memory runs out. */
 static inline int _vfft_ld_rec(long long n, const vfft_cld_t *x, long long xs, vfft_cld_t *y, int sign,
                                const _vfft_ld_lvl_t *L)
 {
@@ -182,8 +200,9 @@ static inline int _vfft_ld_rec(long long n, const vfft_cld_t *x, long long xs, v
         y[0] = x[0];
         return 1;
     }
+    //! Every prime factor is above 64: the definition up to 256 points, else Bluestein.
     if (r > 64)
-    {   /* every factor above 64: the definition up to 256 points, else Bluestein */
+    {
         if (n > 256)
             return _vfft_ld_bluestein(n, x, xs, y, sign);
         for (k = 0; k < n; k++)
@@ -207,8 +226,9 @@ static inline int _vfft_ld_rec(long long n, const vfft_cld_t *x, long long xs, v
     for (q = 0; q < r; q++)
         if (!_vfft_ld_rec(m, x + q * xs, xs * r, y + q * m, sign, L + 1))
             return 0;
+    //! X[k] = Y_0[k] + w_n^k Y_1[k], and X[k + m] = Y_0[k] - w_n^k Y_1[k].
     if (r == 2)
-    {   /* X[k] = Y_0[k] + w_n^k Y_1[k], X[k + m] = Y_0[k] - w_n^k Y_1[k] */
+    {
         for (k = 0; k < m; k++)
         {
             const long double wr = tw[k * st].re, wi = sign * tw[k * st].im;
@@ -221,8 +241,9 @@ static inline int _vfft_ld_rec(long long n, const vfft_cld_t *x, long long xs, v
         }
         return 1;
     }
+    //! t_q = w_n^(q k) Y_q[k], and X[k + s m] = sum_q t_q (sign i)^(q s).
     if (r == 4)
-    {   /* t_q = w_n^(q k) Y_q[k]; X[k + s m] = sum_q t_q (sign i)^(q s) */
+    {
         for (k = 0; k < m; k++)
         {
             long double ar, ai, br, bi, cr, ci, dr, di;
@@ -238,7 +259,7 @@ static inline int _vfft_ld_rec(long long n, const vfft_cld_t *x, long long xs, v
             ar = t[0].re + t[2].re; ai = t[0].im + t[2].im;
             br = t[0].re - t[2].re; bi = t[0].im - t[2].im;
             cr = t[1].re + t[3].re; ci = t[1].im + t[3].im;
-            dr = t[1].re - t[3].re; di = t[1].im - t[3].im;   /* (sign i) d = (-sign di, sign dr) */
+            dr = t[1].re - t[3].re; di = t[1].im - t[3].im; //! (sign i) d = (-sign di, sign dr)
             y[k].re = ar + cr;             y[k].im = ai + ci;
             y[k + 2 * m].re = ar - cr;     y[k + 2 * m].im = ai - ci;
             y[k + m].re = br - sign * di;  y[k + m].im = bi + sign * dr;
@@ -246,8 +267,9 @@ static inline int _vfft_ld_rec(long long n, const vfft_cld_t *x, long long xs, v
         }
         return 1;
     }
+    //! Another radix, by the definition: X[k + s m] = sum_q (w_n^(q k) Y_q[k]) w_r^(q s).
     for (k = 0; k < m; k++)
-    {   /* X[k + s m] = sum_q (w_n^(q k) Y_q[k]) w_r^(q s) */
+    {
         for (q = 0; q < r; q++)
         {
             const long long e = q * k;
@@ -273,11 +295,12 @@ static inline int _vfft_ld_rec(long long n, const vfft_cld_t *x, long long xs, v
     return 1;
 }
 
-/* the levels up to this many points read a contiguous copy of their twiddles (at most twice this many
- * entries in all); the larger levels stride the top table */
+/*! A level of at most this many points reads its twiddles from a contiguous copy; those
+ *  copies hold at most twice this many entries together. A larger level reads the table of
+ *  the whole length with a stride. */
 #define VFFT_DFT_LD_LVL_MAX 65536
 
-/* X[k] = sum_j x[j] e^(sign 2 pi i j k / n), in long double; 0 when memory runs out */
+//! Computes X[k] = sum_j x[j] e^(sign 2 pi i j k / n) in long double; 0 when memory runs out.
 static inline int vfft_dft_ld(long long n, const vfft_cld_t *x, vfft_cld_t *X, int sign)
 {
     _vfft_ld_lvl_t L[64];
@@ -287,8 +310,9 @@ static inline int vfft_dft_ld(long long n, const vfft_cld_t *x, vfft_cld_t *X, i
     if (!tw)
         return 0;
     vfft_cs2pi_ld_table(n, n, tw);
+    //! The lengths of the levels, as _vfft_ld_rec divides them.
     for (;;)
-    {   /* the levels' lengths, as _vfft_ld_rec divides them */
+    {
         sz[nl++] = c;
         if (c == 1 || _vfft_ld_radix(c) > 64)
             break;
@@ -319,25 +343,37 @@ static inline int vfft_dft_ld(long long n, const vfft_cld_t *x, vfft_cld_t *X, i
     return ok;
 }
 
-/* ── THE RADER KERNEL IN EXTENDED PRECISION ────────────────────────────────
- * A Rader engine bakes the forward DFT of length M of w[m] = e^(sign 2 pi i perm[m] / P), times 1/M, in
- * the order its own inner transform writes. The order is read off the transform itself: the labelled
- * input x[n] = 1/(e^(2 pi i n / M) - 1), x[0] = (M - 1)/2, has the DFT k, so the transform's output at
- * position c names the frequency pos[c] it holds (vfft_rader_positions rounds and checks it is a
- * permutation). The kernel is then vfft_dft_ld of the sequence, rounded once, placed by pos. */
+/*!
+ * @brief Writes the labelled input from which a Rader stage reads the output order of its
+ *        inner transform.
+ *
+ * A Rader stage keeps the forward DFT of length M of w[m] = e^(sign 2 pi i perm[m] / P),
+ * times 1 / M, in the order that its own inner transform writes. That order is read from the
+ * transform itself. The input x[n] = 1 / (e^(2 pi i n / M) - 1), with x[0] = (M - 1) / 2, has
+ * the DFT X[k] = k. So the output of the inner transform at position c names the frequency
+ * pos[c] that it holds; vfft_rader_positions rounds those values and checks that they are a
+ * permutation. The kernel is then vfft_dft_ld of the sequence, rounded once and placed by
+ * pos.
+ *
+ * @param M  the length of the inner transform
+ * @param x  the input: M interleaved complex values
+ */
 static inline void vfft_rader_label(int M, double *x)
 {
     int n;
     x[0] = 0.5 * (double)(M - 1);
     x[1] = 0.0;
+    //! 1 / (e^(2 pi i n / M) - 1) = -1/2 - (i / 2) cot(pi n / M).
     for (n = 1; n < M; n++)
-    {   /* 1 / (e^(2 pi i n / M) - 1) = -1/2 - (i/2) cot(pi n / M) */
+    {
         double c, s;
         vfft_cs2pi_exact(n, 2LL * M, &c, &s);
         x[2 * n] = -0.5;
         x[2 * n + 1] = -0.5 * c / s;
     }
 }
+/*! Reads pos from the transform y of the labelled input: pos[c] is the frequency at position
+ *  c. Returns 1 when the rounded values are a permutation of 0..M-1, else 0. */
 static inline int vfft_rader_positions(int M, const double *y, int *pos)
 {
     char *seen = (char *)calloc((size_t)M, 1);
@@ -356,7 +392,9 @@ static inline int vfft_rader_positions(int M, const double *y, int *pos)
     free(seen);
     return ok;
 }
-/* 1 when the kernel was written; 0 (om untouched) when memory runs out */
+/*! Writes one kernel: the DFT of length M of w[m] = e^(sign 2 pi i perm[m] / P), times 1 / M,
+ *  rounded once and placed by pos. Returns 1 when it is written. When memory runs out it
+ *  returns 0 and leaves om untouched. */
 static inline int vfft_rader_kernel_ld(int M, const int *perm, long long P, int sign, const int *pos, double *om)
 {
     vfft_cld_t *x = (vfft_cld_t *)malloc(2 * (size_t)M * sizeof(vfft_cld_t)), *X = x ? x + M : NULL;
@@ -383,10 +421,22 @@ static inline int vfft_rader_kernel_ld(int M, const int *perm, long long P, int 
     return 1;
 }
 
-/* both of an engine's kernels from ONE long-double DFT: the forward sequence is the conjugate of the backward
- * one reversed (g^(-m) = g^(M - m)), so the forward kernel is the conjugate of the backward kernel. gpow =
- * g^m mod P; omf / omb as the engine bakes them (forward perm g^(-m) sign -1, backward perm g^m sign +1),
- * times 1/M, placed by pos. 1 when written; 0 (untouched) when memory runs out. */
+/*!
+ * @brief Writes both kernels of a Rader stage from one DFT in long double.
+ *
+ * The forward sequence is the conjugate of the backward one in reverse, because
+ * g^(-m) = g^(M - m): so the forward kernel is the conjugate of the backward kernel. Both are
+ * as the stage keeps them: forward with the permutation g^(-m) and sign -1, backward with
+ * g^m and sign +1, times 1 / M, placed by pos.
+ *
+ * @param M     the length of the inner transform, P - 1
+ * @param gpow  g^m modulo P, for m below M
+ * @param P     the prime
+ * @param pos   the frequency at each output position of the inner transform
+ * @param omf   the forward kernel: M interleaved complex values
+ * @param omb   the backward kernel: M interleaved complex values
+ * @return 1 when both are written; 0, with both untouched, when memory runs out
+ */
 static inline int vfft_rader_kernels_ld(int M, const int *gpow, long long P, const int *pos, double *omf, double *omb)
 {
     vfft_cld_t *x = (vfft_cld_t *)malloc(2 * (size_t)M * sizeof(vfft_cld_t)), *X = x ? x + M : NULL;
@@ -395,7 +445,7 @@ static inline int vfft_rader_kernels_ld(int M, const int *gpow, long long P, con
     if (!x)
         return 0;
     for (m = 0; m < M; m++)
-        vfft_cs2pi_ld(gpow[m], P, &x[m].re, &x[m].im);   /* e^(+2 pi i g^m / P) */
+        vfft_cs2pi_ld(gpow[m], P, &x[m].re, &x[m].im); //! e^(+2 pi i g^m / P)
     if (!vfft_dft_ld(M, x, X, -1))
     {
         free(x);
@@ -413,4 +463,4 @@ static inline int vfft_rader_kernels_ld(int M, const int *gpow, long long P, con
     return 1;
 }
 
-#endif /* VFFT_DFT_LD_H */
+#endif // VFFT_DFT_LD_H

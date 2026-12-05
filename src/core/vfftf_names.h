@@ -1,16 +1,20 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* vfftf_names.h -- the external names of the FP32 unit (vfftf.c), included before vfft.c.
+/*!
+ * @file vfftf_names.h
+ * @brief The external names of the float library, included before vfft.c.
  *
- * The FP32 unit is vfft.c compiled again, so every symbol it defines with external linkage
- * gets an FP32 name here: the public plan functions become include/vfftf.h's, the plan
- * handle becomes vfftf_plan, and the engagement counters and diagnostics get an f.
- * vfft_malloc, vfft_free, vfft_error and vfft_measure_* are NOT defined by the FP32 unit:
- * they are the FP64 unit's and serve both (vfft.c guards their definitions). */
+ * The float library is vfft.c compiled again (vfftf.c), so every symbol that it defines
+ * with external linkage gets a name of its own here: the public plan functions become those
+ * of include/vfftf.h, the plan handle becomes vfftf_plan, and the counters and the
+ * diagnostics get an f. vfft_malloc, vfft_free, vfft_error and the vfft_measure_ functions
+ * are not defined by the float library: they belong to the double library and serve both,
+ * and vfft.c guards their definitions.
+ */
 #ifndef VFFTF_NAMES_H
 #define VFFTF_NAMES_H
 
-/* the public plan functions and the handle (include/vfftf.h) */
+//! The public plan functions and the plan handle (include/vfftf.h).
 #define vfft_create vfftf_create
 #define vfft_execute vfftf_execute
 #define vfft_destroy vfftf_destroy
@@ -18,7 +22,7 @@
 #define vfft_plan vfftf_plan
 #define vfft_plan_s vfftf_plan_s
 
-/* the engagement counters (defined in vfft.c, declared extern by the engine headers) */
+//! The counters: defined in vfft.c, and declared extern by the engine files.
 #define _vfft_create_race_count _vfftf_create_race_count
 #define _vfft_il2d_col_mt_count _vfftf_il2d_col_mt_count
 #define _vfft_il2d_row_mt_count _vfftf_il2d_row_mt_count
@@ -37,7 +41,7 @@
 #define _vfft_ztt_mt_count _vfftf_ztt_mt_count
 #define _vfft_zttr_mt_count _vfftf_zttr_mt_count
 
-/* the diagnostics and tool entry points (vfft_diagnostics.h) */
+//! The diagnostics, and the functions for the test tools (include/vfft_diagnostics.h).
 #define vfft__ztt_mt_probe vfftf__ztt_mt_probe
 #define vfft__ztt_mt_race_probe vfftf__ztt_mt_race_probe
 #define vfft_il2d_col_mt_passes vfftf_il2d_col_mt_passes
@@ -70,4 +74,4 @@
 #define vfft_tool_ilfd_race_inner vfftf_tool_ilfd_race_inner
 #define vfft_tool_ilfd_rd_desc vfftf_tool_ilfd_rd_desc
 
-#endif /* VFFTF_NAMES_H */
+#endif // VFFTF_NAMES_H

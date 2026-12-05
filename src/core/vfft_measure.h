@@ -1,23 +1,26 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* vfft_measure.h -- the public measurement calls (vfft.h, "the measurement
- * scope"): vfft_measure_configure, vfft_measure_begin, vfft_measure_end,
- * vfft_measure_confine, vfft_measure_describe; and vfft_measure_scopes
- * (vfft_diagnostics.h).
+/*!
+ * @file vfft_measure.h
+ * @brief The public measurement calls: vfft_measure_configure, vfft_measure_begin,
+ *        vfft_measure_end, vfft_measure_confine, vfft_measure_describe and
+ *        vfft_measure_scopes (include/vfft_diagnostics.h).
  *
- * The scope itself -- the machine-wide lock, the pin to a P-core, the sibling
- * guard, the priority -- is common/support/race_scope.h, and vfft_create
- * enters it by itself around every race. These calls put the SAME scope
- * around code a caller times: a program that compares the library with
- * another one measures both under the conditions the library's own races ran
- * under, through the library, with no pin or guard code of its own.
+ * The measurement scope itself, the lock for the whole machine, the pin to a performance
+ * core, the sibling guard and the priority, is in common/support/race_scope.h, and
+ * vfft_create enters it by itself around every race. These calls put the same scope around
+ * code that a caller times. A program that compares the library with another one then
+ * measures both under the conditions of the library's own races, through the library, with
+ * no pin or guard code of its own.
  *
- * POSITION IN vfft.c: after race_scope.h and the pool (threads.h).
+ * vfft.c includes this file after common/support/race_scope.h and the thread pool
+ * (common/support/threads.h).
  */
 #ifndef VFFT_MEASURE_H
 #define VFFT_MEASURE_H
-#ifndef VFFT_FLOAT   /* the measurement scope for a caller: the FP64 unit's alone */
+#ifndef VFFT_FLOAT // defined by the double library alone, and used by both
 
+//! Sets how the measurement scope pins, guards and sets the priority; NULL restores the defaults.
 void vfft_measure_configure(const vfft_measure_config_t *config)
 {
     _vfs_cfg_t c;
@@ -37,26 +40,34 @@ void vfft_measure_configure(const vfft_measure_config_t *config)
     _vfs_cfg = c;
 }
 
+/*! Enters the measurement scope around code that the caller times. Returns the flags of the
+ *  scope: 0 for a clean one. */
 int vfft_measure_begin(void)
 {
     const int f = _vfs_enter();
+    //! The thread pool exists: its sibling guards hold for what the caller times.
     if (_vfs.depth == 1 && _thread_pool_nworkers > 0)
-        _thread_pool_scope_hold(&_thread_pool_pin);   /* the pool lives: its guards hold for whatever this times */
+        _thread_pool_scope_hold(&_thread_pool_pin);
     return f;
 }
 
+//! Leaves the measurement scope.
 void vfft_measure_end(void)
 {
     if (_vfs.auto_on && _vfs.depth == 1)
-        return; /* the scope a create entered is the create's to leave */
+        return; //! a scope that a create entered is left by that create
     _vfs_leave();
 }
 
+/*! Restricts the process to a set of logical CPUs: those of the mask, or, with 0, those of
+ *  the performance cores. Returns the mask that was set, or 0 on failure. */
 unsigned long long vfft_measure_confine(unsigned long long mask)
 {
+    /* Every logical CPU of the performance cores, and no efficiency core. The sibling CPUs
+     * stay in the set, so that the sibling guards can hold them
+     * (common/support/sibling_guard.h); the thread pool still takes one CPU of each core. */
     if (mask == 0)
-    { /* every logical CPU of the P-cores: no E-cores; the hyperthread siblings stay in the set, so the
-       * library's guards can hold them (sibling_guard.h) -- the pool still takes one per core */
+    {
         const vfft_topology_t *t = vfft_topology();
         int c;
         for (c = 0; c < t->ncpu && c < 64; c++)
@@ -69,8 +80,8 @@ unsigned long long vfft_measure_confine(unsigned long long mask)
     return SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)mask) ? mask : 0;
 #elif defined(__linux__)
     {
-        /* sched_setaffinity(0) sets the CALLING thread's mask; every thread
-         * created after it inherits it */
+        /* sched_setaffinity(0) sets the mask of the calling thread; every thread created
+         * after it inherits the mask. */
         cpu_set_t s;
         int c;
         CPU_ZERO(&s);
@@ -79,7 +90,7 @@ unsigned long long vfft_measure_confine(unsigned long long mask)
                 CPU_SET(c, &s);
         if (sched_setaffinity(0, sizeof s, &s) != 0)
             return 0;
-        _vfs_proc_set = s; /* the set this process may run on, from now */
+        _vfs_proc_set = s; //! the CPUs that this process may run on from now on
         _vfs_proc_set_state = 1;
         return mask;
     }
@@ -88,6 +99,7 @@ unsigned long long vfft_measure_confine(unsigned long long mask)
 #endif
 }
 
+//! Describes, in text, the measurement scope that last ran on this thread.
 const char *vfft_measure_describe(char *buf, size_t n)
 {
     static const char *const gk[] = {"none", "TPAUSE (C0.2)", "MONITORX/MWAITX", "PAUSE spinner"};
@@ -117,7 +129,8 @@ const char *vfft_measure_describe(char *buf, size_t n)
     return buf;
 }
 
+//! Returns how many measurement scopes this process entered.
 long vfft_measure_scopes(void) { return _vfft_scope_count; }
 
-#endif /* !VFFT_FLOAT */
-#endif /* VFFT_MEASURE_H */
+#endif // VFFT_FLOAT
+#endif // VFFT_MEASURE_H

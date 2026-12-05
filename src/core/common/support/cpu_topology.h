@@ -1,29 +1,35 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* cpu_topology.h — which logical CPU is which: the physical cores, their
- * hyperthread siblings, and which cores are P-cores.
+/*!
+ * @file cpu_topology.h
+ * @brief Which logical CPU is which: the physical cores, their sibling CPUs, and which
+ *        cores are performance cores.
  *
- * The race scope (race_scope.h) pins a measurement to a P-core and holds that
- * core's sibling; the store's CPU identity counts the P- and E-cores. Both
- * read this one table, taken from the operating system once per process:
- *   Windows  GetLogicalProcessorInformationEx(RelationProcessorCore): one
- *            entry per physical core with its logical CPUs and its
- *            EfficiencyClass. The cores of the highest class are the P-cores;
- *            a machine with one class has only P-cores. Intel hybrids and
- *            AMD parts alike: the classification is the OS's, not a CPUID
- *            dialect's. Processor group 0 only (64 logical CPUs).
- *   Linux    /sys/devices/system/cpu/cpuN/topology/thread_siblings_list for
- *            the cores; /sys/devices/cpu_core/cpus and cpu_atom/cpus, which
- *            exist on Intel hybrids, for the kind. Without them every core is
- *            a P-core -- right for every non-hybrid part, and NOT VERIFIED on
- *            an AMD part that mixes full and compact cores (none at hand).
- * When the OS gives nothing the table says so (ok = 0): one core per logical
- * CPU, every one a P-core, no siblings.
+ * The measurement scope (common/support/race_scope.h) pins a measurement to a performance
+ * core and holds the sibling CPU of that core. The CPU identity of the store counts the
+ * performance cores and the efficiency cores. The read of the caches runs on a performance
+ * core. All of them read this one table, taken from the operating system once in a
+ * process:
+ * @verbatim
+ *   Windows   GetLogicalProcessorInformationEx(RelationProcessorCore): one entry for each
+ *             physical core, with its logical CPUs and its EfficiencyClass. The cores of
+ *             the highest class are the performance cores; a machine with one class has
+ *             performance cores only. That holds for Intel hybrids and for AMD parts alike,
+ *             because the classes are those of the system and not of one vendor's CPUID.
+ *             Processor group 0 only: 64 logical CPUs.
+ *   Linux     /sys/devices/system/cpu/cpuN/topology/thread_siblings_list for the cores;
+ *             /sys/devices/cpu_core/cpus and /sys/devices/cpu_atom/cpus, which exist on
+ *             Intel hybrids, for the kind. Without those two, every core is a performance
+ *             core. That is right for every part with one kind of core. It is not verified
+ *             on an AMD part that mixes full and compact cores.
+ * @endverbatim
+ * When the system gives nothing, the table says so (ok = 0): one core for each logical CPU,
+ * every one a performance core, and no sibling CPUs.
  *
- * The table describes the MACHINE, not the process's allowed set: an identity
+ * The table describes the machine and not the set that the process may run on: an identity
  * read from it does not change with an affinity mask.
  *
- * Depends on common/support/cpu_cache.h and the OS headers only.
+ * The file needs the headers of the operating system only.
  */
 #ifndef VFFT_SUPPORT_CPU_TOPOLOGY_H
 #define VFFT_SUPPORT_CPU_TOPOLOGY_H
@@ -40,20 +46,22 @@
 #  include <unistd.h>
 #endif
 
+//! The logical CPUs that the table can describe.
 #define VFFT_TOPO_MAX_CPU 256
 
+//! The table of the machine.
 typedef struct
 {
-    int ok;                              /* 1 = read from the OS */
-    int ncpu;                            /* logical CPUs described (0..ncpu-1) */
-    int ncores;                          /* physical cores */
-    int n_p, n_e;                        /* P-cores, E-cores */
-    int core[VFFT_TOPO_MAX_CPU];         /* the physical core of each logical CPU, -1 = none */
-    unsigned char pcore[VFFT_TOPO_MAX_CPU]; /* 1 = that logical CPU is on a P-core */
+    int ok;                                 //!< 1 = read from the operating system
+    int ncpu;                               //!< the logical CPUs described: 0..ncpu-1
+    int ncores;                             //!< the physical cores
+    int n_p, n_e;                           //!< the performance cores, the efficiency cores
+    int core[VFFT_TOPO_MAX_CPU];            //!< the physical core of each logical CPU; -1 = none
+    unsigned char pcore[VFFT_TOPO_MAX_CPU]; //!< 1 = that logical CPU is on a performance core
 } vfft_topology_t;
 
 #if defined(__linux__)
-/* the first number of a sysfs cpu list ("2,18" or "2-3"), -1 when unreadable */
+//! Returns the first number of a sysfs CPU list ("2,18" or "2-3"); -1 when it cannot be read.
 static inline int _vfft_topo_first_of(const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -63,7 +71,7 @@ static inline int _vfft_topo_first_of(const char *path)
     fclose(f);
     return v;
 }
-/* mark every CPU of a sysfs cpu list ("0-15,20") in set[]; 1 = the file was read */
+//! Marks every CPU of a sysfs CPU list ("0-15,20") in set. Returns 1 when the file was read.
 static inline int _vfft_topo_mark_list(const char *path, unsigned char *set, int n)
 {
     FILE *f = fopen(path, "r");
@@ -86,6 +94,7 @@ static inline int _vfft_topo_mark_list(const char *path, unsigned char *set, int
 }
 #endif
 
+//! Fills the table from the operating system: the sources are in the file header.
 static inline void _vfft_topology_fill(vfft_topology_t *t)
 {
     int i;
@@ -100,6 +109,7 @@ static inline void _vfft_topology_fill(vfft_topology_t *t)
         SYSTEM_INFO si;
         GetSystemInfo(&si);
         t->ncpu = (int)si.dwNumberOfProcessors;
+        //! Processor group 0 only.
         if (t->ncpu > 64) t->ncpu = 64;
         memset(cls, 0, sizeof cls);
         GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len);
@@ -136,7 +146,7 @@ static inline void _vfft_topology_fill(vfft_topology_t *t)
 #elif defined(__linux__)
     {
         long n = sysconf(_SC_NPROCESSORS_CONF);
-        int rep[VFFT_TOPO_MAX_CPU];              /* each CPU's first sibling */
+        int rep[VFFT_TOPO_MAX_CPU]; //! the first CPU of each CPU's core
         unsigned char isp[VFFT_TOPO_MAX_CPU], ise[VFFT_TOPO_MAX_CPU];
         int have_kinds, any = 0;
         if (n < 1) n = 1;
@@ -155,7 +165,7 @@ static inline void _vfft_topology_fill(vfft_topology_t *t)
                      _vfft_topo_mark_list("/sys/devices/cpu_atom/cpus", ise, t->ncpu);
         if (any)
         {
-            int map[VFFT_TOPO_MAX_CPU];          /* representative -> core index */
+            int map[VFFT_TOPO_MAX_CPU]; //! from that first CPU to the index of the core
             for (i = 0; i < VFFT_TOPO_MAX_CPU; i++) map[i] = -1;
             for (i = 0; i < t->ncpu; i++)
             {
@@ -169,13 +179,15 @@ static inline void _vfft_topology_fill(vfft_topology_t *t)
         }
     }
 #endif
+    //! Nothing from the system: one core for each logical CPU, every one a performance core.
     if (!t->ok)
-    {   /* nothing from the OS: one core per logical CPU, every one a P-core */
+    {
         if (t->ncpu < 1) t->ncpu = 1;
         t->ncores = t->ncpu;
         for (i = 0; i < t->ncpu; i++) { t->core[i] = i; t->pcore[i] = 1; }
     }
-    {   /* count the cores of each kind (a core's kind is its first CPU's) */
+    //! Counts the cores of each kind. The kind of a core is that of its first CPU.
+    {
         int c;
         for (c = 0; c < t->ncores; c++)
             for (i = 0; i < t->ncpu; i++)
@@ -187,7 +199,7 @@ static inline void _vfft_topology_fill(vfft_topology_t *t)
     }
 }
 
-/* the machine's table, read once per process */
+//! Returns the table of the machine, read once in a process.
 static inline const vfft_topology_t *vfft_topology(void)
 {
     static vfft_topology_t t;
@@ -196,7 +208,7 @@ static inline const vfft_topology_t *vfft_topology(void)
     return &t;
 }
 
-/* another logical CPU of cpu's physical core (its hyperthread sibling), -1 = none */
+//! Returns another logical CPU of cpu's physical core, its sibling CPU; -1 when there is none.
 static inline int vfft_topo_sibling(int cpu)
 {
     const vfft_topology_t *t = vfft_topology();
@@ -207,7 +219,7 @@ static inline int vfft_topo_sibling(int cpu)
     return -1;
 }
 
-/* the first logical CPU of the k-th P-core (k = 0, 1, ..), -1 past the last */
+//! Returns the first logical CPU of the k-th performance core, k from 0; -1 past the last.
 static inline int vfft_topo_pcore_cpu(int k)
 {
     const vfft_topology_t *t = vfft_topology();
@@ -215,7 +227,8 @@ static inline int vfft_topo_pcore_cpu(int k)
     for (i = 0; i < t->ncpu; i++)
     {
         if (t->core[i] < 0 || !t->pcore[i] || t->core[i] == last) continue;
-        {   /* the first CPU of a core not yet counted */
+        //! A CPU counts only when it is the first of its core.
+        {
             int j, first = 1;
             for (j = 0; j < i; j++)
                 if (t->core[j] == t->core[i]) { first = 0; break; }
@@ -228,4 +241,4 @@ static inline int vfft_topo_pcore_cpu(int k)
     return -1;
 }
 
-#endif /* VFFT_SUPPORT_CPU_TOPOLOGY_H */
+#endif // VFFT_SUPPORT_CPU_TOPOLOGY_H

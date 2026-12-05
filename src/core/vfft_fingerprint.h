@@ -1,65 +1,41 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* vfft_fingerprint.h — the create-time PLAN FINGERPRINT.
+/*!
+ * @file vfft_fingerprint.h
+ * @brief The fingerprint of a plan: a text that names every choice that a create made.
  *
- * WHY THIS EXISTS
- * ---------------
- * The refactor's characteristic failure is not a wrong answer - 21 of the 32
- * gates already assert bit-identity. It is "still correct, but a DIFFERENT plan
- * was chosen". Nothing in the public API can see that: include/vfft.h exposes
- * vfft_plan_planes, vfft_plan_stride, vfft_plan_tc_workers and the engagement
- * counters, and not one route, chain or kernel-form field. Today the only way
- * to ask a handle what it built is to #include "vfft.c" textually, which four
- * bench TUs do.
+ * Why. A change of the library can leave every result correct and still make a create
+ * choose another plan. The public interface cannot show that: it reports the planes, the
+ * stride, the workers and the counters of threaded passes, but no engine, chain or kernel
+ * form. The fingerprint is what a test compares to see that a plan is still the same plan.
  *
- * This header answers that question through one internal symbol instead.
+ * What is in it. A field is in the fingerprint when a create chose it, from a stored row, a
+ * race, an environment variable or a rule, or when it decides the bits of the output.
+ * Pointers, addresses, byte sizes and the identity of buffers are left out: they differ
+ * from run to run, and a fingerprint with them could not be compared. So a child plan
+ * appears as present or absent, never as an address. A create nests: a real transform has a
+ * complex child, a batch has an inner plan, a 2D plan has a row plan. The children are
+ * written as lines with their depth in front, and the whole reads as a tree.
  *
- * WHAT IS IN A FINGERPRINT
- * ------------------------
- * A field belongs iff it was CHOSEN at create - by a wisdom lookup, a race, an
- * env hook or a heuristic - or it determines output bits. Pointers, addresses,
- * byte sizes and buffer identities are excluded BY CONSTRUCTION: they vary run
- * to run and would make the artifact undiffable. A subplan therefore appears as
- * a PRESENCE bit, never as an address.
+ * Why text and not a hash. The text is name=value fields, in the shape of the stored rows,
+ * so that one reader reads both. A hash says only that something changed, which is no help
+ * across hundreds of plans. With named fields, a new field is added at the end and moves no
+ * other.
  *
- * create recurses (zr2c, the transform-contiguous wrapper, the plane queue, the
- * IL2D row child), so children are emitted as depth-prefixed lines and the
- * whole thing reads as a tree.
+ * No times. The writer of the fingerprint handles only int, long and text. No conversion of
+ * a floating-point number appears in it, and a test can check that by scanning the writer
+ * in vfft.c, under the VFFT_FINGERPRINT guard. A time in the fingerprint would differ from
+ * run to run, and every comparison built on it would fail for no reason.
  *
- * WHY TEXT AND NOT A HASH
- * -----------------------
- * Named key=value tokens, deliberately shaped like the @vw2 cell grammar so the
- * same eye reads both. A hash would say only THAT something changed; across a
- * multi-hundred-cell sweep that is untriageable. Named tokens also mean adding a
- * field APPENDS a token rather than shifting columns, so an unrelated later
- * change does not reflow the whole file.
+ * How it is built. Only with -DVFFT_FINGERPRINT. It adds the internal functions declared
+ * below, named with a double underscore, which are not in include/vfft.h: the public
+ * interface is the same with and without it. A test includes this file and links the
+ * library.
  *
- * NO TIMINGS, ENFORCED MECHANICALLY
- * ---------------------------------
- * The emitter's only value types are int, long and const char*. No
- * floating-point conversion appears anywhere in the emitter, and that is
- * mechanically checkable - scan the EMITTER BODY in vfft.c (the section under
- * the VFFT_FINGERPRINT guard) for float conversions and expect zero. Do not
- * scan this header: a prose description of the check would match itself, which
- * is exactly the false positive the first version of this comment produced.
- *
- * A timing leaking into a supposedly clock-free artifact would make the baseline
- * undiffable and quietly destroy every check that depends on it.
- *
- * ABI
- * ---
- * Compiled only under -DVFFT_FINGERPRINT, exporting exactly one internal symbol
- * with a double underscore, declared HERE and never in include/vfft.h. The
- * public ABI is untouched. Gate TUs include this header and link the same
- * vfft.o - strictly cleaner than the textual-include workaround.
- *
- * WHAT IT CANNOT SEE
- * ------------------
- * It is CREATE-ONLY. The execute-side dispatch - the trig switch, the layout
- * branch, the MT engage decision - is invisible to it. A deleted `case` that
- * falls through to a correct `default` leaves the fingerprint byte-identical.
- * "The fingerprint is clean" must never be read as "the path is covered"; the
- * golden output-bit digests cover that half.
+ * What it cannot see. It describes the create only. What an execute decides, the branch on
+ * the transform or on the layout, or whether a threaded form runs, is not in it: a deleted
+ * case that falls to a correct default leaves the fingerprint as it was. A fingerprint that
+ * matches does not show that a path is tested; the tests that compare output bits do that.
  */
 #ifndef VFFT_FINGERPRINT_H
 #define VFFT_FINGERPRINT_H
@@ -68,19 +44,21 @@
 
 #include <stddef.h>
 
-/* Fill `out` with the fingerprint of `h`. Returns the number of bytes that
- * would have been written (snprintf semantics), so a truncated buffer is
- * detectable rather than silent. */
+/*! Writes the fingerprint of the plan h into out. Returns the number of bytes that the whole
+ *  text needs, as snprintf does, so that a buffer that was too small can be told. */
 size_t vfft__fingerprint(void *h, char *out, size_t cap);
 
-/* Every engagement counter through ONE accessor, so a new counter costs no
- * public-ABI decision. Order is fixed and documented; a caller reads by index.
- *   0 tc_mt_dispatches   1 il2d_col_mt_passes   2 zt_mt_passes
- *   3 pq_mt_passes       4 trig_mt_passes       5 create_races
- * Index 5 is the REPLAY-PURITY counter: under replay it must stay at zero, or
- * the clock is inside the baseline and the differential test is not one. */
+//! The number of counters that vfft__fp_counters gives.
 #define VFFT__FP_NCOUNTERS 6
+/*! Gives every counter of threaded passes through one function, so that a new counter adds
+ *  no public function. The order is fixed, and a caller reads by index:
+ *  @verbatim
+ *    0 tc_mt_dispatches   1 il2d_col_mt_passes   2 zt_mt_passes
+ *    3 pq_mt_passes       4 trig_mt_passes       5 create_races
+ *  @endverbatim
+ *  Index 5 counts the races of the creates. In a replay it must stay 0: a race in a replay
+ *  means that a clock decided a plan, and the fingerprint could not be reproduced. */
 void vfft__fp_counters(long *out6);
 
-#endif /* VFFT_FINGERPRINT */
-#endif /* VFFT_FINGERPRINT_H */
+#endif // VFFT_FINGERPRINT
+#endif // VFFT_FINGERPRINT_H

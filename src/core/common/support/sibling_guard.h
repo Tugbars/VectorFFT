@@ -1,63 +1,89 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* sibling_guard.h -- THE SIBLING GUARDS: a waiting thread on the hyperthread sibling of each core the
- * library times or runs on, so no other thread shares that core.
+/*!
+ * @file sibling_guard.h
+ * @brief The sibling guards: a waiting thread on the sibling CPU of each core that the
+ *        library times or runs on, so that no other thread shares that core.
  *
- * A thread on the other logical CPU of one of our cores shares the core's execution units, and our
- * thread there runs at about half speed. A threaded execute is a sequence of fork-joins over an equal,
- * fixed split, so every phase waits for that one thread: whole processes ran 2.4 times slower on an
- * i9-14900KF (docs/design/pool_sibling_guard.md). A guard holds the sibling: to the operating system the
- * CPU is busy, so the scheduler puts other threads elsewhere; to the core the waiting guard takes almost
- * nothing. It waits with the host's free timed wait -- TPAUSE into C0.2 (WAITPKG, Intel), MONITORX/MWAITX
- * (AMD, measured on Zen 4) -- or, only where the measurement settings ask for one, a PAUSE spinner
- * (~12% of the guarded thread's speed).
+ * Why. A thread on the other logical CPU of one of our cores shares the execution units of
+ * the core, and our thread there runs at about half its speed. A threaded execute is a
+ * sequence of fork-joins over an equal, fixed split, so every phase waits for that one
+ * thread: a whole process can run more than two times slower. A guard holds the sibling
+ * CPU. To the operating system the CPU is busy, so the scheduler puts other threads
+ * elsewhere; to the core, the waiting guard takes almost nothing. It waits with the timed
+ * wait of the host that costs the core nothing: TPAUSE into C0.2 (WAITPKG, on Intel), or
+ * MONITORX and MWAITX (on AMD). Only where the settings of the measurement ask for one, it
+ * is a PAUSE spinner, which costs the guarded thread about an eighth of its speed.
  *
- * ONE GUARD PER LOGICAL CPU, kept by whoever holds it:
- *   - the race scope (race_scope.h): the sibling of the racing thread's core for the scope; and once the
- *     scope uses the pool -- a race in it forks onto the pool or grows it, or a caller's own scope
- *     begins while the pool lives -- every pool guard until the scope ends (_vfft_guard_hold_take), so
- *     no guard parks between two arms and none is missing while another engine is timed. A one-thread
- *     race that does neither keeps the single guard. A scope with the guard turned off parks the pool's
- *     guards for the scope (_vfft_guard_suppress_add);
- *   - the pool (threads.h): the sibling of each worker's core and of the core it leaves to its caller,
- *     while that worker is awake -- working, or spinning for the block time (worker 0 for the caller's
- *     core). A worker that parks parks its guard within one wait (~35 us); a worker's wake wakes it.
- * No guard starts inside a virtual machine (a guest's sibling is not a core's sibling, and a waiting
- * guard still occupies a host CPU: in WSL2 the pool's guards made it up to 2x slower), where the core has
- * no sibling, where the sibling is outside the set the process may run on, on a CPU a pool worker uses,
- * or where the CPU has neither wait instruction (a PAUSE spinner the scope asks for aside). Measured on
- * Windows (i9-14900KF); on bare-metal Linux and on AMD they run unmeasured (support/README.md).
+ * One guard for each logical CPU, kept by whoever holds it:
+ * @verbatim
+ *   the measurement scope   The sibling CPU of the measuring thread's core, for the length
+ *   (race_scope.h)          of the scope. Once the scope uses the thread pool, every guard
+ *                           of the pool as well, to the end of the scope
+ *                           (_vfft_guard_hold_take): no guard parks between two candidates,
+ *                           and none is missing while another engine is timed. A scope
+ *                           uses the pool when a race in it forks onto the pool or grows
+ *                           it, or when a caller's own scope begins while the pool exists.
+ *                           A race at one thread that does neither keeps the single guard.
+ *                           A scope with the guard turned off parks the guards of the pool
+ *                           for its length (_vfft_guard_suppress_add).
+ *   the thread pool         The sibling CPU of each worker's core, and of the core that the
+ *   (threads.h)             pool leaves to its caller, while that worker is awake: at work,
+ *                           or spinning for the block time. Worker 0 stands for the core of
+ *                           the caller. A worker that parks has its guard parked within one
+ *                           wait, about 35 microseconds; the wake of the worker wakes the
+ *                           guard.
+ * @endverbatim
+ * Where no guard starts:
+ * @verbatim
+ *   in a virtual machine    The sibling of a guest's CPU is not the sibling of a core, and a
+ *                           waiting guard still occupies a CPU of the host: in WSL2 the
+ *                           guards of the pool made it up to two times slower.
+ *   no sibling              The core has one logical CPU.
+ *   not allowed             The sibling CPU is outside the set that the process may run on.
+ *   a worker's CPU          A worker of the pool runs on that CPU.
+ *   no wait instruction     The CPU has neither TPAUSE nor MWAITX. A PAUSE spinner that a
+ *                           scope asks for still starts.
+ * @endverbatim
+ * The effect of the guards is measured on Windows, on an Intel hybrid part. On Linux on
+ * real hardware and on AMD they run, and their effect is not measured
+ * (common/support/README.md).
  *
- * Also here, because the scope and the pool both read it: the set this process may run on
- * (_vfs_allowed). Self-contained: threads.h includes it, and so does every bench that includes threads.h.
+ * Also here, because the scope and the pool both read it: the set that this process may run
+ * on (_vfs_allowed). The file stands alone: threads.h includes it, and so does every program
+ * that includes threads.h.
  */
 #ifndef VFFT_SUPPORT_SIBLING_GUARD_H
 #define VFFT_SUPPORT_SIBLING_GUARD_H
 
 #include <immintrin.h>
 #include <x86intrin.h>
-#include "cpu_cache.h"     /* _vfft_cpuid */
-#include "cpu_topology.h"  /* vfft_topo_sibling; windows.h */
+#include "cpu_cache.h"    // _vfft_cpuid
+#include "cpu_topology.h" // vfft_topo_sibling; it brings windows.h
 #if defined(__linux__)
 #  include <pthread.h>
 #  include <sched.h>
 #  include <time.h>
 #endif
 
-#define VFFT_GUARD_MAX_CPU 64   /* the CPUs a 64-bit mask names (processor group 0 on Windows) */
+#define VFFT_GUARD_MAX_CPU 64 //!< the CPUs that a 64-bit mask names: processor group 0 on Windows
 
-/* ── the host's wait instructions ───────────────────────────────────────── */
+/*!
+ * @name The wait instructions of the host
+ * @{
+ */
 
+//! Returns 1 when the CPU has TPAUSE (WAITPKG): CPUID leaf 7, subleaf 0, ECX bit 5.
 static inline int _vfs_has_waitpkg(void)
-{   /* CPUID.(7,0):ECX[5] */
+{
     unsigned r[4] = { 0, 0, 0, 0 };
 #if VFFT_CPU_HAVE_CPUID
     _vfft_cpuid(7, 0, r);
 #endif
     return (int)((r[2] >> 5) & 1u);
 }
-/* AMD's user-mode timed wait, CPUID.0x80000001:ECX[29] (measured present on
- * Zen 4, where WAITPKG reads 0) */
+/*! Returns 1 when the CPU has MONITORX and MWAITX, the timed wait of user code on AMD: CPUID
+ *  leaf 0x80000001, ECX bit 29. A Zen 4 part has it, and reports no WAITPKG. */
 static inline int _vfs_has_monitorx(void)
 {
     unsigned r[4] = { 0, 0, 0, 0 };
@@ -69,32 +95,40 @@ static inline int _vfs_has_monitorx(void)
     return (int)((r[2] >> 29) & 1u);
 }
 
-/* C0.2 for ~35 us (the OS caps the slice): busy to the scheduler, free for
- * the sibling. The loop around it is the guard. */
+/*! Waits in C0.2 for one slice: it asks for 200000 ticks of the time-stamp counter, and the
+ *  system caps the slice at about 35 microseconds. The CPU is busy to the scheduler and
+ *  costs its sibling nothing. The loop around this call is the guard. */
 __attribute__((target("waitpkg")))
 static inline void _vfs_tpause_slice(void)
 {
     _tpause(0, __rdtsc() + 200000ull);
 }
-/* MONITORX = 0f 01 fa (EAX = the address), MWAITX = 0f 01 fb (EAX = the
- * C-state hint, EBX = the TSC timeout, ECX bit 1 enables it): the raw
- * encodings, because the intrinsics' operand order has differed between
- * compilers and the register contract has not (it is the one Linux's own
- * delay loop uses). The monitored word is the guard's own stack slot, never
- * written, so the only wake is the timer; ~200k TSC ticks, the TPAUSE slice. */
+/*! The same slice with MONITORX and MWAITX, written as their bytes. MONITORX is 0f 01 fa,
+ *  with the address in EAX. MWAITX is 0f 01 fb, with the C-state hint in EAX, the timeout in
+ *  ticks of the time-stamp counter in EBX, and bit 1 of ECX to enable the timeout. The
+ *  order of the operands of the intrinsics has differed between compilers; the contract of
+ *  the registers has not, and the delay loop of Linux uses it. The word that is watched is
+ *  a stack slot of the guard that is never written, so only the timer ends the wait: about
+ *  200000 ticks, the slice of TPAUSE. */
 static inline void _vfs_mwaitx_slice(volatile int *watch)
 {
     __asm__ __volatile__(".byte 0x0f, 0x01, 0xfa" :: "a"((void *)watch), "c"(0), "d"(0));
     __asm__ __volatile__(".byte 0x0f, 0x01, 0xfb" :: "a"(0u), "b"(200000u), "c"(2u));
 }
 
-/* ── a virtual machine ──────────────────────────────────────────────────── */
+//! @}
 
-/* 1 = this process runs in a guest of a hypervisor. CPUID.1:ECX[31] says a hypervisor is present, and it
- * is set on a Windows host too, which runs as Hyper-V's root partition; there Hyper-V's privilege flags
- * (leaf 0x40000003, EBX bit 0, the right to create partitions) are 1, and 0 in a guest (WSL2, measured
- * 2026-10-30). So a guest is the bit with another hypervisor's vendor (leaf 0x40000000), or Hyper-V
- * without that flag. */
+/*!
+ * @name A virtual machine
+ * @{
+ */
+
+/*! Returns 1 when this process runs in a guest of a hypervisor. CPUID leaf 1, ECX bit 31,
+ *  says that a hypervisor is present, and it is set on a Windows host as well, which runs
+ *  as the root partition of Hyper-V. There the privilege flags of Hyper-V (leaf 0x40000003,
+ *  EBX bit 0: the right to create partitions) are 1, and in a guest such as WSL2 they are
+ *  0. So a guest is that bit with the vendor of another hypervisor (leaf 0x40000000), or
+ *  Hyper-V without that flag. */
 static inline int _vfft_guard_in_vm(void)
 {
     static int vm = -1;
@@ -108,8 +142,9 @@ static inline int _vfft_guard_in_vm(void)
         {
             v = 1;
             _vfft_cpuid(0x40000000u, 0, r);
+            //! The vendor "Microsoft Hv": the root partition has the flag, a guest has not.
             if (r[1] == 0x7263694Du && r[2] == 0x666F736Fu && r[3] == 0x76482074u && r[0] >= 0x40000003u)
-            {   /* "Microsoft Hv" */
+            {
                 _vfft_cpuid(0x40000003u, 0, r);
                 v = !(r[1] & 1u);
             }
@@ -120,18 +155,24 @@ static inline int _vfft_guard_in_vm(void)
     return vm;
 }
 
-/* ── the set this process may run on ────────────────────────────────────── */
+//! @}
 
-/* Windows keeps one (the process affinity mask). Linux does not: a thread's own
- * mask is all there is, a cgroup or taskset confines through it, and the library
- * itself narrows a thread's (the scope's pin of the racing thread, a worker's pin
- * of itself). So on Linux the set is read ONCE, from the first thread that
- * reaches the library's pinning code, before anything is pinned (race_scope.h,
- * vfft.c's pool sites, the pool's guards); vfft_measure_confine replaces it. */
+/*!
+ * @name The set that this process may run on
+ * @{
+ */
+
+/* Windows keeps such a set: the affinity mask of the process. Linux does not: the mask of a
+ * thread is all there is, a cgroup or taskset confines through it, and the library itself
+ * narrows the mask of a thread (the scope pins the measuring thread, a worker pins itself).
+ * So on Linux the set is read once, from the first thread that reaches the pinning code of
+ * the library, before anything is pinned (race_scope.h, the pool sites of vfft.c, the
+ * guards of the pool). vfft_measure_confine replaces it. */
 #if defined(__linux__)
 static cpu_set_t _vfs_proc_set;
-static int _vfs_proc_set_state;   /* 0 unread, 1 read, -1 unreadable */
+static int _vfs_proc_set_state; //!< 0 = not read, 1 = read, -1 = it cannot be read
 #endif
+//! Reads the set, once. Only Linux has something to read.
 static inline void _vfs_proc_set_read(void)
 {
 #if defined(__linux__)
@@ -139,7 +180,7 @@ static inline void _vfs_proc_set_read(void)
         _vfs_proc_set_state = (sched_getaffinity(0, sizeof _vfs_proc_set, &_vfs_proc_set) == 0) ? 1 : -1;
 #endif
 }
-/* may a thread of this process run on logical CPU c */
+//! Returns 1 when a thread of this process may run on logical CPU c.
 static inline int _vfs_allowed(int c)
 {
 #if defined(_WIN32)
@@ -157,37 +198,47 @@ static inline int _vfs_allowed(int c)
 #endif
 }
 
-/* ── the guards ─────────────────────────────────────────────────────────── */
+//! @}
 
-/* the guard of logical CPU c is _vfft_guards[c] */
+/*!
+ * @name The guards
+ * @{
+ */
+
+/*! One guard: the guard of logical CPU c is _vfft_guards[c]. A guard whose pin is refused
+ *  ends at once and leaves placed = -1. The guard sets `parked` and a waker reads it. A
+ *  guard of the pool follows the `parked` flag of one worker through `link`: it is awake
+ *  while that flag is 0. */
 typedef struct
 {
-    volatile int stop;          /* 1 = end */
-    volatile int placed;        /* 1 = pinned to its CPU; -1 = the pin was refused and it ended */
-    volatile int parked;        /* 1 = waiting on its event (the guard sets it, a waker reads it) */
-    volatile int kind;          /* its wait: 1 TPAUSE, 2 MWAITX, 3 PAUSE */
-    volatile int want;          /* the measurement scopes holding this CPU */
-    volatile int pool;          /* 1 = the pool holds it */
-    const volatile int *volatile link;   /* the pool worker's `parked` it follows: awake while that is 0 */
-    int live;                   /* a thread was started and is not joined */
-    int barred;                 /* 1 = a pool worker runs on this CPU: no guard goes there */
+    volatile int stop;                 //!< 1 = end
+    volatile int placed;               //!< 1 = pinned to its CPU; -1 = the pin was refused
+    volatile int parked;               //!< 1 = it waits on its event
+    volatile int kind;                 //!< its wait: 1 TPAUSE, 2 MWAITX, 3 PAUSE
+    volatile int want;                 //!< the measurement scopes that hold this CPU
+    volatile int pool;                 //!< 1 = the pool holds it
+    const volatile int *volatile link; //!< the `parked` flag of the worker that it follows
+    int live;                          //!< 1 = a thread was started and is not joined
+    int barred;                        //!< 1 = a worker runs on this CPU: no guard goes there
 #if defined(_WIN32)
-    HANDLE th, ev;              /* ev: auto-reset, a wake posted before the wait is kept */
+    HANDLE th, ev;                     //!< ev resets itself, so an early wake is kept
 #elif defined(__linux__)
     pthread_t th;
     pthread_mutex_t mu;
     pthread_cond_t cv;
-    int sync;                   /* mu and cv initialised */
-    volatile int wake;          /* a wake posted before the wait is kept */
+    int sync;                          //!< 1 = mu and cv are initialised
+    volatile int wake;                 //!< a wake that comes before the wait is kept
 #endif
 } _vfft_guard_t;
 
-static _vfft_guard_t _vfft_guards[VFFT_GUARD_MAX_CPU];
-static volatile int _vfft_guard_hold;       /* scopes whose race forked onto the pool: every pool guard awake */
-static volatile int _vfft_guard_suppress;   /* scopes measuring with the guard turned off: the pool's guards park */
+static _vfft_guard_t _vfft_guards[VFFT_GUARD_MAX_CPU]; //!< one for each logical CPU
+//! The scopes that use the pool: above 0, every guard of the pool is awake.
+static volatile int _vfft_guard_hold;
+//! The scopes that measure with the guard off: above 0, the pool's guards park.
+static volatile int _vfft_guard_suppress;
 
-/* the table's lock: starting, ending and assigning guards (the pool's lock may be held around it, never
- * the other way round); waking one takes no lock */
+/* The lock of the table, for starting, ending and assigning guards. The lock of the pool may
+ * be held around it, and never the other way round. Waking a guard takes no lock. */
 #if defined(_WIN32)
 static CRITICAL_SECTION _vfft_guard_cs;
 static volatile LONG _vfft_guard_cs_init = 0;
@@ -206,8 +257,8 @@ static inline void _vfft_guard_lock(void)
     EnterCriticalSection(&_vfft_guard_cs);
 }
 static inline void _vfft_guard_unlock(void) { LeaveCriticalSection(&_vfft_guard_cs); }
-/* sequentially consistent (XCHG / LOCK XADD are full fences on x86): every park/wake handshake below
- * needs the store ordered before the load that follows it */
+/* These two are sequentially consistent: XCHG and LOCK XADD are full fences on x86. Every
+ * park and every wake below needs its store ordered before the load that follows it. */
 static inline void _vfft_guard_store(volatile int *p, int v) { InterlockedExchange((volatile LONG *)p, (LONG)v); }
 static inline void _vfft_guard_add(volatile int *p, int d) { InterlockedExchangeAdd((volatile LONG *)p, (LONG)d); }
 #elif defined(__linux__)
@@ -223,8 +274,8 @@ static inline void _vfft_guard_store(volatile int *p, int v) { *p = v; }
 static inline void _vfft_guard_add(volatile int *p, int d) { *p += d; }
 #endif
 
-/* the wait a guard uses on this host: 1 TPAUSE, 2 MWAITX; 0 = no guard (neither instruction, or a
- * virtual machine) */
+/*! Returns the wait that a guard uses on this host: 1 TPAUSE, 2 MWAITX; 0 = no guard,
+ *  because the CPU has neither instruction or the process is in a virtual machine. */
 static inline int _vfft_guard_kind(void)
 {
     static int k = -1;
@@ -233,8 +284,9 @@ static inline int _vfft_guard_kind(void)
     return k;
 }
 
-/* 1 = guard g holds its CPU now: a scope wants it, or the pool does while the scopes do not park its
- * guards and either a scope's race forked onto the pool or the worker it follows is awake */
+/*! Returns 1 when guard g holds its CPU now. Either a scope wants it; or the pool holds it,
+ *  no scope parks the guards of the pool, and one of two is true: a scope uses the pool, or
+ *  the worker that the guard follows is awake. */
 static inline int _vfft_guard_awake(const _vfft_guard_t *g)
 {
     if (g->want > 0)
@@ -242,9 +294,10 @@ static inline int _vfft_guard_awake(const _vfft_guard_t *g)
     return g->pool && _vfft_guard_suppress <= 0 && (_vfft_guard_hold > 0 || (g->link && !*g->link));
 }
 
-/* wake guard g if it is parked; called after a fenced store that may have made it awake. The handshake
- * is Dekker's, as the pool's park: the guard stores parked = 1 then re-reads what keeps it awake, the
- * waker stores that then reads parked, so one of the two always sees the other. */
+/*! Wakes guard g when it is parked. Call it after a fenced store that may have made the
+ *  guard awake. The exchange is that of Dekker, as in the park of the pool: the guard stores
+ *  parked = 1 and then reads again what keeps it awake; the waker stores that and then
+ *  reads parked. So one of the two always sees the other. */
 static inline void _vfft_guard_poke(_vfft_guard_t *g)
 {
     if (!g->parked)
@@ -259,6 +312,7 @@ static inline void _vfft_guard_poke(_vfft_guard_t *g)
 #endif
 }
 
+//! Parks guard g until a wake, a stop, or a reason to hold its CPU. Its own thread calls it.
 static inline void _vfft_guard_park(_vfft_guard_t *g)
 {
 #if defined(_WIN32)
@@ -279,11 +333,11 @@ static inline void _vfft_guard_park(_vfft_guard_t *g)
 #endif
 }
 
-/* the guard's loop: wait while it holds its CPU, park while it does not */
+//! The loop of a guard: it waits while it holds its CPU, and parks while it does not.
 static inline void _vfft_guard_body(_vfft_guard_t *g)
 {
     volatile int watch = 0;
-    int low = 0;   /* 1 = the thread runs at the lowest priority (a PAUSE spinner) */
+    int low = 0; //! 1 = the thread runs at the lowest priority, as a PAUSE spinner does
     while (!g->stop)
     {
         const int k = g->kind;
@@ -305,6 +359,7 @@ static inline void _vfft_guard_body(_vfft_guard_t *g)
     }
     (void)low;
 }
+// The thread of a guard: it pins itself to its CPU and runs the loop. A refused pin ends it.
 #if defined(_WIN32)
 static inline DWORD WINAPI _vfft_guard_thread(LPVOID arg)
 {
@@ -336,7 +391,7 @@ static inline void *_vfft_guard_thread(void *arg)
 }
 #endif
 
-/* start g's thread with wait `kind` (under the table's lock) */
+//! Starts the thread of g with the wait `kind`. The caller holds the lock of the table.
 static inline void _vfft_guard_launch(_vfft_guard_t *g, int kind)
 {
     g->stop = 0;
@@ -364,14 +419,14 @@ static inline void _vfft_guard_launch(_vfft_guard_t *g, int kind)
     g->live = 0;
 #endif
 }
-/* end g's thread and join it (under the table's lock) */
+//! Ends the thread of g and joins it. The caller holds the lock of the table.
 static inline void _vfft_guard_end(_vfft_guard_t *g)
 {
     if (!g->live)
         return;
     _vfft_guard_store(&g->stop, 1);
 #if defined(_WIN32)
-    SetEvent(g->ev);   /* parked, or about to park: the event keeps the wake */
+    SetEvent(g->ev); //! it is parked or about to park: the event keeps the wake
     WaitForSingleObject(g->th, INFINITE);
     CloseHandle(g->th);
     g->th = NULL;
@@ -387,20 +442,33 @@ static inline void _vfft_guard_end(_vfft_guard_t *g)
     g->parked = 0;
 }
 
-/* until guard g, told to hold its CPU, is up: a parked guard takes microseconds to wake, and up to
- * several milliseconds when another program's thread runs on its CPU (6.8 ms seen on a busy desktop,
- * 2026-10-30). Bounded: 10^8 TSC ticks from t0, some tens of ms; past it the caller goes on. */
+/*! Waits until guard g, which was told to hold its CPU, is up. A parked guard takes
+ *  microseconds to wake, and up to several milliseconds when a thread of another program
+ *  runs on its CPU. The wait is bounded: 10^8 ticks of the time-stamp counter from t0, some
+ *  tens of milliseconds. Past that the caller goes on. */
 static inline void _vfft_guard_wait_up(const _vfft_guard_t *g, unsigned long long t0)
 {
     while (g->live && g->placed > 0 && g->parked && _vfft_guard_awake(g) && __rdtsc() - t0 < 100000000ull)
         _mm_pause();
 }
 
-/* ── for the race scope (race_scope.h) ──────────────────────────────────── */
+//! @}
 
-/* the scope holds `cpu`, its racing core's sibling, with wait `kind` (3 = a PAUSE spinner); a guard the
- * pool keeps there already serves, with its own wait. Returns once a guard sits there (a thread that
- * takes longer than a second to start is left to arrive): 1 = held. */
+/*!
+ * @name For the measurement scope (race_scope.h)
+ * @{
+ */
+
+/*!
+ * @brief A scope holds a CPU: the sibling CPU of its measuring core.
+ *
+ * A guard that the pool keeps there already serves, with its own wait. The call returns once
+ * a guard sits there; a thread that takes more than a second to start is left to arrive.
+ *
+ * @param cpu   the logical CPU to hold
+ * @param kind  the wait: 1 TPAUSE, 2 MWAITX, 3 a PAUSE spinner; 0 asks for no guard
+ * @return 1 when the CPU is held, else 0
+ */
 static inline int _vfft_guard_want(int cpu, int kind)
 {
     _vfft_guard_t *g;
@@ -416,7 +484,7 @@ static inline int _vfft_guard_want(int cpu, int kind)
     }
     _vfft_guard_add(&g->want, 1);
     if (g->live && g->placed < 0)
-        _vfft_guard_end(g);   /* an earlier pin there was refused: that thread has ended */
+        _vfft_guard_end(g); //! an earlier pin there was refused, and that thread has ended
     if (!g->live)
     {
         _vfft_guard_launch(g, kind);
@@ -426,7 +494,7 @@ static inline int _vfft_guard_want(int cpu, int kind)
         _vfft_guard_poke(g);
     _vfft_guard_unlock();
     if (!fresh)
-        _vfft_guard_wait_up(g, __rdtsc());   /* the pool's, parked with its worker */
+        _vfft_guard_wait_up(g, __rdtsc()); //! the guard of the pool, parked with its worker
     else
     {
 #if defined(_WIN32)
@@ -445,14 +513,14 @@ static inline int _vfft_guard_want(int cpu, int kind)
     }
     if (g->live && g->placed >= 0)
         return 1;
-    _vfft_guard_lock();   /* refused: it ended, or it never started */
+    _vfft_guard_lock(); //! refused: the thread ended, or never started
     _vfft_guard_add(&g->want, -1);
     if (!g->pool)
         _vfft_guard_end(g);
     _vfft_guard_unlock();
     return 0;
 }
-/* the scope lets `cpu` go: its guard ends unless the pool or another scope holds it */
+//! A scope lets a CPU go: its guard ends unless the pool or another scope holds it.
 static inline void _vfft_guard_unwant(int cpu)
 {
     _vfft_guard_t *g;
@@ -466,9 +534,10 @@ static inline void _vfft_guard_unwant(int cpu)
         _vfft_guard_end(g);
     _vfft_guard_unlock();
 }
-/* a scope uses the pool (threads.h, _thread_pool_scope_hold): every pool guard stays awake until the
- * scope ends, so none parks between two arms; returns once they are up, so the first arm runs guarded
- * too (a race that forks after its one-thread arms finds its workers and their guards parked) */
+/*! A scope uses the pool (_thread_pool_scope_hold, threads.h): every guard of the pool stays
+ *  awake to the end of the scope, so none parks between two candidates. The call returns
+ *  once they are up, so the first candidate runs guarded as well: a race that forks after
+ *  its candidates at one thread finds its workers and their guards parked. */
 static inline void _vfft_guard_hold_take(void)
 {
     int c;
@@ -477,17 +546,18 @@ static inline void _vfft_guard_hold_take(void)
     for (c = 0; c < VFFT_GUARD_MAX_CPU; c++)
         if (_vfft_guards[c].pool && _vfft_guards[c].live)
             _vfft_guard_poke(&_vfft_guards[c]);
-    t0 = __rdtsc();   /* one deadline for all of them */
+    t0 = __rdtsc(); //! one deadline for all of them
     for (c = 0; c < VFFT_GUARD_MAX_CPU; c++)
         if (_vfft_guards[c].pool)
             _vfft_guard_wait_up(&_vfft_guards[c], t0);
 }
+//! The scope that used the pool ends.
 static inline void _vfft_guard_hold_drop(void)
 {
-    _vfft_guard_add(&_vfft_guard_hold, -1);   /* the guards park when their workers do */
+    _vfft_guard_add(&_vfft_guard_hold, -1); //! the guards park again when their workers do
 }
-/* a scope measures with the guard turned off: the pool's guards park for the scope (d = +1) and follow
- * their workers again after it (d = -1) */
+/*! A scope measures with the guard turned off: the guards of the pool park for the scope
+ *  (d = +1), and follow their workers again after it (d = -1). */
 static inline void _vfft_guard_suppress_add(int d)
 {
     int c;
@@ -498,9 +568,16 @@ static inline void _vfft_guard_suppress_add(int d)
                 _vfft_guard_poke(&_vfft_guards[c]);
 }
 
-/* ── for the pool (threads.h, under the pool's lock) ────────────────────── */
+//! @}
 
-/* a worker now runs on `cpu`: no guard stays there */
+/*!
+ * @name For the thread pool (threads.h)
+ *
+ * The caller holds the lock of the pool.
+ * @{
+ */
+
+//! A worker now runs on `cpu`: no guard stays there.
 static inline void _vfft_guard_bar(int cpu)
 {
     _vfft_guard_t *g;
@@ -514,9 +591,14 @@ static inline void _vfft_guard_bar(int cpu)
     _vfft_guard_end(g);
     _vfft_guard_unlock();
 }
-/* hold the sibling of `cpu` (a worker's core, or the core the pool leaves to its caller) while the worker
- * whose `parked` flag is `link` is awake; `busy` = the CPUs the pool's threads use (bit c = logical CPU
- * c). Returns the guard's CPU, -1 = none. */
+/*!
+ * @brief The pool holds the sibling CPU of one of its cores while a worker is awake.
+ *
+ * @param cpu   a CPU of the core: that of a worker, or of the core left to the caller
+ * @param link  the `parked` flag of the worker that the guard follows
+ * @param busy  the CPUs that the threads of the pool use: bit c is logical CPU c
+ * @return the CPU of the guard; -1 when there is none
+ */
 static inline int _vfft_guard_pool_add(int cpu, const volatile int *link, unsigned long long busy)
 {
     const int s = vfft_topo_sibling(cpu), k = _vfft_guard_kind();
@@ -538,13 +620,13 @@ static inline int _vfft_guard_pool_add(int cpu, const volatile int *link, unsign
         _vfft_guard_launch(g, k);
     else
     {
-        g->kind = k;   /* a scope's PAUSE spinner there takes the host's wait */
+        g->kind = k; //! a PAUSE spinner of a scope there takes the wait of the host
         _vfft_guard_poke(g);
     }
     _vfft_guard_unlock();
     return s;
 }
-/* the pool stopped its workers: its guards end, but those a scope still holds */
+//! The pool stopped its workers: its guards end, except those that a scope still holds.
 static inline void _vfft_guard_pool_drop(void)
 {
     int c;
@@ -562,7 +644,7 @@ static inline void _vfft_guard_pool_drop(void)
     }
     _vfft_guard_unlock();
 }
-/* the pool's guards that hold a sibling now (vfft_measure_describe) */
+//! Returns the guards of the pool that hold a sibling CPU now, for vfft_measure_describe.
 static inline int _vfft_guard_pool_count(void)
 {
     int c, n = 0;
@@ -572,4 +654,6 @@ static inline int _vfft_guard_pool_count(void)
     return n;
 }
 
-#endif /* VFFT_SUPPORT_SIBLING_GUARD_H */
+//! @}
+
+#endif // VFFT_SUPPORT_SIBLING_GUARD_H

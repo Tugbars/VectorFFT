@@ -1,46 +1,39 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* env.h — the runtime environment. Two parts:
- *
- *   PART 1 — CPU / runtime setup: denormal handling (FTZ/DAZ), SIMD-aligned
- *            + huge-page allocation, verbosity/version/ISA query, and thread
- *            affinity / core pinning.
- *
- *   PART 2 — the exhaustive search's tuning knobs — moved to
- *            split/planning/exhaustive_knobs.h (layout separation phase 5):
- *            only the split exhaustive planner reads them.
+/*!
+ * @file env.h
+ * @brief The run-time environment: denormal numbers, the version, a line of information
+ *        about the build and the CPU, and pinning a thread to a CPU.
  */
 #ifndef VFFT_COMMON_ENV_H
 #define VFFT_COMMON_ENV_H
 
-/* ===========================================================================
- * PART 1 — CPU / RUNTIME ENVIRONMENT
+/* How a thread uses it:
  *
- *   vfft_env_init();  // once per thread (FTZ/DAZ)
- *   double *re = vfft_aligned_alloc(N * K * sizeof(double));
+ *   vfft_env_init();                          once for each thread: FTZ and DAZ
+ *   double *re = vfft_aligned_alloc(bytes);
  *   ...
  *   vfft_aligned_free(re);
- * ===========================================================================
  */
 
-/* CPUID (vfft_print_info's brand string) is spelled differently per
- * toolchain, and the spellings collide:
+/* CPUID, for the CPU name that vfft_print_info prints, is spelled differently by the
+ * toolchains, and the spellings collide:
  *
- *   MSVC/ICX  <intrin.h> declares __cpuid / __cpuidex as FUNCTIONS taking an
- *             int[4] output array.
- *   MinGW GCC <cpuid.h> defines __cpuid / __cpuid_count as 5-ARGUMENT MACROS
- *             writing four separate lvalues.
+ *   MSVC, ICX   <intrin.h> declares __cpuid and __cpuidex as functions that take an array
+ *               of four ints
+ *   MinGW GCC   <cpuid.h> defines __cpuid and __cpuid_count as macros of five arguments
+ *               that write four separate variables
  *
- * From GCC 15.2 <immintrin.h> pulls in <cpuid.h>, so <intrin.h> included after
- * it fails ("macro '__cpuid' requires 5 arguments") depending only on include
- * order; undefining __cpuid does not help. So each toolchain gets its own
- * header and never both: GCC-family builds use <cpuid.h>, MSVC/ICX <intrin.h>.
- * _VFFT_CPUIDEX hides the shape difference. */
+ * From GCC 15.2 on, <immintrin.h> includes <cpuid.h>, so an <intrin.h> after it fails
+ * ("macro '__cpuid' requires 5 arguments"), depending on nothing but the order of the
+ * includes; an #undef of __cpuid does not help. So each toolchain takes its own header and
+ * never both: the GCC family <cpuid.h>, MSVC and ICX <intrin.h>. _VFFT_CPUIDEX hides the
+ * difference between the two. */
 #if defined(_WIN32)
   #if defined(__GNUC__) && !defined(__INTEL_LLVM_COMPILER) && !defined(_MSC_VER)
     #include <cpuid.h>
-    /* __cpuid_count is <cpuid.h>'s __cpuidex: same leaf/subleaf, but the four
-     * output registers are separate lvalues instead of an int[4]. */
+    /* __cpuid_count is the __cpuidex of <cpuid.h>: the same leaf and subleaf, with the four
+     * output registers as separate variables in the place of an array. */
     #define _VFFT_CPUIDEX(regs, leaf, sub) \
         __cpuid_count((leaf), (sub), (regs)[0], (regs)[1], (regs)[2], (regs)[3])
   #else
@@ -50,20 +43,20 @@
   #endif
 #endif
 
-/* ── MSVC compatibility shims ──────────────────────────────────────
- * Codelets/core use GCC/Clang/ICX __restrict__ and target attributes; MSVC
- * accepts neither. Map them so the same source builds on cl.exe too. */
+/* For MSVC. The kernels and the library write __restrict__ and target attributes, as GCC,
+ * Clang and ICX take them; MSVC takes neither. With these definitions the same source
+ * builds with cl.exe too. */
 #if defined(_MSC_VER) && !defined(__clang__) && !defined(__INTEL_LLVM_COMPILER)
   #ifndef __restrict__
     #define __restrict__ __restrict
   #endif
   #ifndef __attribute__
-    #define __attribute__(x) /* no-op: MSVC uses /arch:AVX2 globally */
+    #define __attribute__(x) //!< nothing: MSVC takes /arch:AVX2 for the whole build
   #endif
 #endif
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
-  #define _GNU_SOURCE 1   /* guarded: the driver may already define it */
+  #define _GNU_SOURCE 1 //!< guarded: the including program may define it already
 #endif
 
 #include <stdlib.h>
@@ -83,48 +76,51 @@
 #endif
 
 #ifndef _WIN32
-#include <stdint.h> /* uintptr_t */
+#include <stdint.h> // uintptr_t
 #endif
 
-/* =====================================================================
- * DENORMAL HANDLING (FTZ/DAZ)
+/*!
+ * @brief Turns on flush-to-zero and denormals-are-zero for the calling thread.
  *
- * Denormal arithmetic is 50-100x slower on x86 (microcode trap). In FFT they
- * appear from near-zero inputs, twiddle-product underflow, and inverse scaling.
- * FTZ flushes denormal RESULTS to zero, DAZ treats denormal INPUTS as zero.
- * Both are safe for FFT (below any real signal's noise floor) — HPC math
- * libs enable them. MXCSR is per-thread; call from each thread.
- * ===================================================================== */
+ * Arithmetic on denormal numbers is 50 to 100 times slower on x86, where each such
+ * operation takes a microcode assist. In an FFT they come from inputs near zero, from
+ * products with twiddles that underflow, and from the scaling of an inverse. FTZ makes a
+ * denormal result zero, and DAZ reads a denormal input as zero. Both are safe for an FFT:
+ * such values are below the noise of any real signal. The control register belongs to a
+ * thread, so each thread calls this.
+ *
+ * @return the former value of the register, for vfft_env_restore
+ */
 static inline unsigned int vfft_env_init(void)
 {
     unsigned int old_mxcsr = _mm_getcsr();
-    /* FTZ = bit 15 (0x8000), DAZ = bit 6 (0x0040) */
+    //! FTZ is bit 15 (0x8000), DAZ is bit 6 (0x0040).
     _mm_setcsr(old_mxcsr | 0x8040);
     return old_mxcsr;
 }
 
+//! Restores the control register to the value that vfft_env_init returned.
 static inline void vfft_env_restore(unsigned int saved_mxcsr)
 {
     _mm_setcsr(saved_mxcsr);
 }
 
-/* Aligned memory: vfft_aligned_alloc / vfft_aligned_free (support/zalloc.h).
- * 2 MB pages for big data planes (the DTLB fix): support/hugepage.h, not wired
- * in yet. */
-#include "common/support/zalloc.h" /* vfft_aligned_alloc / vfft_aligned_free: the one allocator */
+/* Aligned memory: vfft_aligned_alloc and vfft_aligned_free (common/support/zalloc.h).
+ * Memory on 2 MB pages for large planes: common/support/hugepage.h; nothing in the library
+ * uses it yet. */
+#include "common/support/zalloc.h" // vfft_aligned_alloc, vfft_aligned_free
 
-/* =====================================================================
- * VERBOSITY + VERSION / ISA QUERY
- * ===================================================================== */
 
-/* THE RELEASE: one number for the library, its CMake package (CMakeLists.txt project()) and the guides */
+/* The release: one number for the library, for its CMake package (project() in
+ * CMakeLists.txt) and for the guides. */
 #define VFFT_VERSION_MAJOR 0
 #define VFFT_VERSION_MINOR 9
 #define VFFT_VERSION_PATCH 0
 #define VFFT_VERSION_STRING "0.9.0"
 
-#include "build_isa.h"   /* VFFT_ISA_NAME: the build's ISA, decided once */
+#include "build_isa.h" // VFFT_ISA_NAME: the instruction set of the build
 
+//! 0 for silent; vfft_set_verbose sets it.
 static int _vfft_verbose = 0;
 
 static inline void vfft_set_verbose(int level)
@@ -137,7 +133,8 @@ static inline int vfft_get_verbose(void)
     return _vfft_verbose;
 }
 
-/* Prints version/ISA/CPU/FTZ info to stderr when verbose. Call after init. */
+/*! Prints the version, the instruction set, the name of the CPU and the state of FTZ and DAZ
+ *  to stderr, when verbose. */
 static inline void vfft_print_info(void)
 {
     if (!_vfft_verbose)
@@ -178,17 +175,13 @@ static inline void vfft_print_info(void)
             (_mm_getcsr() & 0x8040) == 0x8040 ? "enabled" : "disabled");
 }
 
-/* Thread count and the pool live in threads.h. */
 
-/* =====================================================================
- * CPU AFFINITY / CORE PINNING
- *
- * Pinning prevents OS migration (L1/L2 invalidation, cross-CCX on Zen,
- * P/E-core migration on hybrid parts, NUMA). For benchmarking, pin to a P-core
- * to kill the biggest run-to-run variance source on hybrid CPUs.
- * ===================================================================== */
+/* Pinning a thread to a CPU. The operating system does not move a pinned thread. A move
+ * loses the contents of the L1 and L2 caches, and on a hybrid CPU it can land on an
+ * efficiency core. For a measurement, pin to a performance core: on a hybrid CPU the moves
+ * are the largest source of difference from run to run. */
 
-/* core_id: 0-based logical processor. Returns 0 / -1. */
+//! Pins the calling thread to the logical CPU core_id (from 0). Returns 0, or -1 on failure.
 static inline int vfft_pin_thread(int core_id)
 {
     if (core_id < 0)
@@ -207,6 +200,7 @@ static inline int vfft_pin_thread(int core_id)
 #endif
 }
 
+//! Lets the calling thread run on every CPU again. Returns 0, or -1 on failure.
 static inline int vfft_unpin_thread(void)
 {
 #if defined(_WIN32)
@@ -224,7 +218,7 @@ static inline int vfft_unpin_thread(void)
 #endif
 }
 
-/* Total logical processors (incl. hyperthreads + E-cores). */
+//! Returns the number of logical CPUs, hyperthreads and efficiency cores included.
 static inline int vfft_num_cores(void)
 {
 #if defined(_WIN32)
@@ -239,4 +233,4 @@ static inline int vfft_num_cores(void)
 #endif
 }
 
-#endif /* VFFT_COMMON_ENV_H */
+#endif // VFFT_COMMON_ENV_H
