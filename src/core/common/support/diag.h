@@ -1,19 +1,21 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* diag.h — the loud-refusal helpers.
+/*!
+ * @file diag.h
+ * @brief How the library says why it refuses: the reason of a refusal, kept for the caller.
  *
- * A user-fixable contract violation is refused with one actionable line on
- * stderr, never a bare NULL and never a silent reinterpretation at execute.
- * vfft_create returns NULL only after printing the reason (vfft.h), so a
- * create door that gets NULL from a quiet engine builder (the bake-offs call
- * those too) prints the reason itself, once.
+ * Why a refusal always carries a reason. A request or a call that the library does not serve
+ * is never answered by a bare NULL, and never by quietly doing something else. Whoever
+ * refuses calls _vfft_warn with one line that says what is wrong and what to do about it.
+ * The line goes into a buffer of the calling thread, which vfft_error() returns. It is
+ * printed to stderr only when the caller asked for that: VFFT_FLAG_VERBOSE for one create,
+ * the environment variable VFFT_VERBOSE for the process. A library that printed on its own
+ * would write into the output of programs that never asked for it.
  *
- * Depends only on <stdarg.h>, <stdio.h> and the public transform enum, so
- * any module header can refuse without depending on vfft.c.
+ * It needs only libc and the public header, so any file may refuse without including vfft.c.
  *
- * `const char *fmt` must stay the first parameter: on mingw a by-value struct
- * parameter before `...` miscompiles va_start at -O3 -mavx2. The same holds
- * for every vararg entry point in this tree.
+ * In every variadic function of the library, `const char *fmt` stays the first parameter: on
+ * MinGW, a struct passed by value before the `...` miscompiles va_start at -O3 with AVX2.
  */
 #ifndef VFFT_SUPPORT_DIAG_H
 #define VFFT_SUPPORT_DIAG_H
@@ -21,7 +23,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-#include "vfft.h"   /* the VFFT_* transform enum that _vfft_tname names */
+#include "vfft.h" // the transform values that _vfft_tname names
 
 #include <stdlib.h>
 #include <string.h>
@@ -30,38 +32,49 @@
 #else
 #define VFFT_TLS __thread
 #endif
-/* THE REFUSAL RECORD (API v2, 2026-10-15): every message lands in the calling thread's buffer,
- * which vfft_error() returns; it is printed only under VFFT_FLAG_VERBOSE (the create in progress
- * on this thread) or VFFT_VERBOSE set in the environment (the whole process). */
+//! The size of the buffer that holds the reason of a refusal.
 #define VFFT_ERR_CAP 512
-#include "common/support/cpu_check.h"   /* the CPU check of the entry points (vfft_api.h, vfft_memory.h) */
+#include "common/support/cpu_check.h" // the CPU check that the public functions make first
 #ifdef VFFT_FLOAT
-/* the FP32 unit (vfftf.c) writes its refusals into the FP64 unit's buffer, so vfft_error() serves
- * both precisions (vfft_api.h defines the accessor in the FP64 unit) */
+/*! The float library writes its refusals into the buffer of the double library, so that one
+ *  vfft_error() serves both precisions (vfft_api.h defines the accessor). */
 char *_vfft_err_shared(void);
 #define _vfft_err_buf (_vfft_err_shared())
 #else
+//! The reason of the last refusal on this thread; vfft_error() returns it.
 static VFFT_TLS char _vfft_err_buf[VFFT_ERR_CAP];
 #endif
+//! 1 while a create with VFFT_FLAG_VERBOSE runs on this thread: its reasons are printed.
 static VFFT_TLS int _vfft_verbose_tls = 0;
-/* THE REASON SEQUENCE: every reason any thread gives (_vfft_warn) takes the process's next number, and the thread
- * keeps the last number it took. An execute reads the number before and after its call, and only when it moved
- * asks whether this thread took one since (_vfft_warned_since): every reason an execute gives is a refusal
- * (vfft_api.h). A call that ran reads one global twice and no thread-local: MinGW's GCC reaches a thread-local
- * through a call (__emutls_get_address), and two of them cost a 2D real 2x8 plan 11 ns per execute. */
+/*! The count of the reasons given so far, by any thread. An execute must know whether its
+ *  call was refused, and the refusal may happen deep below it. So every reason takes the next
+ *  number of this counter, and its thread remembers the number (_vfft_warn_mine). An execute
+ *  reads the counter before and after its call (_vfft_warned_since). A call that ran reads
+ *  one global twice and no thread-local variable: MinGW's GCC reaches a thread-local through
+ *  a function call, which would cost a short transform several nanoseconds on every execute. */
 static unsigned long long _vfft_warn_seq = 0;
+//! The number of the last reason that this thread gave.
 static VFFT_TLS unsigned long long _vfft_warn_mine = 0;
+//! The counter's value now.
 static inline unsigned long long _vfft_warn_now(void) { return __atomic_load_n(&_vfft_warn_seq, __ATOMIC_RELAXED); }
-/* this thread gave a reason after `t` (a _vfft_warn_now reading on this thread): reads and writes of one atomic on
- * one thread keep their order, so the number such a reason took is above t; another thread's reasons move the
- * sequence but not this thread's number */
+/*!
+ * @brief Tells whether this thread gave a reason since a reading of the counter.
+ *
+ * The counter alone does not answer that: a refusal on another thread moves it too. This
+ * thread's own number settles it. One thread's reads and writes of one atomic keep their
+ * order, so a reason that this thread gave after the reading has a number above it.
+ *
+ * @param t  a value of _vfft_warn_now(), read on this thread before the call
+ * @return 1 when this thread recorded a reason after t
+ */
 static inline int _vfft_warned_since(unsigned long long t)
 {
     return _vfft_warn_now() != t && _vfft_warn_mine > t;
 }
+//! 1 when the environment variable VFFT_VERBOSE asks for every reason to be printed.
 static int _vfft_verbose_env(void)
 {
-    static int v = -1;   /* read once; a race on the first read writes the same value */
+    static int v = -1; //! read once; two threads that read it first write the same value
     if (v < 0)
     {
         const char *e = getenv("VFFT_VERBOSE");
@@ -69,6 +82,16 @@ static int _vfft_verbose_env(void)
     }
     return v;
 }
+/*!
+ * @brief Records the reason of a refusal.
+ *
+ * It writes the text into the thread's buffer, in place of the reason before it, and counts
+ * it, so that an execute can tell that its call was refused. It prints the text only when
+ * the caller asked for that. It never ends the program and returns no status: the function
+ * that refuses returns NULL or its error value itself.
+ *
+ * @param fmt  a printf format, followed by its arguments
+ */
 static void _vfft_warn(const char *fmt, ...)
 {
     va_list ap;
@@ -83,6 +106,7 @@ static void _vfft_warn(const char *fmt, ...)
     }
 }
 
+//! The name of a transform, for a message.
 static const char *_vfft_tname(int t)
 {
     switch (t)
@@ -116,4 +140,4 @@ static const char *_vfft_tname(int t)
     }
 }
 
-#endif /* VFFT_SUPPORT_DIAG_H */
+#endif // VFFT_SUPPORT_DIAG_H

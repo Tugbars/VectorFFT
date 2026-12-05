@@ -1,32 +1,29 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* race.h — the one race body shared by the in-process racers.
+/*!
+ * @file race.h
+ * @brief The race: candidates timed against each other under one protocol.
  *
- * docs/design/planning_model.md §4 declares that every race has the same
- * five parts — ARMS → PROTOCOL → VERDICT → KEY → BANK — and
- * docs/design/vfft_front_door.md §5 states the house protocol once. This
- * header is the executable form of the first two parts and nothing else:
- * the caller still owns the arms it builds, the verdict rule it applies to
- * the aggregates this returns, the key, the bank and the log.
+ * Why one function times every race. Many creates choose between a few ways of doing the
+ * same work: two engines, a serial and a threaded form, several tile widths. If each choice
+ * had a timing loop of its own, each would make its own mistakes: a cold first sample, an
+ * order that always favours the first candidate, a pause that parks the worker threads. So
+ * all of them time through vfft_race_run, which fixes the shape of a measurement:
+ * @verbatim
+ *   warm-up passes:   run every candidate once, untimed
+ *   for each round:   (odd rounds in reverse order when the protocol alternates)
+ *     for each candidate:   reset; time `reps` runs; one sample = the time / reps
+ *   for each candidate:     one number from its samples: the median, the minimum or the mean
+ *   result:                 the candidate with the smallest number; the first wins a tie
+ * @endverbatim
+ * The numbers of the protocol (the rounds, the runs in a sample, the warm-up, which number
+ * stands for the samples) are parameters, because a transform of 20 ns and one of 20 ms need
+ * different ones. The caller keeps the rest: it builds the candidates, decides what the
+ * result means, and records it.
  *
- * WHAT IS SHARED
- * --------------
- *   for each warm-up pass:       run every arm once, untimed
- *   for each round:              (odd rounds in reverse arm order when
- *                                 p->alternate — A,B / B,A / A,B ...)
- *       for each arm:            reset(); t0; reps × run(); sample = dt/reps
- *   per arm:                     aggregate the samples (median / min / mean)
- *   return                       the index of the smallest aggregate,
- *                                first arm keeping ties
+ * In the code, a candidate is an "arm".
  *
- * The protocol constants (rounds, reps, aggregate, alternation, warm-up, the
- * per-sample reset) are parameters: each site keeps its own. So is the verdict
- * rule; vfft_race_beats() spells the hysteresis form for a site that has an
- * incumbent.
- *
- * Depends on support/race_timing.h and libc only; arms are opaque (fn, ctx)
- * pairs. No mutable file-scope state: a static in a header is one copy per
- * includer.
+ * It needs the clock (common/support/race_timing.h) and libc, and keeps no state of its own.
  */
 #ifndef VFFT_SUPPORT_RACE_H
 #define VFFT_SUPPORT_RACE_H
@@ -34,22 +31,17 @@
 #include <stdlib.h>
 
 #include <string.h>
-#include "common/support/race_timing.h" /* vfft_now_ns: the shared monotonic clock */
+#include "common/support/race_timing.h" // vfft_now_ns: the clock
 
-#define VFFT_RACE_MAX_ARMS 160  /* _il2d_axis_race runs up to 140: (3 row routes + the two-pass route x 4 tile steps) x (14 band widths + 6 column tiles) */
-#define VFFT_RACE_MAX_ROUNDS 96 /* _calibrate_pad runs RR=81 at PATIENT */
+#define VFFT_RACE_MAX_ARMS 160  //!< the most candidates in one race; the forms of a 2D plan come to 140
+#define VFFT_RACE_MAX_ROUNDS 96 //!< the most samples of one candidate
 
-/* The pause BETWEEN races, never inside one: thermal drift re-ranks plans
- * (+/-5% swings flip verdicts). It runs once, before the warm-up, by the
- * class a site declares in vfft_race_proto_t.pace:
- *   1 = single-thread arms: pause, then at least one untimed pass, because
- *       a core runs 1.5-5x slow for the first milliseconds after a sleep and
- *       a race without warm-up would hand that to arm 0 of round 0;
- *   0 = threaded arms, or a site not yet classified: no pause. A 200 ms pause
- *       parks the worker team and the timed block then pays the wake (a
- *       0.2x-vs-4x artifact). Classify by reading the arm function, not the
- *       proto's shape.
- * The DP planner's VFFT_IL_DP_PACE_MS aliases this constant. */
+/*! The pause before a race, in milliseconds. Heat changes the speed of a core by a few percent,
+ *  which is enough to change the winner, so a race of single-thread candidates starts from a
+ *  rested core: it pauses, then runs at least one untimed pass, because a core is slow for
+ *  the first milliseconds after a sleep. A race of threaded candidates does not pause: the
+ *  pause would park the worker threads, and the first timed runs would pay for waking them.
+ *  The `pace` field of the protocol says which kind a race is. */
 #define VFFT_RACE_PACE_MS 200
 #if defined(_WIN32)
 extern __declspec(dllimport) void __stdcall Sleep(unsigned long ms);
@@ -63,42 +55,44 @@ static inline void vfft_race_sleep_ms(int ms)
 }
 #endif
 
+//! One candidate of a race.
 typedef struct
 {
-    const char *name;        /* for the site's log line; may be NULL */
-    void (*run)(void *ctx);  /* one execution of this arm */
+    const char *name;       //!< for the log; may be NULL
+    void (*run)(void *ctx); //!< runs the candidate once
     void *ctx;
 } vfft_race_arm_t;
 
+//! The number that stands for the samples of a candidate.
 typedef enum
 {
-    VFFT_RACE_MEDIAN = 0, /* reject one outlier either way (rounds odd) */
-    VFFT_RACE_MIN = 1,    /* the least-disturbed sample */
-    VFFT_RACE_MEAN = 2    /* vfft_natorder_race averages */
+    VFFT_RACE_MEDIAN = 0, //!< the median: one disturbed sample either way does not count; use an odd number of rounds
+    VFFT_RACE_MIN = 1,    //!< the minimum: the least disturbed sample
+    VFFT_RACE_MEAN = 2    //!< the mean
 } vfft_race_agg_t;
 
+//! The protocol of a race.
 typedef struct
 {
-    int rounds;              /* samples per arm, 1..VFFT_RACE_MAX_ROUNDS */
-    int reps;                /* executions per sample, >= 1 */
+    int rounds;    //!< the samples of each candidate, 1 to VFFT_RACE_MAX_ROUNDS
+    int reps;      //!< the runs in one sample, at least 1
     vfft_race_agg_t agg;
-    int alternate;           /* 1: odd rounds run the arms in reverse order */
-    int warm;                /* untimed passes per arm before round 0 */
-    void (*reset)(void *ctx); /* before EVERY timed sample: e.g. re-seed an
-                              * aliased in-place buffer (repeated in-place
-                              * fwd walks into inf); NULL = no reset */
+    int alternate; //!< 1: odd rounds run the candidates in reverse order, so that none always follows the same other
+    int warm;      //!< the untimed passes of every candidate before the first round
+    /*! Called before every timed sample, or NULL. An in-place candidate needs it: repeated
+     *  transforms of one buffer grow without bound. */
+    void (*reset)(void *ctx);
     void *reset_ctx;
-    int pace;                /* 1 = single-thread arms: VFFT_RACE_PACE_MS before the
-                              * race + at least one untimed pass; 0 = threaded arms or
-                              * unclassified: no pause (see VFFT_RACE_PACE_MS) */
-    int warm_each;           /* untimed passes of the arm before EACH timed sample
-                              * (after the reset): a heat of many arms evicts an
-                              * arm's tables between its samples, and a short
-                              * sample would time the cold start, not the warm
-                              * transform; 0 = none */
+    /*! 1: single-thread candidates, which pause before the race; 0: threaded candidates, which do
+     *  not (VFFT_RACE_PACE_MS). */
+    int pace;
+    /*! The untimed runs of a candidate before each of its samples. A race of many candidates pushes
+     *  the tables of one out of the cache between its samples, and a short sample would then time
+     *  the reload. */
+    int warm_each;
 } vfft_race_proto_t;
 
-/* median of n, sorting v in place; the middle element for odd n */
+//! The median of n values. It sorts v in place.
 static inline double vfft_race_median(double *v, int n)
 {
     for (int i = 1; i < n; i++)
@@ -111,6 +105,7 @@ static inline double vfft_race_median(double *v, int n)
     return v[n / 2];
 }
 
+//! The one number that stands for n samples, by the protocol's choice.
 static inline double vfft_race_aggregate(vfft_race_agg_t agg, double *v, int n)
 {
     if (agg == VFFT_RACE_MIN)
@@ -131,15 +126,25 @@ static inline double vfft_race_aggregate(vfft_race_agg_t agg, double *v, int n)
     return vfft_race_median(v, n);
 }
 
-/* The create-race counter (defined in vfft.c; the fingerprint's races=
- * field). Every race that runs through this body counts. */
+/*! The count of the races that creates have run (vfft.c defines it). Every race through this
+ *  file counts. */
 extern long _vfft_create_race_count;
 
-/* Time n arms under p. ns[i] receives arm i's aggregate (ns per execution).
- * Returns the index of the smallest aggregate, the FIRST arm keeping ties —
- * the bare "<" verdict; a site with an incumbent applies vfft_race_beats()
- * to ns[] instead of using the return value. Returns -1 on a malformed
- * protocol (nothing timed, ns[] untouched). */
+/*!
+ * @brief Times n candidates under one protocol.
+ *
+ * Every candidate gets the same treatment: the same warm-up, the same number of samples, and
+ * positions in the rounds that alternate. That is what makes their numbers comparable. The
+ * numbers of two separate timing loops are not.
+ *
+ * @param p     the protocol
+ * @param arms  the candidates
+ * @param n     how many there are, 1 to VFFT_RACE_MAX_ARMS
+ * @param ns    out: for each candidate, the time of one run in nanoseconds
+ * @return the candidate with the smallest time, the first on a tie; -1 when the protocol is
+ *         malformed (nothing was timed, and ns is untouched). A caller with a standing
+ *         choice applies vfft_race_beats to ns and ignores the return value.
+ */
 static int vfft_race_run(const vfft_race_proto_t *p, const vfft_race_arm_t *arms,
                          int n, double *ns)
 {
@@ -148,8 +153,8 @@ static int vfft_race_run(const vfft_race_proto_t *p, const vfft_race_arm_t *arms
     if (n < 1 || n > VFFT_RACE_MAX_ARMS || p->rounds < 1 ||
         p->rounds > VFFT_RACE_MAX_ROUNDS)
         return -1;
-    _vfft_create_race_count++;              /* past a wisdom hit: a clock decides */
-    if (getenv("VFFT_RACE_LOG"))            /* name every race that runs */
+    _vfft_create_race_count++;   //! a race runs: this create measures
+    if (getenv("VFFT_RACE_LOG")) //! VFFT_RACE_LOG names every race that runs
     {
         fprintf(stderr, "[race]");
         for (int a = 0; a < n; a++)
@@ -157,8 +162,8 @@ static int vfft_race_run(const vfft_race_proto_t *p, const vfft_race_arm_t *arms
         fprintf(stderr, " (rounds=%d reps=%d%s)\n", p->rounds, reps,
                 p->pace ? " paced" : "");
     }
-    {   /* the pause BETWEEN races, and the untimed pass that absorbs the
-         * cold core it leaves behind (VFFT_RACE_PACE_MS) */
+    //! The pause before the race, and the untimed passes that take the cold start.
+    {
         int warm = p->warm;
         if (p->pace)
         {
@@ -192,19 +197,17 @@ static int vfft_race_run(const vfft_race_proto_t *p, const vfft_race_arm_t *arms
     return best;
 }
 
-/* The hysteresis verdict: the challenger displaces the incumbent only when
- * it is faster by more than the margin (hyst = 0.97 for a 3% margin). */
-/* THE RACE'S MARGIN: a challenger serves only where it beats the incumbent by
- * 3% -- the incumbent being the structural arm (the tier's route, the chain's
- * form, the scratch form, the standard walk, the one stack state): a race
- * inside the noise keeps what stands, so re-creates do not flap. Every site
- * that keeps an incumbent passes this; a race with no incumbent (an open
- * pool) takes the fastest. */
+/*! The margin of a race that has a standing choice: 3 percent. A challenger replaces what
+ *  stands only when it is faster by more than the margin. Two forms within the noise of the
+ *  measurement would otherwise swap places from one create to the next, and the same request
+ *  would get different plans. A race without a standing choice takes the fastest. */
 #define VFFT_RACE_HYST 0.97
+/*! 1 when the challenger beats the standing choice by more than the margin (hyst = 0.97 for 3
+ *  percent). */
 static inline int vfft_race_beats(double challenger_ns, double incumbent_ns,
                                   double hyst)
 {
     return challenger_ns < incumbent_ns * hyst;
 }
 
-#endif /* VFFT_SUPPORT_RACE_H */
+#endif // VFFT_SUPPORT_RACE_H

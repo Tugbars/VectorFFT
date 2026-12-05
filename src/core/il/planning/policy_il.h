@@ -1,202 +1,156 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* policy_il.h (was planning/policy.h) — THE planning policy: the one place a law about a REQUEST is
- * written (docs/design/planning_policy_design.md).
+/*!
+ * @file policy_il.h
+ * @brief The planning policy of the interleaved layout: every rule about a request, in one
+ *        place.
  *
- * For a request (N, layout, order, placement, T) this module answers the
- * questions that are POLICY: which contract cell it is, which engine
- * families may serve and race there, which wisdom row serves it,
- * race-or-replay, and what a refusal is. Every door, planner, calibrator
- * and bench asks; none keeps a copy.
+ * Why the rules stand in one file. For a request (a length, an order, a placement, a thread
+ * count) several places have to agree on the same answers: which engines may serve it and
+ * take part in its race, up to which length a race runs, which forms of a plan are measured,
+ * and what is refused. If each create, each planner and each test spelled those conditions
+ * itself, they would drift apart, and a request would be planned by one rule and served by
+ * another. So all of them ask the functions of this file, and none keeps a copy.
  *
- * Three things this module is NOT.
- *   - not a heuristic: it says which pool RACES, never which arm wins —
- *     wisdom decides that;
- *   - not a plan builder: no create, no execute, no allocation;
- *   - not a wisdom reader: it says which ROW KEY serves a cell;
- *     vw2_key_serves matches.
+ * What this file is not. It does not choose: it says which engines and forms are measured,
+ * never which one wins. That is the answer of the measurement, kept in the wisdom store. It
+ * builds no plan, allocates nothing and reads no store.
  *
- * DECLARATIVE by construction: it returns names, small structs and
- * integers — never a function pointer, never an engine header's type — so
- * it sits ABOVE every engine in the one-TU include order (after the band
- * headers ztt.h and k1_fourstep_band.h) and BELOW every planner and door
- * (dp_planner_il.h, k1_commit.h, the two c2c doors, the 2D/3D tiers),
- * which all call it. src/tools/gates/policy_gate.c asserts it against
- * the predicates the sites used to spell inline.
+ * It returns names, small structs and integers, and no type of any engine. So it can stand
+ * above the engines in the include order, after the two headers that say which lengths
+ * ZTURN-T and the four-step serve (il/rank1/ztt.h, il/rank1/k1_fourstep_band.h), and below
+ * every planner and create, which call it. src/tools/gates/policy_gate.c checks it against
+ * the engines.
  *
- * SPLIT is out of scope: SPLIT and IL are two libraries. The layout-neutral
- * laws (L4 order + the cell, L8 cache) live in common/policy/ and are included
- * below where their text was; everything else here is the interleaved
- * library's own policy (layout separation phase 5). */
+ * In reading order:
+ * @verbatim
+ *   vfft_policy_race_max_n, the limits of ZTURN-T   up to which length a race runs
+ *   vfft_policy_batch_lane_major                    the lane-major batches that are served
+ *   vfft_policy_il2d_*                              which forms of a 2D plan are measured
+ *   vfft_policy_pool, vfft_policy_races             which engines a 1D transform measures
+ *   vfft_policy_il2d_*, vfft_policy_ilnd*           the rules of real plans and of rank 3
+ *                                                   and above
+ *   vfft_policy_il_tail_arm                         the columns that do not fill a vector
+ * @endverbatim
+ * The rules that do not depend on the layout (the order's row and the cell, the tests against
+ * the cache sizes) are in common/policy/ and are included below. The split layout is not
+ * under these rules.
+ */
 #ifndef VFFT_PLANNING_POLICY_H
 #define VFFT_PLANNING_POLICY_H
 
-/* The ONE dependency: L8 asks the hardware how big a cache level is. Spelled
- * bare because the include path carries src/core/support (dp_planner_il.h
- * does the same); the guard makes it a no-op in the one-TU build, where
- * cpu_cache.h is already in scope, and lets policy_gate.c compile this
- * module on its own. */
-#include <limits.h>   /* LONG_MAX: the L2 law over a lane count (vfft_policy_fits_l2_lanes) */
+/* The one header that the rules need: the cache sizes of the CPU. It is included here so that
+ * a test can compile this file on its own; in the library it is in scope already. */
+#include <limits.h> // LONG_MAX, for vfft_policy_fits_l2_lanes
 #include <stdlib.h>
 #include "cpu_cache.h"
 
-/* ── L9. the race CEILINGS ──────────────────────────────────────────────
- * How far up each band the K=1 IL planner may race. They live here, not
- * beside their engines, because the door combines them into ONE question
- * ("may this N race at all?") and that question is policy. The engines'
- * own bands (vfft_ztt_band, vfft_k1fs_band) stay with their engines. */
+/* Up to which length a race runs. These limits stand here and not beside their engines,
+ * because a create combines them into one question, "may this length be measured at all?",
+ * and that question is policy. Which lengths an engine can serve stays with the engine
+ * (vfft_ztt_band, vfft_k1fs_band). */
 #ifndef VFFT_K1_IL_PLAN_MAX_N
-#define VFFT_K1_IL_PLAN_MAX_N 16384 /* the planner's INITIAL scratch planes (4 of \
-                                     * this size); a larger cell grows them */
+//! The lengths that the planner's planes are first allocated for; a longer length makes them grow.
+#define VFFT_K1_IL_PLAN_MAX_N 16384
 #endif
 #ifndef VFFT_K1_IL_PLAN_ODD_MAX_N
-#define VFFT_K1_IL_PLAN_ODD_MAX_N 262144 /* the flat DIT's cells race to the odd \
-                                          * band's ceiling: every non-pow2 N outside \
-                                          * the odd band and the four-step's band \
-                                          * (2026-10-12: the factor-of-4 cells too -- \
-                                          * field trial V17; the flat's pool holds 4, \
-                                          * 8 and 16, the 16384 cap was the planes') */
+/*! The largest length that is measured where neither ZTURN-T nor the four-step serves: the lengths
+ *  of the flat chain. */
+#define VFFT_K1_IL_PLAN_ODD_MAX_N 262144
 #endif
 
-/* ZTURN-T's FLOOR (owner, 2026-10-21): the smallest power of two ZTURN-T
- * serves. At 4 lanes it is the engine's own, 16 (4.4). At 8 lanes it is 64:
- * the 8-lane laws (ztt.h) admit no chain below 64 = 8.8, and 16 and 32 are
- * not ZTURN-T's sizes there -- the solo kernels and the pairs serve them, in
- * both order classes. The band map below asks this, never vfft_ztt_band. */
+/*! The smallest power of two that ZTURN-T serves in this build. It follows VFFT_ZTT_VW, the
+ *  number of lanes that the build's kernels work on. At 4 lanes it is 16, the engine's own
+ *  lowest length. At 8 lanes it is 64: no chain of that build exists below 8 x 8, and the
+ *  one-kernel transforms and the pairs serve 16 and 32. The rules below ask this, and never
+ *  vfft_ztt_band directly. */
 #if VFFT_ZTT_VW >= 16
-#define VFFT_POLICY_ZTT_MIN_N 256   /* 16 lanes: R0 = 16 and (N / R0) % 16 == 0 */
+#define VFFT_POLICY_ZTT_MIN_N 256 //!< 16 lanes: the first radix is 16, and N / 16 is a multiple of 16
 #elif VFFT_ZTT_VW == 8
 #define VFFT_POLICY_ZTT_MIN_N 64
 #else
 #define VFFT_POLICY_ZTT_MIN_N 16
 #endif
+//! Tells whether ZTURN-T serves N, a power of two, in this build.
 static inline int vfft_policy_ztt_band(int N)
 {
     return N >= VFFT_POLICY_ZTT_MIN_N && vfft_ztt_band(N);
 }
 
-/* ZTURN-T's ODD BAND at this ISA (owner, 2026-10-21: ZTURN-T's size range
- * follows what the build has): the engine's odd band (ztt.h) keeps the N
- * whose power-of-two part is VFFT_POLICY_ZTT_MIN_N or more. At 8 lanes the
- * plain class needs it -- R_last = 8 with (N / R_last) % 8 == 0 -- and so does
- * the FP32 natural class -- R0 = 8 with (N / R0) % 8 == 0 -- so the 2^4 * odd
- * and 2^5 * odd lengths (121 of them, 2160..252000) have no plain ZTURN-T plan
- * there: a scrambled request there is no writer band's, and the flat DIT and
- * the small engines race it. The FP64 natural class has the wider band below
- * (vfft_policy_ztt_odd_band_nat). Every odd-band N this keeps has a lawful
- * chain in both classes. At 4 lanes the engine's band already starts at 2^4,
- * the floor: nothing narrows. The scrambled pool, the ceilings and the
- * writer-band law ask this, never vfft_ztt_odd_band. */
+/*!
+ * @brief Tells whether ZTURN-T serves N, an odd number times a power of two, in this build.
+ *
+ * The engine's own answer (vfft_ztt_odd_band, il/rank1/ztt.h) is narrowed to the lengths
+ * whose power-of-two part is at least VFFT_POLICY_ZTT_MIN_N. At 8 lanes the plain schedule,
+ * which writes scrambled order, needs that, and so does natural order in the float library:
+ * their first or last radix is 8, and what remains must be a multiple of 8. So the lengths
+ * with a power-of-two part of 16 or 32 have no such plan there, and the flat chain and the
+ * short engines serve them. At 4 lanes nothing is narrowed. The rules of scrambled order and
+ * the limits below ask this, never vfft_ztt_odd_band.
+ *
+ * @param N  the length
+ * @return 1 when ZTURN-T serves it
+ */
 static inline int vfft_policy_ztt_odd_band(int N)
 {
     return (N & -N) >= VFFT_POLICY_ZTT_MIN_N && vfft_ztt_odd_band(N);
 }
-/* THE NATURAL CLASS'S ODD BAND at this ISA. At 8 lanes FP64 the natural ingest
- * runs any column count and the natural terminator takes radix 2 (ztt.h
- * VFFT_ZTT_NAT_ANY_COLS), so 2^5 * odd has 8 . mids . 4 and 2^4 * odd has
- * 8 . mids . 2: the natural class keeps the engine's whole odd band, a >= 4, as
- * at 4 lanes, and its pool races ZTURN-T there in place of the flat DIT. Every
- * other build's natural class keeps the band above. The natural pool asks
- * this; the scrambled pool and the writer-band law ask vfft_policy_ztt_odd_band. */
+/*! The same for natural order. Where the natural first stage takes any number of columns and
+ *  the natural last stage may be radix 2 (VFFT_ZTT_NAT_ANY_COLS, il/rank1/ztt.h: the double
+ *  library at 8 lanes), natural order keeps the engine's whole range. Every other build keeps
+ *  the narrowed range above. */
 static inline int vfft_policy_ztt_odd_band_nat(int N)
 {
     return VFFT_ZTT_NAT_ANY_COLS ? vfft_ztt_odd_band(N) : vfft_policy_ztt_odd_band(N);
 }
 
-/* The largest N the K=1 interleaved planner races for this N's band:
- * pow2 -> the four-step's ceiling; any N in the four-step's non-pow2 band
- * (a split in its side range, 2026-10-12) -> the same ceiling; 2^a*odd in
- * ZTURN-T's odd band -> that band's; every other N -> the flat DIT's
- * ceiling (the odd band's, since 2026-10-12 for the factor-of-4 cells as
- * well). */
+/*!
+ * @brief Gives the largest length that is measured, for the kind of length that N is.
+ *
+ * A power of two, and a length that the four-step can split, are measured up to the limit of
+ * the four-step. An odd number times a power of two that ZTURN-T serves is measured up to
+ * the limit of ZTURN-T. Every other length is measured up to VFFT_K1_IL_PLAN_ODD_MAX_N.
+ *
+ * @param N  the length
+ * @return the limit for lengths of the kind of N
+ */
 static inline long vfft_policy_race_max_n(int N)
 {
     const int pow2 = (N & (N - 1)) == 0;
     const int oddband = vfft_policy_ztt_odd_band(N);
-    if (pow2 || vfft_k1fs_band_t(N, 1))   /* the prime sides at one thread too (2026-11-20) */
+    if (pow2 || vfft_k1fs_band_t(N, 1)) //! a length that the four-step splits on one thread counts too
         return (long)VFFT_K1FS_MAX_N;
     if (oddband)
         return (long)VFFT_ZTT_MAX_N;
     return (long)VFFT_K1_IL_PLAN_ODD_MAX_N;
 }
 
-#include "common/policy/policy_order.h" /* L4 order law + the cell (layout-neutral) */
+#include "common/policy/policy_order.h" // the order's row and the cell, for both layouts
 
-/* THE HIGH-N PLAN'S ROW CELLS (owner, 2026-10-12). A four-step above 262144
- * carries a 2D child whose row plan is a 1D cell at N2. VFFT_HIGHN_PLAN=borrow
- * (the default) lets the child take the store's banked 1D verdicts at N2 --
- * READ ONLY: a four-step never writes a 1D row, so the raced 2048 x 4096 can
- * never overwrite the 2048 and 4096 cells -- and races only the rows the
- * store lacks, into the plan's private store. VFFT_HIGHN_PLAN=scratch races
- * every row cell into the private store as the four-step's own, the
- * in-role form. Read at create, never at execute. */
+/*!
+ * @brief Tells whether a four-step may read the 1D rows of the caller's store for its rows.
+ *
+ * A four-step above 262144 holds a 2D child plan, whose rows are 1D transforms of length N2.
+ * With VFFT_HIGHN_PLAN=borrow, the default, the child takes the rows that the store holds
+ * for N2 and measures only those that are missing, into the plan's private store. It reads
+ * only: a four-step never writes a 1D row, so measuring 2048 x 4096 can never overwrite the
+ * rows of 2048 and of 4096. With VFFT_HIGHN_PLAN=scratch, every row is measured into the
+ * private store, as it runs inside the four-step. The variable is read at create, never at
+ * execute.
+ *
+ * @return 1 for borrow
+ */
 static inline int vfft_policy_highn_borrow(void)
 {
     const char *e = getenv("VFFT_HIGHN_PLAN");
     return !(e && (e[0] == 's' || e[0] == 'S'));
 }
 
-/* ── L1 + L2. the BAND MAP: which engine families race in a cell ────────
- *
- * THE MAP (K=1 interleaved c2c; read it as N grows). "compete" means both
- * families enter the SAME race and the measurement decides:
- *
- *   N              NATURAL cell                     SCRAMBLED cell
- *   ---------------------------------------------------------------------
- *   < 16 pow2      mono + pair + chain3             the same engines
- *   16..1024 pow2  mono + pair + chain3 + ZTURN-T   ZTURN-T alone
- *   2048..131072   ZTURN-T ALONE                    ZTURN-T alone
- *   262144         ZTURN-T + FOUR-STEP              ZTURN-T alone
- *   2^19..2^22     FOUR-STEP ALONE                  FOUR-STEP alone
- *   2^a*odd band   ZTURN-T odd + mono/pair/chain3   ZTURN-T odd alone
- *   other N < 2048 mono + pair + chain3 + flat      the same + flat's scr class
- *   or (N & 3)
- *   non-pow2 in    FOUR-STEP + flat (+ prime where   the same (both are
- *   (2^18, 2^24]   a factor past 47 leaves no chain) scrambled writers)
- *   with a split
- *   other N        nothing — the cell REFUSES       nothing
- *
- * At 8 lanes ZTURN-T's rows start at 64 (VFFT_POLICY_ZTT_MIN_N: 16 and 32
- * join the small engines' row) and its odd band keeps 2^a*odd with a >= 6 in
- * the scrambled cell and in the FP32 natural cell (vfft_policy_ztt_odd_band:
- * there the 2^4 and 2^5 multiples join "other N"); the FP64 natural cell
- * keeps the whole odd band, a >= 4 (vfft_policy_ztt_odd_band_nat).
- *
- * Behind it: the pairs lost every pow2 cell at 2048 and above, so they are
- * out of that search; ZTURN-T is ALONE to its ceiling in both classes;
- * above the ceiling the four-step is alone, and AT the ceiling the natural
- * cell races the two while the scrambled cell stays ZTURN-T's.
- *
- * ADMITTED, not "produces candidates": a family admitted here still answers
- * for itself whether a kernel exists for this N — the mono forms, the pair
- * radices, the ZTURN-T registry cell, the flat compositions. Policy says who
- * may race; the family says what it has. (ZTURN-T's band and its registry
- * agree exactly — cells at every pow2 VFFT_POLICY_ZTT_MIN_N..262144 — and policy_gate proves
- * it over the whole domain.)
- *
- * PRIME fills the lengths NO CHAIN CAN CARRY: Rader or Bluestein on the
- * WHOLE length, its inner the prime shard's own raced verdict, at an N with
- * a prime factor past the chain radices (vfft_policy_prime_cell). Above the
- * race ceiling the door builds it unraced (its only route).
- *
- * THE PRIME SIDES (owner, 2026-11-20; docs/design/k1_fourstep_prime_sides.md):
- * such an N, when composite, also SPLITS -- the four-step with the prime on
- * one side, a column chain led by a Rader stage or a row the door serves
- * (k1_fourstep_band.h vfft_k1fs_band_t). Above VFFT_K1FS_MIN_N at any thread
- * count, and from VFFT_K1FS_PRIME_MIN_N for a threaded plan. Above
- * VFFT_K1FS_MIN_N the planner is LEAN: a composite with a split races the
- * four-step and the flat chain (whose Rader stage carries one such prime),
- * never the whole-length cell, which the probes saw lose everywhere (2.0-2.3x
- * at one thread, 6-7x at eight); the whole-length cell races there only when
- * nothing of that race builds (k1_commit.h _k1_il_plan_race_ex). Primes keep
- * the whole-length cell: they have no split. */
-/* the largest prime a chain carries: the chain kernels' largest prime radix
- * (n1c / t2cp / t2cs / n1t / t2 / n1 all stop at 47; il_registry_<isa>.h,
- * checked by policy_gate). */
+//! The largest prime radix of the chain kernels: the largest prime that a chain can hold.
 #define VFFT_POLICY_CHAIN_MAX_PRIME 47
 
-/* THE PRIME CELL's admission: N has a prime factor no chain radix carries.
- * Every other N factors over the chain radices, and its chains race. */
+/*! Tells whether N needs the prime engine: N has a prime factor above the radices of the
+ *  chains. Every other N factors over those radices, and its chains are measured. */
 static inline int vfft_policy_prime_cell(int N)
 {
     int m = N, p;
@@ -205,10 +159,10 @@ static inline int vfft_policy_prime_cell(int N)
     for (p = 2; p <= VFFT_POLICY_CHAIN_MAX_PRIME; p++)
         while (m % p == 0)
             m /= p;
-    return m > 1; /* what is left is a product of primes past the chain radices */
+    return m > 1; //! what is left is a product of primes above the chain radices
 }
 
-/* is N prime? (trial division; N <= 2^24 is at most 4096 steps, once per create) */
+//! Tells whether N is prime, by trial division: at most 4096 steps up to 2^24, once in a create.
 static inline int vfft_policy_is_prime(int N)
 {
     int d;
@@ -219,17 +173,7 @@ static inline int vfft_policy_is_prime(int N)
     return 1;
 }
 
-/* THE COLUMN RADER STAGE's admission (docs/roadmap/rader_leaf_design.md section 13,
- * 2026-10-14): a column length N1 whose part above the chain radices is ONE prime p
- * (p once; p^2 or p * q has no stage) takes p as stage 0 of its column chain, the Rader
- * engine over the lanes with the pool's compositions of N1 / p after it (the chain [p]
- * alone at a prime N1), when p - 1 is itself a column chain: every prime factor of p - 1
- * within the chain radices, or one prime q above them (once) whose q - 1 is within them
- * (the nested leaf, one level). Returns p, or 0 (such an N1 is the column Bluestein's as
- * before). The engine's build has the last word on a kernel's existence (il2d_cols.h asks
- * it); this is the arithmetic law, mirrored by the policy gate.
- * N1's 47-rough part: trial division by the chain primes, then the rough part's primality
- * by odd trial division from 53 (at most sqrt(N1) / 2 steps, once per create). */
+//! Divides every prime up to the largest chain radix out of n, and returns what is left.
 static inline int vfft_policy_rough47(int n)
 {
     int q;
@@ -237,33 +181,44 @@ static inline int vfft_policy_rough47(int n)
         while (n % q == 0) n /= q;
     return n;
 }
+//! Tells whether r, with no prime factor up to 47, is prime: odd trial divisors from 53.
 static inline int vfft_policy_rough47_is_prime(int r)
-{   /* r > 1 is 47-rough: prime unless an odd q >= 53 with q * q <= r divides it */
+{
     int q;
     for (q = 53; (long)q * q <= r; q += 2)
         if (r % q == 0) return 0;
     return 1;
 }
-/* THE LANE-MAJOR 1D BATCH (docs/roadmap/lane_major_batch_design.md, 2026-10-14): K >= 2
- * transforms of length N, element e of transform t at z[2 (e K + t)], served by the column
- * pass with no row pass (il/rank1/lm_batch_il.h). Admitted: a 1D interleaved C2C request of
- * howmany >= 2 at N >= 2 that names the geometry (VFFT_BATCH_LANE_MAJOR; DEFAULT stays
- * transform-contiguous for c2c), and the 2D and 3D interleaved C2C requests the same way (step 6,
- * il/rank2/lm_batch2d_il.h: the first axis one column pass over the plane's width, the last
- * axis the 1D batch per block; il/rank3/lm_batch3d_il.h: the first axis over the volume's
- * width, then the 2D batch per block), and the real 2D and 3D requests the same way
- * (il/rank2/lm_batch2dr_il.h: N1 blocks of the 1D real batch, then the first axis over the spectrum;
- * il/rank3/lm_batch3dr_il.h: N1 blocks of the 2D real batch, then the first axis over N2 H K lanes).
- * Rank 4 to 7 (2026-11-22), C2C: the 3D batch's door one rank up (il/rank3/lm_batch3d_il.h: the first axis
- * over the lanes of every later extent, then the batch one rank down per block).
- * The real 1D batches: below. The geometries never race each other in a create (the owner's rule):
- * a lane-major request is served lane-major or refused with its reason. */
+/*!
+ * @brief Tells whether a request is a lane-major batch that the library serves.
+ *
+ * In a lane-major batch of K transforms, element e of transform t stands at z[2 (e K + t)]:
+ * the K transforms run side by side, and a pass over columns serves them with no pass over
+ * rows (il/rank1/lm_batch_il.h). The two geometries of a batch are never measured against
+ * each other in a create: a request that names lane-major is served lane-major, or refused
+ * with the reason. For an interleaved request with a batch count of at least 2, what is
+ * admitted:
+ * @verbatim
+ *   C2C, rank 1 to 7     the request names VFFT_BATCH_LANE_MAJOR; every extent at least 2
+ *   real, rank 1         R2C and C2R, an even N of at least 4, in both placements; the
+ *                        geometry named or not: lane-major is the default of a real
+ *                        interleaved batch
+ *   real, rank 2 and 3   the geometry named; the last extent even and at least 4, the
+ *                        others at least 2
+ *   real, rank 4 to 7    the same, out of place only
+ * @endverbatim
+ * An odd last extent has no real engine for columns.
+ *
+ * @param cfg  the request
+ * @return 1 when it is a lane-major batch that is served
+ */
 static inline int vfft_policy_batch_lane_major(const vfft_cfg_t *cfg)
 {
     if (!cfg || cfg->dims > 7 || cfg->layout != VFI_LAYOUT_IL || cfg->howmany < 2)
         return 0;
+    //! C2C, rank 1 to 7: the geometry named, and every extent at least 2.
     if (cfg->transform == VFFT_C2C)
-    {   /* rank 1, ranks 2 and 3 (step 6: every axis a column pass), ranks 4 to 7 the same way */
+    {
         int i;
         if (cfg->batch_geom != VFFT_BATCH_LANE_MAJOR || cfg->n[0] < 2)
             return 0;
@@ -272,9 +227,9 @@ static inline int vfft_policy_batch_lane_major(const vfft_cfg_t *cfg)
                 return 0;
         return 1;
     }
+    //! Real, rank 4 to 7: named, out of place, the last extent even and at least 4.
     if (cfg->dims > 3)
-    {   /* the real batch of rank 4 to 7 (il/rank3/lm_batch3dr_il.h one rank up, 2026-11-22): the named geometry, out
-         * of place, every extent >= 2, and the 1D real batch's law on the last one: even, >= 4 */
+    {
         int i;
         if (!(cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) || cfg->batch_geom != VFFT_BATCH_LANE_MAJOR ||
             cfg->placement == VFFT_INPLACE || cfg->n[cfg->dims - 1] < 4 || (cfg->n[cfg->dims - 1] % 2))
@@ -284,87 +239,80 @@ static inline int vfft_policy_batch_lane_major(const vfft_cfg_t *cfg)
                 return 0;
         return 1;
     }
-    if (cfg->dims == 3)   /* the real 3D batch (il/rank3/lm_batch3dr_il.h, 2026-10-19): the named geometry (DEFAULT
-                           * stays contiguous volumes at rank 3: the volume queue's law below), N1 >= 2 (a column
-                           * pass of N1 rows: the c2c law's floor), and the 2D real child's own law at (N2, N3):
-                           * N2 >= 2, an even N3 >= 4 (an odd N3 has no real column engine) */
+    //! Real, rank 3: named; the last extent even and at least 4.
+    if (cfg->dims == 3)
         return (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
                cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && cfg->n[0] >= 2 && cfg->n[1] >= 2 &&
                cfg->n[2] >= 4 && (cfg->n[2] % 2) == 0;
-    if (cfg->dims == 2)   /* the real 2D batch (step 6): the named geometry (DEFAULT stays contiguous planes at
-                           * rank 2), N1 >= 2, an even N2 >= 4 (an odd N2 has no real column engine) */
+    //! Real, rank 2: named; the last extent even and at least 4.
+    if (cfg->dims == 2)
         return (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
                cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && cfg->n[0] >= 2 && cfg->n[1] >= 4 && (cfg->n[1] % 2) == 0;
-    /* the real batch (steps 2, 3 and 5): r2c and c2r at an even N >= 4, both placements (in place:
-     * one buffer of (N + 2) K doubles, the reals first, the bins over them), on the DEFAULT geometry
-     * (the header's promise: a real interleaved batch's DEFAULT is lane-major) or the explicit one;
-     * an odd N has no real column engine */
+    //! Real, rank 1: an even N of at least 4, in both placements, the geometry named or not.
     if (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R)
         return (cfg->batch_geom == VFFT_BATCH_LANE_MAJOR || cfg->batch_geom == VFFT_BATCH_DEFAULT) &&
                cfg->n[0] >= 4 && (cfg->n[0] % 2) == 0;
     return 0;
 }
 
-/* -- the lane-major c2c batch's SERIAL form, the SCRAMBLED class (owner, 2026-10-15) --
- * A chain with a Rader stage (stage 0 the prime engine) walks the plane, no width
- * race: the engine's cost hides the walk's cache aliasing and a dense tile's copies
- * only add (raced: the walk won by a fifth at 131x1024 and 53x1024, tied at 524x256,
- * 1048x64 and 2101x64). A smooth chain runs the DENSE TILES and the walk is no arm:
- * the tile never lost to it (16x4096 by 16 to 64 percent, 64x1024 by 6, ties from
- * 256x256 to 2101x64). The widths are the serial ladder's; the widest tile stays
- * below K, since the whole plane as one tile is the walk plus two copies. Where no
- * width exists (fewer than eight lanes), the walk serves. The real batches are not
- * under this law: their fused strips win at every chain, the Rader ones too. The
- * NATURAL class is not under it either (2026-11-28): its transposed pass races the
- * plane form and the dense strips at every width, the whole plane as one strip too,
- * for every chain (il/rank1/lm_batch_il.h) -- the plane form (in place, through its
- * scratch plane) won 61 of the 128 runs of the grid that adopted it, Rader chains
- * among them, and the dense strips 16. */
+/*!
+ * @brief Tells whether a serial lane-major C2C batch of scrambled order runs in dense tiles.
+ *
+ * A chain of kernels runs in dense tiles: lanes are copied into a small dense buffer,
+ * transformed there, and copied back. That never loses to walking the plane, whose columns
+ * collide in the cache. A chain that opens with a Rader stage walks the plane: the cost of
+ * the Rader stage hides the collisions, and the copies of a tile only add to it, so no
+ * widths are measured for it. The widest tile stays below K: the whole plane as one tile
+ * would be the walk plus two copies. With fewer than eight lanes there is no width, and the
+ * walk serves. The real batches and natural order are not under this rule: they measure
+ * their forms themselves.
+ *
+ * @param rader_stage  1 when the chain opens with a Rader stage
+ * @return 1 for dense tiles, 0 for the walk
+ */
 static inline int vfft_policy_lm_serial_tiles(int rader_stage)
 {
     return !rader_stage;
 }
 
-/* -- a column axis's BLUESTEIN ARM in the N-arm race (2026-11-18, the threading census) --
- * Bluestein races a column chain only when the chain carries a Rader stage (stage 0 a
- * prime above the kernel pool, il2d_cols.h VFFT_IL2D_RADER_RADIX). A chain of kernel
- * radices, odd ones included, is one pass of kernels over the axis; Bluestein is two FFTs
- * at M >= 2 N - 1 and three passes over M, so it cannot win there: the census (14900KF,
- * T = 1 to 8) raced it 356 times on such axes and it lost every race, by 2.60x at the
- * least (median 6.64x). Against a Rader chain (61, 1031, 4099, 4483) it lost its 40 races
- * by 1.36x at the least (median 2.27x), and the Rader stage's cost turns on the factors
- * of p - 1, so there it still races. The 2D, 3D and lane-major column axes alike. */
+/*!
+ * @brief Tells whether Bluestein's method is measured against a column chain.
+ *
+ * Only where the chain opens with a Rader stage. A chain of kernels, odd radices included,
+ * is one pass of kernels over the axis. Bluestein's method is two transforms of a length of
+ * at least 2N - 1 and three passes over it, so it cannot win there. The cost of a Rader
+ * stage depends on the factors of p - 1, so against such a chain the two are measured. This
+ * holds for the column axes of 2D plans, of 3D plans and of lane-major batches alike.
+ *
+ * @param rader_stage  1 when the chain opens with a Rader stage
+ * @return 1 when Bluestein's method takes part
+ */
 static inline int vfft_policy_il2d_blu_races(int rader_stage)
 {
     return rader_stage;
 }
 
-/* -- THE 2D C2C PRUNING LAWS FOR COMPOSITE AND ODD COLUMNS (owner, 2026-11-23: "eliminate them please, prune them") --
- * The machineries below never, or almost never, win where the door races them on such a column, and racing them
- * costs planning time. Evidence: every banked 2D c2c verdict of the 14900KF store (src/wisdom/14900KF/wisdom2_2d.txt,
- * natural order, 2026-11-23: 139 composite-column and 72 odd-column verdicts at one thread, 459 and 159 at T > 1), each
- * machinery's wins counted against the planes where the door admits it (a row names only its winner; the admitted
- * set is the door's own admission, fft2d_create_il.h). A plane's level is its input and output, 32 bytes a point,
- * against the CPU's L1d, L2 and L3 (the tiles of docs/architecture/machinery/tiling_2d.html). A column is COMPOSITE
- * (even) or ODD when N1 is no power of two and every prime factor is a chain radix (no prime cell); the powers of two,
- * the prime-factor columns, the real tier, the 3D tier's own passes and the lane-major batches are not under these
- * laws.
- *   - THE TURN on an odd column won 0 of 34 planes at every level (one thread 0 of 12, T > 1 0 of 22); on a composite
- *     column at one thread above the L1d 0 of 12 (within it 4 of 12; at T > 1 9 of 34: still raced there);
- *   - THE BANDED WALK on a composite or odd column at one thread within the L2 won 0 of 71 (past the L2 65 of 75);
- *   - THE SERIAL VERDICT at T > 1 on a composite or odd column above the L1d won 2 of 489 (the L3 0 of 190); where no
- *     threaded form engages at T the serial walks still race (the plane cannot thread);
- *   - THE THREADED BLOCKS at T > 1 won 0 of 44 composite columns past the L3 and 0 of 60 odd columns above the L2
- *     within the L3 (13 of 489 elsewhere above the L1d: still raced there).
- * A pruned machinery is neither built nor timed: the turn's N1 plan is not created, and its 1D race in role goes with
- * it. A banked verdict that names a pruned route re-races; it is never served by another route. */
-static inline int vfft_policy_il2d_colclass(int N1)   /* 1 composite, 2 odd, 0 neither (a power of two, a prime cell) */
+/* Which forms of a 2D C2C plan are measured on a column that is composite or odd
+ * (il/rank2/fft2d_create_il.h asks). Each form below wins nowhere, or almost nowhere, under
+ * the conditions that its rule names, and every form that is measured costs planning time. A
+ * form that a rule leaves out is neither built nor timed. A row that names a form left out
+ * is measured again, and is never served by another form. The rules do not apply to columns
+ * that are a power of two or that need the prime engine, nor to real plans, 3D plans and
+ * lane-major batches.
+ *
+ * A column is composite (even) or odd when N1 is not a power of two and every prime factor
+ * of it is a chain radix. The level of a plane is the cache that holds its input and its
+ * output together, at 32 bytes for each point. */
+/*! The kind of a column length: 1 composite, 2 odd, 0 neither (a power of two, or a length for
+ *  the prime engine). */
+static inline int vfft_policy_il2d_colclass(int N1)
 {
     if (N1 < 2 || (N1 & (N1 - 1)) == 0 || vfft_policy_prime_cell(N1))
         return 0;
     return (N1 & 1) ? 2 : 1;
 }
-static inline int vfft_policy_il2d_level(int N1, long long lanes)   /* 1 L1d, 2 L2, 3 L3, 4 past it: input and output */
+//! The level of a plane: 1 fits the L1 data cache, 2 fits L2, 3 fits L3, 4 fits none.
+static inline int vfft_policy_il2d_level(int N1, long long lanes)
 {
     const long long b = 32LL * (long long)N1 * lanes;
     const long long l1 = vfft_cpu_l1d_bytes(), l2 = vfft_cpu_l2_bytes(), l3 = vfft_cpu_l3_bytes();
@@ -372,70 +320,78 @@ static inline int vfft_policy_il2d_level(int N1, long long lanes)   /* 1 L1d, 2 
         return 1;
     if (b <= l2)
         return 2;
-    return (l3 <= 0 || b <= l3) ? 3 : 4;   /* an L3 the CPU does not report: nothing is past it */
+    return (l3 <= 0 || b <= l3) ? 3 : 4; //! a CPU without L3: nothing is past it
 }
+//! The turn: not on an odd column, nor on a composite one on one thread above the L1 data cache.
 static inline int vfft_policy_il2d_turn_races(int N1, long long N2, int T)
 {
     const int c = vfft_policy_il2d_colclass(N1);
     return !(c == 2 || (c == 1 && T <= 1 && vfft_policy_il2d_level(N1, N2) > 1));
 }
+//! The banded walk: not on one thread where the plane fits L2.
 static inline int vfft_policy_il2d_bands_race(int N1, long long N2, int T)
 {
     return !(T <= 1 && vfft_policy_il2d_colclass(N1) && vfft_policy_il2d_level(N1, N2) <= 2);
 }
+//! The serial form at several threads: not above the L1 data cache.
 static inline int vfft_policy_il2d_serial_races(int N1, long long N2, int T)
 {
     return !(T > 1 && vfft_policy_il2d_colclass(N1) && vfft_policy_il2d_level(N1, N2) > 1);
 }
+//! The threaded blocks: not on a composite column past L3, nor on an odd column that needs L3.
 static inline int vfft_policy_il2d_blocks_race(int N1, long long N2, int T)
 {
     const int c = vfft_policy_il2d_colclass(N1), L = vfft_policy_il2d_level(N1, N2);
     return !(T > 1 && ((c == 1 && L == 4) || (c == 2 && L == 3)));
 }
-/* -- THE LONG CHAINS IN THE CHAIN RACE (owner, 2026-11-24: "clean the obsoleted old methods so that the code stays
- * clean and the planner doesn't take hours") --
- * On a 2D c2c composite or odd column at one thread the chain race takes the chains of at most
- * VFFT_POLICY_IL2D_CHAIN_EXTRA stages more than the fewest stages (of two or more) that compose N1; a longer chain is
- * neither built nor timed. A one-stage candidate is not under the law. A banked row that names a longer chain
- * re-races (the chain, and the axis verdicts raced on it); it is never served (the owner, 2026-11-24: "prune them,
- * throw away them too").
- * Why they are obsolete: a chain of many small radices won where a stage of 15 legs or more crowded an L1d set, on
- * rows that are a multiple of one L1d way (225x256 5.5.3.3, 315x256 7.5.3.3, 525x256 7.5.5.3 were the 14900KF
- * planner's picks). The natural pass's own buffers lie at a padded row pitch since 2026-11-24 (il2d_col.h
- * VFFT_IL2D_NAT_PITCH) and the crowding those chains dodged is gone.
- * Evidence (14900KF, AVX2, one thread; docs/roadmap/3d_odd_composite_open_work.md): 427 planes, 61 composite and odd
- * column lengths of 12 to 630 over rows of 16, 42, 64, 250, 256, 1024, 1050 (planes up to 10 MiB), every chain of the
- * fewest stages and the eight most balanced of one, two and three stages more (3857 chains), the natural pass and the
- * rows. The fastest chain's stages past the fewest: +0 at 358 planes, +1 at 68, +2 at 1 (within 3 % of the best of +0
- * and +1), +3 at none; racing only +0 and +1 costs nothing past 3 % at any plane. With the buffers at the plane's
- * pitch a chain of +2 was the fastest at 6 of the 183 planes on rows of 64, 256, 1024 (by up to 15 %): the law stands
- * on the padded pitch. Not measured: T > 1 (the threaded forms are raced on the chain this race crowns), the powers of
- * two, the prime cells, the real tier, the 3D tier's own passes, the lane-major batches: not under the law. */
+// How many stages more than the fewest a column chain may have and still be measured.
 #ifndef VFFT_POLICY_IL2D_CHAIN_EXTRA
 #define VFFT_POLICY_IL2D_CHAIN_EXTRA 1
 #endif
+/*!
+ * @brief Tells whether a column chain takes part in the race of chains of a 2D C2C plan.
+ *
+ * On a composite or odd column, on one thread, the race takes the chains with at most
+ * VFFT_POLICY_IL2D_CHAIN_EXTRA stages more than the fewest (of two or more) that compose N1.
+ * A longer chain is neither built nor timed, and a row that names one is measured again. A
+ * chain of many small radices used to win where a stage of 15 or more inputs crowded one
+ * set of the L1 data cache. The buffers of the natural pass stand at a padded row pitch
+ * (VFFT_IL2D_NAT_PITCH, il/rank2/il2d_col.h), which removes that crowding, and with it the
+ * case for the long chains: the rule depends on that pitch. A chain of one stage always
+ * takes part. Powers of two, lengths for the prime engine, real plans, 3D plans and
+ * lane-major batches are not under the rule.
+ *
+ * @param N1      the column length
+ * @param T       the thread count
+ * @param nst     the stages of the chain
+ * @param fewest  the fewest stages, of two or more, among the chains of N1
+ * @return 1 when the chain takes part
+ */
 static inline int vfft_policy_il2d_chain_races(int N1, int T, int nst, int fewest)
-{   /* nst: the chain's stages; fewest: the fewest stages of two or more among the pool's chains at N1 */
+{
     return !(T <= 1 && nst >= 2 && nst > fewest + VFFT_POLICY_IL2D_CHAIN_EXTRA && vfft_policy_il2d_colclass(N1));
 }
-/* -- THE ROWS-FIRST WALK'S STRIP WIDTHS (2026-11-24) --
- * A natural chain plan at one thread walks its column chain out of place twice over the plane (the stages into the
- * pre-leaf plane, the leaf into the destination) and then runs the rows in place. On a composite or odd column the
- * leaf's sweep costs the move, not the arithmetic: 14900KF, AVX2, one thread, a leaf's time over the plane against the
- * same leaf on a block in the L1d -- 18x1050 (9.2) 5.9 us against 2.0, 42x1050 (7.6) 18.5 against 7.1, 35x1029 (7.5)
- * 17.9 against 5.2 -- and the column pass as a whole ran 1.3 to 1.8 times MKL's on the same plane while the rows ran
- * at MKL's time. The other order (il2d_tier.h, _il2d_rfw_exec): the rows first, source to destination, then the chain
- * IN PLACE on the destination, strip by strip through the dense strip scratch, so each strip's stores land on the lines
- * its loads just fetched. Same plans, kernels and tables, the whole forward transform, the served walk against the
- * other order at its best width: 18x1050 37.97 -> 34.71 us (w 32), 42x1050 99.09 -> 85.01 (16), 70x1050 165.2 -> 148.3
- * (16), 18x4374 228.1 -> 199.2 (32), 35x1029 91.41 -> 74.58 (16), 75x1029 198.4 -> 190.9 (8); 150x1050 0.97, 135x1029
- * 0.96 and 270x1050 1.01 of the served walk (a strip of that many rows leaves the L1d at any width worth a kernel
- * call). The best width was the widest whose strip, twice (the scratch and the plane's own lines), stays in about
- * three quarters of the L1d.
- * So the form is an ARM, raced on the whole transform against the walk the axis race crowned (_il2d_rfw_race_1t), at
- * the widths below: the ladder's widths narrower than the plane whose strip fits the L1d twice, the widest `max` of
- * them. One thread, composite and odd columns (the powers of two and the prime cells keep their walks: not measured).
- * Returns the count (0: no arm). */
+/*!
+ * @brief Lists the strip widths at which the rows-first form of a 2D plan is measured.
+ *
+ * A plan of natural order on one thread runs its column chain out of place twice over the
+ * plane and then its rows in place. On a composite or odd column the sweep of the last
+ * column stage costs the moving of data, not the arithmetic. The other order
+ * (_il2d_rfw_exec, il/rank2/il2d_tier.h) runs the rows first, from source to destination,
+ * and then the chain in place on the destination, strip by strip through a dense buffer, so
+ * that the stores of a strip land on the lines that its loads have just fetched. It is a
+ * candidate, measured on the whole transform against the form that the race of the axis
+ * chose (_il2d_rfw_race_1t). The widths are those of the list below that are narrower than
+ * the plane and whose strip fits the L1 data cache twice, once for the buffer and once for
+ * the plane's own lines. One thread, composite and odd columns only.
+ *
+ * @param N1   the column length
+ * @param N2   the row length
+ * @param T    the thread count
+ * @param out  receives the widths, the widest first
+ * @param max  the room in out
+ * @return how many widths were written; 0 when the form does not take part
+ */
 static inline int vfft_policy_il2d_rowsfirst_widths(int N1, long long N2, int T, int *out, int max)
 {
     static const int SW[] = { 8, 16, 32, 64, 128, 256 };
@@ -447,67 +403,63 @@ static inline int vfft_policy_il2d_rowsfirst_widths(int N1, long long N2, int T,
         if ((long long)SW[i] < N2 && 2LL * (long long)N1 * SW[i] * VFFT_CX_BYTES <= l1)
             all[n++] = SW[i];
     for (i = 0; i < n && i < max; i++)
-        out[i] = all[n - 1 - i];   /* the widest first */
+        out[i] = all[n - 1 - i]; //! the widest first
     return n < max ? n : max;
 }
-/* -- THE STAGED LEAF'S FINISHED ROWS: PAST THE CACHE, OR THROUGH IT (2026-11-24) --
- * The natural leaf that runs a block's rows in its staging writes the finished rows to the plane with stores that
- * bypass the cache (il2d_cols.h, _il2d_row_stream) or with cached stores. The bypass is right for a plane the caches
- * cannot hold, where a cached store would first fetch the lines it overwrites; on a plane the caches hold it only
- * pushes the result out of them, and whoever reads the result next fetches it from memory.
- * 14900KF, AVX2, the same plan with the two stores, time streamed over time cached (above 1: the cached store is
- * faster), in three protocols: out of place with the output never read (the gauntlet's), out of place with the
- * output read once after each transform, in place on the evolving plane. ONE THREAD, THE BACKWARD (it always runs
- * through the staging):
- *      plane       18x150  150x42  128x128  128x256  256x256  384x384  150x1050  512x512  270x1050  512x640
- *      bytes        42 K    98 K    256 K    512 K     1 M     2.3 M    2.4 M      4 M     4.3 M      5 M
- *      unread       1.21    1.17    1.15     1.10     0.98     0.93     0.89      0.91     0.90      0.92
- *      read         1.98    1.79    1.59     1.49     1.26     1.19     1.13      1.15     1.12      1.18
- *      in place     2.79    2.22    1.96     1.45     1.31     1.08     1.06      0.92     0.95      1.01
- *      plane      600x600  512x768  640x768  1024x512  768x768  1024x1024  2048x1024  2048x2048
- *      bytes       5.5 M     6 M     7.5 M     8 M       9 M      16 M       32 M       64 M
- *      unread       0.93     0.91     0.88     0.90     0.89      0.83       0.83       0.87
- *      read         1.15     1.15     1.09     1.08     1.02      0.91       0.87       0.93
- *      in place     0.98     1.00     0.95     0.93     0.98      0.94       0.82       0.90
- * THE FORWARD with its leaf staged, on the ten planes of 1 M to 8 M above in their order, then 768x768 and 1024x1024:
- *      unread       0.96  0.99  1.00  0.99  0.95  0.93  0.92  0.89  0.89  0.89  |  0.89  0.84
- *      read         1.25  1.21  1.17  1.19  1.14  1.16  1.14  1.06  1.11  1.12  |  1.06  0.90
- *      in place     1.32  1.16  1.10  1.04  1.01  0.98  0.95  0.95  0.97  0.98  |  0.95  0.93
- * EIGHT THREADS: the stores are reached where a threaded backward runs its rows in the staging, and there the cached
- * store is faster or equal in every protocol (256x256 1.49 / 1.42 / 1.23, 600x600 1.13 / 1.46 / 1.23, 640x768 0.99 /
- * 1.50 / 1.24); the other threaded planes do not pass these stores.
- * So up to 512 K the cached store is faster or equal in every protocol and both directions. From 1 M to 8 M it
- * serves a caller that reads the output 6 to 26 % faster and a caller that never reads it up to 12 % slower; in
- * place it is ahead below 4 M and within 8 % either way from there. At 9 M the reader's gain is 2 to 6 %, at 16 M
- * the bypass wins in every protocol. A transform's output is computed to be read, so THE LAW serves the reader (the
- * owner's ruling, 2026-11-24): the rows go THROUGH the cache where the walk's three planes (the source, the pre-leaf
- * plane, the destination) fit the L2 together, or where the plane's input and output (32 bytes a point, the measure
- * of vfft_policy_il2d_level) take less than half the L3 (a plane under 9 M here: 1024x512 in, 768x768 out), and past
- * the cache everywhere else. A cache size the CPU does not report admits nothing by its term. */
+/*!
+ * @brief Tells whether the finished rows of a natural last stage are stored through the cache.
+ *
+ * The natural last stage that runs the rows of a block in its work buffer writes the finished
+ * rows to the plane either with ordinary stores or with stores that bypass the cache
+ * (_il2d_row_stream, il/rank2/il2d_cols.h). The bypass is right for a plane that the caches
+ * cannot hold: an ordinary store would first fetch the lines that it overwrites. On a plane
+ * that the caches hold, the bypass only pushes the result out of them, and whoever reads the
+ * result next fetches it from memory. An output is computed to be read, so the rule serves
+ * the reader: the rows go through the cache where the three planes of the walk (the source,
+ * the plane before the last stage, the destination) fit L2 together, or where the input and
+ * the output of the plane take less than half of L3; everywhere else they bypass it. A cache
+ * size that the CPU does not report admits nothing.
+ *
+ * @param N1     the column length
+ * @param lanes  the row length, in complex elements
+ * @return 1 for ordinary stores, 0 for stores that bypass the cache
+ */
 static inline int vfft_policy_il2d_rows_cached(int N1, long long lanes)
 {
     const long long l2 = vfft_cpu_l2_bytes(), l3 = vfft_cpu_l3_bytes();
     const long long plane = (long long)N1 * lanes * VFFT_CX_BYTES;
     return (l2 > 0 && 3 * plane <= l2) || (l3 > 0 && 4 * plane < l3);
 }
-/* a serial tile width w over K lanes: below K for the scrambled class (above), up to K for the natural one (the
- * transposed pass's whole plane as one dense strip) -- the estimate's lane-major rules ask it */
-static inline int vfft_policy_lm_tile_ok(int w, size_t K, int nat)   /* K: the lanes, size_t (w a ladder width) */
+/*! Tells whether a tile width w is legal over K lanes in a serial lane-major batch: below K
+ *  for scrambled order, up to K for natural order, where the whole plane may be one dense
+ *  strip. A negative w is always legal. */
+static inline int vfft_policy_lm_tile_ok(int w, size_t K, int nat)
 {
     return w < 0 || (size_t)w < K || nat;
 }
 
-/* -- the 2D real lane-major batch's ROW GROUP (il/rank2/lm_batch2dr_il.h) --------
- * The row pass takes G row blocks (N2 points over K lanes each) through one dense
- * scratch of N2 / 2 rows of G K complexes: the chain sees G K lanes, and a row's
- * setup is paid once a group. The group's size, in blocks (1 = a block at a time):
- *   - the scratch (8 N2 G K bytes) stays within a quarter of L1d, so every stage of
- *     the chain runs in L1 beside the blocks' own lines;
- *   - at most 32 lanes a group: past that the gain is flat and the scratch only grows;
- *   - below eight lanes a block the group fills whole registers of four lanes (two
- *     blocks at 2 or 6 lanes, four at an odd count), whatever the row's length: a
- *     block of 2 or 3 lanes alone leaves every register half empty;
- *   - a block of more than 16 lanes goes alone (two of them pass the lane cap). */
+/*!
+ * @brief Gives how many row blocks the row pass of a real 2D lane-major batch takes together.
+ *
+ * The row pass (il/rank2/lm_batch2dr_il.h) takes G row blocks, each of N2 points over K
+ * lanes, through one dense buffer, so the chain sees G x K lanes, and the setup of a row is
+ * paid once for the group. G is chosen so that:
+ * @verbatim
+ *   the buffer, 8 x N2 x G x K bytes, stays within a quarter of the L1 data cache, so that
+ *       every stage runs in L1 beside the lines of the blocks themselves;
+ *   a group has at most 32 lanes: past that the gain is flat and only the buffer grows;
+ *   below eight lanes in a block, the group fills whole registers of four lanes (two blocks
+ *       at 2 or 6 lanes, four at an odd count): a block of 2 or 3 lanes alone leaves every
+ *       register half empty;
+ *   a block of more than 16 lanes goes alone.
+ * @endverbatim
+ *
+ * @param N1   the number of row blocks
+ * @param N2   the row length
+ * @param K    the lanes
+ * @param l1d  the size of the L1 data cache, in bytes
+ * @return the size of a group, in blocks; 1 for one block at a time
+ */
 static inline int vfft_policy_lm_row_group(int N1, int N2, size_t K, long l1d)
 {
     const size_t cap = 32;
@@ -526,6 +478,21 @@ static inline int vfft_policy_lm_row_group(int N1, int N2, size_t K, long l1d)
     return G >= 2 ? (int)G : 1;
 }
 
+/*!
+ * @brief Tells whether a column length can open its chain with a Rader stage, and with which
+ *        prime.
+ *
+ * A column length N1 whose part above the chain radices is one prime p, once, takes p as the
+ * first stage of its column chain: a Rader stage, followed by a chain for N1 / p. That needs
+ * p - 1 to have a chain itself: every prime factor of p - 1 is a chain radix, or p - 1 has
+ * one prime q above them, once, whose q - 1 has chain radices only (one Rader stage inside
+ * another, and no deeper). A column length that fails this takes Bluestein's method. This is
+ * the arithmetic only; whether the kernels exist is the engine's answer
+ * (il/rank2/il2d_cols.h).
+ *
+ * @param N1  the column length
+ * @return the prime p, or 0
+ */
 static inline int vfft_policy_il2d_rader_prime(int N1)
 {
     int p, r;
@@ -533,31 +500,47 @@ static inline int vfft_policy_il2d_rader_prime(int N1)
     p = vfft_policy_rough47(N1);
     if (p == 1 || !vfft_policy_rough47_is_prime(p)) return 0;
     r = vfft_policy_rough47(p - 1);
-    if (r == 1) return p;                       /* the inner chain within the pool */
+    if (r == 1) return p;                           //! p - 1 has chain radices only
     if (!vfft_policy_rough47_is_prime(r)) return 0;
-    return vfft_policy_rough47(r - 1) == 1 ? p : 0;   /* one nested leaf */
+    return vfft_policy_rough47(r - 1) == 1 ? p : 0; //! one Rader stage inside the first, and no deeper
 }
 
-/* A COMPOSITE prime cell past the inner pool's ceiling: only the Bluestein
- * method serves a prime cell that is not itself prime (Rader is prime-only),
- * and its inner, 2N - 1 rounded up to the pool, cannot be built past the
- * four-step's reach (VFFT_K1FS_MAX_N, since 2026-10-12: the four-step is an
- * inner; ZTURN-T's ceiling before). No engine, no race: the door refuses at
- * once. */
+//! The largest inner transform that the prime engine can build: the limit of the four-step.
 #define VFFT_POLICY_INNER_MAX_N VFFT_K1FS_MAX_N
+/*!
+ * @brief Tells whether N needs the prime engine and cannot be served by it.
+ *
+ * A composite N with a prime factor above the chain radices can use Bluestein's method only
+ * (Rader's needs a prime N), and its inner transform, of at least 2N - 1 points, cannot be
+ * built past VFFT_POLICY_INNER_MAX_N. Such an N is served only where the four-step can split
+ * it. With no engine there is nothing to measure, and the create refuses at once.
+ *
+ * @param N  the length
+ * @return 1 when no engine serves N
+ */
 static inline int vfft_policy_prime_cell_unservable(int N)
-{   /* since 2026-11-20 such an N is served when it splits: the four-step's prime sides (16777215 = 4095 x 4097) */
+{
     return vfft_policy_prime_cell(N) && !vfft_policy_is_prime(N) && 2L * N - 1 > (long)VFFT_POLICY_INNER_MAX_N &&
            !vfft_k1fs_band_t(N, 1);
 }
 
-/* THE BLUESTEIN INNER SIZES the prime cell races: the next power of two at or past 2N - 1, and
- * the VFFT_POLICY_ILPRIME_SMOOTH_M smallest EVEN 7-smooth sizes between 2N - 1 and it. The
- * convolution needs only M >= 2N - 1, and the power of two can cost up to twice the inner work
- * of the smallest smooth size (N = 530: 2048 against 1120; 2135: 8192 against 4320). Even: the
- * packed pointwise multiply runs in pairs. The pool, never the pick: every size's inners race on
- * the whole convolution (k1_commit.h). Returns the count, the power of two first. */
+//! How many lengths of small factors Bluestein's method is measured with, beside the power of two.
 #define VFFT_POLICY_ILPRIME_SMOOTH_M 3
+/*!
+ * @brief Lists the inner lengths that Bluestein's method is measured with.
+ *
+ * The convolution needs any M of at least 2N - 1. The next power of two is listed first, and
+ * then the VFFT_POLICY_ILPRIME_SMOOTH_M smallest even lengths between 2N - 1 and it whose
+ * prime factors are 2, 3, 5 and 7: the power of two can be nearly twice the smallest such
+ * length. Even, because the pointwise product runs in pairs. This is a list to measure, not
+ * a choice: the inner transforms of every length are timed on the whole convolution
+ * (il/rank1/k1_commit.h).
+ *
+ * @param N    the length
+ * @param out  receives the lengths, the power of two first
+ * @param max  the room in out
+ * @return how many were written
+ */
 static inline int vfft_policy_ilprime_blue_m(int N, int *out, int max)
 {
     int n = 0, pow2 = 16, m;
@@ -580,28 +563,73 @@ static inline int vfft_policy_ilprime_blue_m(int N, int *out, int max)
     return n;
 }
 
+//! The engines of a 1D interleaved complex transform, as the policy names them.
 typedef enum
 {
-    VFFT_FAM_MONO = 0, /* the solo kernels (one call, every registry form) */
-    VFFT_FAM_PAIR,     /* the Bailey pairs, R1 x R2 with the form axis     */
-    VFFT_FAM_CHAIN3,   /* the 3-stage chain                                */
-    VFFT_FAM_FLAT,     /* the flat mixed-radix DIT (odd N)                 */
-    VFFT_FAM_ZTT,      /* ZTURN-T, the run-contiguous DIT at pow2          */
-    VFFT_FAM_ZTT_ODD,  /* ZTURN-T's staged chains at 2^a * odd             */
-    VFFT_FAM_FS,       /* the four-step on the 2D tier                     */
-    VFFT_FAM_PRIME,    /* the prime cell: Rader/Bluestein on the whole N   */
+    VFFT_FAM_MONO = 0, //!< the one-kernel transforms: one call, every form
+    VFFT_FAM_PAIR,     //!< the pairs, R1 x R2, with their kernel forms
+    VFFT_FAM_CHAIN3,   //!< the three-stage chain
+    VFFT_FAM_FLAT,     //!< the flat chain, for lengths with odd factors
+    VFFT_FAM_ZTT,      //!< ZTURN-T at a power of two
+    VFFT_FAM_ZTT_ODD,  //!< ZTURN-T at an odd number times a power of two
+    VFFT_FAM_FS,       //!< the four-step
+    VFFT_FAM_PRIME,    //!< the prime engine: Rader's or Bluestein's method on the whole length
     VFFT_FAM_NFAM
 } vfft_fam_t;
 
+//! The name of an engine, for a message.
 static inline const char *vfft_policy_fam_name(vfft_fam_t f)
 {
     static const char *N[VFFT_FAM_NFAM] = {"mono", "pair", "chain3", "flat", "ztt", "ztt_odd", "fs", "prime"};
     return (f >= 0 && f < VFFT_FAM_NFAM) ? N[f] : "?";
 }
 
-/* the families that race in this cell, most-specific band first. Returns the
- * count; writes at most `max`. An empty pool is a REFUSAL, never a licence to
- * fill the cell from another band (NO FALLBACKS). */
+/*!
+ * @brief Lists the engines that are measured for a cell.
+ *
+ * This is the map of the 1D interleaved complex transform: which engines take part at which
+ * lengths. Where several are listed, all enter one race and the measurement decides. An
+ * engine that is listed still answers for itself whether it has anything for N: a kernel, a
+ * pair of radices, a chain. An empty list is a refusal, and never a reason to take the
+ * engines of another range.
+ * @verbatim
+ *   Natural order
+ *     a power of two from 2048       ZTURN-T up to its limit, 262144; the four-step from
+ *                                    its lowest length; at 262144 both
+ *     not a power of two, and the    the four-step and the flat chain; the prime engine too
+ *     four-step can split it         when a prime factor is above the chain radices
+ *     every other N                  the one-kernel transform, the pair and the three-stage
+ *                                    chain; ZTURN-T where it serves N; the flat chain when
+ *                                    N is not a power of two and ZTURN-T does not serve it;
+ *                                    the prime engine when a prime factor needs it
+ *
+ *   Scrambled order: only engines that write scrambled order themselves
+ *     a power of two in the range    ZTURN-T alone
+ *     of ZTURN-T
+ *     a power of two in the range    the four-step alone
+ *     of the four-step
+ *     odd x 2^a in the range of      ZTURN-T alone
+ *     ZTURN-T
+ *     not a power of two, and the    the four-step and the flat chain; the prime engine
+ *     four-step can split it         when needed
+ *     every other N that is not a    the engines of natural order, whose output is one
+ *     power of two, and powers of    legal scrambled order; the flat chain in its
+ *     two below 2048                 scrambled form when N is not a power of two
+ *     any other power of two         nothing: refused
+ * @endverbatim
+ * Why the map looks like this. At powers of two from 2048 the pairs lose everywhere, so they
+ * are left out, and ZTURN-T stands alone up to its limit. Above it the four-step stands
+ * alone, and at the limit the two meet. The prime engine serves the lengths that no chain
+ * can hold: those with a prime factor above the chain radices. Where such a length is
+ * composite and the four-step can split it, with the prime on one side, the four-step and
+ * the flat chain are measured first, and the prime engine on the whole length only when
+ * neither builds (_k1_il_plan_race_ex, il/rank1/k1_commit.h).
+ *
+ * @param c    the cell
+ * @param out  receives the engines, in the sequence in which they are to be listed
+ * @param max  the room in out
+ * @return how many engines the cell has; it may be more than max
+ */
 static inline int vfft_policy_pool(const vfft_cell_t *c, vfft_fam_t *out, int max)
 {
     const int N = c->N;
@@ -614,9 +642,9 @@ static inline int vfft_policy_pool(const vfft_cell_t *c, vfft_fam_t *out, int ma
             out[n] = (f);  \
         n++;               \
     } while (0)
+    //! Scrambled order: only engines that write scrambled order themselves, one for each range.
     if (c->ord == VW2_ORD_SCR)
-    { /* ORDER IS A CONTRACT: the scrambled pool races SCRAMBLED WRITERS
-       * only — one family per band, never the natural engines */
+    {
         if (vfft_policy_ztt_band(N))
         {
             VFFT__POOL_PUSH(VFFT_FAM_ZTT);
@@ -632,22 +660,22 @@ static inline int vfft_policy_pool(const vfft_cell_t *c, vfft_fam_t *out, int ma
             VFFT__POOL_PUSH(VFFT_FAM_ZTT_ODD);
             return n;
         }
+        /* Not a power of two, and the four-step can split it: the four-step and the flat
+         * chain, both in scrambled order; the prime engine when a prime factor needs it. */
         if (!pow2 && vfft_k1fs_band_t(N, c->T))
-        {   /* the non-pow2 upper band (2026-10-12): the four-step's scrambled
-             * class against the flat DIT's, both scrambled writers; the prime
-             * family where a factor past the chain radices leaves no chain
-             * (the prime sides, 2026-11-20: band_t) */
+        {
             VFFT__POOL_PUSH(VFFT_FAM_FS);
             VFFT__POOL_PUSH(VFFT_FAM_FLAT);
             if (vfft_policy_prime_cell(N))
                 VFFT__POOL_PUSH(VFFT_FAM_PRIME);
             return n;
         }
-        if (!pow2 || N < 2048) /* a pow2 above the four-step's band has no scrambled writer: empty */
-        {                      /* outside the bands every engine that legally answers a scrambled
-                                * request competes: the natural writers (identity is a legal
-                                * scrambled permutation) and, at a non-pow2, the flat's own
-                                * scrambled class. */
+        /* Outside those ranges, every engine that can answer a request for scrambled order
+         * takes part: the engines of natural order, because natural order is one legal
+         * scrambled order, and the flat chain's scrambled form when N is not a power of two. A
+         * power of two from 2048 outside the ranges has no engine: the list stays empty. */
+        if (!pow2 || N < 2048)
+        {
             VFFT__POOL_PUSH(VFFT_FAM_MONO);
             VFFT__POOL_PUSH(VFFT_FAM_PAIR);
             VFFT__POOL_PUSH(VFFT_FAM_CHAIN3);
@@ -656,54 +684,57 @@ static inline int vfft_policy_pool(const vfft_cell_t *c, vfft_fam_t *out, int ma
             if (!pow2)
                 VFFT__POOL_PUSH(VFFT_FAM_FLAT);
             if (vfft_policy_prime_cell(N))
-                VFFT__POOL_PUSH(VFFT_FAM_PRIME); /* no chain carries N; natural output: a legal scrambled permutation */
+                VFFT__POOL_PUSH(VFFT_FAM_PRIME); //! no chain holds N
         }
-        return n; /* else: empty — the cell refuses */
+        return n;                                //! an empty list: the cell is refused
     }
+    //! A power of two from 2048: ZTURN-T to its limit, the four-step above, both at the limit.
     if (pow2 && N >= 2048)
-    { /* ZTURN-T ALONE to its ceiling; the four-step above it; both AT it */
+    {
         if (N <= VFFT_ZTT_MAX_N)
             VFFT__POOL_PUSH(VFFT_FAM_ZTT);
         if (vfft_k1fs_band(N))
             VFFT__POOL_PUSH(VFFT_FAM_FS);
         return n;
     }
+    /* Not a power of two, and the four-step can split it: its splits against the flat chain.
+     * The prime engine is listed too where a prime factor is above the chain radices; it is
+     * built only when no split builds. */
     if (!pow2 && vfft_k1fs_band_t(N, c->T))
-    {   /* the non-pow2 upper band (2026-10-12, field trial item 1): the
-         * four-step's splits against the flat DIT; the prime family where
-         * a factor past the chain radices leaves no chain (the prime sides,
-         * 2026-11-20: band_t; the prime family's arm is built only where no
-         * split builds, k1_commit.h _k1_il_plan_race_ex) */
+    {
         VFFT__POOL_PUSH(VFFT_FAM_FS);
         VFFT__POOL_PUSH(VFFT_FAM_FLAT);
         if (vfft_policy_prime_cell(N))
             VFFT__POOL_PUSH(VFFT_FAM_PRIME);
         return n;
     }
-    /* the competition band and everything below/beside it */
+    //! Every other N.
     if (vfft_policy_ztt_odd_band_nat(N))
         VFFT__POOL_PUSH(VFFT_FAM_ZTT_ODD);
     VFFT__POOL_PUSH(VFFT_FAM_MONO);
     VFFT__POOL_PUSH(VFFT_FAM_PAIR);
     VFFT__POOL_PUSH(VFFT_FAM_CHAIN3);
     if (!pow2 && !vfft_policy_ztt_odd_band_nat(N))
-        VFFT__POOL_PUSH(VFFT_FAM_FLAT); /* every non-pow2 cell but the odd band's */
+        VFFT__POOL_PUSH(VFFT_FAM_FLAT);  //! not a power of two, and not served by ZTURN-T
     if (vfft_policy_ztt_band(N))
         VFFT__POOL_PUSH(VFFT_FAM_ZTT);
     if (vfft_policy_prime_cell(N))
-        VFFT__POOL_PUSH(VFFT_FAM_PRIME); /* the lengths no chain carries */
+        VFFT__POOL_PUSH(VFFT_FAM_PRIME); //! a prime factor above the chain radices
 #undef VFFT__POOL_PUSH
     return n;
 }
 
-/* The cells the K=1 INTERLEAVED path SERVES directly — what a bench or a
- * calibrator means by "this N is the K=1 IL tier's". Below 2048; every
- * non-pow2 N; ZTURN-T's pow2 band; the four-step's band.
+/*!
+ * @brief Tells whether the 1D interleaved complex path serves a cell at all.
  *
- * WIDER THAN `vfft_policy_races`, on purpose: above the race ceiling an odd
- * N is still SERVED — by the prime engine (Rader/Bluestein) at the door,
- * unraced. At N = 262145 the planner refuses to race it and the door serves
- * it, which is why these are two named laws and not one. */
+ * It does below 2048, at every N that is not a power of two, and at the powers of two of
+ * ZTURN-T and of the four-step. This is wider than vfft_policy_races, on purpose: above the
+ * limit of the races, an odd N is still served, by the prime engine, without a race. So the
+ * two questions have two functions.
+ *
+ * @param c  the cell
+ * @return 1 when the path serves it
+ */
 static inline int vfft_policy_k1_direct_cell(const vfft_cell_t *c)
 {
     const int N = c->N;
@@ -711,35 +742,42 @@ static inline int vfft_policy_k1_direct_cell(const vfft_cell_t *c)
                      vfft_policy_ztt_band(N) || vfft_k1fs_band(N));
 }
 
-/* Does the SCRAMBLED class of this cell belong to a WRITER BAND — a band
- * whose own scrambled writer is the ONLY legal answer? At a power of two
- * (ZTURN-T to its ceiling, the four-step above it) and in ZTURN-T's odd
- * band it does, so a scrambled request whose race produced no row builds
- * NOTHING here: a natural-writing pair is not a scrambled plan (NO
- * FALLBACKS). Elsewhere the scrambled pool is the small engines' own race
- * and a miss is simply no verdict.
+/*!
+ * @brief Tells whether a request for scrambled order at this length can only be served by an
+ *        engine that writes scrambled order itself.
  *
- * It is (pow2 || odd band), NOT "the pool has one writer": at N = 4 or 8 —
- * a power of two BELOW ZTURN-T's band, where the pool is the small engines
- * — the law still holds and the cell still refuses; narrowing the
- * predicate would change those cells. */
+ * It can at a power of two, and at the odd-times-power-of-two lengths of ZTURN-T. There, a
+ * request for scrambled order whose race produced no row gets no plan: a pair, which writes
+ * natural order, is not a plan of scrambled order, and no other engine may stand in.
+ * Elsewhere the engines of natural order take part, and a race without a row is simply no
+ * result. The test is "a power of two, or ZTURN-T's odd range", and not "the list has one
+ * engine": at 4 or 8, below ZTURN-T, the list holds the short engines, and the rule still
+ * holds.
+ *
+ * @param c  the cell
+ * @return 1 when only such an engine may serve
+ */
 static inline int vfft_policy_scr_writer_band(const vfft_cell_t *c)
 {
     return ((c->N & (c->N - 1)) == 0) || vfft_policy_ztt_odd_band(c->N);
 }
 
-/* MAY THIS CELL RACE AT ALL? The K=1 interleaved planner's own gate. ONE
- * refusal:
+/*!
+ * @brief Tells whether a cell is measured at all.
  *
- *   BUDGET     N above the band's race ceiling (vfft_policy_race_max_n):
- *              the scratch planes the race needs are not worth it. */
+ * A length above the limit of its kind (vfft_policy_race_max_n) is not: the planes that a
+ * race needs are not worth it there. A length that no engine can serve is not either.
+ *
+ * @param c  the cell
+ * @return 1 when a race may run
+ */
 static inline int vfft_policy_races(const vfft_cell_t *c)
 {
     const int N = c->N;
     const int pow2 = (N & (N - 1)) == 0;
     const int oddband = vfft_policy_ztt_odd_band(N);
     if (vfft_policy_prime_cell_unservable(N))
-        return 0; /* nothing could win: no race (the door refuses, naming the ceiling) */
+        return 0; //! no engine could win: the create refuses, and names the limit
     if (pow2 || vfft_k1fs_band_t(N, c->T))
         return (long)N <= (long)VFFT_K1FS_MAX_N;
     if (oddband)
@@ -747,20 +785,21 @@ static inline int vfft_policy_races(const vfft_cell_t *c)
     return (long)N <= (long)VFFT_K1_IL_PLAN_ODD_MAX_N;
 }
 
-/* THE ROW LAW OF A RANK-2/3 REQUEST (2026-10-12). A 2D or 3D plan's rows
- * are 1D c2c cells at the request's last axis (the real tiers' odd rows
- * included), and the K=1 door refuses two kinds of length for want of an
- * engine, with certainty: a non-power-of-two N above the odd band's ceiling
- * (VFFT_K1_IL_PLAN_ODD_MAX_N: no chain races there, ZTURN-T stops there) and
- * outside the four-step's band (no split in its side range, or past 2^24),
- * and a COMPOSITE prime cell (a prime
- * factor above 47, so only the Bluestein method serves it; Rader is prime-
- * only) whose Bluestein inner, 2N - 1 rounded up to the pool, passes the
- * inner pool's ceiling (VFFT_POLICY_INNER_MAX_N). The rank-2/3 doors ask this BEFORE
- * racing their other axes, so such a request refuses at once and in its own
- * name, not after minutes in the row child's. Nothing the door may still
- * serve (a default chain, a raced chain, the prime cell within its inner,
- * Rader at a prime N) is named here. Returns the reason, or NULL. */
+/*!
+ * @brief Gives the reason when a length cannot be the row length of a 2D or 3D plan.
+ *
+ * The rows of a 2D or 3D plan are 1D complex transforms of the last extent. Two kinds of
+ * length have no engine, with certainty: a length that is not a power of two, above
+ * VFFT_K1_IL_PLAN_ODD_MAX_N, that the four-step cannot split; and a composite length with a
+ * prime factor above the chain radices whose Bluestein inner transform passes
+ * VFFT_POLICY_INNER_MAX_N. The creates of rank 2 and 3 ask this before they measure their
+ * other axes, so that such a request is refused at once and under its own name, and not
+ * after minutes inside the create of its rows. Nothing that may still be served is named
+ * here.
+ *
+ * @param N  the row length
+ * @return the reason, or NULL when the length may be served
+ */
 static inline const char *vfft_policy_c2c_row_refused(int N)
 {
     if (N < 2048 || (N & (N - 1)) == 0)
@@ -775,8 +814,7 @@ static inline const char *vfft_policy_c2c_row_refused(int N)
     return NULL;
 }
 
-/* does this family race in this cell? (the single-family spelling of the
- * pool, for a door that wants to ask about one engine) */
+//! Tells whether one engine is among those that are measured for a cell.
 static inline int vfft_policy_admits(const vfft_cell_t *c, vfft_fam_t f)
 {
     vfft_fam_t pool[VFFT_FAM_NFAM];
@@ -788,60 +826,44 @@ static inline int vfft_policy_admits(const vfft_cell_t *c, vfft_fam_t f)
     return 0;
 }
 
-/* -- L2, rank >= 2: the COLUMN CHAIN POOL's cap ---------------------------
- * The 2D/3D interleaved column axis enumerates every ordered composition of
- * N1 over the radix pool (il2d_cols.h, _il2d_enum_rec) and races them all
- * (owner, 2026-10-03: the pool is complete, raced in heats). POOL_MAX is the
- * pool's STORAGE, not a cap: the largest pool within the enumerator's reach
- * (VFFT_IL2D_CHAIN_REACH stages) is 170 chains, at N1 = 8640; the largest
- * pool past it (the fewest stages of an N1 with none within the reach) is
- * 720 chains up to N1 = 200000 (196560 = 2^4 3^3 5 7 13, five stages).
- * HEAT is the race's heat: the
- * pool races in balanced heats of at most HEAT arms and the heat winners
- * meet in a final (il2d_tier.h, _il2d_race_chains), so no race holds more
- * chains' tables at once. They live here, ahead of every consumer, because
- * the four-step's super-band (il/rank1/k1_fourstep.h) sizes its arrays by
- * the pool and is included long before the enumerator. The no-silent-caps
- * law is enforced by the enumerator itself. */
+/*! The room for the column chains of one length. The column axis of a 2D or 3D plan lists
+ *  every ordered composition of N1 over the radices (_il2d_enum_rec, il/rank2/il2d_cols.h)
+ *  and measures them all. This is the storage and not a limit: the largest list up to
+ *  N1 = 200000 has 720 chains, and a list that does not fit is reported by the lister. It
+ *  stands here, ahead of every user, because the four-step sizes arrays by it
+ *  (il/rank1/k1_fourstep.h) and is included long before the lister. */
 #define VFFT_IL2D_POOL_MAX 1024
+//! The most chains in one heat of that race; the winners of the heats meet in a final.
 #define VFFT_IL2D_HEAT 32
-/* -- L2, rank >= 2: the COLUMN CHAIN's REACH (2026-11-18; the threading census) ----
- * The enumerator offers every composition within VFFT_IL2D_CHAIN_REACH stages. An N1
- * with none there takes every composition at the fewest stages that compose it, up to
- * VFFT_IL2D_CHAIN_MAX (the column descriptor's 8 stages): the pool's odd radices are
- * single factors up to 47 (no 35, no 49), so 12005 = 5 7^4 needs five, and so do 1513
- * of the 14113 N1 <= 200000 whose primes the pool carries (6860 = 4 5 7^3 the first).
- * Before, such an N1 had no chain and its column pass ran Bluestein or the turned prime
- * pass: 12005 x 32 lane-major 1.6 times slower on one thread than the pinned chain
- * 7.7.7.7.5 and about 10 times at eight threads. An N1 with a chain within the reach
- * keeps exactly its pool (the fewer stages, the fewer passes over the plane). */
+/*! The stages of a column chain. The lister offers every composition of up to
+ *  VFFT_IL2D_CHAIN_REACH stages. A length with none there takes every composition of the
+ *  fewest stages that compose it, up to VFFT_IL2D_CHAIN_MAX, the most that a column
+ *  description holds: the odd radices are single factors up to 47, so 12005 = 5 x 7^4 needs
+ *  five stages. Without that, such a length would have no chain, and its column pass would
+ *  take Bluestein's method, which is several times slower. A length with a chain within the
+ *  reach keeps exactly that list: fewer stages are fewer passes over the plane. */
 #define VFFT_IL2D_CHAIN_REACH 4
 #define VFFT_IL2D_CHAIN_MAX 8
 
-/* -- L2, rank >= 2: the BAND-WIDTH LADDER ---------------------------------
- * The widths the 2D c2c tier, the 2D real tier and the 3D tier may race for
- * their column band (wl). A ladder is a pool: the RACE decides. The STRIP
- * ladders are NOT here on purpose: the 2D tier's {16..256} and the 3D
- * tier's {8..1024} are different lists by design. */
+/*! The widths of a column band that the 2D complex, the 2D real and the 3D plans may measure.
+ *  It is a list to measure: the race decides. The lists of strip widths are not here: the 2D
+ *  and the 3D plans have different ones, on purpose. */
 static const int VFFT_IL2D_WL_LADDER[] = {8, 16, 32, 64, 128, 256};
-/* The ZTURN-T tile widths (in points) the planner races beside untiled at a power of two
- * (dp_planner_il.h); the estimate keeps its tile within the same range. */
+/*! The tile widths of ZTURN-T, in points, that the planner measures beside no tiles at a power
+ *  of two (il/planning/dp_planner_il.h). The estimate keeps its tile width in that range. */
 static const int VFFT_ZTT_TILE_LADDER[] = {1024, 2048};
 #define VFFT_ZTT_TILE_LADDER_N \
     ((int)(sizeof VFFT_ZTT_TILE_LADDER / sizeof VFFT_ZTT_TILE_LADDER[0]))
-/* The 2D tier's odd column radices in the column enumerator's order (il2d_cols.h), as a list:
- * X(r) for each. The estimate reads the same list. */
+/*! The odd radices of a column chain, in the sequence of the lister (il/rank2/il2d_cols.h), as
+ *  a list: X(r) for each. The estimate reads the same list. */
 #define VFFT_IL2D_COL_ODD_RADICES(X) \
     X(47) X(43) X(41) X(37) X(31) X(29) X(27) X(25) X(23) X(21) X(19) X(17) X(15) X(13) X(11) X(9) X(7) X(5) X(3)
 #define VFFT_IL2D_WL_LADDER_N \
     ((int)(sizeof VFFT_IL2D_WL_LADDER / sizeof VFFT_IL2D_WL_LADDER[0]))
 
-/* -- rank >= 2: the TCUT law, as TWO laws -----------------------------------
- * vfft_policy_il2d_wl_cut: a band width wl is LEGAL for a column chain iff wl
- * divides N and some stage span L[s] divides wl; the cut is the FIRST such
- * stage (-1 = illegal). vfft_policy_il2d_cut_of: the cut of a width ALREADY
- * admitted (the c2c axis race), which always has one. Two predicates, so two
- * functions; each site keeps its exact meaning. */
+/*! Finds the stage at which a band of width wl cuts a column chain: the first stage whose span
+ *  divides wl. It is for a width that was admitted already, which always has one. Returns -1
+ *  when there is none. */
 static inline int vfft_policy_il2d_cut_of(int nst, const int *L, int wl)
 {
     int s;
@@ -850,6 +872,9 @@ static inline int vfft_policy_il2d_cut_of(int nst, const int *L, int wl)
             return s;
     return -1;
 }
+/*! Tells whether a band width is legal for a column chain, and where it cuts: wl divides N,
+ *  and the span of some stage divides wl. Returns the first such stage, or -1 when the width
+ *  is not legal. */
 static inline int vfft_policy_il2d_wl_cut(int N, int nst, const int *L, int wl)
 {
     if (wl <= 0 || wl > N || N % wl != 0)
@@ -857,71 +882,58 @@ static inline int vfft_policy_il2d_wl_cut(int N, int nst, const int *L, int wl)
     return vfft_policy_il2d_cut_of(nst, L, wl);
 }
 
-/* -- rank >= 2: a legal CASCADE band width ---------------------------------
- * A stage span may join the band-width race iff it is at least 8 rows and
- * the tcut law admits it — one predicate for the 2D c2c, 2D real and 3D
- * tiers. The L2 gate (vfft_policy_fits_l2) stays beside it at each site:
- * hardware, not law. */
+/*! Tells whether the span of a stage may be measured as a band width: at least 8 rows, and
+ *  legal for the chain. One test for the 2D complex, the 2D real and the 3D plans. The test
+ *  against L2 (vfft_policy_fits_l2) stays beside it at each caller: it is about the hardware. */
 static inline int vfft_policy_il2d_band_ok(int N, int nst, const int *L, int w)
 {
     return w >= 8 && vfft_policy_il2d_wl_cut(N, nst, L, w) >= 0;
 }
 
-/* -- rank 2, c2c: the row engine FIXED by admission (2026-11-08) -----------
- * The one-pass row kernel at N2 is THE row engine of the plane -- the per-row
- * 1D plan and the two-pass rows are not raced against it -- when it exists
- * and holds its row in the vector registers: a whole-row form up to
- * VFFT_POLICY_IL2D_ROW_WHOLE_MAX points, half the register file (16 on AVX2:
- * 16 ymm of 2 points; 64 on AVX-512: 32 zmm of 4, where the one-pass row
- * kernels of 16, 32 and 64 are whole-row forms), or a split form
- * (vfft_il_row_split: AVX2 32 and 64, AVX-512 128). The odd rows of 25 and 27
- * are inside the rule like every other length (the owner, 2026-11-24: "we can
- * include them in ... larger kernels can benefit avx512 even more, because zmm
- * registers are 32 there"): they kept their race while their whole-row kernels
- * were the direct conjugate-pair form through a spill array; since 2026-11-24
- * the row kernels of 15, 21, 25, 27 are the factored ones (n1ccs_ct, no spill
- * array; alone 1.3 to 2.0 times faster on the 14900KF, AVX2). The change reaches
- * AVX-512 alone (on AVX2 both lie past the 16 points of the whole-row bound) and
- * is NOT MEASURED there. AVX-512 takes the
- * same rule by its own register file (owner, 2026-11-09: a fix for AVX2 is a
- * fix for AVX-512, adjusted as its data comes in; on Emerald Rapids the
- * two-pass rows the old bound left at 32 and 64 lost to MKL, 0.68-0.74).
- * Evidence (AVX2),
- * 2026-11-08: over the 159 power-of-two
- * planes the planner never banked the per-row plan where a one-pass kernel
- * exists, and the two-pass rows tied the kernel at rows of 32 and 64 (within
- * the control's spread) at all 14 planes that had banked them; the odd rows of
- * 25, 27, 35, 45, 49, 60, 63 (whole-row forms above 16) keep their race, as the
- * 2026-10-26 record banks the per-row plan there. Pure arithmetic over the
- * facts the caller holds (the kernel's existence and form). The 2D estimate
- * asks the same predicate (est__ro_2d). */
+//! The longest row that a one-pass row kernel holds whole in registers: half the register file.
 #define VFFT_POLICY_IL2D_ROW_WHOLE_MAX (VFFT_IL_VW == 8 ? 64 : 16)
+/*!
+ * @brief Tells whether the one-pass row kernel is the row engine of a 2D C2C plan without a
+ *        race.
+ *
+ * It is when the kernel exists and holds its row in the vector registers: a whole-row form
+ * of up to VFFT_POLICY_IL2D_ROW_WHOLE_MAX points, which is half the register file (16 points
+ * with 16 registers of 2, 64 with 32 registers of 4), or a split form (vfft_il_row_split).
+ * The 1D plan for each row and the two-pass rows are then not measured against it: where
+ * the row stays in the registers they do not win. The same rule serves both vector widths,
+ * each by its own register file. The 2D estimate asks the same test.
+ *
+ * @param N2          the row length
+ * @param has_kernel  1 when a one-pass row kernel exists for N2
+ * @param split       1 when that kernel is a split form
+ * @return 1 when the kernel is the row engine without a race
+ */
 static inline int vfft_policy_il2d_row_fixed(int N2, int has_kernel, int split)
 {
     return has_kernel && (N2 <= VFFT_POLICY_IL2D_ROW_WHOLE_MAX || split);
 }
 
-/* -- rank 2, real: the DESTROYING c2r -------------------------------------
- * A c2r request may permit the plan to overwrite its input
- * (vfft_config_t.destroy_input). At one thread the permission is used in ONE
- * structure (on T > 1 threads: the law below): the
- * reverse column pass served as a SINGLE KERNEL CALL -- a one-stage chain
- * (one_stage), or a one-kernel leaf registered at N1 (nleaf) -- run in place
- * on the caller's CCE plane, the row pass reading it, the column-inverse
- * plane untouched. A chain of two stages or more runs through its own scratch
- * whatever plane it lands on: there is nothing to save (measured 2026-10-06,
- * one plan both ways: 256x256 and 512x512 at 1.00; the one-kernel cells
- * 1.06-1.27 once the planes leave L1). One thread; never a prime-column route
- * (Bluestein, the turned pass). The request's own K = 1 plan only: a plan
- * never hands the permission to a child (the 2D plane queue clears it for its
- * inner plans). NO SIZE RULE: an eligible cell RACES the
- * in-place form against the scratch form (L1-sized planes go either way),
- * and the scratch form serves everywhere else, whatever the request
- * permits. In place the column pass lands on the caller's plane by the law
- * below at every thread count (2026-12-03): the destroying form is that law's
- * one-kernel case there, so it serves out of place only, where its rows read
- * the input plane and write the output (every row engine takes that call, the
- * rows kernel included: its in-place-safe form, 2026-12-03). */
+/*!
+ * @brief Tells whether a 2D C2R plan on one thread may run its column pass in place on the
+ *        caller's spectrum, using the permission to destroy the input.
+ *
+ * A C2R request may allow the plan to overwrite its input (destroy_input). On one thread the
+ * permission is used in one case: the column pass is a single kernel call (a chain of one
+ * stage, or a one-kernel pass at N1), which runs in place on the caller's spectrum; the row
+ * pass then reads it, and the plan's own plane for the column result is not touched. A chain
+ * of two stages or more runs through its own buffer wherever it lands, so there is nothing
+ * to save. Out of place only: in place the rule below covers it. Not on a column that takes
+ * Bluestein's method or the turned pass. Only the request's own plan: a plan never passes
+ * the permission to a child plan. There is no rule of size: a plan that is eligible measures
+ * the in-place form against the form with its own plane, and takes the faster.
+ *
+ * @param cfg        the request
+ * @param nthreads   the thread count
+ * @param one_stage  1 when the column chain has one stage
+ * @param nleaf      above 0 when a one-kernel column pass exists at N1
+ * @param prime_col  1 when the column takes Bluestein's method or the turned pass
+ * @return 1 when the form is a candidate
+ */
 static inline int vfft_policy_il2d_c2r_destroy_ok(const vfft_cfg_t *cfg, int nthreads, int one_stage,
                                                   int nleaf, int prime_col)
 {
@@ -930,132 +942,109 @@ static inline int vfft_policy_il2d_c2r_destroy_ok(const vfft_cfg_t *cfg, int nth
            (one_stage || nleaf > 0);
 }
 
-/* -- rank 2, real: C2R'S COLUMN PASS ON THE CALLER'S PLANE ------------------
- * On T > 1 threads, where the request lets the plan overwrite its input (in
- * place: destroyed by nature; out of place: vfft_config_t.destroy_input), the
- * reverse column pass -- whatever its form and threading, a chain of any
- * length -- lands on the caller's CCE plane and the row pass reads it there:
- * the column-inverse plane is neither written nor read back. ALWAYS ON (owner,
- * 2026-12-02), no race and no token: the second plane costs a pass three line
- * transfers where one plane costs two (read, write-back; the second plane's
- * read-for-ownership on top), and from about half the L3 per plane the two
- * planes no longer fit where the one does. Measured 2026-12-02, 24 planes of 1 -
- * 64 MB over rows of 588, 1050, 2058, the estimate's plans, bitwise the same
- * output: in place 0.61 - 0.93 of the second plane's time at 8 threads, 0.72 -
- * 0.92 at 4, none slower; out of place under the permission 0.73 - 1.00 at 8,
- * 0.83 - 0.98 at 4. Every column form gathers its part of the source before it
- * writes that part (the strips, the matched partition, the tile, the serial
- * natural pass; a one-stage pass is the kernel in place, as the r2c pass and
- * the destroying c2r run it). In place the rows then read the plane they
- * write, row by row: every row engine, the rows kernel included (its
- * in-place-safe form, 2026-12-03).
- * IN PLACE AT EVERY THREAD COUNT (2026-12-03): on the private plane an in-place
- * plan's row pass moved each row back onto the caller's row before its in-place
- * inner ran (the per-row route's copy, il2d_tier.h _il2d_door_ip_range): one
- * more read and write of the plane, the whole in-place cost of the one-thread
- * planes (1.05 - 1.27 against out of place on L1 planes, 2026-11-30). On the
- * caller's plane each row is already where its in-place inner runs. One thread
- * out of place keeps the private plane: its rows land with no copy, and below
- * the L2 the second plane costs a chain nothing (2026-10-06); the destroying
- * c2r above races the one-kernel pass there. The PRIME-COLUMN ROUTES too
- * (2026-12-03): the Bluestein pipeline reads a window's lanes of every row into
- * its scratch before it writes them back (il2d_cols.h _il2d_blu_cols_range: the
- * serial pass one window, the threaded pass a window a worker), the turned pass
- * turns its lanes into its scratch before it turns them out (serial), its
- * threaded form reads the whole plane in its first phase and writes in its last
- * (il2d_tier.h _il2d_tpc_cols_mt). onek_alias: the plan's column pass is one
- * kernel at a pitch where it aliases itself in place
- * (vfft_policy_il2d_onek_aliases, below): at one thread the column pass
- * keeps the private plane there. */
+/*!
+ * @brief Tells whether the column pass of a 2D C2R plan lands on the caller's spectrum.
+ *
+ * Where the plan may overwrite its input (in place always; out of place with destroy_input),
+ * the column pass, whatever its form and its threading, writes onto the caller's spectrum,
+ * and the row pass reads it there. The plan's own plane for the column result is then
+ * neither written nor read. It is always on, with no race: a second plane costs a pass three
+ * transfers of each line where one plane costs two, and from about half of L3 for a plane,
+ * two planes no longer fit where one does. Every column form gathers its part of the source
+ * before it writes that part, so writing onto the source is safe.
+ *
+ * In place it holds at every thread count: on the caller's plane each row already stands
+ * where its in-place row transform runs, while a private plane costs one more read and write
+ * of the plane to move the rows back. Out of place it holds at several threads only: on one
+ * thread the private plane costs nothing below L2, and the rows land with no copy. One
+ * exception on one thread: a column pass that is one kernel at a pitch where it aliases
+ * itself in place (vfft_policy_il2d_onek_aliases) keeps the private plane.
+ *
+ * @param cfg         the request
+ * @param nthreads    the thread count
+ * @param onek_alias  1 when the column pass is one kernel at an aliasing pitch
+ * @return 1 when the column pass lands on the caller's spectrum
+ */
 static inline int vfft_policy_il2d_c2r_cols_inplace_ok(const vfft_cfg_t *cfg, int nthreads, int onek_alias)
 {
     return cfg && cfg->transform == VFFT_C2R && !(onek_alias && nthreads <= 1) &&
            (cfg->placement == VFFT_INPLACE || (cfg->destroy_input && nthreads > 1));
 }
 
-/* -- rank 2, real: A ONE-KERNEL COLUMN PASS IN PLACE AT AN ALIASING PITCH -----
- * A reverse column pass that is one kernel (a one-stage chain) of N1 points,
- * run in place on a plane whose pitch hp1 is 16 bytes past a multiple of 4096
- * (hp1 = 1 mod 256: 512 | N2), loads the next column pair from the lines
- * whose stores of the pair just written are still in flight, 4 KB apart in
- * the low twelve address bits: the loads wait on them (the pitch forms below:
- * n1c_16 2.4 - 2.8x at 16x1024 and 16x4096, 1.06 - 1.16x at N1 = 32, nothing
- * from 64; 2026-10-06). Off the caller's plane the pass writes a private plane
- * at the pitch form's pitch and the alias is gone. Measured 2026-12-03 (one
- * thread, in place, the estimate's plans; the caller's plane against the
- * private plane at hp1 + 3, the same plan in one process, bitwise): at
- * 512 | N2, N1 = 16 1.17 - 1.39 from 16 x 512 to 16 x 4096 (1.02 at 16 x 8192),
- * 8 x 512 1.21, 13 x 1024 1.06, N1 = 32 0.97 - 1.03, 12 x 1024 1.00; faster
- * on the caller's plane at 8 x 1024 and 8 x 4096 (0.91 - 0.94) and at N1 = 2
- * and 4 (0.86 - 0.91), which this class keeps on the private plane all the
- * same (the pitch forms' documented class, not refitted); from 64 0.75 - 0.85
- * and off this pitch 0.75 - 0.96 (hp1 = 0 or 129 mod 256 too, but for two odd
- * N2 with an engine's rows, 11 x 257 and 16 x 257, 1.03). On T > 1 threads the
- * threaded pass on the caller's plane was faster on every one of the 33 cells
- * (8 threads, 0.44 - 0.96): the class is one thread's. */
+//! The largest column length whose one-kernel column pass in place suffers from the alias.
 #define VFFT_POLICY_IL2D_ALIAS_N1 63
+/*!
+ * @brief Tells whether a one-kernel column pass, run in place, would alias itself at this
+ *        pitch.
+ *
+ * A column pass that is one kernel of N1 points, run in place on a plane whose row pitch is
+ * 16 bytes past a multiple of 4096 (a row length N2 that is a multiple of 512), loads the
+ * next pair of columns from lines whose low twelve address bits equal those of the stores
+ * that it has just made. The processor cannot tell the two apart early, and the loads wait
+ * for the stores. The loss is large at short columns and gone from 64 points. On a private
+ * plane at another pitch there is no alias. This is a matter of one thread: at several
+ * threads the pass on the caller's plane is the faster.
+ *
+ * @param N1   the column length
+ * @param hp1  the row pitch of the spectrum plane, in complex elements: N2 / 2 + 1
+ * @return 1 when the pass would alias
+ */
 static inline int vfft_policy_il2d_onek_aliases(int N1, size_t hp1)
 {
-    return N1 <= VFFT_POLICY_IL2D_ALIAS_N1 && hp1 % 256 == 1;   /* 16 hp1 = 16 mod 4096 */
+    return N1 <= VFFT_POLICY_IL2D_ALIAS_N1 && hp1 % 256 == 1; //! 16 x hp1 bytes is 16 past a multiple of 4096
 }
 
-/* -- rank 2, real: the ROW ENGINES' DOORS by the parity of N2 --------------
- * The 2D real row plan races per-row engines in the row role
- * (il2d_real_plan.h). Which door's engines are candidates is a law of N2's
- * parity, the law the 1D real door keeps (real_create_il.h): the EVEN door's
- * -- the rows kernel, zr2c at its routes, the real pairs, ZTT-r -- at an
- * even N2; the ODD door's -- the real flat DIT, the real Bluestein -- at an
- * odd N2; the real mono at either parity inside its own band. An even-door
- * engine asked at an odd N2 is not merely slow: zr2c builds, races its child
- * and banks the recipe before any gate drops it (2026-10-07). The row route
- * the tier has (the row child) is arm 0 at every N2. */
+/*! The row engines of a 2D real plan, by the parity of N2. The row plan measures engines in
+ *  the place of the rows (il/rank2/il2d_real_plan.h), and which engines are candidates
+ *  follows the parity of N2, as in the 1D real create: at an even N2 the engines of even
+ *  lengths, at an odd N2 the engines of odd lengths. An engine of even lengths that is asked
+ *  at an odd N2 is not only slow: it builds, measures its child plan and records it before
+ *  any check drops it. This one tells whether the engines of even lengths are candidates. */
 static inline int vfft_policy_il2d_rows_even_door(int N2)
 {
     return (N2 & 1) == 0;
 }
+//! Tells whether the engines of odd lengths are candidates at N2.
 static inline int vfft_policy_il2d_rows_odd_door(int N2)
 {
     return (N2 & 1) != 0;
 }
 
-/* -- rank 2, real: IN PLACE (docs/roadmap/real_inplace_design.md, 2026-10-08) --
- * The in-place real contract at rank 2: ONE interleaved plane, every row
- * padded to 2 (N2/2 + 1) doubles (FFTW's and MKL's in-place real layout),
- * in == out. The cell races its own forms and banks on its own pl=ip row
- * (the wisdom key's placement); every walk shape that can serve in place
- * is a candidate, and placement is per PASS inside the plan (a private
- * landing can sit anywhere). Admitted: R2C and C2R (a C2R in place
- * destroys its input by nature: the column pass lands on the private plane
- * or, as the destroying form, on the caller's; the rows land row by row),
- * one transform, any thread count (the row pass by row ranges -- an engine
- * through its clones, the door route across the batch's clones -- and the
- * column pass under the colmt verdict; the whole-plan forms stay one thread,
- * as out of place), DEFAULT or NATURAL order -- the out-of-place tier's own
- * classes.
- * The rows kernel (r2zr) serves both placements (2026-12-03): it takes an
- * aliased call, each row onto its own row (its planes are not __restrict__,
- * every iteration loads its rows before it stores them, and a lone last row
- * runs in both lanes on its own row) -- R2C in place on the one plane, C2R's
- * rows from the column-inverse plane, the fused walk's staging or the
- * caller's plane. */
+/*!
+ * @brief Tells whether a request is an in-place 2D real transform that the library serves.
+ *
+ * In place, a 2D real transform works on one interleaved plane in which every row is padded
+ * to 2 (N2 / 2 + 1) reals, the layout that FFTW and MKL use, with the output on the input.
+ * Such a request measures its own forms and records them on its own in-place row: every
+ * form that can run in place is a candidate. Admitted are R2C and C2R (a C2R in place
+ * destroys its input by nature), one transform, any thread count, in natural order or with
+ * no order named.
+ *
+ * @param cfg       the request
+ * @param nthreads  not read: every thread count is served
+ * @return 1 when the request is served
+ */
 static inline int vfft_policy_il2d_ip_ok(const vfft_cfg_t *cfg, int nthreads)
 {
-    (void)nthreads;   /* every thread count since 2026-10-08 night */
+    (void)nthreads; //! not read: every thread count is served
     return cfg && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims == 2 && cfg->howmany == 1 &&
            cfg->layout == VFI_LAYOUT_IL && cfg->placement == VFFT_INPLACE &&
            (cfg->order == VFI_ORDER_DEFAULT || cfg->order == VFI_ORDER_NATURAL);
 }
-/* THE CONTIGUOUS BATCH OF PLANES IN PLACE (the plane queue, il/rank2/plane_queue.h,
- * 2026-10-18): K >= 2 padded planes one after another -- plane t at
- * x + t N1 2 (N2/2 + 1) doubles, every row padded to 2 (N2/2 + 1) -- each the
- * in-place plane above, run by the queue over the K = 1 in-place plan (the
- * out-of-place batch of planes has been the queue's since its first day; the
- * queue reads the K = 1 pl=ip row only and banks its loop-vs-queue verdict
- * there). R2C and C2R, the DEFAULT geometry (a rank-2 batch is contiguous
- * planes) or the explicit one, DEFAULT/NATURAL order. A law of its own, never
- * a widening of the one above: door 2 (vfft.c, _vfft_create_outer) admits
- * through il2d_ip_ok and reads the plan's pitch off the tier's handle, which
- * the queue's wrapper has not. */
+/*!
+ * @brief Tells whether a request is a contiguous batch of in-place 2D real transforms that
+ *        the library serves.
+ *
+ * K padded planes stand one after another, each the in-place plane of the rule above, and
+ * the plane queue (il/rank2/plane_queue.h) runs them over the plan of one plane. R2C and
+ * C2R, the contiguous geometry named or not, natural order or none named. It is a rule of
+ * its own and not a wider form of the rule above: the create that owns the plane
+ * (_vfft_create_outer, vfft.c) admits through the rule above and reads the pitch from the
+ * plan of one plane, which the wrapper of the queue does not have.
+ *
+ * @param cfg  the request
+ * @return 1 when the request is served
+ */
 static inline int vfft_policy_il2d_ip_batch_ok(const vfft_cfg_t *cfg)
 {
     return cfg && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims == 2 && cfg->howmany >= 2 &&
@@ -1063,35 +1052,43 @@ static inline int vfft_policy_il2d_ip_batch_ok(const vfft_cfg_t *cfg)
            (cfg->batch_geom == VFFT_BATCH_DEFAULT || cfg->batch_geom == VFFT_BATCH_CONTIGUOUS) &&
            (cfg->order == VFI_ORDER_DEFAULT || cfg->order == VFI_ORDER_NATURAL);
 }
-/* DOOR 2, the plan's own plane (owned_buffers = 1): the CCE pitch the plan
- * names, in complex. The caller's layout (hp1) where it is harmless; hp1 + 8
- * where 16 hp1 bytes is 16 bytes past or before a 4 KB multiple -- the pitch
- * at which a one-kernel column pass in place aliases its loads against the
- * stores of the pair just written (il2d_real_pitch.h: 512 | N2 and its
- * neighbours). A plan at another pitch than hp1 is the cell's PITCH TWIN: it
- * races its own pitch-sensitive verdicts, the _p token set on the cell's
- * pl=ip row (owner, 2026-10-08). */
+/*!
+ * @brief Gives the row pitch of the spectrum plane for a plan that owns its plane.
+ *
+ * The caller's pitch hp1 where it is harmless. Where 16 x hp1 bytes is 16 bytes before or
+ * after a multiple of 4096, the pitch at which a one-kernel column pass in place aliases
+ * itself (il/rank2/il2d_real_pitch.h), it is hp1 + 8. A plan at another pitch than hp1
+ * measures the choices that depend on the pitch for itself, and records them in fields of
+ * their own on the in-place row.
+ *
+ * @param hp1  the caller's row pitch, in complex elements: N2 / 2 + 1
+ * @return the pitch that the plan uses, in complex elements
+ */
 static inline size_t vfft_policy_il2d_ip_pitch(size_t hp1)
 {
     const size_t m = (16 * hp1) % 4096;
     return (m == 16 || m == 4096 - 16) ? hp1 + 8 : hp1;
 }
 
-/* -- rank 2, real: THE REAL AXIS ON N1 --------------------------------------
- * The r2c plan's whole-plan form (il2d_real_axis.h): row pairs packed into
- * one complex row, the c2c column chain at N1/2, the fold across columns,
- * c2c(N2) on N1/2+1 rows. It is a CANDIDATE wherever the walk can be built
- * -- an interleaved out-of-place r2c request at an even N1 >= 4 (a half
- * plane with a column chain) and an odd N2 (where the standard walk's rows
- * are the odd door's engines, each near a full c2c at a prime N2) -- and the
- * race against the standard walk decides per cell, never a size rule
- * (measured 2026-10-07: it wins every prime N2 with N1/2 >= 4 by 1.08-1.44x
- * and N2 = 15, and loses every composite odd N2 raced). One thread: the
- * serial form; the threaded form is its own piece. An even N2 is never
- * admitted: the standard walk's rows are the even door's engines there and
- * the form lost at every even N2 measured (0.50-0.98,
- * docs/research/il2d_real_levers). The request's own plan only, never a
- * child's. */
+/*!
+ * @brief Tells whether the form with the real axis on N1 is a candidate for a 2D R2C plan.
+ *
+ * In this form (il/rank2/il2d_real_axis.h) the step from real to complex runs along the
+ * columns: pairs of rows are packed into one complex row, the complex column chain runs at
+ * N1 / 2, the fold is made across the columns, and complex transforms of length N2 run on
+ * N1 / 2 + 1 rows. It is a candidate wherever it can be built and has a chance: an
+ * interleaved, out-of-place R2C request with an even N1 of at least 4 and an odd N2, where
+ * the rows of the usual form are the engines of odd lengths, each near the cost of a full
+ * complex transform at a prime N2. The race against the usual form decides, with no rule of
+ * size. An even N2 is not admitted: the form loses there. One thread, and only the
+ * request's own plan.
+ *
+ * @param cfg       the request
+ * @param nthreads  the thread count
+ * @param N1        the first extent
+ * @param N2        the last extent
+ * @return 1 when the form is a candidate
+ */
 static inline int vfft_policy_il2d_raxis_ok(const vfft_cfg_t *cfg, int nthreads, int N1, int N2)
 {
     return cfg && cfg->transform == VFFT_R2C && cfg->layout == VFI_LAYOUT_IL &&
@@ -1099,103 +1096,115 @@ static inline int vfft_policy_il2d_raxis_ok(const vfft_cfg_t *cfg, int nthreads,
            N1 >= 4 && (N1 & 1) == 0 && (N2 & 1) != 0;
 }
 
-/* -- rank 2, real: THE FUSED WALK (the rows fused into column stage 0) ------
- * The r2c plan's whole-walk form (il2d_real_fuse.h): the row pass runs a
- * stage-0 digit's row set {d + j N1/R0} at a time into a dense staging, and
- * stage 0's digit butterfly reads the staging straight away; the suffix and
- * the natural leaf then run per stage-0 sub-problem (a tile of N1/R0 rows).
- * One plane write and one plane read fewer than rows-then-columns. It is a
- * CANDIDATE at every interleaved out-of-place r2c request on a natural
- * column chain of two stages or more (the structural part the planner
- * keeps) at one thread, and the race against the standard walk decides per
- * cell -- NO SIZE RULE, although the gain was measured past L2 only (2026-10-07,
- * docs/research/il2d_real_levers: L3 gm 1.10 r2c, 1.19 c2r, up to 1.38 /
- * 1.46; L2 0.99 / 1.02): an L2 cell races and keeps the standard walk. The
- * two-phase law's rationale stands (every row is complete before any column
- * stage reads it); its letter (the row PASS complete before stage 0) is what
- * this form gives up (owner, 2026-10-07). Both directions: the c2r twin runs
- * the reverse leaf and the mids per tile, then stage 0's digit d into the
- * staging and that digit's backward rows from it -- the column-inverse plane
- * never written. Each direction's verdict is its own (tf= / tf_c2r=). The
- * threaded form is its own piece. */
+/*!
+ * @brief Tells whether the fused walk is a candidate for a 2D real plan.
+ *
+ * In the fused walk (il/rank2/il2d_real_fuse.h) the row pass runs the set of rows that one
+ * digit of the first column stage needs into a dense buffer, and the first column stage
+ * reads that buffer at once; the later stages then run on one part of the plane at a time.
+ * That saves one write and one read of the plane against rows first, columns after. It is a
+ * candidate for every interleaved real request on one thread, and the race against the
+ * usual walk decides, with no rule of size: the gain appears past L2, and a plan within L2
+ * keeps the usual walk by its race. Both directions, each with its own result. Both
+ * placements: the walk reads every row before its first write to the plane.
+ *
+ * @param cfg       the request
+ * @param nthreads  the thread count
+ * @return 1 when the form is a candidate
+ */
 static inline int vfft_policy_il2d_tfuse_ok(const vfft_cfg_t *cfg, int nthreads)
-{   /* both placements: the walk reads every row before its first write to the plane */
+{
     return cfg && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
            cfg->layout == VFI_LAYOUT_IL && nthreads <= 1;
 }
 
-/* -- rank 2, real: THE PITCH FORMS (il2d_real_pitch.h) ----------------------
- * The CCE plane's pitch hp1 = N2/2 + 1 is the caller's. Two planes the
- * caller never sees may leave it, where the one-kernel column pass (the
- * N1-point leaf at N1 <= 64, the blocked leaf at 128) runs in place on a
- * plane whose pitch is 16 bytes past a multiple of 4096 (512 | N2) and its
- * 32-byte loads of the next column pair alias the stores of the pair just
- * written (measured 2026-10-06: n1c_16 2.4-2.8x slower at 16x1024 and
- * 16x4096; 1.06-1.16x at N1 = 32; nothing from 64; docs/research/il2d_real_levers):
- *   cxp  a c2r plan's column-inverse plane at hp1 + d: the one-kernel pass
- *        writes it, the rows read it, nothing else sees it. Only where hp1 is
- *        ODD (N2 = 0 mod 4): an even hp1 is already off the aliasing pitch.
- *        The law of d: 1, unless 16 (hp1 + 1) is itself a multiple of 4096
- *        (N2 = 1020, 1021 mod 1024: the kernel ran 2.1x slower there), then 3.
- *   csk  an r2c plan's one-kernel pass on a SKEWED private plane at hp1 + 8
- *        (the c2c tier's skewed column pass keeps the same +8 complex), the
- *        rows landing there and copied out afterwards: the copy pays only
- *        where the kernel's loss was large (N1 = 16, the plane in L2:
- *        1.15-1.31; 0.80-0.99 everywhere else measured).
- * Both are CANDIDATES raced against the plan as it stands, whole transform,
- * no size rule; one thread (the threaded passes keep hp1). The c2r plan's
- * destroying form and the fused walk have their own planes and are not
- * combined with these. */
+/*!
+ * @brief Tells whether a 2D C2R plan may put its column result on a private plane at a
+ *        shifted pitch.
+ *
+ * The pitch of the spectrum plane, hp1 = N2 / 2 + 1, is the caller's. Two planes that the
+ * caller never sees may leave it, to avoid the pitch at which a one-kernel column pass in
+ * place aliases itself (vfft_policy_il2d_onek_aliases; il/rank2/il2d_real_pitch.h):
+ * @verbatim
+ *   C2R   the plane of the column result, at hp1 + 1, or at hp1 + 3 where hp1 + 1 is itself
+ *         at the aliasing pitch. The one-kernel pass writes it and the rows read it. Only
+ *         where hp1 is odd: an even hp1 is off the aliasing pitch already.
+ *   R2C   the one-kernel pass on a private plane at hp1 + 8, with the rows landing there and
+ *         copied out afterwards. The copy pays only where the loss of the kernel was large.
+ * @endverbatim
+ * Both are candidates, measured against the plan as it stands on the whole transform, with
+ * no rule of size. One thread: the threaded passes keep hp1.
+ *
+ * @param cfg       the request
+ * @param nthreads  the thread count
+ * @param N2        the last extent
+ * @return 1 when the C2R form is a candidate
+ */
 static inline int vfft_policy_il2d_cxp_ok(const vfft_cfg_t *cfg, int nthreads, int N2)
-{   /* both placements: the column-inverse plane is a private landing */
+{
     return cfg && cfg->transform == VFFT_C2R && cfg->layout == VFI_LAYOUT_IL &&
            nthreads <= 1 && ((N2 / 2 + 1) & 1) != 0;
 }
+//! The pitch of that plane: hp1 + 1, or hp1 + 3 where hp1 + 1 is at the aliasing pitch.
 static inline size_t vfft_policy_il2d_cxp_pitch(size_t hp1)
 {
     return ((16 * (hp1 + 1)) % 4096 == 0) ? hp1 + 3 : hp1 + 1;
 }
+//! Tells whether the R2C form on a private plane at a shifted pitch is a candidate.
 static inline int vfft_policy_il2d_rcsk_ok(const vfft_cfg_t *cfg, int nthreads)
-{   /* both placements: a private landing, the rows copied out onto the caller's plane */
+{
     return cfg && cfg->transform == VFFT_R2C && cfg->layout == VFI_LAYOUT_IL && nthreads <= 1;
 }
+//! The pitch of that plane: hp1 + 8.
 static inline size_t vfft_policy_il2d_rcsk_pitch(size_t hp1)
 {
     return hp1 + 8;
 }
 
-/* -- rank >= 2: which PASS an axis runs ------------------------------------
- * The shared column builder races and builds either the NATURAL-leaf pass
- * or the SCRAMBLED pass for one axis. Which one is a law of (rank, axis,
- * order class), not of the caller: 2D = the request's class; 3D axis 0 =
- * the scrambled class for BOTH (the natural class orders planes in its
- * plane pass, never in the column pass -- fftnd_il.h); 3D axis 1 = the
- * request's class. Race on this, never on the row LABEL: the label
- * disagrees at 3D axis 0, where it would time a pass the tier never runs. */
+/*!
+ * @brief Tells which pass a column axis of a 2D or 3D plan runs: the one that writes natural
+ *        order, or the one that writes scrambled order.
+ *
+ * It follows the rank, the axis and the order, not the caller. A 2D plan runs the pass of
+ * the request's order. In a 3D plan the first axis always runs the scrambled pass: a plan
+ * of natural order puts its planes in order in its pass over planes, never in the column
+ * pass (il/rank3/fftnd_il.h). The second axis runs the pass of the request's order. A race
+ * must time the pass that this function names, and not the pass that the order of the row
+ * suggests: at the first axis of a 3D plan those differ, and the race would time a pass
+ * that the plan never runs.
+ *
+ * @param rank  the rank of the plan
+ * @param axis  the axis, from 0
+ * @param ord   VW2_ORD_NAT or VW2_ORD_SCR
+ * @return 1 for the natural pass
+ */
 static inline int vfft_policy_rankn_axis_nat(int rank, int axis, int ord)
 {
     if (rank >= 3 && axis == 0)
         return 0;
     return ord == VW2_ORD_NAT;
 }
-/* the LANE-MAJOR batches of rank 2 and 3 (il/rank2/lm_batch2d_il.h, il/rank3/lm_batch3d_il.h):
- * every axis a column pass and no plane pass after it, so the first axis leaves the cell's
- * class at every rank -- natural for a natural cell, the scrambled comb otherwise. The
- * rank-N law above does not apply to them: its scrambled first axis is ordered by the
- * tier's plane pass, which the batch never runs (gated: a natural 3D batch under that law
- * is wrong by 1.4 at every smooth first axis). */
+/*! The same for the lane-major batches of rank 2 and 3. Every axis of such a batch is a
+ *  column pass and no pass over planes follows, so the first axis runs the pass of the
+ *  request's order at every rank. The rule above does not apply: its scrambled first axis
+ *  relies on a pass over planes, which a batch never runs. */
 static inline int vfft_policy_lm_axis_nat(int ord)
 {
     return ord == VW2_ORD_NAT;
 }
 
-/* -- rank 3, REAL (fftnd_real_il.h, 2026-10-07) ---------------------------
- * The contract of the rank-3 interleaved real tier: R2C and C2R, one
- * transform, OUT OF PLACE (the 2D real law: in place needs the padded-pitch
- * caller contract), DEFAULT/NATURAL order (SCRAMBLED exists for no real
- * transform), every dim >= 2. The threaded forms are the next phase; a
- * threaded request is served by the serial walk until then. One volume per
- * plan: a batch is the volume queue's (vfft_policy_ilndr_batch_ok below). */
+/*!
+ * @brief Tells whether a request is a 3D real transform that the library serves out of place.
+ *
+ * R2C and C2R, one transform, out of place (for in place see vfft_policy_ilndr_ip_ok),
+ * natural order or none named (no real transform has a scrambled order), every extent at
+ * least 2. One volume for each plan: a batch belongs to the queue of volumes
+ * (vfft_policy_ilndr_batch_ok).
+ *
+ * @param cfg      the request
+ * @param howmany  the batch count
+ * @return 1 when the request is served
+ */
 static inline int vfft_policy_ilndr_ok(const vfft_cfg_t *cfg, size_t howmany)
 {
     return cfg && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims == 3 && howmany == 1 &&
@@ -1203,38 +1212,45 @@ static inline int vfft_policy_ilndr_ok(const vfft_cfg_t *cfg, size_t howmany)
            (cfg->order == VFI_ORDER_DEFAULT || cfg->order == VFI_ORDER_NATURAL) &&
            cfg->n[0] >= 2 && cfg->n[1] >= 2 && cfg->n[2] >= 2;
 }
-/* IN PLACE at rank 3 (docs/roadmap/real_inplace_design.md, 2026-10-08): one
- * volume, every row padded to 2 (N3/2 + 1) doubles (FFTW's and MKL's in-place
- * real layout), in == out; R2C and C2R, any thread count (the plane arm in
- * place on the workers' clones; a threaded c2r deals the cycles of the planes'
- * positions to the workers), DEFAULT/NATURAL order, every dim >= 2. A c2r in
- * place destroys its input by nature: axis 0 runs in the caller's volume, and
- * the planes walk the cycles of their positions through the plan's buffers.
- * One volume per plan: a batch is the volume queue's (below). */
+/*!
+ * @brief Tells whether a request is an in-place 3D real transform that the library serves.
+ *
+ * One volume in which every row is padded to 2 (N3 / 2 + 1) reals, the layout that FFTW and
+ * MKL use, with the output on the input. R2C and C2R, any thread count, natural order or
+ * none named, every extent at least 2. A C2R in place destroys its input by nature: its
+ * first axis runs in the caller's volume. One volume for each plan: a batch belongs to the
+ * queue of volumes.
+ *
+ * @param cfg       the request
+ * @param howmany   the batch count
+ * @param nthreads  not read: every thread count is served
+ * @return 1 when the request is served
+ */
 static inline int vfft_policy_ilndr_ip_ok(const vfft_cfg_t *cfg, size_t howmany, int nthreads)
 {
-    (void)nthreads;   /* every thread count since 2026-10-08 night: the plane arm in place, the c2r planes by cycles */
+    (void)nthreads; //! not read: every thread count is served
     return cfg && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims == 3 && howmany == 1 &&
            cfg->layout == VFI_LAYOUT_IL && cfg->placement == VFFT_INPLACE &&
            (cfg->order == VFI_ORDER_DEFAULT || cfg->order == VFI_ORDER_NATURAL) &&
            cfg->n[0] >= 2 && cfg->n[1] >= 2 && cfg->n[2] >= 2;
 }
-/* THE CONTIGUOUS BATCH OF VOLUMES (the VOLUME QUEUE: il/rank2/plane_queue.h one
- * rank up, 2026-10-18): K >= 2 volumes one after another -- volume t at
- * x + t N1 N2 N3 reals and its bins at z + t 2 N1 N2 (N3/2 + 1) doubles out of
- * place; in place one buffer of K volumes, every row padded to 2 (N3/2 + 1)
- * doubles -- each the single-volume contract above. R2C and C2R, either
- * placement, on the DEFAULT geometry (the header's promise: a real batch of
- * rank 3 is contiguous volumes) or the explicit one, DEFAULT/NATURAL order,
- * every dim >= 2. Served by the queue over the K = 1 plan (the primary at the
- * caller's T, serial clones for the queue arm), which reads the single-volume
- * rows only -- place=oop or place=ip as the request is -- and banks its
- * loop-vs-queue verdict on the batch's own row (pq=, q = K; plane_queue.h).
- * A law of its own, never a widening
- * of the two above: door 2 (vfft.c, _vfft_create_outer) admits through
- * ilndr_ip_ok and reads the tier's descriptor off the plan, which the queue's
- * wrapper has not. The lane-major geometry is not this law's: named, it is
- * the lane-major door's (il/rank3/lm_batch3dr_il.h, vfft_policy_batch_lane_major). */
+/*!
+ * @brief Tells whether a request is a contiguous batch of 3D real transforms that the library
+ *        serves.
+ *
+ * K volumes stand one after another, each as in the rules above. R2C and C2R, either
+ * placement, the contiguous geometry named or not (it is the default of a real batch of
+ * rank 3), natural order or none named, every extent at least 2. The queue of volumes
+ * (il/rank2/plane_queue.h, one rank up) runs them over the plan of one volume, reads only
+ * the rows of that plan, and records its own choice between a loop and a queue on the row
+ * of the batch. It is a rule of its own and not a wider form of the two above, for the
+ * reason given at vfft_policy_il2d_ip_batch_ok. A batch that names the lane-major geometry
+ * is not under this rule (vfft_policy_batch_lane_major).
+ *
+ * @param cfg      the request
+ * @param howmany  the batch count
+ * @return 1 when the request is served
+ */
 static inline int vfft_policy_ilndr_batch_ok(const vfft_cfg_t *cfg, size_t howmany)
 {
     return cfg && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims == 3 && howmany >= 2 &&
@@ -1244,10 +1260,10 @@ static inline int vfft_policy_ilndr_batch_ok(const vfft_cfg_t *cfg, size_t howma
            (cfg->order == VFI_ORDER_DEFAULT || cfg->order == VFI_ORDER_NATURAL) &&
            cfg->n[0] >= 2 && cfg->n[1] >= 2 && cfg->n[2] >= 2;
 }
-/* -- rank 4 to 7, REAL, THE CONTIGUOUS BATCH (2026-11-22): K >= 2 transforms one after another, out of place --
- * transform t at x + t N1 .. Nr reals, its bins at z + t 2 N1 .. N(r-1) (Nr/2 + 1) doubles -- each the
- * single-transform contract of il/rank3/fftnd_realn_il.h, on the DEFAULT geometry or the explicit one. Served by
- * the queue over that plan, as the volume queue at rank 3. In place and lane-major are not this law's. */
+/*! Tells whether a request is a contiguous batch of real transforms of rank 4 to 7 that the
+ *  library serves: out of place, the contiguous geometry named or not, natural order or none
+ *  named, every extent at least 2. The queue runs them over the plan of one transform
+ *  (il/rank3/fftnd_realn_il.h), as at rank 3. Not in place, and not lane-major. */
 static inline int vfft_policy_ilrn_batch_ok(const vfft_cfg_t *cfg, size_t howmany)
 {
     int i;
@@ -1261,28 +1277,32 @@ static inline int vfft_policy_ilrn_batch_ok(const vfft_cfg_t *cfg, size_t howman
             return 0;
     return 1;
 }
-/* -- the GROUPS arm of the volume queue (plane_queue.h, 2026-10-19): K groups of
- * G = T / K threads, one volume each, all at once in one pool run, raced at create
- * against the loop (the primary at T, K times) and the queue (K serial clones, T - K
- * cores idle). Measured 64x64x64 x 4 at T = 8 R2C: loop 274 us, queue 353 us, MKL's
- * contiguous batch 190 us, where the one-volume plan runs 76.6 us at T = 8 against
- * 302-329 us at one thread (eight threads buy 4.0-4.3x): two threads per volume at
- * near-ideal halves beat eight threads at four volumes. The arm's domain: a contiguous
- * rank-3 real batch (ilndr_batch_ok) with EVERY EXTENT A POWER OF TWO (the owner's rule:
- * the arm races at pow2 cells only; a pow2 first axis also never carries a Rader
- * column stage), at 2 <= K <= T / 2, so G >= 2 (at G = 1 the arm IS the queue: K serial
- * instances on K workers), T >= 4; in place r2c as the tier serves it, in place c2r
- * not yet (the pieces walk is dealt per execute). The remainder
- * T - K G idles: a batch takes as long as its slowest group, and uneven groups cannot
- * shorten it. Whether the G-thread plan can run as a group is the tier's
- * (_ilndr_group_ok: a threaded verdict at G, no Rader column stage), and the race
- * decides, never this law. -- */
+/*!
+ * @brief Tells whether a contiguous batch may be run as groups of threads, one transform to a
+ *        group.
+ *
+ * In this form (il/rank2/plane_queue.h) the K transforms run all at once, each on its own
+ * group of G = T / K threads. It is measured at create against the loop, which runs the plan
+ * for T threads K times, and the queue, which runs K serial copies and leaves T - K cores
+ * idle. It pays where a few threads on each transform scale better than all threads on one.
+ * It is a candidate for a contiguous real batch of rank 3 whose extents are all powers of
+ * two, and for a contiguous complex batch of rank 4 to 7, with at least 4 threads and K
+ * between 2 and T / 2, so that a group has two threads or more: with one thread to a group
+ * the form would be the queue. Not for C2R in place. The threads that are left over, T
+ * minus K x G, idle: a batch lasts as long as its slowest group, and uneven groups cannot
+ * shorten it. Whether the plan for G threads can run as a group is the plan's own answer,
+ * and the race decides.
+ *
+ * @param cfg       the request
+ * @param howmany   the batch count
+ * @param nthreads  the thread count
+ * @return 1 when the form is a candidate
+ */
 static inline int vfft_policy_pq_groups_ok(const vfft_cfg_t *cfg, size_t howmany, int nthreads)
 {
+    //! Complex, rank 4 to 7: any extents. Complex batches of rank 2 and 3 do not have this form.
     if (cfg && cfg->transform == VFFT_C2C)
-    {   /* COMPLEX, rank 4 to 7 (2026-11-22): a contiguous batch of K <= T / 2 transforms, any extents; whether the
-         * plan at G threads can run as a group is the tier's (fftnd_il.h _ilnd_group_ok). Rank 2 and 3 complex
-         * batches have no groups arm. */
+    {
         int i;
         if (cfg->dims < 4 || cfg->dims > 7 || cfg->layout != VFI_LAYOUT_IL || nthreads < 4 || howmany < 2 ||
             howmany > (size_t)nthreads / 2 ||
@@ -1299,16 +1319,13 @@ static inline int vfft_policy_pq_groups_ok(const vfft_cfg_t *cfg, size_t howmany
            (cfg->n[2] & (cfg->n[2] - 1)) == 0 &&
            !(cfg->transform == VFFT_C2R && cfg->placement == VFFT_INPLACE);
 }
-/* -- rank 3, C2C, the CONTIGUOUS BATCH (fftnd_il.h through the volume queue,
- * 2026-10-18): K >= 2 volumes one after another, volume t at z + t 2 N1 N2 N3
- * doubles, either placement (the single-volume plan serves both from its one
- * placement-blind row), every order (the inner plan's class: natural by
- * default), every dim >= 2, on the DEFAULT geometry (a C2C batch's DEFAULT is
- * contiguous) or the explicit one; lane-major when named is the lane-major
- * door's (vfft_policy_batch_lane_major). The tier itself stays one volume per
- * plan. */
+/*! Tells whether a request is a contiguous batch of complex transforms of rank 3 to 7 that the
+ *  library serves: K volumes one after another, in either placement and in any order, every
+ *  extent at least 2, the contiguous geometry named or not (it is the default of a complex
+ *  batch). The queue runs them over the plan of one transform. A batch that names the
+ *  lane-major geometry is under vfft_policy_batch_lane_major. */
 static inline int vfft_policy_ilnd_batch_ok(const vfft_cfg_t *cfg, size_t howmany)
-{   /* rank 3; rank 4 to 7 too since 2026-11-22 (the same queue over the tier's plan of that rank) */
+{
     int i;
     if (!(cfg && cfg->transform == VFFT_C2C && cfg->dims >= 3 && cfg->dims <= 7 && howmany >= 2 &&
           cfg->layout == VFI_LAYOUT_IL &&
@@ -1319,9 +1336,8 @@ static inline int vfft_policy_ilnd_batch_ok(const vfft_cfg_t *cfg, size_t howman
             return 0;
     return 1;
 }
-/* the strip form's default width: N1 x w complex within 256 KB (half of L2's
- * way set, measured 2026-10-07 on the probe), at least 8 columns, at most the
- * virtual row; the raced width (nsw=) replaces it */
+/*! The default strip width of a 3D real plan: N1 x w complex elements within 256 KB, at least
+ *  8 columns, at most the row. A width that was measured replaces it. */
 static inline int vfft_policy_ilndr_strip_w(int N1, size_t plane)
 {
     size_t w = (256u * 1024u) / (16u * (size_t)N1);
@@ -1332,103 +1348,77 @@ static inline int vfft_policy_ilndr_strip_w(int N1, size_t plane)
     return (int)w;
 }
 
-/* -- rank 3, threaded: where the SERIAL arm is raced ----------------------
- * The rank-3 tier's threaded race (fftnd_il.h) runs the plane partition
- * over both structures; serial joins it only on a cube this small. Measured
- * over the eight-thread verdicts of 2026-09-24/25 (about 1,500 cells): serial
- * won up to 256 KB and never above (2x2x2 by 20x, 8x8x8 by 2.5x: a fork-join
- * costs more than the transform). The bound is one doubling past the
- * largest win. Above it the serial arm only spends the race's time: it is
- * the slowest arm to sample (7.7 ms per execute at 8x128x2048 against 3 ms
- * threaded). */
+//! The largest volume, in bytes, whose threaded 3D race includes the serial form.
 #define VFFT_POLICY_ILND_SERIAL_MAX_BYTES (512L * 1024L)
+/*! Tells whether the serial form takes part in the threaded race of a 3D plan
+ *  (il/rank3/fftnd_il.h). It does only on a small volume, where starting the threads costs
+ *  more than the transform. Above the limit the serial form never wins and only spends the
+ *  time of the race: it is the slowest candidate to sample. */
 static inline int vfft_policy_ilnd_mt_serial_arm(long bytes)
 {
     return bytes <= VFFT_POLICY_ILND_SERIAL_MAX_BYTES;
 }
 
-/* -- rank 3, threaded, natural order: the STRIPS form wherever axis 0
- * permutes -------------------------------------------------------------
- * A note, not a helper: the law is applied where the threaded race builds
- * its arms (_ilnd_mt_race, fftnd_il.h, on `strip_ok`). At T > 1 the natural
- * class threads the strips form whenever axis 0 permutes (a chain of two or
- * more stages, no Bluestein) and its strip scratches exist; the cycle form
- * threads only where the strips cannot run (a single-stage or Bluestein
- * axis 0). The two forms are not raced against each other threaded.
- * Measured over the eight-thread grid (2026-09-26, the longer race): strips
- * won every such cell but one, 64x4096x4, where the cycle form was 2-9%
- * faster. At ONE thread both forms stay raced (nf=): there the cycle form
- * keeps the cubes that fit L3. */
+/* A rule that has no function here: a threaded 3D plan of natural order runs the strips form
+ * wherever its first axis permutes (a chain of two stages or more, not Bluestein's method)
+ * and the buffers of the strips exist. The cycle form runs threaded only where the strips
+ * cannot. The two are not measured against each other at several threads; on one thread both
+ * are measured. The rule is applied where the threaded race builds its candidates
+ * (_ilnd_mt_race, il/rank3/fftnd_il.h). */
 
-/* -- rank 3, REAL, threaded: the STAGE-WISE axis 0 (fftnd_real_il.h, nf = 3,
- * cmtf=3, 2026-10-19) -----------------------------------------------------
- * A note, not a helper: the admission is applied where the tier's threaded
- * race builds its arms (`stages_mt`). The r2c pay-once twin's axis 0 dealt
- * by STAGE and by BUTTERFLY GROUP (one fork-join per stage, every worker
- * whole planes) instead of by row block, raced beside the leaf-oop and strips
- * forms wherever the pay-once pieces exist over a plain kernel chain of TWO
- * STAGES OR MORE (at one stage the deal is the leaf-oop's own) and no Rader
- * stage (the engine's scratch is the pool slot's, not a group's). Never c2r:
- * its axis 0 reads the caller's clean volume, and the penalty the form
- * removes is r2c's alone -- its axis 0 reads the planes' output while it sits
- * modified in the other workers' L2s, in a column-strided pattern the
- * prefetchers do not cover (measured 2026-10-19 at 64^3 T=8: ~8 us of a
- * 33-41 us axis 0 against c2r's 20-24). The same pass runs cooperatively
- * inside the volume queue's groups arm (_ilndr_execute_group). */
+/* A second rule that has no function here: a threaded 3D R2C plan may share out its first
+ * axis by stage and by group of butterflies, with one start of the threads for each stage
+ * and whole planes for every worker, where it would otherwise share it out by block of
+ * rows. The form is measured wherever the first axis is a chain of kernels with two stages
+ * or more and no Rader stage. It is for R2C only: the first axis of an R2C plan reads the
+ * output of the planes while that output still stands, modified, in the caches of the other
+ * workers, in a pattern that the prefetchers do not follow; the first axis of a C2R plan
+ * reads the caller's volume, which no worker has written. The rule is applied where the
+ * threaded race builds its candidates (il/rank3/fftnd_real_il.h). */
 
-/* -- rank 1, the FOUR-STEP: its inner 2D plan is SCRAMBLED, whatever the
- * request asked ----------------------------------------------------------
- * The K=1 four-step (il/rank1/k1_fourstep.h) serves N = N1 x N2 through an
- * inner 2D interleaved plan. The order of that intermediate belongs to the
- * algorithm, not to the caller, and it is SCRAMBLED for both order classes:
- *   - the four-step's result is transposed by construction (frequency
- *     k1 + N1*k2 lands at plane position p(k1)*N2 + k2), so a NATURAL result
- *     needs one transpose whatever the inner plan does. That transpose reads
- *     each row from its scrambled position and writes it to its natural
- *     place in the same sweep; a SCRAMBLED result is the plane as it is;
- *   - a natural inner plan would spend its own reordering pass and the
- *     transpose would still follow: the same output, one more sweep over the
- *     whole signal;
- *   - the per-position twiddle table and the transpose are built around the
- *     scrambled column comb, and the create refuses a natural inner plan
- *     rather than compute a wrong result.
- * An inner plan names its order and never passes DEFAULT: DEFAULT is the
- * caller's contract (L4), and a plan that borrowed it would change with it. */
+/*!
+ * @brief Gives the order of the 2D plan inside a four-step: always scrambled.
+ *
+ * The four-step (il/rank1/k1_fourstep.h) serves N = N1 x N2 through an inner 2D plan. The
+ * order of that inner plan belongs to the algorithm and not to the caller. The result of a
+ * four-step is transposed by its nature, so natural order needs one transpose pass whatever
+ * the inner plan does, and that pass can read each row from its scrambled position and
+ * write it to its natural place in the same sweep. An inner plan of natural order would
+ * spend a reordering pass of its own, and the transpose would still follow: the same output
+ * for one more sweep over all the data. A request for scrambled order takes the plane as it
+ * is. The twiddle table and the transpose are built for the scrambled order, and the create
+ * refuses an inner plan of natural order. An inner plan always names its order: "no order
+ * named" is the caller's to give, and a plan that borrowed it would change with its rule.
+ *
+ * @return VFI_ORDER_SCRAMBLED
+ */
 static inline int vfft_policy_k1fs_inner_order(void)
 {
     return VFI_ORDER_SCRAMBLED;
 }
 
-/* -- L3 (retired 2026-09-25). The per-thread-count fence lived here while a
- * threaded verdict was a payload token tagged with the T it was raced at.
- * Since wisdom2 v1.3 the thread count is a KEY axis (nthreads=): a threaded
- * plan's row is its own and a lookup at the plan's T can only find a
- * verdict raced at that T. The K>1 batch verdicts (tcmt, pq) are keyed by
- * it as well since 2026-11-01. */
 
-/* -- L6. ENGINE PRESENCE: "a K=1 interleaved handle exists for this cell" -
- * THREE doors ask this; one list, so a new engine cannot be built and
- * banked and then refused at a door that never learned it. It is a
- * PARAMETER LIST on purpose:
+/*!
+ * @brief Tells whether any engine was built for a 1D interleaved complex plan.
  *
- *   - NOT a struct. A struct with designated initializers lets a new engine
- *     default to 0 at a site nobody updated -- which IS the defect. Adding
- *     a parameter here is a hard compile error at every call site; that
- *     error is the mechanism.
- *   - NOT a pointer list. Presence is not spelled the same way at the two
- *     doors: OUT OF PLACE, MONO has no plan object -- it is admitted by
- *     ROUTE and its function pointers are resolved ~30 lines BELOW the
- *     guard -- so a pointer-list helper drops every out-of-place MONO cell,
- *     and the fall-through then REFUSES the create (c2c_oop_create.h).
- *     Each door passes its own term.
- *   - ORDER-FREE: every term is a boolean folded into one OR, so a
- *     mis-ordered call cannot change the answer.
- *   - What is NOT engine presence stays AT the call site: the SPLIT axis's
- *     route (spr >= 0) and each door's LAYOUT gate.
+ * Three creates ask this, and they ask through one list of parameters, so that a new engine
+ * cannot be built and recorded and then be refused by a create that never learned of it. It
+ * is a list of parameters on purpose. A struct would let a new engine default to 0 at a
+ * caller that nobody updated, which is the very defect; a new parameter is a compile error
+ * at every caller. A list of plan pointers would not do either: out of place, the
+ * one-kernel transform has no plan object, and each create passes its own way of saying
+ * that the engine is there. The parameters are folded into one "or", so their sequence
+ * cannot change the answer.
  *
- * PRIME is a parameter like the rest: a raced family below the ceiling
- * and the door's unraced route above it; either way the question here is
- * "did something build", not "who races". */
+ * @param mono    the one-kernel transform
+ * @param pair    the pair
+ * @param chain3  the three-stage chain
+ * @param flat    the flat chain
+ * @param ztt     ZTURN-T
+ * @param fs      the four-step
+ * @param prime   the prime engine
+ * @return 1 when at least one is present
+ */
 static inline int vfft_policy_k1_engine_present(int mono, int pair, int chain3,
                                                 int flat, int ztt, int fs,
                                                 int prime)
@@ -1436,13 +1426,12 @@ static inline int vfft_policy_k1_engine_present(int mono, int pair, int chain3,
     return (mono || pair || chain3 || flat || ztt || fs || prime) ? 1 : 0;
 }
 
-#include "common/policy/policy_cache.h" /* L8 cache laws (layout-neutral) */
+#include "common/policy/policy_cache.h" // the two tests against the cache sizes, for both layouts
 
-/* L8 OVER A LANE COUNT (2026-11-16): the L2 ladder's law (vfft_policy_fits_l2) for a working set of rows x
- * lanes complexes whose lane count is a size_t -- a lane-major batch's lanes (K, N2 K, N2 N3 K and the real
- * batches' H K) and the strips cut from them. The bytes are formed in size_t, never in the long the law
- * takes (32 bits on Windows, where (long)rows * lanes * 16 wraps from 2 GiB on), and a working set past
- * what a long holds fits no L2 the CPU reports. Below 2^31 bytes this is the law's own answer. */
+/*! Tells whether rows x lanes complex elements fit in L2, for a lane count that is a size_t.
+ *  The bytes are formed in size_t and not in the long that vfft_policy_fits_l2 takes: long
+ *  has 32 bits on Windows, where (long)rows * lanes * 16 wraps from 2 GiB on. A working set
+ *  past what a long holds fits no L2. */
 static inline int vfft_policy_fits_l2_lanes(size_t rows, size_t lanes)
 {
     const size_t cx = (size_t)VFFT_CX_BYTES;
@@ -1451,83 +1440,81 @@ static inline int vfft_policy_fits_l2_lanes(size_t rows, size_t lanes)
     return vfft_policy_fits_l2((long)(rows * lanes * cx));
 }
 
-/* THE THREADED STRIPS IN PLACE: THE SUB-STRIPS LAST TO FIRST (2026-12-04; il2d_tier.h, _il2d_c2c_mt and its
- * trampoline's mode 13). The strips give worker t the lanes [lanes t / T, lanes (t + 1) / T) of every row -- its
- * block -- in sub-strips of sw lanes, each read whole from the plane and then written.
- * THE CAUSE: a worker's reads run the hardware prefetch ahead of them along the row, past the end of its block
- * into its neighbour's first lanes. Run first to last in place, every worker has written those lanes before its
- * neighbour reads beside them, so the prefetch takes shared copies of written lines, and the rows that follow pay
- * for every line two cores hold. Out of place the reads are on a plane no worker writes. Run last to first, a
- * worker reads beside its neighbour before the neighbour writes there.
- * Measured (14900KF, AVX2, the estimate's plans, the two phases timed apart in one process). The rows, over the
- * rows after the out-of-place strips, 8 threads: in place first to last 1.35 (150x588), 1.29 (588x588), 1.17
- * (270x150); last to first 1.06, 1.03, 1.04. The sharing alone reproduces it: out of place, then every strip
- * worker reads the lines past its block in every row -- 2 lines 1.02-1.04, 4 lines 1.18, 8 lines 1.35-1.41, 16
- * lines 1.7-1.9 (the walk's own excess is that of about 8).
- * THE RULE: 1 = last to first where the blocks are a strip and a REMAINDER of at most seven eighths of it:
- * sw T < lanes <= 15 sw T / 8. Decided on the plane, for every worker alike: where the blocks differ by a lane (15
- * and 16 lanes at sw = 8), neighbours in different orders ran 1.08-1.16 of first to last (32 x 125 .. 127, 8
- * threads).
- * Last to first over first to last, the whole walk, by the remainder's share of the strip (N1 150, 270 and 588,
- * sw 8 .. 128): 8 threads, 105 planes, 0.94 below an eighth, 0.87-0.89 from there to three quarters, 0.95 to
- * seven eighths (one plane slower by 3 %: 150x72, 1.035); 4 threads, 82 planes, 0.96, 0.91-0.93 and 0.97 (none
- * slower by 3 %). Above seven eighths the two orders are level (0.97 at 8 threads, 1.01 at 4), as two full strips
- * are (0.996, 29 planes): the rows have less to gain there and the strips give up more, so first to last stands.
- * With three sub-strips or more it stands too, measured: no other order of them is as fast -- in place the
- * first-to-last strips run faster than out of place, and an order that leaves it gives up more there than the
- * rows gain: 70x588 at 4 threads (ten sub-strips), strips + rows, first to last 12.6 + 15.5 us, the first
- * sub-strip moved to the end 14.8 + 16.4, last to first 17.9 + 14.3 (out of place 16.1 + 12.6). */
+/*!
+ * @brief Tells whether the threaded strips of an in-place 2D C2C plan run their sub-strips
+ *        from the last to the first.
+ *
+ * The strips give each worker a block of lanes of every row, in sub-strips of sw lanes, each
+ * read whole from the plane and then written (_il2d_c2c_mt, il/rank2/il2d_tier.h). The reads
+ * of a worker draw the hardware prefetcher ahead of them along the row, past the end of its
+ * block and into the first lanes of its neighbour. In place, running first to last, every
+ * worker has written those lanes before its neighbour reads beside them, so the prefetcher
+ * takes shared copies of written lines, and the rows that follow pay for every line that
+ * two cores hold. Running last to first, a worker reads beside its neighbour before the
+ * neighbour writes there. Out of place the reads are on a plane that no worker writes, and
+ * the order does not matter.
+ *
+ * The rule: last to first where the block of a worker is one sub-strip and a remainder of at
+ * most seven eighths of one, sw x T < lanes <= 15 x sw x T / 8. It is decided for the plane,
+ * for all workers alike: neighbours that run in different orders are slower than both. With
+ * a larger remainder, with two full sub-strips, and with three sub-strips or more, the two
+ * orders are level or first to last is the faster, so first to last stands.
+ *
+ * @param lanes  the lanes of a row
+ * @param T      the thread count
+ * @param sw     the width of a sub-strip, in lanes
+ * @return 1 for last to first
+ */
 static inline int vfft_policy_il2d_strips_last_first(size_t lanes, int T, int sw)
 {
     return sw > 0 && T > 1 && lanes > (size_t)sw * (size_t)T && 8 * lanes <= 15 * (size_t)sw * (size_t)T;
 }
 
-/* ── L10. the IL REMAINDER (tail) law at 4 complex per vector ──────────
- * An IL codelet's column loop runs whole vectors; the 1..3 columns left over
- * when count % 4 != 0 at AVX-512 (per = 4 complex per zmm) run the TAIL.
- * The tail is COMPILED INTO each codelet by the generator, so this law is
- * enforced at emission, not at run time: gen/c2c_il.ml (tail_policy,
- * "ladder_m3") is its one implementation and must follow this table.
- * Chosen by measurement on Emerald Rapids (every arm bit-identical; the
- * study: docs/design/avx512_tail_handling.md):
+/*!
+ * @brief How a kernel serves the columns that do not fill a vector.
  *
- *   leftover  arm                      why
- *   1         one xmm pass (128-bit)   masked zmm pays the full vector for one
- *                                      column: 1.3-1.9x slower, 1.8x at K=1
- *   2         one ymm pass (256-bit)   beats masked zmm and two xmm passes
- *   3         one k-masked zmm pass    the ymm+xmm ladder loses 25% at large
- *                                      radices (43/23); masked ties it at 32
- *
- * Corner-turned kinds (n1t, t2t, t2tg, the *r / *tan row twins) take the
- * per-column xmm arm at every leftover: their store addresses one column per
- * vector, so a two-column ymm rung cannot store through it.
- * Column-stride kinds (n1ccs, t2cs, t2csg, t2csgn and their backward and
- * transposed twins) take the ymm + xmm ladder at 3: their columns sit Gs
- * apart, not side by side, so one contiguous masked zmm access cannot reach
- * them (the ymm and xmm rungs gather each column through loadu2/storeu2).
- * The real mono (rn1, rn1b48, rn1b444) takes the per-column xmm arm at every
- * leftover, as at AVX2 -- the monolithic DAG, and at 32 and 64 its blocked
- * passes -- so its tail, the code the library's one-row call runs, is the
- * AVX2 kernel's bit for bit.
- * At AVX2 (per = 2) the leftover is at most one column: one xmm pass. The
- * odd blocked kernels from radix 11 run it as their blocked passes, the rest
- * as the monolithic DAG ("blk_narrow" / "narrow" in tail_policy). No 256-bit
- * arm wins a one-column remainder on Raptor Lake: a ymm pass costs what an
- * xmm pass costs and the mask adds 4-14%, so a masked pass pays only where
- * it replaces two narrow passes -- never with one column left. */
+ * The column loop of an interleaved kernel runs whole vectors. With 4 complex elements in a
+ * vector, 1 to 3 columns can be left over, and they run in a remainder pass. That pass is
+ * compiled into each kernel by the generator, so this rule is applied when the kernels are
+ * generated, not at run time: the tail_policy of the generator (gen/c2c_il.ml) is its one
+ * implementation, and must follow this table. Each choice is the fastest way to serve that
+ * many columns:
+ * @verbatim
+ *   left over   pass                       why
+ *   1           one 128-bit pass           a masked 512-bit pass pays a whole vector for one
+ *                                          column
+ *   2           one 256-bit pass           faster than a masked 512-bit pass, and than two
+ *                                          128-bit passes
+ *   3           one masked 512-bit pass    a 256-bit pass and a 128-bit pass together lose at
+ *                                          large radices
+ * @endverbatim
+ * Exceptions. A kernel that stores one column for each vector takes one 128-bit pass for
+ * each column left over: a pass of two columns cannot store through it. A kernel whose
+ * columns stand a stride apart, and not side by side, takes a 256-bit and then a 128-bit
+ * pass at 3: one contiguous masked access cannot reach its columns. The one-kernel real
+ * transform takes 128-bit passes, so that its remainder is bit for bit the code of the
+ * narrower build. With 2 complex elements in a vector, at most one column is left over, and
+ * it takes one 128-bit pass.
+ */
 typedef enum
 {
-    VFFT_TAIL_NONE = 0,  /* count % per == 0: no tail */
-    VFFT_TAIL_XMM,       /* one 128-bit pass per leftover column */
-    VFFT_TAIL_YMM,       /* one 256-bit pass: 2 columns */
-    VFFT_TAIL_ZMM_MASKED /* one k-masked 512-bit pass */
+    VFFT_TAIL_NONE = 0,  //!< no column is left over
+    VFFT_TAIL_XMM,       //!< one 128-bit pass for each column left over
+    VFFT_TAIL_YMM,       //!< one 256-bit pass: 2 columns
+    VFFT_TAIL_ZMM_MASKED //!< one masked 512-bit pass
 } vfft_tail_arm_t;
 
-/* The arm that serves the FIRST leftover pass of a codelet with `per`
- * complex per vector and `rem` = count % per leftover columns (after it the
- * next arm is the law applied to what remains: 3 -> masked, done; 2 -> ymm,
- * done; 1 -> xmm). `turned` = a corner-turned kind, `colstride` = a
- * column-stride kind (3 -> ymm, then 1 -> xmm). */
+/*!
+ * @brief Gives the first remainder pass of a kernel.
+ *
+ * After it, the next pass is this function applied to what is still left over.
+ *
+ * @param per        the complex elements in a vector
+ * @param rem        the columns left over: count % per
+ * @param turned     1 for a kernel that stores one column for each vector
+ * @param colstride  1 for a kernel whose columns stand a stride apart
+ * @return the pass
+ */
 static inline vfft_tail_arm_t vfft_policy_il_tail_arm(int per, int rem, int turned, int colstride)
 {
     if (rem <= 0)
@@ -1537,4 +1524,4 @@ static inline vfft_tail_arm_t vfft_policy_il_tail_arm(int per, int rem, int turn
     return (rem == 2 || colstride) ? VFFT_TAIL_YMM : VFFT_TAIL_ZMM_MASKED;
 }
 
-#endif /* VFFT_PLANNING_POLICY_H */
+#endif // VFFT_PLANNING_POLICY_H

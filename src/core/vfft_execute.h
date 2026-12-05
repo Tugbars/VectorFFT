@@ -62,7 +62,7 @@
 #ifndef VFFT_EXECUTE_H
 #define VFFT_EXECUTE_H
 
-#include "vfft_internal.h" //! struct vfft_plan_s, the plan that every function here reads
+#include "vfft_internal.h" // struct vfft_plan_s, the plan that every function here reads
 
 #ifdef VFFT_EXECUTE_IMPL
 
@@ -279,8 +279,8 @@ static int _vfft_sig_bad(struct vfft_plan_s *h, vfft_dir_t dir, vfft_real *sre,
     return 0;
 }
 
-#include "il/il_execute.h"       //! the interleaved side: _vfft_il_execute, _vfft_real_execute_il
-#include "split/split_execute.h" //! the split side: _vfft_split_execute
+#include "il/il_execute.h"       // the interleaved side: _vfft_il_execute, _vfft_real_execute_il
+#include "split/split_execute.h" // the split side: _vfft_split_execute
 
 /* _vfft_execute_full - the general path: every call that the fast path does not finish.
  *
@@ -453,14 +453,15 @@ void vfft_destroy(vfft_plan h)
 {
     if (h)
     {
-        thread_pool_plan_release(h->nthreads);           //! the reference that vfft_create took
+        thread_pool_plan_release(h->nthreads); //! the reference that vfft_create took
         //! The copy buffer of an out-of-place real plan called with one buffer.
         vfft_aligned_free(h->alias_scr);
         h->alias_scr = NULL;
         //! A lane-major batch: its column pass and, for a real batch, its packed plane and tables.
         if (h->lm)
         {
-            //! Above rank 1: the child plan, its clones, its wisdom store, and lm_rowq at rank 4 to 7.
+            /* Above rank 1: the child plan, its clones, its wisdom store, and lm_rowq at rank 4
+             * to 7. */
             if (h->lm_row)
             {
                 _lm2d_clones_drop(h);
@@ -511,21 +512,21 @@ void vfft_destroy(vfft_plan h)
         if (h->il2d_row)
         {
             int s2;
-            vfft_destroy(h->il2d_row);                   //! its row plan
+            vfft_destroy(h->il2d_row); //! its row plan
             //! The wisdom stores of its child plans (il/wisdom/wisdom2_child.h).
             vfft_child_store_free(h->il2d_rowS);
             vfft_child_store_free(h->il2d_turnS);
             vfft_child_store_free(h->il2d_cskS);
             for (s2 = 0; s2 < h->il2d_roww_n; s2++)
-                vfft_destroy(h->il2d_roww[s2]);          //! the row clones, one per worker thread
+                vfft_destroy(h->il2d_roww[s2]);  //! the row clones, one per worker thread
             free(h->il2d_roww);
             for (s2 = 0; s2 < h->il2d_cskw_n; s2++)
-                vfft_destroy(h->il2d_cskw[s2]);          //! the row clones of the threaded skewed column pass
+                vfft_destroy(h->il2d_cskw[s2]);  //! the row clones of the threaded skewed column pass
             free(h->il2d_cskw);
             for (s2 = 0; s2 < h->il2d_turnw_n; s2++)
-                vfft_destroy(h->il2d_turnw[s2]);         //! the clones of the N1 plan of the threaded turned pass
+                vfft_destroy(h->il2d_turnw[s2]); //! the clones of the N1 plan of the threaded turned pass
             free(h->il2d_turnw);
-            vfft_aligned_free(h->il2d_orbuf);            //! the row pair buffer of an odd N2
+            vfft_aligned_free(h->il2d_orbuf);    //! the row pair buffer of an odd N2
             //! The leaf's staging slots, which _il2d_col_free does not free.
             _il2d_stage_free(h->il2d_col.natstage);
             //! The column pass: its tables, scratch, plans and their clones.
@@ -548,10 +549,10 @@ void vfft_destroy(vfft_plan h)
                         vfft_destroy((vfft_plan)h->il2d_rxw[s2]);
                 free(h->il2d_rxw);
             }
-            vfft_child_store_free(h->il2d_rxS);          //! the wisdom store of those row plans
-            _il2d_rax_free(h);                           //! the real axis on N1: its planes, chain, batch and stores
-            _il2d_tf_free(h);                            //! the fused walk's staging
-            _il2d_rcsk_free(h);                          //! the skewed plane
+            vfft_child_store_free(h->il2d_rxS); //! the wisdom store of those row plans
+            _il2d_rax_free(h);                  //! the real axis on N1: its planes, chain, batch and stores
+            _il2d_tf_free(h);                   //! the fused walk's staging
+            _il2d_rcsk_free(h);                 //! the skewed plane
         }
     }
     if (!h)
@@ -559,7 +560,7 @@ void vfft_destroy(vfft_plan h)
     //! The buffer of a plan that owns its buffer (owned_buffers = 1).
     vfft_aligned_free(h->own_plane);
     if (h->tcb)
-        vfft_destroy(h->tcb);                            //! a contiguous batch: the plan of one transform
+        vfft_destroy(h->tcb); //! a contiguous batch: the plan of one transform
     //! And its clones, one per worker thread. A clone has no tcb, which ends the recursion.
     if (h->tcbw)
     {
@@ -576,33 +577,33 @@ void vfft_destroy(vfft_plan h)
     vfft_ilfd_destroy(h->k1ilfd);
     vfft_ztt_destroy(h->k1ztt);
     vfft_k1fs_destroy(h->k1fs);
-    vfft_zts_destroy(h->zts);                            //! zturn-ts (split/rank1/zts.h)
+    vfft_zts_destroy(h->zts);                //! zturn-ts (split/rank1/zts.h)
 #ifdef VFFT_SPLIT_BLUESTEIN
-    vfft_zts_blu_destroy(h->zts_blu);                    //! Bluestein over zturn-ts (zts_bluestein.h)
+    vfft_zts_blu_destroy(h->zts_blu);        //! Bluestein over zturn-ts (zts_bluestein.h)
 #endif
     if (h->zts_row)
-        vfft_destroy((vfft_plan)h->zts_row);             //! the rank-2/3 axes (split/rankn)
+        vfft_destroy((vfft_plan)h->zts_row); //! the rank-2/3 axes (split/rankn)
     if (h->zts_mid)
         vfft_destroy((vfft_plan)h->zts_mid);
     if (h->zts_col)
         vfft_destroy((vfft_plan)h->zts_col);
-    _zr2c_kid_destroy(h->zr2c_kid);                      //! the zr2c child: its engines (il/real/zr2c_build.h)
-    vfft_zrp_destroy(h->zrp);                            //! the real pair (il/real/zrp.h)
-    vfft_zttr_destroy(h->zttr);                          //! ZTT-r (il/real/zttr.h)
-    vfft_zfsr_destroy(h->zfsr);                          //! the real four-step (il/real/zfsr.h)
-    vfft_zrf_destroy(h->zrf);                            //! the real flat DIT (il/real/zrf.h)
-    vfft_zrb_destroy(h->zrb);                            //! the real Bluestein (il/real/zrb.h)
-    vfft_zrbl_destroy(h->zrbl);                          //! the lane Bluestein (il/real/zrb_lanes.h)
+    _zr2c_kid_destroy(h->zr2c_kid); //! the zr2c child: its engines (il/real/zr2c_build.h)
+    vfft_zrp_destroy(h->zrp);       //! the real pair (il/real/zrp.h)
+    vfft_zttr_destroy(h->zttr);     //! ZTT-r (il/real/zttr.h)
+    vfft_zfsr_destroy(h->zfsr);     //! the real four-step (il/real/zfsr.h)
+    vfft_zrf_destroy(h->zrf);       //! the real flat DIT (il/real/zrf.h)
+    vfft_zrb_destroy(h->zrb);       //! the real Bluestein (il/real/zrb.h)
+    vfft_zrbl_destroy(h->zrbl);     //! the lane Bluestein (il/real/zrb_lanes.h)
 #ifndef VFFT_FLOAT
     //! The real-to-real transforms: the real FFTs, tables and buffers of each.
-    _vfft_dst_destroy(h->dst);                           //! DST-II, DST-III, DCT-II, DCT-III (il/real/dst.h)
-    _vfft_type1_destroy(h->type1);                       //! DCT-I, DST-I (il/real/dct1_dst1.h)
-    _vfft_type4_destroy(h->type4);                       //! DCT-IV, DST-IV (il/real/dct4_dst4.h)
+    _vfft_dst_destroy(h->dst);      //! DST-II, DST-III, DCT-II, DCT-III (il/real/dst.h)
+    _vfft_type1_destroy(h->type1);  //! DCT-I, DST-I (il/real/dct1_dst1.h)
+    _vfft_type4_destroy(h->type4);  //! DCT-IV, DST-IV (il/real/dct4_dst4.h)
 #endif
-    vfft_aligned_free(h->zr2c_aff);                      //! an aligned allocation, so freed with vfft_aligned_free
+    vfft_aligned_free(h->zr2c_aff); //! an aligned allocation, so freed with vfft_aligned_free
     vfft_aligned_free(h->zr2c_scratch);
     free(h);
 }
 
-#endif //! VFFT_EXECUTE_IMPL
-#endif //! VFFT_EXECUTE_H
+#endif // VFFT_EXECUTE_IMPL
+#endif // VFFT_EXECUTE_H

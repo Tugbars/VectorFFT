@@ -72,7 +72,7 @@
  * What only the double library has stands under #ifndef VFFT_FLOAT.
  */
 #include "vfft.h"
-#include "common/plan/vfft_cfg.h" //! the internal request, vfft_cfg_t
+#include "common/plan/vfft_cfg.h" // the internal request, vfft_cfg_t
 //! The library's own create, execute and wisdom calls, declared first: the headers below call them.
 struct vfft_plan_s;
 static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg);
@@ -81,59 +81,59 @@ static vfft_wisdom *_vfft_wisdom_load(const char *dir);
 static int _vfft_wisdom_save(const vfft_wisdom *w, const char *dir);
 static void _vfft_wisdom_free(vfft_wisdom *w);
 static const char *_vfft_plan_route(vfft_plan p);
-static void _vfft_create_lock(void); //! one create at a time: defined beside _vfft_create_cfg
+static void _vfft_create_lock(void); //!< one create at a time: defined beside _vfft_create_cfg
 static void _vfft_create_unlock(void);
-#include "vfft_diagnostics.h" //! the counters and reports that this file defines
+#include "vfft_diagnostics.h" // the counters and reports that this file defines
 
-#include "env.h"                            //! vfft_env_init: the floating-point mode the kernels expect
-#include "threads.h"                        //! the thread pool
+#include "env.h"     // vfft_env_init: the floating-point mode the kernels expect
+#include "threads.h" // the thread pool
 /* The conditions a measurement runs under; before every header that reads the clock, which it
  * redefines. */
 #include "common/support/race_scope.h"
-#include "wisdom2_oop.h"                    //! the wisdom rows of a 1D complex transform
-#include "il/wisdom/wisdom2_2d_il_reader.h" //! the wisdom rows of an interleaved transform of rank 2 and above
-#include "common/support/diag.h"            //! _vfft_warn: how a refusal records its reason
-#include "common/support/race_timing.h"     //! the clock that every measurement reads
-#include "common/support/race.h"            //! the race: candidates timed against each other
-#include "cpu_cache.h"                      //! the cache sizes of this CPU, read when planning
-#include "common/support/cpu_identity.h"    //! the identity of this CPU, which its wisdom rows are stamped with
-#include "common/wisdom/wisdom2_folders.h"  //! which folder of a wisdom store belongs to this CPU
-#include "il2p.h"                           //! engine: the pair (two passes, N = R1 x R2) and the three-stage chain
-#include "zrp.h"                            //! real engine: the real pair; vfft_internal.h needs its plan type
-#include "il/rank2/il2d_col.h"              //! the description of a pass over columns, which the plan struct holds
-//! Engine: ZTURN-T, for lengths 16 to 262144; before il_prime.h, which uses it when it is in scope.
+#include "wisdom2_oop.h"                    // the wisdom rows of a 1D complex transform
+#include "il/wisdom/wisdom2_2d_il_reader.h" // the wisdom rows of an interleaved transform of rank 2 and above
+#include "common/support/diag.h"            // _vfft_warn: how a refusal records its reason
+#include "common/support/race_timing.h"     // the clock that every measurement reads
+#include "common/support/race.h"            // the race: candidates timed against each other
+#include "cpu_cache.h"                      // the cache sizes of this CPU, read when planning
+#include "common/support/cpu_identity.h"    // the identity of this CPU, which its wisdom rows are stamped with
+#include "common/wisdom/wisdom2_folders.h"  // which folder of a wisdom store belongs to this CPU
+#include "il2p.h"                           // engine: the pair (two passes, N = R1 x R2) and the three-stage chain
+#include "zrp.h"                            // real engine: the real pair; vfft_internal.h needs its plan type
+#include "il/rank2/il2d_col.h"              // the description of a pass over columns, which the plan struct holds
+// Engine: ZTURN-T, for lengths 16 to 262144; before il_prime.h, which uses it when it is in scope.
 #include "ztt.h"
-//! Real engine: ZTURN-T with the real fold in it; vfft_internal.h needs its plan type.
+// Real engine: ZTURN-T with the real fold in it; vfft_internal.h needs its plan type.
 #include "zttr.h"
-#include "zrm.h"                            //! real engine: one kernel for a whole short real transform
-//! Engine: the flat chain, for lengths with odd factors; before il_prime.h, which may use one.
+#include "zrm.h" // real engine: one kernel for a whole short real transform
+// Engine: the flat chain, for lengths with odd factors; before il_prime.h, which may use one.
 #include "il_flatdit.h"
-#include "il_prime.h"                       //! engine: prime lengths, by Rader's or Bluestein's method
-#include "zrf.h"                            //! real engine: the flat chain at an odd real length
-#include "il/real/zrb.h"                    //! real engine: Bluestein's method at an odd real length without a chain
-#include "il_flatdit_mt.h"                  //! the flat chain on several threads
-#include "il/rank1/ztt_mt.h"                //! ZTURN-T on several threads
-#include "il/real/zttr_mt.h"                //! the real ZTURN-T on several threads
-#include "il/real/zrf_mt.h"                 //! the real flat chain on several threads
-#include "il/rank1/il_prime_mt.h"           //! the prime engine on several threads
-#include "il/real/zrb_mt.h"                 //! the real Bluestein on several threads
-#include "il_flatdit_race.h"                //! the flat chain's races: its kernel forms and its tile width
-//! Split engine: zturn-ts, the one engine of the split layout; vfft_internal.h needs its plan type.
+#include "il_prime.h"             // engine: prime lengths, by Rader's or Bluestein's method
+#include "zrf.h"                  // real engine: the flat chain at an odd real length
+#include "il/real/zrb.h"          // real engine: Bluestein's method at an odd real length without a chain
+#include "il_flatdit_mt.h"        // the flat chain on several threads
+#include "il/rank1/ztt_mt.h"      // ZTURN-T on several threads
+#include "il/real/zttr_mt.h"      // the real ZTURN-T on several threads
+#include "il/real/zrf_mt.h"       // the real flat chain on several threads
+#include "il/rank1/il_prime_mt.h" // the prime engine on several threads
+#include "il/real/zrb_mt.h"       // the real Bluestein on several threads
+#include "il_flatdit_race.h"      // the flat chain's races: its kernel forms and its tile width
+// Split engine: zturn-ts, the one engine of the split layout; vfft_internal.h needs its plan type.
 #include "split/rank1/zts.h"
-#include "split/wisdom/wisdom2_zts_split.h" //! its wisdom rows
-#include "split/rank1/zts_race.h"           //! its race at create
-//! Bluestein's method on the split layout: its files are kept, and no build defines the macro.
+#include "split/wisdom/wisdom2_zts_split.h" // its wisdom rows
+#include "split/rank1/zts_race.h"           // its race at create
+// Bluestein's method on the split layout: its files are kept, and no build defines the macro.
 #ifdef VFFT_SPLIT_BLUESTEIN
-#include "split/rank1/zts_bluestein.h"      //! Bluestein's method over zturn-ts
+#include "split/rank1/zts_bluestein.h" // Bluestein's method over zturn-ts
 #endif
-#include "split/rank1/zts_mt.h" //! zturn-ts on several threads
+#include "split/rank1/zts_mt.h" // zturn-ts on several threads
 #ifdef VFFT_SPLIT_BLUESTEIN
-#include "split/rank1/zts_blu_mt.h" //! the split Bluestein on several threads
+#include "split/rank1/zts_blu_mt.h" // the split Bluestein on several threads
 #endif
 
-//! Real engine: the two passes that fold a real transform onto a complex one of half its length.
+// Real engine: the two passes that fold a real transform onto a complex one of half its length.
 #include "zr2c.h"
-#include "fft2d_real_il.h" //! the 2D real transform's own kernels
+#include "fft2d_real_il.h" // the 2D real transform's own kernels
 
 #include <stdlib.h>
 #include <string.h>
@@ -170,24 +170,24 @@ long vfft_ilfd_mt_passes(void) { return _vfft_ilfd_mt_count; }
 //! ZTURN-T: the threaded executes (il/rank1/ztt_mt.h).
 long _vfft_ztt_mt_count = 0;
 long vfft_ztt_mt_passes(void) { return _vfft_ztt_mt_count; }
-long _vfft_zttr_mt_count = 0; //! the real ZTURN-T: threaded executes (il/real/zttr_mt.h)
+long _vfft_zttr_mt_count = 0; //!< the real ZTURN-T: threaded executes (il/real/zttr_mt.h)
 long vfft_zttr_mt_passes(void) { return _vfft_zttr_mt_count; }
-long _vfft_zr2c_fold_mt_count = 0; //! the real fold cut across threads (il/real/zr2c.h)
+long _vfft_zr2c_fold_mt_count = 0; //!< the real fold cut across threads (il/real/zr2c.h)
 long vfft_zr2c_fold_mt_passes(void) { return _vfft_zr2c_fold_mt_count; }
 //! Real four-step: the order sweeps cut across threads (il/real/zfsr.h).
 long _vfft_zfsr_mt_count = 0;
 long vfft_zfsr_mt_passes(void) { return _vfft_zfsr_mt_count; }
-long _vfft_zrf_mt_count = 0; //! the real flat chain: threaded executes (il/real/zrf_mt.h)
+long _vfft_zrf_mt_count = 0; //!< the real flat chain: threaded executes (il/real/zrf_mt.h)
 long vfft_zrf_mt_passes(void) { return _vfft_zrf_mt_count; }
-long _vfft_ilpr_mt_count = 0; //! the prime engine: threaded executes (il/rank1/il_prime_mt.h)
+long _vfft_ilpr_mt_count = 0; //!< the prime engine: threaded executes (il/rank1/il_prime_mt.h)
 long vfft_ilpr_mt_passes(void) { return _vfft_ilpr_mt_count; }
-long _vfft_zrb_mt_count = 0; //! the real Bluestein: threaded executes (il/real/zrb_mt.h)
+long _vfft_zrb_mt_count = 0; //!< the real Bluestein: threaded executes (il/real/zrb_mt.h)
 long vfft_zrb_mt_passes(void) { return _vfft_zrb_mt_count; }
 /* A test entry for ZTURN-T on several threads. It builds a ZTURN-T plan from the given chain,
  * binds the threaded form `arm` for T threads, runs it on the pool and writes the result to
  * y. Returns 1 when the threaded form ran, 0 when it declined (y is then untouched) and -1
  * when the plan could not be built. It is defined here because it needs _vfft_pool_arm. */
-static void _vfft_pool_arm(int n); //! defined below
+static void _vfft_pool_arm(int n); //!< defined below
 int vfft__ztt_mt_probe(int N, const int *chain, int nf, int scr, int inplace, size_t tile,
                        int T, int arm, int bwd, const vfft_real *x, vfft_real *y)
 {
@@ -255,7 +255,8 @@ long vfft_ilfd_race_short_samples(void) { return _vfft_ilfd_short_count; }
  * across such a create. */
 long _vfft_create_race_count = 0;
 
-//! A batch of 2D planes: the race between its forms, defined with its execute (il/rank2/plane_queue.h).
+/*! A batch of 2D planes: the race between its forms, defined with its execute
+ *  (il/rank2/plane_queue.h). */
 static double _pq_mt_race(struct vfft_plan_s *h);
 static void _pq_mt_replay_or_race(struct vfft_plan_s *h,
                                   struct vfft_wisdom_s *W,
@@ -291,13 +292,13 @@ static int _vfft_plan_threads(const vfft_cfg_t *cfg)
     return thread_pool_setting(); //! no count in the request: the pool's setting
 }
 
-#include "vfft_internal.h"             //! the plan struct and the wisdom bundle
-#include "il/rank1/k1_fourstep_band.h" //! the lengths the four-step serves, which policy_il.h reads
+#include "vfft_internal.h"             // the plan struct and the wisdom bundle
+#include "il/rank1/k1_fourstep_band.h" // the lengths the four-step serves, which policy_il.h reads
 /* The planning policy: what is served, refused and measured for a request. After the engines'
  * length bands, before the planners and creates that ask it, and before k1_fourstep.h, which calls
  * it. */
 #include "il/planning/policy_il.h"
-#include "il/rank1/k1_fourstep.h"      //! engine: the four-step, for lengths above ZTURN-T's
+#include "il/rank1/k1_fourstep.h" // engine: the four-step, for lengths above ZTURN-T's
 
 
 //! A real-to-real transform: a DCT, a DST or the DHT.
@@ -334,7 +335,8 @@ static void _bundle_paths(struct vfft_wisdom_s *W, const char *dir)
 {
     const char *d = (dir && dir[0]) ? dir : ".";
     W->dir_too_long = 0;
-    //! A path too long for the bundle is never cut short: the store opens in memory, read-only, and says so.
+    /* A path too long for the bundle is never cut short: the store opens in memory, read-only,
+     * and says so. */
     if (strlen(d) >= sizeof W->dir)
     {
         _vfft_warn("vfft_create: wisdom_dir is %zu characters, over the %zu the "
@@ -528,13 +530,13 @@ static inline uint8_t _vw2_lay_of(const vfft_cfg_t *cfg)
 
 static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg);
 
-#include "il/rank2/il2d_cols.h" //! the 2D column pass: its kernels, its chains and its tables
-#include "il/real/zrb_lanes.h"  //! the real Bluestein over the lanes of a batch
+#include "il/rank2/il2d_cols.h" // the 2D column pass: its kernels, its chains and its tables
+#include "il/real/zrb_lanes.h"  // the real Bluestein over the lanes of a batch
 
 /* A prime radix inside a flat chain, by Rader's method; after il2d_cols.h, whose column code it
  * uses. */
 #include "il/rank1/il_rader_stage.h"
-#include "il/rank2/il2d_tier.h" //! the interleaved 2D transform, complex and real: its passes, its threading, its races
+#include "il/rank2/il2d_tier.h" // the interleaved 2D transform, complex and real: its passes, its threading, its races
 
 /* _vw2_persist - save the rows that this process recorded to the store's files.
  *
@@ -612,40 +614,40 @@ static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg)
     }
 }
 
-#include "il/planning/dp_planner_il.h" //! the planner: builds and times the candidate plans of a 1D complex transform
-//! The plan of a 1D complex transform: replayed from the store, or raced and recorded.
+#include "il/planning/dp_planner_il.h" // the planner: builds and times the candidate plans of a 1D complex transform
+// The plan of a 1D complex transform: replayed from the store, or raced and recorded.
 #include "il/rank1/k1_commit.h"
 /* The creates of the real transforms. They come after _vw2_persist, which they call, and
  * after the planner, which measures the complex transform inside a real one. */
-#include "il/real/zr2c_build.h"      //! real: a complex transform of half the length between two folds
+#include "il/real/zr2c_build.h" // real: a complex transform of half the length between two folds
 /* Real: the real pair, the real ZTURN-T and the one-kernel transform, and the race between the real
  * engines. */
 #include "il/real/zrp_build.h"
-#include "il/real/odd_build.h"       //! real: the engine of an odd length
-#include "il/rank2/il2d_real_plan.h" //! 2D real: the row pass and the column pass, and how each is chosen
-#include "il/rank2/il2d_real_axis.h" //! 2D real: the form with the real transform along N1, at an even N1 and an odd N2
-#include "il/rank2/il2d_real_fuse.h" //! 2D real: the form with the rows fused into the first column stage
-//! 2D real: the forms that keep an internal plane off the row pitch at which it aliases.
+#include "il/real/odd_build.h"       // real: the engine of an odd length
+#include "il/rank2/il2d_real_plan.h" // 2D real: the row pass and the column pass, and how each is chosen
+#include "il/rank2/il2d_real_axis.h" // 2D real: the form with the real transform along N1, at an even N1 and an odd N2
+#include "il/rank2/il2d_real_fuse.h" // 2D real: the form with the rows fused into the first column stage
+// 2D real: the forms that keep an internal plane off the row pitch at which it aliases.
 #include "il/rank2/il2d_real_pitch.h"
-#include "il/rank3/fftnd_il.h"       //! complex transforms of rank 3 and above
-#include "il/rank3/fftnd_real_il.h"  //! real transforms of rank 3
+#include "il/rank3/fftnd_il.h"      // complex transforms of rank 3 and above
+#include "il/rank3/fftnd_real_il.h" // real transforms of rank 3
 
 //! Declared for the split create: its race of a contiguous batch runs the split execute.
 static void _vfft_split_execute(vfft_plan h, vfft_dir_t dir, double *sre, double *sim, double *dre, double *dim);
-#include "split/split_create.h"      //! create, split layout
-//! The lane-major batch of 1D transforms; after the 2D transform, whose column pass it runs.
+#include "split/split_create.h" // create, split layout
+// The lane-major batch of 1D transforms; after the 2D transform, whose column pass it runs.
 #include "il/rank1/lm_batch_il.h"
-#include "il/rank2/lm_batch2d_il.h"  //! the lane-major batch of 2D transforms
-#include "il/rank2/lm_batch2dr_il.h" //! the lane-major batch of 2D real transforms
-#include "il/rank3/lm_batch3d_il.h"  //! the lane-major batch of 3D transforms
-#include "il/rank3/lm_batch3dr_il.h" //! the lane-major batch of 3D real transforms
-#include "il/rank3/fftnd_realn_il.h" //! real transforms of rank 4 to 7
-#include "il/il_create.h"            //! create, interleaved layout
-#include "il/real/real_create_il.h"  //! create of a 1D real transform
-#include "il/real/dst.h"             //! DST-II and DST-III
-#include "il/real/dct1_dst1.h"       //! DCT-I and DST-I
-#include "il/real/dct.h"             //! DCT-II and DCT-III
-#include "il/real/dct4_dst4.h"       //! DCT-IV and DST-IV
+#include "il/rank2/lm_batch2d_il.h"  // the lane-major batch of 2D transforms
+#include "il/rank2/lm_batch2dr_il.h" // the lane-major batch of 2D real transforms
+#include "il/rank3/lm_batch3d_il.h"  // the lane-major batch of 3D transforms
+#include "il/rank3/lm_batch3dr_il.h" // the lane-major batch of 3D real transforms
+#include "il/rank3/fftnd_realn_il.h" // real transforms of rank 4 to 7
+#include "il/il_create.h"            // create, interleaved layout
+#include "il/real/real_create_il.h"  // create of a 1D real transform
+#include "il/real/dst.h"             // DST-II and DST-III
+#include "il/real/dct1_dst1.h"       // DCT-I and DST-I
+#include "il/real/dct.h"             // DCT-II and DCT-III
+#include "il/real/dct4_dst4.h"       // DCT-IV and DST-IV
 
 /* The contiguous batch: K transforms of one length, one after another in the buffer.
  *
@@ -683,7 +685,8 @@ static int _tc_inner_mt_safe(const struct vfft_plan_s *g)
     //! The real pair: two serial kernels, no pool, no child plan.
     if (g->zrp)
         return 1;
-    //! The real ZTURN-T: serial kernels. Safe only without a scratch plane and without a threaded form.
+    /* The real ZTURN-T: serial kernels. Safe only without a scratch plane and without a
+     * threaded form. */
     if (g->zttr)
         return g->zttr->scratch == NULL && g->zttr->mt == 0;
     /* A real transform on a complex one of half its length: the fold is serial, and the
@@ -762,11 +765,11 @@ static void _tc_slab_role(struct vfft_plan_s *c)
     if (!_tc_threaded_form(c))
         return;
     if (c->zrf && c->zrf->mt)
-        vfft_zrf_mt_bind(c->zrf, c->nthreads, 0);                 //! form 0: serial
+        vfft_zrf_mt_bind(c->zrf, c->nthreads, 0);   //! form 0: serial
     if (c->zttr && c->zttr->mt)
-        vfft_zttr_mt_bind(c->zttr, c->nthreads, 0);               //! form 0: serial
+        vfft_zttr_mt_bind(c->zttr, c->nthreads, 0); //! form 0: serial
     if (c->zrb && c->zrb->mt)
-        vfft_zrb_mt_bind(c->zrb, c->nthreads, 0);                 //! form 0: serial
+        vfft_zrb_mt_bind(c->zrb, c->nthreads, 0);   //! form 0: serial
     if (c->zr2c_kid)
     {
         c->zr2c_fold_mt = 0;
@@ -780,11 +783,11 @@ static void _tc_slab_role(struct vfft_plan_s *c)
     if (c->k1ilpr && c->k1ilpr->mt)
         vfft_ilprime_mt_bind(c->k1ilpr, c->nthreads, 0);
     if (c->k1ztt && c->k1ztt->mt)
-        vfft_ztt_mt_bind(c->k1ztt, c->nthreads, 0);               //! form 0: serial
+        vfft_ztt_mt_bind(c->k1ztt, c->nthreads, 0); //! form 0: serial
     if (c->k1ilfd && c->k1ilfd->mt)
-        c->k1ilfd->mt = 0;                                        //! the flat chain's serial run
+        c->k1ilfd->mt = 0;                          //! the flat chain's serial run
     if (c->transform == VFFT_R2C || c->transform == VFFT_C2R)
-        _vfft_real_bind_exec((vfft_plan)c);                       //! the executor of the serial form
+        _vfft_real_bind_exec((vfft_plan)c);         //! the executor of the serial form
 }
 
 /* How a contiguous batch uses its threads.
@@ -840,7 +843,7 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
     const char *tn = _vfft_tname(h->transform);
     h->tc_mt = 0;
     if (h->tcbw_n == 0)
-        return;     //! no clones: the serial loop
+        return; //! no clones: the serial loop
     if (pin)
     {
         h->tc_mt = atoi(pin) ? 1 : 0;
@@ -1136,7 +1139,7 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
 #undef TC_NEQ
 }
 
-static vfft_plan _vfft_k1_bind_exec(vfft_plan hp); //! il/il_execute.h: stores the plan's executor
+static vfft_plan _vfft_k1_bind_exec(vfft_plan hp); //!< il/il_execute.h: stores the plan's executor
 /* The bound on a request's thread count. The pool pins one worker to each logical CPU and
  * dispatches at most THREAD_POOL_MAX_DISPATCH workers, so a larger count would have no core
  * to run on and no measured form. Such a count is refused, never lowered, whether the plan
@@ -1217,7 +1220,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    (int)cfg->rigor);
         return NULL;
     }
-    if (cfg->dims < 0 || cfg->dims > 7)                //! ranks 1 to 7; 0 means 1D
+    if (cfg->dims < 0 || cfg->dims > 7) //! ranks 1 to 7; 0 means 1D
     {
         _vfft_warn("vfft_create: dims=%d out of range (1..7; 0 is accepted as 1D)", cfg->dims);
         return NULL;
@@ -1294,7 +1297,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    _vfft_tname(cfg->transform));
         return NULL;
     }
-    if (_vfft_nthreads_refused(cfg))                   //! the bound on the thread count
+    if (_vfft_nthreads_refused(cfg)) //! the bound on the thread count
         return NULL;
     /* A lane-major batch of 1D real transforms is served where the policy admits it
      * (vfft_policy_batch_lane_major). Elsewhere it is refused, and the message names the
@@ -1448,7 +1451,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                 fprintf(stderr, "[tcmt] %s N=%d K=%zu nthreads=%d workers=%d\n",
                         _vfft_tname(h->transform), h->N, h->K, h->nthreads,
                         h->tcbw_n);
-            _tc_mt_decide(h, cfg, N, K);               //! the serial loop or the slabs: stored, or raced
+            _tc_mt_decide(h, cfg, N, K); //! the serial loop or the slabs: stored, or raced
             return h;
         }
     }
@@ -1483,7 +1486,8 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
      * one transform. Everything else is refused. */
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
         cfg->placement == VFFT_INPLACE &&
-        //! A rank of 0 means 1D, here as everywhere in this function.
+        /* One 1D transform at an even N. A rank of 0 means 1D, here as everywhere in this
+         * function. */
         !(cfg->dims <= 1 && cfg->layout == VFI_LAYOUT_IL &&
           cfg->howmany == 1 && (cfg->n[0] % 2) == 0) &&
         //! An odd length that a real engine serves (il/real/odd_build.h).
@@ -1493,7 +1497,8 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
         !(cfg->dims == 2 && vfft_policy_il2d_ip_ok(cfg, _vfft_plan_threads(cfg))) &&
         //! 3D in place: the same layout of each row.
         !(cfg->dims == 3 && vfft_policy_ilndr_ip_ok(cfg, cfg->howmany, _vfft_plan_threads(cfg))) &&
-        //! A contiguous batch of planes or volumes in place: each one laid out as a single transform.
+        /* A contiguous batch of planes or volumes in place: each one laid out as a single
+         * transform. */
         !(cfg->dims == 2 && vfft_policy_il2d_ip_batch_ok(cfg)) &&
         !(cfg->dims == 3 && vfft_policy_ilndr_batch_ok(cfg, cfg->howmany)) &&
         //! A lane-major batch of 1D real transforms in place (il/rank1/lm_batch_il.h).
@@ -1518,7 +1523,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
         return NULL;
     }
     if (cfg->nthreads > 0)
-        _vfft_pool_arm(cfg->nthreads);                 //! grows the pool, never shrinks it
+        _vfft_pool_arm(cfg->nthreads); //! grows the pool, never shrinks it
     struct vfft_wisdom_s *W = cfg->wisdom ? cfg->wisdom : _default_wisdom();
 
     //! The real-to-real transforms are 1D.
@@ -1530,31 +1535,31 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
     }
     /* The creates that are reached before the layout fork. Each stores executors of its own
      * in the plan, and returns here: the fork's _vfft_k1_bind_exec would replace them. */
-//! The float library serves 1D interleaved complex transforms only.
+// The float library serves 1D interleaved complex transforms only.
 #ifndef VFFT_FLOAT
     if (cfg->dims == 2 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && K > 1 &&
         cfg->layout == VFI_LAYOUT_IL && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-        return _vfft_create_lm2dr_il(cfg, W, K);       //! a lane-major batch of 2D real transforms
+        return _vfft_create_lm2dr_il(cfg, W, K);     //! a lane-major batch of 2D real transforms
     if (cfg->dims >= 3 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && K > 1 &&
         cfg->layout == VFI_LAYOUT_IL && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-        return _vfft_create_lm3dr_il(cfg, W, K);       //! a lane-major batch of real transforms of rank 3 and above
+        return _vfft_create_lm3dr_il(cfg, W, K);     //! a lane-major batch of real transforms of rank 3 and above
     if (cfg->dims >= 4 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->layout == VFI_LAYOUT_IL &&
-        !vfft_policy_ilrn_batch_ok(cfg, K))            //! a contiguous batch goes on to the layout fork
-        return _vfft_create_realn_il(cfg, W, K);       //! a real transform of rank 4 to 7
+        !vfft_policy_ilrn_batch_ok(cfg, K))          //! a contiguous batch goes on to the layout fork
+        return _vfft_create_realn_il(cfg, W, K);     //! a real transform of rank 4 to 7
     if (cfg->dims < 2 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && K > 1 &&
         cfg->layout == VFI_LAYOUT_IL && cfg->batch_geom != VFFT_BATCH_CONTIGUOUS)
-        return _vfft_create_lmr_il(cfg, W, N, K);      //! a lane-major batch of 1D real transforms
+        return _vfft_create_lmr_il(cfg, W, N, K);    //! a lane-major batch of 1D real transforms
     if (cfg->dims < 2 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
         cfg->layout == VFI_LAYOUT_IL)
-        return _vfft_create_real_door(cfg, W, N, K);   //! one 1D real transform
+        return _vfft_create_real_door(cfg, W, N, K); //! one 1D real transform
     if (cfg->transform == VFFT_DST2 || cfg->transform == VFFT_DST3)
-        return _vfft_create_dst_il(cfg, W, 0);         //! DST-II and DST-III
+        return _vfft_create_dst_il(cfg, W, 0);       //! DST-II and DST-III
     if (cfg->transform == VFFT_DCT1 || cfg->transform == VFFT_DST1)
-        return _vfft_create_type1_il(cfg, W, 0);       //! DCT-I and DST-I
+        return _vfft_create_type1_il(cfg, W, 0);     //! DCT-I and DST-I
     if (cfg->transform == VFFT_DCT2 || cfg->transform == VFFT_DCT3)
-        return _vfft_create_dct_il(cfg, W, 0);         //! DCT-II and DCT-III
+        return _vfft_create_dct_il(cfg, W, 0);       //! DCT-II and DCT-III
     if (cfg->transform == VFFT_DCT4 || cfg->transform == VFFT_DST4)
-        return _vfft_create_type4_il(cfg, W, 0);       //! DCT-IV and DST-IV
+        return _vfft_create_type4_il(cfg, W, 0);     //! DCT-IV and DST-IV
 #endif
     //! The layout fork. An interleaved plan gets its executor on the way out (il/il_execute.h).
     if (cfg->layout == VFI_LAYOUT_IL)
@@ -1568,7 +1573,8 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
 }
 
 
-//! A batch of planes or volumes: the executes that gave each worker thread whole planes (il/rank2/plane_queue.h).
+/*! A batch of planes or volumes: the executes that gave each worker thread whole planes
+ *  (il/rank2/plane_queue.h). */
 long _vfft_pq_mt_count = 0;
 long vfft_pq_mt_passes(void) { return _vfft_pq_mt_count; }
 //! The same batch run as groups of threads, one group to a volume.
@@ -1576,13 +1582,13 @@ long _vfft_pq_grp_count = 0;
 long vfft_pq_grp_passes(void) { return _vfft_pq_grp_count; }
 
 
-#include "plane_queue.h" //! the batch of 2D planes or 3D volumes
+#include "plane_queue.h" // the batch of 2D planes or 3D volumes
 
 /* Execute and destroy. The include stands here, after plane_queue.h: the execute code calls
  * _pq_execute, which that file defines because the create code calls it too. */
-#define VFFT_EXECUTE_IMPL //! this file is the one that defines what vfft_execute.h holds
+#define VFFT_EXECUTE_IMPL //!< this file is the one that defines what vfft_execute.h holds
 #include "vfft_execute.h"
-#include "vfft_api.h" //! the public functions: vfft_create, vfft_execute, vfft_execute_split, vfft_info, vfft_error
+#include "vfft_api.h" // the public functions: vfft_create, vfft_execute, vfft_execute_split, vfft_info, vfft_error
 
 /* 1 unless the process turned saving off with VFFT_WISDOM_WRITE=0, which is read once. With
  * saving off, winners stay in memory for the process. */
@@ -1740,7 +1746,7 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
     return h;
 }
 
-#include "vfft_memory.h" //! vfft_malloc, vfft_free, vfft_alignment and the plan's buffers
+#include "vfft_memory.h" // vfft_malloc, vfft_free, vfft_alignment and the plan's buffers
 /* The measurement scope for a caller's own timing: vfft_measure_begin, vfft_measure_end and the
  * rest. */
 #include "vfft_measure.h"
@@ -1932,7 +1938,7 @@ static const char *_vfft_plan_route(vfft_plan p)
               || h->zts_blu
 #endif
               ))
-        return "zts";   //! zturn-ts, the engine of the split layout
+        return "zts"; //! zturn-ts, the engine of the split layout
     if (!h || h->layout != (int)VFI_LAYOUT_IL)
         return "-";
     /* A real plan of rank 3: its structure and the form of its first axis. A plan that
@@ -2087,7 +2093,7 @@ static size_t vfft__fp_node(const struct vfft_plan_s *h, int depth,
     if (h->zrm)
         FP__ADD(" zrm=rn1");
     if (h->zfsr)
-        FP__ADD(" zfsr=[%dx%d]", h->zfsr->N1, h->zfsr->N2);   //! its child plan follows below
+        FP__ADD(" zfsr=[%dx%d]", h->zfsr->N1, h->zfsr->N2); //! its child plan follows below
     if (h->zrf)
     {
         char cs[48];
@@ -2186,4 +2192,4 @@ void vfft__fp_counters(long *out6)
 
 #undef FP__P
 #undef FP__ADD
-#endif //! VFFT_FINGERPRINT
+#endif // VFFT_FINGERPRINT

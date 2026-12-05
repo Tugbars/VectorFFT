@@ -1,47 +1,53 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* vfft_cfg.h -- THE REQUEST AS THE ENGINES READ IT (2026-10-15, the public API's version 2).
+/*!
+ * @file vfft_cfg.h
+ * @brief The internal request: what a create is asked for, as the code below the public API reads it.
  *
- * The public configuration (include/vfft.h, vfft_config_t) is translated once, at the front
- * door (vfft_api.h), into this struct, and every tier, engine and child create below the door
- * reads only this one. Its constants are the library's own vocabulary and keep the meanings the
- * engines were written against: a zeroed vfft_cfg_t is SPLIT, IN PLACE, the layout's own order,
- * the pool's thread setting -- the opposite of a zeroed public config, which is why the two
- * never share a struct. A child create (a tier's row plan, a composite's inner) builds one of
- * these directly and calls _vfft_create_cfg(); nothing below the door calls vfft_create().
+ * Why the library has a request of its own. The public configuration (vfft_config_t,
+ * include/vfft.h) is made for a caller: its zero value is the common case, an interleaved,
+ * out-of-place transform in natural order on one thread. This struct is made for the code. It
+ * carries the wisdom store to plan with and the permissions that a nested create inherits,
+ * and its values are the ones that the engines test. Its zero value means something else
+ * (split, in place, the layout's own order, the pool's thread setting), which is why the two
+ * never share a struct. vfft_api.h translates the one into the other, once. A plan that needs
+ * a child plan fills one of these itself and calls _vfft_create_cfg (vfft.c); nothing below
+ * the public API calls vfft_create.
  *
- * Safe to include from a tool that tests the library's internal laws (the policy gate): types
- * and constants only, no function. */
+ * This file holds types and constants only, so a tool that tests the planning policy can
+ * include it alone.
+ */
 #ifndef VFFT_CFG_H
 #define VFFT_CFG_H
-#include "vfft_prec.h" /* vfft_real: the element type of this unit (FP32: vfftf.c) */
+#include "vfft_prec.h" // vfft_real: double, or float in the float library
 
 #include <stddef.h>
-#include "vfft.h"   /* vfft_transform_t, vfft_dir_t, VFFT_BATCH_* (the batch values are shared) */
+#include "vfft.h" // the transform, direction and batch values, which both structs share
 
-typedef struct vfft_wisdom_s vfft_wisdom;   /* a wisdom store: the library's, a directory's, a child's */
+typedef struct vfft_wisdom_s vfft_wisdom; //!< a wisdom bundle (common/plan/vfft_internal.h)
 
-/* placement */
+//! The placement.
 enum
 {
     VFFT_INPLACE = 0,
     VFFT_OUTOFPLACE = 1
 };
-/* how thoroughly a miss is measured */
+//! How thoroughly a create measures when it finds no stored choice.
 typedef enum
 {
     VFFT_MEASURE = 0,
     VFFT_PATIENT,
     VFFT_EXHAUSTIVE
 } vfft_rigor_t;
-/* the complex layout */
+//! The layout of complex data.
 enum
 {
     VFI_LAYOUT_SPLIT = 0,
     VFI_LAYOUT_IL = 1
 };
-/* the output order: DEFAULT is the layout's own (natural for INTERLEAVED at every rank and for
- * SPLIT at 1D, the scrambled comb for SPLIT at rank 2 and above) */
+/*! The order of the output. The default is the layout's own order: natural for an interleaved
+ *  plan at every rank and for a split plan at rank 1, scrambled for a split plan of rank 2
+ *  and above. */
 enum
 {
     VFI_ORDER_DEFAULT = 0,
@@ -49,23 +55,28 @@ enum
     VFI_ORDER_SCRAMBLED = 2
 };
 
+//! The request of one create.
 typedef struct
 {
     vfft_transform_t transform;
-    int placement;     /* VFFT_INPLACE / VFFT_OUTOFPLACE */
-    int rigor;         /* vfft_rigor_t */
-    int dims;          /* 1..7; 0 is 1D */
+    int placement;       //!< VFFT_INPLACE or VFFT_OUTOFPLACE
+    int rigor;           //!< a vfft_rigor_t
+    int dims;            //!< the rank, 1 to 7; 0 means 1
+    //! The extents, n[0] first.
     int n[7];
+    //! The batch count; at least 1.
     size_t howmany;
-    int owned_buffers; /* the plan chooses its pitch or lane stride (VFFT_FLAG_OWN_PITCH) */
-    int nthreads;      /* 0 = the pool's setting */
-    int order;         /* VFI_ORDER_* */
-    int layout;        /* VFI_LAYOUT_* */
-    int batch_geom;    /* VFFT_BATCH_* */
-    vfft_wisdom *wisdom; /* NULL = the library's store */
+    int owned_buffers;   //!< 1: the plan chooses its own row pitch (VFFT_FLAG_OWN_PITCH)
+    int nthreads;        //!< 0: the pool's setting
+    int order;           //!< a VFI_ORDER_ value
+    int layout;          //!< a VFI_LAYOUT_ value
+    int batch_geom;      //!< a VFFT_BATCH_ value
+    vfft_wisdom *wisdom; //!< the store to plan with; NULL: the library's own
+    //! 1: measure again, even where a choice is stored.
     int recalibrate;
-    int wisdom_write;  /* set by the create: whether a winner is saved */
+    int wisdom_write;    //!< set by _vfft_create_cfg: 1 when winners may be saved to the store's files
+    //! 1: an out-of-place plan may overwrite its input.
     int destroy_input;
 } vfft_cfg_t;
 
-#endif /* VFFT_CFG_H */
+#endif // VFFT_CFG_H

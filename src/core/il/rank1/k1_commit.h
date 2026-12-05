@@ -1,70 +1,71 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* k1_commit.h - the K=1 plan's replay, race, and commit.
+/*!
+ * @file k1_commit.h
+ * @brief How one 1D complex transform gets its plan: replayed from the wisdom store, or measured
+ *        and recorded.
  *
- * How a single-transform cell gets its plan: consult wisdom, and on a miss race
- * the candidates and bank the winner.
+ * Why every choice follows one order. Each choice in this file (the engine, its factorization,
+ * its kernel forms, its use of the threads) is settled in the same order:
  *
- * THE PRECEDENCE LADDER, WHICH IS THE WHOLE POINT
- * ----------------------------------------------
- * Every decision in this file follows the same order, and the order is the
- * design:
+ *   1. An environment variable that names the choice wins, and its result is never stored. It
+ *      is for experiments: if experiments wrote to the store, one session would spoil every
+ *      later run.
+ *   2. A stored row is honoured. Having measured once is the point of the store.
+ *   3. With no row, the candidates are built as complete plans and timed, and the winner is
+ *      recorded.
+ *   4. A default by rule serves only where nothing above applies.
  *
- *   1. an ENV pin      - beats everything, and NEVER banks. An override is an
- *                        experiment; if experiments wrote to the store, one
- *                        debugging session would poison every later run. That
- *                        is the tcut law.
- *   2. a BANKED verdict - honoured at every rigor tier. Banking it is the point
- *                        of having measured it once.
- *   3. RACE and BANK    - on a miss, build the candidates as finished plans,
- *                        time them, keep the winner, write it down.
- *   4. a STRUCTURAL default - only when nothing above applies.
+ * Why a replay measures nothing. A create that finds its row builds the plan from it and reads
+ * no clock. Only a create without a row, or one asked to measure again, times anything. That
+ * keeps a create fast once the store is filled, and it lets a test compare the plans of two
+ * builds: a create that measured during the comparison would carry the clock in its result.
  *
- * A REPLAY MEASURES NOTHING
- * -------------------------
- * A hit reconstructs the plan from the banked record without touching a
- * clock; only a miss (or recalibrate) races. That is what makes a warmed store
- * cheap, and what makes the harness's replay-purity assertion meaningful: a
- * cell that races during what should be a replay has the clock inside its own
- * baseline.
- *
- * _k1_il2p_apply_kv IS NOT A RACE
- * -------------------------------
- * It applies a banked kind-3 il_kv verdict - the leaf/mid kernel FORM pair -
- * and measures nothing. The race that produced that verdict lives offline in
- * dp_planner_il.h and never runs at create. An il_kv of 0 keeps create's own
- * structural default (blocked at R>=32).
- *
- * Worth knowing: il_kv has NO fingerprint field, so two plans differing only in
- * kernel form fingerprint identically and the baseline harness cannot see a
- * change here. This is one of the few places in the tree where obj_equiv is the
- * only guard.
- *
- * INCLUSION CONTRACT
- * ------------------
- * Include after the engine prelude, after vfft_internal.h, and AFTER
- * _vw2_persist - the bankers call it, and it stays in vfft.c. Same back-edge as
- * zr2c_build.h has; both would be freed by moving _vw2_persist to support/.
+ * In reading order:
+ * @verbatim
+ *   _k1_il2p_apply_kv, _k1_il3p_apply_kv     put a row's kernel forms on a pair or a chain
+ *   _ilprime_create_banked                   the prime engine: its method and its inner
+ *                                            transform, replayed or raced
+ *   _k1_il_plan_race                         the race of every engine for one length
+ *   _k1_il_candidate                         the engine of an in-place plan, from its row
+ *   _ilfd_, _ztt_, _ilpr_mt_replay_or_race   how one engine uses its threads
+ *   _k1fs_replay, _k1fs_mt_split_race        the four-step: its split, on one thread and on T
+ *   _k1_il_t_race                            the whole choice again, at T threads
+ * @endverbatim
+ * Where it sits: vfft.c includes this file after the engines, after vfft_internal.h, and after
+ * _vw2_persist, which the functions here call to save what they record.
  */
 #ifndef VFFT_IL_K1_COMMIT_H
 #define VFFT_IL_K1_COMMIT_H
-#include "vfft_prec.h" /* vfft_real: the element type of this unit (FP32: vfftf.c) */
+#include "vfft_prec.h" // vfft_real: double, or float in the float library
 
 #include <stdlib.h>
 #include <string.h>
 
-#include "vfft_internal.h"                  /* struct vfft_plan_s / vfft_wisdom_s */
-#include "il2p.h"                           /* the Bailey pair plan + kernel resolvers */
-#include "il_prime.h"                       /* the prime IL engine */
-#include "il/wisdom/wisdom2_oop_il.h"      /* the kind-3 IL codecs */
-#include "common/wisdom/wisdom2_oop_legacy.h" /* the kill switch's legacy line */
-#include "common/support/race.h"                   /* the shared race body */
+#include "vfft_internal.h"                    // the plan and the wisdom bundle
+#include "il2p.h"                             // the pair and the three-stage chain
+#include "il_prime.h"                         // the prime engine
+#include "il/wisdom/wisdom2_oop_il.h"         // the wisdom rows of a 1D interleaved transform
+#include "common/wisdom/wisdom2_oop_legacy.h" // the older table format
+#include "common/support/race.h"              // the race
 
-/* the CHAIN3 twin of _k1_il2p_apply_kv: the banked three-slot il_kv on the
- * chain3 row overrides the create's structural defaults; env VFFT_IL_KV /
- * VFFT_IL_BKV pin. Returns 1 when a BANKED form names a kernel this build
- * does not have (the row is empty: the door re-races the cell), else 0; an
- * env pin never counts. */
+/*!
+ * @brief Puts the kernel forms of a wisdom row on a three-stage chain.
+ *
+ * A chain is built with default kernels. Which form of each kernel is fastest was measured and
+ * stands in the row, so the row's forms replace the defaults. The backward direction has a row
+ * of its own, because the two directions do not agree on the fastest forms. The environment
+ * variables VFFT_IL_KV and VFFT_IL_BKV are applied last and win.
+ *
+ * @param p   the chain; NULL does nothing
+ * @param ke  the row, or NULL
+ * @param st  the store, for the row of the backward direction; or NULL
+ * @param N   the length
+ * @param ip  1 for an in-place plan
+ * @return 1 when a stored form names a kernel that this build does not have: the row is then
+ *         stale, and the create measures the configuration again. Else 0. A form from the
+ *         environment never counts.
+ */
 static int _k1_il3p_apply_kv(vfft_il3p_plan_t *p,
                              const vfft_oop_il_entry_t *ke,
                              const vw2_store_t *st, int N, int ip)
@@ -74,8 +75,7 @@ static int _k1_il3p_apply_kv(vfft_il3p_plan_t *p,
         return 0;
     if (ke && vfft_il3p_apply_kv_forms(p, ke->il_kv) != 0)
         bad = 1;
-    /* the BACKWARD cell: its own dir=bwd row, validated against the chain it
-     * was raced at; outside the ke guard like the pair's */
+    //! The backward direction: its own row, used only when it was measured for this same chain.
     if (st)
     {
         int c3[3] = { 0, 0, 0 };
@@ -97,54 +97,45 @@ static int _k1_il3p_apply_kv(vfft_il3p_plan_t *p,
     return bad;
 }
 
-/* Returns 1 when a BANKED form (the row's il_kv, or its matching dir=bwd
- * row's) names a kernel this build does not have -- the row is empty and the
- * door re-races the cell -- else 0. An env pin never counts. */
+/*!
+ * @brief Puts the kernel forms of a wisdom row on a pair.
+ *
+ * As for the chain: the measured forms replace the defaults that the pair was built with. A
+ * stored form can also name the plain kernel where the default is a blocked one, so that a
+ * machine on which the plain kernel is faster can say so in its row.
+ *
+ * @param p   the pair; NULL does nothing
+ * @param ke  the row, or NULL
+ * @param st  the store, for the row of the backward direction; or NULL
+ * @param N   the length
+ * @param ip  1 for an in-place plan
+ * @return 1 when a stored form names a kernel that this build does not have; else 0
+ */
 static int _k1_il2p_apply_kv(vfft_il2p_plan_t *p,
                              const vfft_oop_il_entry_t *ke,
                              const vw2_store_t *st, int N, int ip)
 {
     int bad = 0;
-    /* Wisdom variant verdict — runs AFTER create, so it OVERRIDES the
-     * structural blocked default (il2p.h): a banked per-cell measurement
-     * always outranks the structural rule. Nibble VFFT_IL_KV_MONO (0xF)
-     * forces the monolithic kernel back — required since blocked became
-     * the R>=32 default, so a platform where blocked measures slower
-     * stays expressible as a verdict rather than only as an env. */
     if (!p)
         return 0;
-    if (ke && vfft_il2p_apply_kv_forms(p, ke->il_kv) != 0) /* shared nibble semantics —
-                                                            * one definition (il2p.h),
-                                                            * planner uses the same fn */
+    if (ke && vfft_il2p_apply_kv_forms(p, ke->il_kv) != 0) //! the same form codes as the planner uses (il/rank1/il2p.h)
         bad = 1;
-    /* BACKWARD arm. The backward kernel-variant verdict is its
-     * OWN CELL, keyed `dir=bwd`, rather than more il_kv bits: wisdom2 keys
-     * DIRECTION and does not key kernel forms. Deliberately outside the `ke`
-     * guard - the backward pick does not depend on a forward wisdom hit. No
-     * record => no-op, and il2p.h's apply_blocked_default_bwd structural
-     * pick stands.
-     *
-     * The two directions genuinely disagree, which is why this is a separate
-     * verdict and not a shared one: at N=1024 the raced forward and backward
-     * winners for the same 32.32 plan are different variant codes. */
+    /* The backward direction has a row of its own (dir=bwd): the store keys the direction, and
+     * the two directions measure different forms as fastest. It does not depend on a forward
+     * row. With no row, the default forms of the backward direction stand. */
     if (st)
     {
-        /* 🔴 PAIR CHECK, not just a lookup. A variant code names kernels
-         * for ONE radix pair; the forward winner can move (a re-race, a
-         * different machine, a hand-edited line) without this record being
-         * re-raced, and applying a 32x32 verdict to a 64x16 plan would
-         * install kernels whose counts do not match the plan's slots.
-         * Mismatch => ignore the record and keep the structural default,
-         * which is always correct if slower. */
+        /* The stored forms belong to one pair of radices. The forward choice can change
+         * without the backward row being measured again, and forms for 32 x 32 on a pair of
+         * 64 x 16 would install kernels that do not fit. A row for another pair is ignored. */
         int bR1 = 0, bR2 = 0;
-        int bkv = vw2_oop_lookup_k1_bwd_pl(st, N, &bR1, &bR2, ip ? VW2_PL_IP : VW2_PL_OOP);   /* -1 = no row */
+        int bkv = vw2_oop_lookup_k1_bwd_pl(st, N, &bR1, &bR2, ip ? VW2_PL_IP : VW2_PL_OOP); //! -1: no row
         if (bkv >= 0 && bR1 == p->R1 && bR2 == p->R2 &&
             vfft_il2p_apply_kv_forms_bwd(p, bkv) != 0)
             bad = 1;
     }
-    /* Env applied LAST — it beats the banked verdict (racing hook). Packed
-     * nibbles: VFFT_IL_KV=0x25 => mid 5, leaf 2 (VFFT_IL_KV_PACK, il2p.h).
-     * See docs/design/vfft_front_door.md. */
+    /* The environment last: it wins over the row. VFFT_IL_KV packs two form codes
+     * (VFFT_IL_KV_PACK, il/rank1/il2p.h). */
     {
         const char *e = getenv("VFFT_IL_KV");
         if (e && e[0])
@@ -158,8 +149,7 @@ static int _k1_il2p_apply_kv(vfft_il2p_plan_t *p,
     return bad;
 }
 
-/* the two arms of the (R1,R2) ordering race: two il2p plans on one
- * aliased buffer, re-seeded before every burst */
+//! One candidate of the race between a pair and the same pair with its radices swapped.
 typedef struct { vfft_il2p_plan_t *p; vfft_real *rz, *r0; size_t nb; } _k1ord_arm_t;
 static void _k1ord_arm_run(void *v)
 {
@@ -171,52 +161,47 @@ static void _k1ord_reseed(void *v)
     _k1ord_arm_t *c = (_k1ord_arm_t *)v;
     memcpy(c->rz, c->r0, c->nb);
 }
-static int _k1fs_row_sb(struct vfft_wisdom_s *W, int N, int ip, int il_kv, int *chain, int *form); /* below, with the threaded arm */
+static int _k1fs_row_sb(struct vfft_wisdom_s *W, int N, int ip, int il_kv, int *chain, int *form); //!< defined below
 static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                              int N, vfft_il2p_plan_t **il2p_out,
                              vfft_il3p_plan_t **il3p_out,
                              vfft_ilfd_plan_t **ilfd_out,
                              vfft_ztt_plan_t **ztt_out,
                              vfft_k1fs_plan_t **fs_out,
-                             vfft_ilprime_plan_t **ilp_out); /* defined below */
+                             vfft_ilprime_plan_t **ilp_out); //!< defined below
 
-/* ── THE PRIME CELL'S INNER, RACED ──
- * A prime N is a convolution done with an FFT of length M (Rader: N - 1;
- * Bluestein: any even M >= 2N - 1 -- the next power of two and the smallest
- * smooth sizes, vfft_policy_ilprime_blue_m). The prime cell RACES its
- * inner rather than borrowing M's own verdict (M standalone is not M inside
- * a convolution, and racing M's cell nested inside N's create is what
- * _k1_il_dp_busy forbids): every buildable (method, inner) pair, built
- * directly from a descriptor (no planner call, so the lock is never
- * touched), timed on the WHOLE convolution, the winner banked on the prime
- * cell's OWN row and replayed from there. */
+/*!
+ * @brief The inner transform of the prime engine: which engine, and its factorization.
+ *
+ * The prime engine turns a transform of a length N that no chain serves into a convolution,
+ * and computes that with a transform of another length M: N - 1 by Rader's method, any even M
+ * of 2N - 1 or more by Bluestein's. The inner transform is chosen by measuring the whole
+ * convolution with each candidate. It is not taken from the row that M has as a transform of
+ * its own: a transform inside a convolution does not behave as it does alone, and measuring
+ * M's own configuration from inside N's create would nest one race in another. So every
+ * candidate is built directly from one of these descriptions, without the planner.
+ */
 typedef struct {
-    int kind;                       /* 1 = il2p pair, 2 = il3p chain, 3 = ZTURN-T, 4 = the four-step at M (2026-10-12),
-                                     * 5 = the flat DIT at M with a Rader stage (2026-10-13) */
-    int R1, R2;                     /* 1; 4: the split N1 x N2 */
-    int fl[VFFT_ILFD_MAX_K], fln;   /* 5: the flat chain, its prime above the pool a Rader stage */
-    int cR2, cA, cB;                /* 2 */
-    int zt[VFFT_ZTT_MAX_NF], ztn;   /* 3: the chain */
-    int tw;                         /* 3: the tile, 0 = untiled */
-    int failed;                     /* THIS descriptor could not build: the create's
-                                     * structural fallback then served, and the plan
-                                     * must be discarded -- never a silent substitute */
-    /* kind 4, THE FOUR-STEP INNER (field trial items 1/13): its 2D child is
-     * a raced plan of its own (k1_fourstep.h, THE CHILD'S OWN STORE). In the
-     * race every candidate's child builds on ONE private store (S, the K=1
-     * race's own recipe: the row cells warmed into it first); the winner's
-     * child rides on the cell's row under fs_ and a replay seeds a private
-     * store from that row (row). An own build with neither (grew) raced the
-     * child in the plan's private store and says so. */
-    const vw2_rec_t *row;           /* 4: the banked row carrying the child's fs_ tokens, or NULL */
-    struct vfft_wisdom_s *S;        /* 4: the race's private store, or NULL (an own store) */
-    struct vfft_wisdom_s *seed;     /* 4: a seeded private store the plan takes over (a composite's replay); consumed */
-    int grew;                       /* 4: the child did not replay from `row` / `seed` */
-    int T;                          /* 4: the thread count the four-step is built at (0 or 1: one thread). A c2c cell at
-                                     * T > 1 builds it at T, its child's rows keyed at T: the four-step's threaded form
-                                     * (2026-11-18; one thread, 1000003 and 4000037 ran 1.0x at every T) */
+    //! 1 pair, 2 three-stage chain, 3 ZTURN-T, 4 four-step, 5 flat chain with a Rader stage.
+    int kind;
+    int R1, R2;                   //!< kinds 1 and 4: the two factors
+    int fl[VFFT_ILFD_MAX_K], fln; //!< kind 5: the flat chain
+    int cR2, cA, cB;              //!< kind 2
+    int zt[VFFT_ZTT_MAX_NF], ztn; //!< kind 3: the chain
+    int tw;                       //!< kind 3: the tile width; 0 for none
+    int failed;                   //!< set when this description could not be built: the plan is discarded, not replaced
+    /*! Kind 4. The 2D child plan of a four-step is itself measured. In a race, the children of
+     *  all candidates are planned in one private store (S). The winner's child is written on
+     *  the configuration's row, and a replay plans it in a private store filled from that row
+     *  (row). */
+    const vw2_rec_t *row;       //!< kind 4: the stored row that carries the child, or NULL
+    struct vfft_wisdom_s *S;    //!< kind 4: the private store of the race, or NULL
+    struct vfft_wisdom_s *seed; //!< kind 4: a filled private store that the plan takes over; used once
+    int grew;                   //!< kind 4: 1 when the child was not rebuilt from row or seed and had to be measured
+    int T;                      //!< kind 4: the thread count that the four-step is built for; 0 or 1 means one
 } _ilprime_inner_desc_t;
 
+//! Writes a description as the two texts that a wisdom row stores: the kind and the factorization.
 static void _ilprime_desc_str(const _ilprime_inner_desc_t *d, char *kind, size_t ksz, char *shape, size_t ssz)
 {
     if (d->kind == 1) { snprintf(kind, ksz, "2p"); snprintf(shape, ssz, "%d.%d", d->R1, d->R2); }
@@ -239,6 +224,7 @@ static void _ilprime_desc_str(const _ilprime_inner_desc_t *d, char *kind, size_t
             off += snprintf(shape + off, ssz - (size_t)off, "%s%d", q ? "." : "", d->zt[q]);
     }
 }
+//! Reads a description back from those two texts. Returns 0 when they do not parse.
 static int _ilprime_desc_parse(_ilprime_inner_desc_t *d, const char *kind, const char *shape, int tw)
 {
     memset(d, 0, sizeof *d);
@@ -280,12 +266,19 @@ static int _ilprime_desc_parse(_ilprime_inner_desc_t *d, const char *kind, const
     return 0;
 }
 
-/* THE FOUR-STEP INNER at M (kind 4): the SCRAMBLED class, out of place, at
- * d->T threads (one by default), form 0, on the race's shared private store
- * (d->S: the plan does not own it) or on an own store seeded from the banked
- * row's fs_ tokens (_k1fs_build_own; with no row, or stale tokens, the child
- * races there and d->grew says so). The request the child sees is the inner's
- * own: c2c, MEASURE, nothing persisted. */
+/*!
+ * @brief Builds a four-step as the inner transform of the prime engine.
+ *
+ * The four-step runs in scrambled order and out of place. A convolution transforms forward
+ * and back, so any order that the backward transform accepts will do, and scrambled order
+ * saves the pass that would put the output in natural order. Its 2D child plan is planned in
+ * the store that the description names: the store of the race, a store filled by the caller,
+ * or one filled from the stored row.
+ *
+ * @param M  the length
+ * @param d  the description; d->grew is set when the child had to be measured
+ * @return the plan, or NULL
+ */
 static vfft_k1fs_plan_t *_ilprime_fs_inner_build(int M, _ilprime_inner_desc_t *d)
 {
     vfft_cfg_t cc;
@@ -303,8 +296,9 @@ static vfft_k1fs_plan_t *_ilprime_fs_inner_build(int M, _ilprime_inner_desc_t *d
         cc.wisdom = (vfft_wisdom *)d->S;
         return vfft_k1fs_create(M, d->R1, d->R2, 1, d->S, &cc, 0, T, 0, NULL, 0);
     }
+    //! A store filled by the caller: the plan owns it from here on.
     if (d->seed)
-    {   /* a composite's replay (zr2c): the child's rows seeded by the caller; the plan owns the store from here */
+    {
         cc.wisdom = (vfft_wisdom *)d->seed;
         p = vfft_k1fs_create(M, d->R1, d->R2, 1, d->seed, &cc, 0, T, 0, NULL, 0);
         if (p)
@@ -319,7 +313,8 @@ static vfft_k1fs_plan_t *_ilprime_fs_inner_build(int M, _ilprime_inner_desc_t *d
     d->grew = (p != NULL) && (grew || !d->row);
     return p;
 }
-/* the provider: exactly ONE inner, from a descriptor -- never a guess */
+/*! Builds the one inner transform that a description names. Returns 0, and marks the
+ *  description, when it cannot be built. */
 static int _ilprime_inner_from_desc(int M, _ilprime_inner_t *in, void *v)
 {
     _ilprime_inner_desc_t *d = (_ilprime_inner_desc_t *)v;
@@ -331,8 +326,9 @@ static int _ilprime_inner_from_desc(int M, _ilprime_inner_t *in, void *v)
         if (in->fs) return 1;
     }
     else if (d->kind == 5)
-    {   /* the flat chain at M, natural class, both directions; the Rader stage's own
-         * inner is the engine's pick (il_rader_stage.h) */
+    {
+        /* The flat chain at M, in natural order. Its Rader stage chooses its own inner transform
+         * (il/rank1/il_rader_stage.h). */
         vfft_ilfd_plan_t *fp = vfft_ilfd_create_chain(M, d->fl, d->fln);
         if (fp && !fp->bwd_ok) { vfft_ilfd_destroy(fp); fp = NULL; }
         if (fp) { in->fd = fp; return 1; }
@@ -359,17 +355,18 @@ static int _ilprime_inner_from_desc(int M, _ilprime_inner_t *in, void *v)
     return 0;
 }
 
-/* THE POOL at length M: every legal il2p pair (the structural rule's own
- * loop, minus its "pick the most balanced"), the il3p default chain, and
- * ZTURN-T's registry chains at M untiled and at each legal tile -- the K=1
- * planner's own ZTURN-T pool (_il_dp_enumerate_ztt_ord), scrambled class:
- * the convolution is a matched roundtrip in any order. A pool, not a rule:
- * nothing in it is a default. */
-/* THE FLAT CHAINS WITH A RADER STAGE at M (2026-10-13): where M carries exactly
- * one prime factor above the chain pool, every radix set of M over the flat
- * pool with that prime fixed first (after the lone 2 where one leads: then it
- * is the second, a Rader stage with pre-twiddles), each set in the chain
- * search's two orders. This is what a Rader inner at N - 1 = 2 . 3 . 683 is. */
+/*!
+ * @brief Lists the flat chains with a Rader stage for a length M.
+ *
+ * They exist where M has exactly one prime factor above the radices of the flat chain. That
+ * prime becomes a Rader stage, placed first, or second after a single factor 2. This is what
+ * an inner transform at N - 1 = 2 x 3 x 683 needs.
+ *
+ * @param M    the length
+ * @param out  receives the descriptions
+ * @param max  the room in out
+ * @return how many were written
+ */
 static int _ilprime_fd_chains(int M, _ilprime_inner_desc_t *out, int max)
 {
     vfft_chain_engine_t e;
@@ -417,6 +414,19 @@ static int _ilprime_fd_chains(int M, _ilprime_inner_desc_t *out, int max)
     return n;
 }
 
+/*!
+ * @brief Lists every candidate for the inner transform at a length M.
+ *
+ * The list is a pool to measure, not a ranking: every pair of radices that has kernels, the
+ * default three-stage chain, the ZTURN-T chains with and without tiles, the flat chains with a
+ * Rader stage, and the splits of the four-step. A list that was cut for want of room says so,
+ * because a missing candidate changes what the race can find.
+ *
+ * @param M    the length
+ * @param out  receives the descriptions
+ * @param max  the room in out
+ * @return how many were written
+ */
 static int _ilprime_inner_cands(int M, _ilprime_inner_desc_t *out, int max)
 {
     int n = 0, dropped = 0;
@@ -444,13 +454,10 @@ static int _ilprime_inner_cands(int M, _ilprime_inner_desc_t *out, int max)
         }
     }
 #ifdef VFFT_ZTT_H
-    /* ZTURN-T from the K=1 PLANNER'S OWN enumerators (never a second copy of
-     * the registry walk and the tile ladder). Two grammars, each with its own
-     * ladder: the pow2 registry, and the 2^a*odd chain grammar. The second one
-     * is the point -- Rader's inner sits at M = N - 1, which is a power of two
-     * only at a Fermat-shaped prime, so without the odd grammar Rader offers
-     * NOTHING at 8191, 12289 and 40961 and the cell banks Bluestein unopposed.
-     * Scrambled class: a convolution is a matched roundtrip in any order. */
+    /* ZTURN-T, from the planner's own lists: the chains of a power of two, and the chains of an
+     * odd number times a power of two. The second kind matters. Rader's inner length N - 1 is
+     * rarely a power of two, and without those chains Rader's method would have no candidate
+     * at many primes, and Bluestein's would win unopposed. */
     {
         static vfft_il_cand_t buf[VFFT_IL_DP_MAX_CAND];
         vfft_il_cand_sink_t sink;
@@ -470,16 +477,14 @@ static int _ilprime_inner_cands(int M, _ilprime_inner_desc_t *out, int max)
             for (q = 0; q < buf[i].il_zt_n; q++) out[n].zt[q] = buf[i].il_zt[q];
             n++;
         }
-        dropped += sink.dropped;   /* the planner's own cap, reported here too */
+        dropped += sink.dropped;                      //! the planner's own limit, reported with ours
     }
 #endif
-    if (!getenv("VFFT_RD_ONE_LEVEL"))   /* the test of 2026-10-17: no second Rader level under the prime cell */
-        n += _ilprime_fd_chains(M, out + n, max - n);   /* the flat chains with a Rader stage (2026-10-13) */
+    if (!getenv("VFFT_RD_ONE_LEVEL"))                 //! VFFT_RD_ONE_LEVEL: no Rader stage inside the prime engine
+        n += _ilprime_fd_chains(M, out + n, max - n); //! the flat chains with a Rader stage
+    //! The four-step, for a length above those of ZTURN-T: each of its splits is a candidate.
     if (vfft_k1fs_band_t(M, 1))
-    {   /* THE FOUR-STEP's splits at M (2026-10-12): the lengths past ZTURN-T's
-         * ceiling, pow2 and not -- the engine's own ladder, each split an arm
-         * (a Rader inner N - 1 with a prime factor past the chain radices takes
-         * the prime sides since 2026-11-20: 8388616 = 136 x 61681 for 8388617) */
+    {
         int n1[8], n2[8], ns = vfft_k1fs_splits(M, n1, n2, 8), i;
         for (i = 0; i < ns; i++)
         {
@@ -488,24 +493,23 @@ static int _ilprime_inner_cands(int M, _ilprime_inner_desc_t *out, int max)
             out[n].kind = 4; out[n].R1 = n1[i]; out[n].R2 = n2[i]; n++;
         }
     }
-    if (dropped)   /* the no-silent-caps law */
+    if (dropped) //! a list that was cut says so
         _vfft_warn("ilprime inner pool capped at %d (%d candidate(s) dropped) at M=%d", max, dropped, M);
     return n;
 }
 
-/* the length an inner descriptor transforms: the product of its shape (Bluestein's M, which the
- * banked shape carries, so a row replays at the size it was raced at) */
+//! The length that a description transforms: the product of its factors.
 static int _ilprime_desc_len(const _ilprime_inner_desc_t *d)
 {
     int q, m = 1;
-    if (d->kind == 1 || d->kind == 4) return d->R1 * d->R2;   /* the pair, the four-step's split */
+    if (d->kind == 1 || d->kind == 4) return d->R1 * d->R2; //! the pair, or the split of the four-step
     if (d->kind == 2) return d->cR2 * d->cA * d->cB;
     if (d->kind == 5) { for (q = 0; q < d->fln; q++) m *= d->fl[q]; return d->fln ? m : 0; }
     for (q = 0; q < d->ztn; q++) m *= d->zt[q];
     return d->ztn ? m : 0;
 }
-/* build the prime plan for one (method, inner); a descriptor that cannot
- * build discards the plan the structural fallback would have served */
+/*! Builds the plan of the prime engine for one method and one inner transform. Returns NULL
+ *  when the inner transform cannot be built. */
 static vfft_ilprime_plan_t *_ilprime_build_with(int N, int rader, _ilprime_inner_desc_t *d)
 {
     vfft_ilprime_plan_t *p;
@@ -517,27 +521,39 @@ static vfft_ilprime_plan_t *_ilprime_build_with(int N, int rader, _ilprime_inner
     if (p && d->failed) { vfft_ilprime_destroy(p); p = 0; }
     return p;
 }
+//! One candidate of a race between built plans of the prime engine.
 typedef struct { vfft_ilprime_plan_t *p; vfft_real *zi, *zo; } _ilprime_iarm_t;
 static void _ilprime_iarm_run(void *v)
 {
     _ilprime_iarm_t *a = (_ilprime_iarm_t *)v;
-    if (a->p->mt > 0 && vfft_ilprime_execute_mt(a->p, a->zi, a->zo, 0))   /* a plan the race at T bound threaded */
+    //! Threaded, when the plan holds a threaded form.
+    if (a->p->mt > 0 && vfft_ilprime_execute_mt(a->p, a->zi, a->zo, 0))
         return;
     if (a->p->method == 1) _ilprime_exec_rader(a->p, a->zi, a->zo, 0);
     else _ilprime_exec_bluestein(a->p, a->zi, a->zo, 0);
 }
-/* one same-run race over np live plans: the index of the fastest. T > 1: the plans run as bound at T (the race
- * at T binds each candidate's threaded form first, vfft_ilprime_mt_race), unpaced on the armed pool */
+/*!
+ * @brief Times a few built plans of the prime engine against each other.
+ *
+ * @param plans  the plans
+ * @param np     how many
+ * @param zi     the input buffer
+ * @param zo     the output buffer
+ * @param T      the thread count; above 1 the plans run in the threaded forms that they hold
+ * @return the index of the fastest
+ */
 static int _ilprime_race_plans(vfft_ilprime_plan_t **plans, int np, vfft_real *zi, vfft_real *zo, int T)
 {
     _ilprime_iarm_t ctx[VFFT_RACE_MAX_ARMS];
     vfft_race_arm_t arms[VFFT_RACE_MAX_ARMS];
     double ns[VFFT_RACE_MAX_ARMS];
-    vfft_race_proto_t proto = { 3, 1, VFFT_RACE_MIN, 1, 1, NULL, NULL, 1 };   /* min-of-3, alternated, one warm pass */ /* single-thread arms: paced (VFFT_RACE_PACE_MS) */
+    //! 3 alternating samples, the minimum; one warm-up pass; the pause of single-thread candidates.
+    vfft_race_proto_t proto = { 3, 1, VFFT_RACE_MIN, 1, 1, NULL, NULL, 1 };
     int a, w = 0;
     if (np <= 1) return 0;
+    //! Threaded candidates do not pause: the pause would park the worker threads.
     if (T > 1)
-    {   /* threaded arms: no pause (it parks the team) */
+    {
         proto.pace = 0;
         _vfft_pool_arm(T);
     }
@@ -548,9 +564,9 @@ static int _ilprime_race_plans(vfft_ilprime_plan_t **plans, int np, vfft_real *z
         arms[a].run = _ilprime_iarm_run;
         arms[a].ctx = &ctx[a];
     }
-    {   /* THE SAMPLE'S REPS: vfft_now_ns reads a 100 ns counter on Windows, so one call of a short
-         * convolution (0.5-5 us) is a few ticks; a sample is ~0.3 ms of executes from one timed call,
-         * as the 2D races size theirs (_il2d_race_reps). The arms run zi -> zo: zi never changes. */
+    /* The runs in one sample. The clock has a resolution of 100 ns on Windows, and one short
+     * convolution lasts only a few of its ticks, so a sample holds about 0.3 ms of runs. */
+    {
         double t0, est;
         _ilprime_iarm_run(&ctx[0]);
         t0 = vfft_now_ns();
@@ -566,46 +582,57 @@ static int _ilprime_race_plans(vfft_ilprime_plan_t **plans, int np, vfft_real *z
     return w;
 }
 
-/* THE POOL is complete (the K=1 planner's own at M, both methods); a plan at
- * M = 262144 costs ~22 MB, so the pool is built and raced in HEATS of
- * sixteen -- each heat's winner stays alive, the rest are destroyed -- and
- * the heat winners meet in one same-run FINAL. */
-/* 480 / 16 = 30 heat winners, inside the race body's 32-arm final. The
- * 2^a*odd grammar alone yields a few hundred chains at some M. */
+/* The candidates are raced in heats. A plan at M = 262144 takes about 22 MB, so the pool is
+ * not built all at once: each heat builds up to 16 plans, keeps its winner and destroys the
+ * rest, and the winners of the heats meet in a final. 480 candidates give 30 winners. */
 #define _ILPR_MAX_CANDS 480
 #define _ILPR_HEAT      16
 typedef struct { int rader; _ilprime_inner_desc_t d; } _ilprime_cand_t;
-static void _k1_il_fs_warm(struct vfft_wisdom_s *S, const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N);   /* below: the four-step's row cells into a store */
+//! Defined below.
+static void _k1_il_fs_warm(struct vfft_wisdom_s *S, const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N);
 
-/* the prime cell, banked: replay its OWN verdict (method + inner), else
- * race every buildable (method, inner) pair on the whole convolution and
- * bank the winner. The store off (W NULL or vw2_off_oop) races and banks
- * nothing; the env pin VFFT_ILPR_METHOD=rader|blue races only that method's
- * pool and never replays or banks. Nothing buildable: NULL, never a
- * structural default. `won` (may be NULL) receives the served inner's
- * descriptor, replayed or raced: a composite that banks the prime cell on
- * its own row (zr2c) records it from there. T = the plan's thread count:
- * at T > 1 the verdict is the one at T (below). */
-/* THE VERDICT AT T (2026-11-18, the threading census; owner: race the inners at the plan's T, bank on its row at T):
- * a cell created at T > 1 races every (method, inner) at T -- each candidate bound to its threaded form first
- * (vfft_ilprime_mt_race: serial, blocks or tiles), then timed against the others as bound -- since an inner with no
- * threaded form (the four-step, a pair) can win on one thread and lose several times over at T (r2c 205762 at T = 4:
- * the inner four-step 0.91x, the ZTURN-T inner at T = 2 and 8 1.9x and 5.9x). Its verdict replays from the cell's
- * own row at T (il_prime, il_prime_in, il_prime_sh, il_prime_tw, a four-step inner's child as fs_*: the real row's
- * tokens, wisdom2_real_il.h); the prime shard's row keeps the one-thread verdict. A race at T banks through
- * _ilpr_mt_replay_or_race (the row at T exists once the cell is built): the verdict waits here for it. */
+/*! The result of a race at T threads, kept until the row of the configuration exists. A prime
+ *  engine that is created for several threads measures its candidates at that thread count,
+ *  each in its own fastest threaded form: a candidate without a threaded form can win on one
+ *  thread and lose several times over on eight. The row at T is written later, when the plan
+ *  is complete (_ilpr_mt_replay_or_race), so the result waits here. */
 static struct
 {
-    const vfft_ilprime_plan_t *p;   /* the plan it was raced for (a plan the route race drops leaves it stale) */
-    int N, T, method;               /* method 1 = Rader, 2 = Bluestein */
+    const vfft_ilprime_plan_t *p; //!< the plan it was measured for
+    int N, T, method;             //!< method: 1 Rader, 2 Bluestein
     _ilprime_inner_desc_t d;
-    struct vfft_wisdom_s *S;        /* a four-step inner's child store (a copy of the race's), or NULL */
+    struct vfft_wisdom_s *S;      //!< the store of a four-step inner's child, or NULL
 } _ilpr_tv;
+//! Forgets the kept result.
 static void _ilpr_tv_clear(void)
 {
     _vfft_wisdom_free((vfft_wisdom *)_ilpr_tv.S);
     memset(&_ilpr_tv, 0, sizeof _ilpr_tv);
 }
+/*!
+ * @brief Creates the plan of the prime engine: replayed from its row, or measured and recorded.
+ *
+ * What is chosen is the method (Rader's or Bluestein's) together with the inner transform. A
+ * stored choice is rebuilt as it stands. Without one, every candidate that can be built is
+ * timed on the whole convolution, and the winner is recorded. Nothing is built by rule: when
+ * no candidate builds, there is no plan. On one thread the choice lives in a row of its own,
+ * which every transform that holds a prime engine reads. At T threads it lives on the row of
+ * the configuration at T.
+ *
+ * A composite length may come here too: Bluestein's method needs no prime, and Rader's method
+ * is then left out.
+ *
+ * VFFT_ILPR_METHOD=rader or =blue limits the candidates to one method. Such a create never
+ * reads the store and records nothing.
+ *
+ * @param W    the wisdom store. With NULL, or with a store that is switched off, no row is
+ *             read and none is written: the create always measures.
+ * @param cfg  the request
+ * @param N    the length
+ * @param won  receives the description of the inner transform that serves; may be NULL
+ * @param T    the thread count of the plan
+ * @return the plan, or NULL
+ */
 static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
                                                    const vfft_cfg_t *cfg,
                                                    int N, _ilprime_inner_desc_t *won, int T)
@@ -613,14 +640,12 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
     int hint = 0;
     const int store = W && !W->vw2_off_oop;
     const char *pin = getenv("VFFT_ILPR_METHOD");
-    const int pin_m = (pin && pin[0] == 'r') ? 1 : (pin && pin[0] == 'b') ? 2 : 0;   /* 1 rader, 2 bluestein */
+    const int pin_m = (pin && pin[0] == 'r') ? 1 : (pin && pin[0] == 'b') ? 2 : 0; //! 1 Rader, 2 Bluestein
     const int bank = store && !pin_m;
     if (T < 1) T = 1;
-    /* COMPOSITES COME IN TOO: Bluestein needs no primality, and the raced
-     * pool reaches as far as the ZTURN-T grammars do. The Rader ARM is
-     * excluded below. */
+    //! Several threads: the choice on the row at T. Without one, the race at T below.
     if (bank && !cfg->recalibrate && T > 1)
-    {   /* the verdict at T, on the cell's own row at T; none: the race at T below (never the one-thread verdict) */
+    {
         const int ip = (cfg->placement == VFFT_INPLACE);
         const int scr = (vfft_policy_ord_k1(cfg, N, ip) == VW2_ORD_SCR);
         const vw2_rec_t *r = vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, scr, ip ? VW2_PL_IP : VW2_PL_OOP, T);
@@ -631,15 +656,16 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
         if (pm && pk && ps && _ilprime_desc_parse(&d, pk, ps, vw2__oop_geti(r, "il_prime_tw", 0)))
         {
             vfft_ilprime_plan_t *p;
-            d.row = r;   /* a four-step inner's child replays from this row's fs_ tokens */
+            d.row = r;   //! a four-step inner rebuilds its child from this row
             if (d.kind == 4)
-                d.T = T;   /* built at T, its child's rows keyed at T (the race at T below) */
+                d.T = T; //! built for T threads, as it was measured
             p = _ilprime_build_with(N, !strcmp(pm, "rader"), &d);
             if (p)
             {
+                /* The child could not be rebuilt from the row and was measured, in the plan's
+                 * private store. The row takes the new child. */
                 if (d.kind == 4 && d.grew && p->inner.fs && p->inner.fs->own)
-                {   /* the child did not replay (a row banked before the four-step inner was built at T carries its
-                     * child at one thread): it raced at T in the plan's private store; the row takes it now */
+                {
                     const vw2_key_t key = r->key;
                     const vw2_rec_t *r2 = vw2_lookup(&W->vw2, &key);
                     if (r2 && _k1fs_row_put_child(&W->vw2, r2, p->inner.fs->own, d.R1, d.R2, 0, T) == VW2_OK)
@@ -667,12 +693,13 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
                 vfft_ilprime_plan_t *p;
                 vw2_key_t pk;
                 vw2__prime_method_key(N, &pk);
-                d.row = vw2_lookup(&W->vw2, &pk);   /* a four-step inner's child replays from this row's fs_ tokens */
+                d.row = vw2_lookup(&W->vw2, &pk); //! a four-step inner rebuilds its child from this row
                 p = _ilprime_build_with(N, hint == 1, &d);
                 if (p)
                 {
+                    //! The child was measured again: the row takes it.
                     if (d.kind == 4 && d.grew && p->inner.fs && p->inner.fs->own)
-                    {   /* the child did not replay: it raced in the plan's private store; the row takes it now */
+                    {
                         const vw2_rec_t *r = vw2_lookup(&W->vw2, &pk);
                         fprintf(stderr, "vfft: the prime cell's four-step inner at N=%d (M=%d, %dx%d) did not replay -- "
                                         "its child raced in the plan's private store\n", N, p->M, d.R1, d.R2);
@@ -687,50 +714,46 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
                     return p;
                 }
             }
-            /* a banked inner that no longer builds: race below */
+            //! A stored inner transform that does not build any more: the race below.
         }
     }
-    {   /* THE RACE */
-        static _ilprime_cand_t cands[_ILPR_MAX_CANDS];   /* off the stack */
+    //! The race.
+    {
+        static _ilprime_cand_t cands[_ILPR_MAX_CANDS]; //! static: too large for the stack
         vfft_ilprime_plan_t *fin[_ILPR_MAX_CANDS / _ILPR_HEAT + 1];
         int fin_ci[_ILPR_MAX_CANDS / _ILPR_HEAT + 1];
         int nc = 0, nfin = 0, mi, h, w, wci, nbuilt = 0, hs = _ILPR_HEAT;
-        int ncm[2] = { 0, 0 }, builtm[2] = { 0, 0 };   /* [0] = rader, [1] = bluestein */
+        int ncm[2] = { 0, 0 }, builtm[2] = { 0, 0 };   //! [0] Rader, [1] Bluestein
         vfft_real *zi, *zo;
-        struct vfft_wisdom_s *pS = NULL;   /* the four-step inners' race store */
+        struct vfft_wisdom_s *pS = NULL;               //! the private store of the four-step candidates
         vfft_cfg_t pcfg;
         for (mi = 0; mi < 2; mi++)
         {
             const int rader = (mi == 0);
-            /* Rader is prime-only (see _ilprime_create_rader): skip the arm
-             * rather than let it offer inners that can never build, which
-             * would also trip the built-none warning on every composite. */
+            //! Rader's method needs a prime N.
             if (rader && !vfft_is_prime(N)) continue;
-            if (pin_m && pin_m != (rader ? 1 : 2)) continue;   /* the env pin: that method's pool only */
-            static _ilprime_inner_desc_t pool[_ILPR_MAX_CANDS];   /* off the stack */
+            if (pin_m && pin_m != (rader ? 1 : 2)) continue;    //! the environment asked for one method
+            static _ilprime_inner_desc_t pool[_ILPR_MAX_CANDS]; //! static: too large for the stack
             int Ms[1 + VFFT_POLICY_ILPRIME_SMOOTH_M], nM, k, n, q;
-            /* The banked method is NOT a filter here: reaching this point
-             * means the row could not be replayed, so its method is a
-             * preference, not a measurement of what this build can do.
-             * A verdict that cannot be built is a miss; a miss races. */
+            /* A stored method does not filter here. To arrive here, the row could not be
+             * rebuilt, so its method says nothing about what this build can do. */
             if (rader) { Ms[0] = N - 1; nM = 1; }
-            else nM = vfft_policy_ilprime_blue_m(N, Ms, 1 + VFFT_POLICY_ILPRIME_SMOOTH_M);   /* the pow2 and the smallest smooth sizes */
+            //! The next power of two, and the smallest lengths with small factors.
+            else nM = vfft_policy_ilprime_blue_m(N, Ms, 1 + VFFT_POLICY_ILPRIME_SMOOTH_M);
             for (k = 0; k < nM; k++)
             {
                 n = _ilprime_inner_cands(Ms[k], pool, _ILPR_MAX_CANDS - nc);
-                ncm[mi] += n;   /* this method's pool: zero means it never raced */
+                ncm[mi] += n; //! the candidates of this method; zero means that it did not take part
                 for (q = 0; q < n; q++) { cands[nc].rader = rader; cands[nc].d = pool[q]; nc++; }
             }
         }
         if (nc == 0)
-            return 0;   /* nothing to build: nothing to serve, nothing to fall back to */
-        {   /* THE FOUR-STEP INNERS' CHILDREN race on ONE private store (the K=1
-             * race's own recipe, k1_fourstep.h): the row cells at every split's
-             * N2 warmed into it first, each candidate's 2D child raced there
-             * once; the winner's child is banked on the prime row below. The
-             * heat's size follows the plans' memory: a four-step inner at M
-             * holds ~64 B per point (the convolution's four M-vectors and the
-             * child's tables), a heat at most ~1 GB. */
+            return 0; //! nothing to build: no plan
+        /* The 2D child plans of the four-step candidates are planned in one private store. The
+         * row transforms of every split are created in it first, so that each child finds
+         * them. The size of a heat follows the memory of the plans: a four-step at M holds
+         * about 64 bytes for each point, and a heat stays under about 1 GB. */
+        {
             long maxM = 0;
             int q;
             for (q = 0; q < nc; q++)
@@ -748,9 +771,7 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
                     if (pS && !seen) _k1_il_fs_warm(pS, W, &pcfg, (int)m);
                     cands[q].d.S = pS;
                     if (T > 1)
-                        cands[q].d.T = T;   /* its threaded form: built at T, its child's rows keyed at T -- the c2c
-                                             * cell's row at T and a composite's in-role race alike (the real row at T
-                                             * carries the child at T, zr2c_build.h _zr2c_child_of_kid; 2026-11-19) */
+                        cands[q].d.T = T; //! built for T threads, as the plan will run it
                 }
             if (maxM > 0)
             {
@@ -764,14 +785,15 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
         if (!zi || !zo) { vfft_aligned_free(zi); vfft_aligned_free(zo); _vfft_wisdom_free((vfft_wisdom *)pS); return 0; }
         for (h = 0; h < 2 * N; h++) zi[h] = 1.0 + 1e-6 * (double)(h & 255);
         if (T > 1)
-            _vfft_pool_arm(T);   /* the race at T: every candidate's threaded form on the team */
-        /* HEATS */
+            _vfft_pool_arm(T); //! the worker threads for the race at T
+        //! The heats.
         for (h = 0; h < nc; h += hs)
         {
             vfft_ilprime_plan_t *plans[_ILPR_HEAT];
             int ci[_ILPR_HEAT], np = 0, q, a;
+            //! More heats than the final can hold: said, not hidden.
             if (nfin >= (int)(sizeof fin / sizeof fin[0]))
-            {   /* more heats than the final holds (the no-silent-caps law) */
+            {
                 _vfft_warn("ilprime N=%d: %d candidate(s) past heat %d not raced (the final holds %d heat winners)",
                            N, nc - h, h / hs, (int)(sizeof fin / sizeof fin[0]));
                 break;
@@ -781,7 +803,7 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
                 vfft_ilprime_plan_t *p = _ilprime_build_with(N, cands[q].rader, &cands[q].d);
                 if (!p) continue;
                 if (T > 1)
-                    vfft_ilprime_mt_race(p, T, NULL);   /* bound to its threaded form at T (serial where it has none) */
+                    vfft_ilprime_mt_race(p, T, NULL); //! in its fastest threaded form at T, or serial where it has none
                 plans[np] = p; ci[np] = q; np++;
                 builtm[cands[q].rader ? 0 : 1]++;
             }
@@ -793,21 +815,21 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
             fin[nfin] = plans[w]; fin_ci[nfin] = ci[w]; nfin++;
         }
         if (nfin == 0) { vfft_aligned_free(zi); vfft_aligned_free(zo); _vfft_wisdom_free((vfft_wisdom *)pS); return 0; }
-        /* THE FINAL */
+        //! The final.
         w = _ilprime_race_plans(fin, nfin, zi, zo, T);
         vfft_aligned_free(zi); vfft_aligned_free(zo);
         for (h = 0; h < nfin; h++)
             if (h != w) vfft_ilprime_destroy(fin[h]);
         wci = fin_ci[w];
-        for (h = 0; h < nc; h++) { cands[h].d.S = NULL; cands[h].d.row = NULL; }   /* the race's store dies here: no descriptor keeps it */
+        //! The store of the race ends here, and no description may keep it.
+        for (h = 0; h < nc; h++) { cands[h].d.S = NULL; cands[h].d.row = NULL; }
         if (cands[wci].d.kind == 4 && pS && fin[w]->inner.fs && !fin[w]->inner.fs->own && !bank)
-            fin[w]->inner.fs->own = _k1fs_store_dup(pS);   /* unbanked (the store off, a pin, a composite's in-role race): the plan keeps its child's store */
+            fin[w]->inner.fs->own = _k1fs_store_dup(pS); //! nothing is recorded: the plan keeps the store of its child
         {
             char kind[8], shape[64];
             _ilprime_desc_str(&cands[wci].d, kind, sizeof kind, shape, sizeof shape);
-            /* Rader's inner sits at M = N - 1; where none of its inners
-             * builds, Rader's arms vanish and the cell banks "bluestein" as
-             * though it had won a race it was alone in. Say so. */
+            /* Where no candidate of Rader's method builds, Bluestein's wins without a contest.
+             * The row would look as if it had won a race, so it is said. */
             if (ncm[0] > 0 && builtm[0] == 0)
                 _vfft_warn("ilprime N=%d: RADER offered %d inner(s) at M=%d and built NONE -- "
                            "the banked verdict is Bluestein BY DEFAULT, not by race",
@@ -821,8 +843,9 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
                         N, T, nbuilt, nfin, builtm[0], ncm[0], builtm[1], ncm[1],
                         fin[w]->method == 1 ? "RADER" : "BLUESTEIN", kind, shape, cands[wci].d.tw, fin[w]->mt,
                         !bank ? "not banked" : T > 1 ? "banked on the row at T" : "banked");
+            //! Several threads: the result waits for the row at T (_ilpr_mt_replay_or_race).
             if (bank && T > 1)
-            {   /* the verdict at T waits for the cell's row at T (_ilpr_mt_replay_or_race banks it with the arm) */
+            {
                 _ilpr_tv_clear();
                 _ilpr_tv.p = fin[w];
                 _ilpr_tv.N = N;
@@ -830,13 +853,14 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
                 _ilpr_tv.method = fin[w]->method == 1 ? 1 : 2;
                 _ilpr_tv.d = cands[wci].d;
                 if (cands[wci].d.kind == 4 && pS)
-                    _ilpr_tv.S = _k1fs_store_dup(pS);   /* the four-step inner's child, for the row's fs_ tokens */
+                    _ilpr_tv.S = _k1fs_store_dup(pS); //! the child of a four-step inner, for the row
             }
             else if (bank && vw2_prime_method_bank(&W->vw2, N, fin[w]->method == 1 ? 1 : 2,
                                                    kind, shape, cands[wci].d.tw) == VW2_OK)
             {
+                //! The child of a four-step inner goes on the row, so that a replay finds it.
                 if (cands[wci].d.kind == 4 && pS)
-                {   /* the four-step inner's child onto the prime row (fs_ tokens): a replay seeds it from there */
+                {
                     vw2_key_t pk;
                     const vw2_rec_t *r;
                     vw2__prime_method_key(N, &pk);
@@ -853,34 +877,41 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
     }
 }
 
-/* the four-step's row cells into the race's private store S BEFORE a race
- * that holds the planner (a nested race refuses, _k1_il_dp_busy): under
- * VFFT_HIGHN_PLAN=borrow (policy_il.h) the store W's banked 1D rows at each
- * split's N2, read only; a row W lacks, and every row under =scratch, races
- * as a plain 1D cell into S. The candidates' 2D children take their row
- * plans from those rows (_k1fs_child_row_store, k1_fourstep.h), so they
- * replay instead of running the door's default. Every race whose
- * pool can hold the four-step at N calls it: the K=1 race below, the prime
- * cell's inner race and the real Bluestein's. */
+//! Defined below.
 static void _k1_il_fs_warm_t(struct vfft_wisdom_s *S, const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N,
                              int T);
+/*!
+ * @brief Prepares the row transforms of the four-step candidates in a private store.
+ *
+ * A four-step of length N = N1 x N2 runs 1D transforms of length N2 as its rows, each with a
+ * plan of its own. A race that holds the planner cannot let those plans be measured inside it:
+ * a nested race is refused. So they are created here, before the race, in the private store
+ * that the candidates will plan in. With VFFT_HIGHN_PLAN=borrow, the rows that the caller's
+ * store holds are copied in and not measured.
+ *
+ * @param S    the private store
+ * @param W    the caller's store, to copy rows from; may be NULL
+ * @param cfg  the request
+ * @param N    the length of the four-step
+ */
 static void _k1_il_fs_warm(struct vfft_wisdom_s *S, const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N)
 {
     _k1_il_fs_warm_t(S, W, cfg, N, 1);
 }
-/* the same for the splits a plan at T races (the band at T: the prime sides below VFFT_K1FS_MIN_N are a threaded
- * plan's only, 2026-11-20); the row cells themselves are one-thread cells either way */
+/*! The same for the splits that a plan at T threads considers. The row transforms themselves
+ *  are plans for one thread. */
 static void _k1_il_fs_warm_t(struct vfft_wisdom_s *S, const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N,
                              int T)
 {
-    if (vfft_k1fs_band_t(N, T))   /* the prime sides too (2026-11-20) */
+    if (vfft_k1fs_band_t(N, T)) //! the lengths that the four-step serves at T
     {
         int n1[8], n2[8], ns = vfft_k1fs_splits(N, n1, n2, 8), i, j;
         int have[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
         const int borrow = vfft_policy_highn_borrow();
         if (borrow && W)
+            //! Copied rows count only when the row that the child's row plan needs is among them.
             for (i = 0; i < ns; i++)
-            {   /* borrowed: the row the child's row plan replays (in place, natural, one thread) must be among them */
+            {
                 vw2_key_t k2d, krow, kbwd;
                 int seen = 0;
                 for (j = 0; j < i; j++) if (n2[j] == n2[i]) { seen = 1; have[i] = have[j]; }
@@ -911,26 +942,21 @@ static void _k1_il_fs_warm_t(struct vfft_wisdom_s *S, const struct vfft_wisdom_s
     }
 }
 
-/* ── THE IL PLAN RACE AT CREATE ─────────────────────────────────────────────
- * A kind-3 MISS (or recalibrate) runs the IL dp planner — the whole search:
- * the solos, every legal pair x its kernel
- * forms, every legal 3-stage chain x forms, the flat / ZTURN-T / four-step /
- * prime arms, the order swap, the backward forms — and banks its verdicts
- * (the kind-3 lay=il row, the dir=bwd row) before the create replays them.
- * What serves was measured. A cold cell takes seconds; the planner logs on
- * entry. VFFT_NO_K1PLAN=1 skips it (probe hook). Returns the lines banked,
- * 0 when no race ran, or -1 OUT OF MEMORY: the planner's four planes could
- * not be held. They are secured on entry, before the row warm and the prime
- * cell, so then nothing was warmed, raced or banked; the reason is recorded
- * and the caller refuses the create (never the default plan). */
-static vfft_il_dp_context_t _k1_il_dp_ctx;      /* planning side, one create at a time */
+/*! The planner's work area: its planes and its lists of candidates. There is one, because
+ *  only one create runs at a time (the create lock, vfft.c). */
+static vfft_il_dp_context_t _k1_il_dp_ctx;
 static int _k1_il_dp_ctx_ready = 0;
-static int _k1_il_dp_busy = 0;                  /* a race in progress: nested calls refuse */
-/* the planner's planes for a race at N: held in *h unless the context already
- * covers N, at the size this door gives the context (the first create's, or
- * grown for the flat DIT's cells and the four-step's). 0, or -1 OUT OF MEMORY
- * (the reason recorded; nothing held). Allocates nothing when *h already
- * holds them. */
+static int _k1_il_dp_busy = 0; //!< 1 while a race runs: a nested race is refused
+/*!
+ * @brief Makes sure that the planner has planes for a race at length N.
+ *
+ * The planes are taken before anything else of a race, so that running out of memory refuses
+ * the create while nothing has been prepared, measured or recorded.
+ *
+ * @param h  receives the planes, unless the planner's work area already covers N
+ * @param N  the length
+ * @return 0, or -1 when out of memory (the reason is recorded)
+ */
 static int _k1_il_dp_hold(vfft_il_dp_planes_t *h, int N)
 {
     int pn;
@@ -944,59 +970,72 @@ static int _k1_il_dp_hold(vfft_il_dp_planes_t *h, int N)
                N, (double)vfft_il_dp_planes_bytes(pn) / 1048576.0);
     return -1;
 }
-/* the race CEILINGS live in planning/policy.h (L9) */
-/* bank = 0 (the race at T's own ranking, _k1_il_t_rank): the request's NATURAL class raced at one thread into the
- * context -- its routes' best left in the context's slot (dp_planner_il.h fam) -- and nothing banked; returns 1 when
- * a live candidate ranked */
+/*!
+ * @brief Measures every engine for one length and records the winner.
+ *
+ * This is the race behind a 1D complex create that found no row. The planner
+ * (il/planning/dp_planner_il.h) builds every candidate as a complete plan: the one-kernel
+ * transform, the pairs with their kernel forms, the three-stage chains, the flat chains, the
+ * ZTURN-T chains with their tile widths, the splits of the four-step, the prime engine. It
+ * checks each against a reference spectrum and times it. What a create serves afterwards was
+ * measured as a whole plan, not composed from parts.
+ *
+ * The four-step candidates and the prime engine create plans of their own while they are
+ * built. Those creates must not start a race inside this one, so their choices are settled
+ * first: the row transforms of the four-step in a private store, the prime engine before the
+ * planner starts.
+ *
+ * @param W     the wisdom store
+ * @param cfg   the request
+ * @param N     the length
+ * @param bank  1 records the winner. 0 only ranks the candidates of natural order on one
+ *              thread, and leaves the ranking in the planner's work area for the race at T
+ *              threads.
+ * @return with bank: the number of rows recorded, 0 when no race ran. Without: 1 when a
+ *         candidate was ranked. -1 when out of memory; the reason is recorded.
+ */
 static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int bank);
+//! The race that records its winner.
 static int _k1_il_plan_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N)
 {
     return _k1_il_plan_race_ex(W, cfg, N, 1);
 }
-static int _k1_il_lean_off = 0;   /* the lean race's second pass, with the whole-length cell's arm (below) */
+static int _k1_il_lean_off = 0; //!< set for the second pass of a race that left out the prime engine
 static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int bank)
 {
     vfft_il_cand_t top;
     int lines;
-    /* THE LEAN PLANNER above VFFT_K1FS_MIN_N (owner, 2026-11-20; policy_il.h, the prime sides): a composite with a
-     * prime factor past the chain radices that splits races the four-step and the flat chain, never the whole-length
-     * cell -- its arm is not built, so the race holds no prime candidate (dp_planner_il.h _il_dp_enumerate_prime).
-     * Where nothing of that race banks, the race runs again with the arm (the end of this function). */
+    /* Above the lowest length of the four-step, a composite with a large prime factor is first
+     * raced without the prime engine: the four-step and the flat chain serve it. When that
+     * race records nothing, it runs again with the prime engine (the end of this function). */
     const int lean = !_k1_il_lean_off && bank && vfft_k1fs_prime_composite(N) && vfft_k1fs_band_t(N, 1);
-    struct vfft_wisdom_s *fsS;   /* the four-step candidates' children race into it (k1_fourstep.h) */
+    struct vfft_wisdom_s *fsS;  //! the private store in which the four-step candidates plan their children
     vfft_cfg_t fscfg;
-    vfft_il_dp_planes_t planes;  /* the planner's planes, held from entry until the context takes them */
-    /* WISDOM OR RACE, never a fallback: a request names (N, layout, order,
-     * placement); the door looks that cell up and on a miss RACES the
-     * interleaved planner's pool, banks the winner and serves it. Which N
-     * race is policy.h's (ownership + budget, below). */
+    vfft_il_dp_planes_t planes; //! the planner's planes, held from here until the work area takes them
     if (!W || W->vw2_off_oop || N < 2 || getenv("VFFT_NO_K1PLAN"))
         return 0;
-    {   /* ownership + budget, one question (planning/policy.h, L1/L9) */
+    //! The policy says whether this length is measured at all (il/planning/policy_il.h).
+    {
         vfft_cell_t pc = vfft_policy_cell(cfg, N, 1, 1, 0, 1);
         if (!vfft_policy_races(&pc))
             return 0;
     }
-    /* the planner context is ONE static; the four-step's candidates create
-     * 2D children whose row plans come back through this door — a nested
-     * race would corrupt the outer one, so (a) the row cells are warmed
-     * BEFORE the race (created and destroyed once: a cold one races and
-     * banks its own row) and (b) a nested call refuses. THE CHILD'S OWN
-     * STORE (k1_fourstep.h): the row cells and every four-step candidate's
-     * 2D child race into the race's PRIVATE store, never the caller's; the
-     * winner's child is banked on its K=1 row (vfft_il_dp_emit_wisdom). */
+    /* The planner has one work area. The four-step candidates create 2D child plans, whose row
+     * plans come back to this function, and a race nested in a race would overwrite the lists
+     * of the outer one. So the row transforms are created before the race, and a nested call
+     * does nothing. */
     if (_k1_il_dp_busy)
         return 0;
-    /* THE PLANES FIRST: out of memory refuses here, before anything is
-     * warmed, raced or banked. They are held apart from the context: the
-     * nested creates below share it, and it is not touched until the check
-     * after them, so they find it (and its candidate cache) as the last create left it. */
+    /* The planes first: out of memory refuses here, before anything is prepared, measured or
+     * recorded. They are held apart from the work area until the nested creates below are
+     * done; those use the work area as the last create left it. */
     memset(&planes, 0, sizeof planes);
     if (_k1_il_dp_hold(&planes, N) != 0)
         return -1;
     fsS = _k1fs_store_new();
+    //! Out of memory for the private store: refused with that reason.
     if (!fsS)
-    {   /* OUT OF MEMORY: the four-step candidates' private store -- refused with that cause, never the default plan */
+    {
         vfft_il_dp_planes_free(&planes);
         _vfft_warn("vfft_create: C2C N=%d: out of memory (the four-step candidates' store)", N);
         return -1;
@@ -1006,26 +1045,18 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
     fscfg.wisdom_write = 0;
     fscfg.recalibrate = 0;
     _k1_il_fs_warm(fsS, W, &fscfg, N);
-    /* the PRIME arm: the prime cell built ONCE here -- a cold
-     * cell races its inner pool and banks the prime shard's row -- and lent
-     * to the race through _k1pr_ctx (dp_planner_il.h), at the lengths the
-     * band map admits it: those no chain carries (vfft_policy_prime_cell).
-     * Nowhere else is it built, so a chain-carried cell never pays its inner
-     * race. The verdict's plan is handed to the candidate after the race; a
-     * losing plan dies below. */
+    /* The prime engine is built once, here, before the planner starts, and lent to the race as
+     * one candidate. Building it measures its inner transform, which must not happen inside
+     * the race. It is built only for a length that no chain serves. A plan that loses the
+     * race is destroyed below. */
     _k1pr_release();
     if (vfft_policy_prime_cell(N) && cfg->layout == VFI_LAYOUT_IL && !lean && bank)
-    {   /* (bank 0, the ranking for the race at T: a prime cell reaches it only by the prime sides at T, and that race
-         * builds the whole-length cell at T itself -- _k1_il_t_race) */
+    {
         _k1pr_ctx.plan = _ilprime_create_banked(W, cfg, N, NULL, _vfft_plan_threads(cfg));
         _k1pr_ctx.N = _k1pr_ctx.plan ? N : 0;
     }
-    /* CHECK AGAIN: the row warm and the prime cell ran creates through this
-     * door on the same context. A create only grows it (it installs planes
-     * larger than the context it found, and a create that cannot hold them
-     * leaves the context as it was), so a context that covered N on entry
-     * still does and this check allocates nothing: the planes held since
-     * entry are kept for the context below, or freed. */
+    /* Check the planes again. The creates above may have enlarged the work area. A work area
+     * that covers N now needs no new planes, and the ones held since the start are freed. */
     if (_k1_il_dp_hold(&planes, N) != 0)
     {
         _vfft_wisdom_free((vfft_wisdom *)fsS);
@@ -1033,10 +1064,10 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
         return -1;
     }
     if (_k1_il_dp_ctx_ready && N <= _k1_il_dp_ctx.max_N)
-        vfft_il_dp_planes_free(&planes);   /* the context covers N: entry's, or grown past N by a nested create */
+        vfft_il_dp_planes_free(&planes); //! the work area covers N
     else
-    {   /* the first create's context, or grown for the flat DIT's cells and
-         * the four-step's (the candidate cache restarts, wisdom is the memory) */
+    {
+        //! A new work area on the held planes; its lists of candidates start empty.
         if (_k1_il_dp_ctx_ready)
             vfft_il_dp_destroy(&_k1_il_dp_ctx);
         vfft_il_dp_init_held(&_k1_il_dp_ctx, &planes);
@@ -1044,11 +1075,12 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
     }
     _k1fs_ctx.W = fsS;
     _k1fs_ctx.cfg = &fscfg;
+    /* The work area is shared, so its settings are set again at every create: those of the
+     * create before must not carry over. */
     if (cfg->rigor != VFFT_MEASURE)
         vfft_il_dp_set_patient(&_k1_il_dp_ctx);
     else
-        vfft_il_dp_set_measure(&_k1_il_dp_ctx); /* every rigor field of the shared context, each create (a PATIENT
-                                                 * create before this one must not leak into it) */
+        vfft_il_dp_set_measure(&_k1_il_dp_ctx);
     if (getenv("VFFT_NAT_LOG"))
         fprintf(stderr, "[k1plan] N=%d: IL plan race (solos, pairs x forms, ZTURN-T "
                         "chains x widths, chain3 x forms, bwd forms) — a cold cell "
@@ -1056,10 +1088,11 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
     _k1_il_dp_busy = 1;
     if (bank)
         lines = vfft_il_dp_plan_and_bank(&_k1_il_dp_ctx, &W->vw2, N,
-                                         cfg->placement == VFFT_INPLACE,   /* the cell's placement */
+                                         cfg->placement == VFFT_INPLACE, //! the placement of the request
                                          getenv("VFFT_IL_DP_VERBOSE") != NULL);
     else
-    {   /* the ranking alone, the natural class at the cell's placement, the cached verdict dropped so it races in full */
+    {
+        //! The ranking alone: natural order, the request's placement, measured in full.
         vfft_il_cand_t nat;
         _k1_il_dp_ctx.inplace = cfg->placement == VFFT_INPLACE;
         vfft_il_dp_forget(&_k1_il_dp_ctx, N, VFFT_IL_ORD_NATURAL);
@@ -1077,24 +1110,25 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
     }
     if (lines > 0)
         _vw2_persist(W, cfg);
+    /* The plan of the prime engine lives on only when the race chose it, which the one-thread
+     * row that was just recorded tells. The create that follows then takes it over and need not
+     * build it again. For the class of lengths whose prime engine is measured at T, the race at
+     * T decides (_k1_il_t_race, which the create runs next), and the plan waits for it. */
     if (_k1pr_ctx.plan)
-    {   /* the prime plan outlives the race only as the request's verdict; at the prime sides at T the race at T decides
-         * that verdict (_k1_il_t_race, which the door runs next), so the plan built at T waits for it there */
+    {
         vfft_oop_il_entry_t pe;
         const int ip_req = (cfg->placement == VFFT_INPLACE);
         const int scr_req = (vfft_policy_ord_k1(cfg, N, ip_req) == VW2_ORD_SCR);
         const int Tq = _vfft_plan_threads(cfg);
         const int primeT = Tq > 1 && !scr_req && vfft_k1fs_prime_composite(N) && vfft_k1fs_band_t(N, Tq) &&
                            !vfft_k1fs_band_t(N, 1);
-        if (!primeT && !(vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, 1, &pe) &&   /* the race banks the one-thread row */
+        if (!primeT && !(vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, 1, &pe) &&
                          pe.k1_il_route == VFFT_K1_IL_PRIME))
             _k1pr_release();
     }
+    //! The log reads the result from the work area: asking the planner again would measure again.
     if (getenv("VFFT_NAT_LOG"))
-    {   /* the race's verdict as the context holds it: READ, never planned again. vfft_il_dp_rank plans; a patient
-         * create (every create) re-measures its cached top there, which ran every candidate a second time -- the
-         * four-step's after its store is gone (_k1fs_ctx.W = NULL above), so its children raced again against the
-         * library's own store (2026-11-20: 67 of 209 s at 2097151) */
+    {
         const vfft_il_dp_entry_t *le = _il_dp_lookup(&_k1_il_dp_ctx, N,
                                                      cfg->order == VFI_ORDER_SCRAMBLED ? VFFT_IL_ORD_SCRAMBLED
                                                                                         : VFFT_IL_ORD_NATURAL);
@@ -1106,14 +1140,15 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
                     cfg->order == VFI_ORDER_SCRAMBLED ? "ord=scr" : "ord=nat");
         }
     }
+    //! The race without the prime engine recorded nothing: once more, with it.
     if (lean && lines == 0)
-    {   /* THE LEAN RACE built nothing (every split refused: a 2D child whose column the four-step cannot take, and no
-         * flat chain): the race again, with the whole-length cell's arm */
+    {
         if (getenv("VFFT_NAT_LOG"))
             fprintf(stderr, "[k1plan] N=%d: no split and no flat chain built -- the race again with the whole-length "
                             "prime cell\n", N);
+        //! Drop the empty results, so that the second pass measures in full.
         if (_k1_il_dp_ctx_ready)
-        {   /* the empty verdicts out of the context, so the second pass races in full */
+        {
             vfft_il_dp_forget(&_k1_il_dp_ctx, N, VFFT_IL_ORD_NATURAL);
             vfft_il_dp_forget(&_k1_il_dp_ctx, N, VFFT_IL_ORD_SCRAMBLED);
         }
@@ -1124,13 +1159,24 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
     return lines;
 }
 
-/* THE RACE'S SHORTLIST (il/wisdom/wisdom2_child.h, the shortlist): after this process raced the natural K=1 cell at
- * (N, placement) -- _k1_il_plan_race above, whose ranking the planner's context keeps -- the candidates behind its
- * winner as recipes a create replays, one private store each, in the race's order: out[0..n), n <= max; the caller
- * owns them. The race runs the backward form axis for its winner alone, so a pair or a three-stage chain gets its own
- * raced here: a candidate that wins a plane's final then serves both directions as measured. Left out: a four-step
- * and the prime cell (their recipes live in the race's own stores, gone with it). 0 when the context holds no such
- * ranking (no race in this process, another placement, a role's race). */
+/*!
+ * @brief Gives the runners-up of the last race, each as a private store that a create can
+ *        replay.
+ *
+ * A 2D plan runs a 1D plan as one of its passes, and the 1D plan that wins alone is not always
+ * the one that wins inside the 2D plan. So the 2D create tries the first few plans of the 1D
+ * race. Each comes as a private store that holds the rows of that one plan, so that an
+ * ordinary create builds it by replay. The race measures the kernel forms of the backward
+ * direction for its winner only; a runner-up that is a pair or a three-stage chain gets them
+ * measured here, so that it serves both directions as measured when it is chosen. A four-step
+ * and the prime engine are left out: their rows need stores that ended with the race.
+ *
+ * @param N        the length
+ * @param inplace  the placement that the race ran in
+ * @param out      receives the stores, in the order of the race; the caller owns them
+ * @param max      the room in out
+ * @return how many stores were written; 0 when this process holds no such race
+ */
 static int _k1_il_shortlist_stores(int N, int inplace, struct vfft_wisdom_s **out, int max)
 {
     vfft_il_dp_context_t *ctx = &_k1_il_dp_ctx;
@@ -1139,7 +1185,7 @@ static int _k1_il_shortlist_stores(int N, int inplace, struct vfft_wisdom_s **ou
     int ntop, k, n = 0;
     if (!_k1_il_dp_ctx_ready || _k1_il_dp_busy || N > ctx->max_N || max < 1 || ctx->role_run || ctx->role_key)
         return 0;
-    ctx->inplace = inplace ? 1 : 0;   /* the cache's key, as the race set it */
+    ctx->inplace = inplace ? 1 : 0; //! the planner keys its results by placement: set as the race set it
     e = _il_dp_lookup(ctx, N, VFFT_IL_ORD_NATURAL);
     if (!e || e->n_top < 2)
         return 0;
@@ -1152,6 +1198,7 @@ static int _k1_il_shortlist_stores(int N, int inplace, struct vfft_wisdom_s **ou
         struct vfft_wisdom_s *S;
         if (c.cost_ns >= 1e17 || c.route <= VFFT_K1_IL_NONE || c.route == VFFT_K1_IL_FS || c.route == VFFT_K1_IL_PRIME)
             continue;
+        //! The race did not measure the backward kernel forms of a runner-up: measured now.
         if ((c.route == VFFT_K1_IL_2P_PURE || c.route == VFFT_K1_IL_CHAIN3) && !c.il_bkv_raced &&
             _il_dp_ref_build(ctx, N) == 0)
             (void)_il_dp_race_bwd(ctx, N, &c, 0);
@@ -1163,7 +1210,7 @@ static int _k1_il_shortlist_stores(int N, int inplace, struct vfft_wisdom_s **ou
             vfft_child_store_free(S);
             continue;
         }
-        vw2_disown(&S->vw2);   /* a recipe to replay: nothing of it is "raced" in the store's sense */
+        vw2_disown(&S->vw2); //! rows to replay: the store does not count them as measured
         out[n++] = S;
     }
     _k1_il_dp_busy = 0;
@@ -1173,31 +1220,48 @@ static int _k1_il_shortlist_stores(int N, int inplace, struct vfft_wisdom_s **ou
 static vfft_k1fs_plan_t *_k1fs_replay(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int scr, int ip,
                                       const vfft_oop_il_entry_t *ke);
 static int _k1fs_row_stale(struct vfft_wisdom_s *W, int N, int scr, int ip, int T, const vfft_oop_il_entry_t *ke);
-static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int T);   /* below: the 1D plan at T */
-/* ── the K=1 IL-engine candidate: the request's cell (order x placement),
- * raced and banked on a miss, resolved to exactly one plan — the banked
- * route's (prime / chain3 / flat / ZTURN-T / four-step / pair), else the
- * balanced pair, else the il3p default chain. A MONO verdict builds nothing
- * here: the caller serves the mono door.
- * ⚠ The pair heuristic MIRRORS the OOP K=1 block's IL search (the
- * "IL runs its OWN pair search" rules in c2c_oop_create.h: il2p registries
- * stop at R=64, no parity constraint) — if you touch one, touch both.
- * Planning side only. */
-/* Returns 1 when the cell's BANKED row did not build as written -- its engine,
- * chain or tile is refused, or a form names a kernel this build does not have.
- * Such a row is EMPTY (owner, 2026-10-04): what was built here from the
- * pair/default path is not the cell's plan, and the door races the cell from
- * scratch (a recalibrating second call). 0 = built as the row says, or the
- * cell has no row. -1 = OUT OF MEMORY in the plan race (_k1_il_plan_race):
- * nothing built, the reason recorded; the caller refuses the create. */
+static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int T); //!< defined below
+/*!
+ * @brief Builds the engine of a 1D complex plan from the row of its request.
+ *
+ * A request has one row: its length, its order, its placement and its thread count are the
+ * key. An in-place request reads the in-place row, in which every candidate was measured in
+ * place, and never the out-of-place row: the fastest plan of one placement is not the fastest
+ * of the other. When the row is missing, the engines are measured first (_k1_il_plan_race,
+ * and at T threads _k1_il_t_race), and the new row is then built like any other. So a first
+ * create and a later one go through the same code and give the same plan.
+ *
+ * At most one plan comes back. A row that names the one-kernel transform builds nothing
+ * here: the caller takes the kernel itself (_k1_il_mono_candidate). Where no row decides, the
+ * pair whose two radices are closest is built, and without a pair the default three-stage
+ * chain. The same rule for the pair stands in the out-of-place create
+ * (il/rank1/c2c_oop_create_il.h); a change to one must be made in both.
+ *
+ * The in-place create calls it (il/rank1/c2c_ip_create_il.h).
+ *
+ * @param W         the wisdom store
+ * @param cfg       the request
+ * @param N         the length
+ * @param il2p_out  receives the pair, or NULL
+ * @param il3p_out  receives the three-stage chain, or NULL
+ * @param ilfd_out  receives the flat chain; pass NULL when the caller cannot use one
+ * @param ztt_out   receives the ZTURN-T plan; pass NULL when the caller cannot use one
+ * @param fs_out    receives the four-step; pass NULL when the caller cannot use one
+ * @param ilp_out   receives the prime engine; pass NULL when the caller cannot use one
+ * @return 0 when the plan is the one that the row names, or when there is no row. 1 when the
+ *         row could not be built as written (its engine, chain or tile width is refused, or
+ *         a form names a kernel that this build does not have): what was built is then not
+ *         the row's plan, and the caller measures the length again. -1 when the race ran out
+ *         of memory: nothing is built, and the reason is recorded.
+ */
 static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                             int N,
                             vfft_il2p_plan_t **il2p_out,
                              vfft_il3p_plan_t **il3p_out,
-                             vfft_ilfd_plan_t **ilfd_out,   /* NULL = caller cannot take a flat plan */
-                             vfft_ztt_plan_t **ztt_out,     /* NULL = caller cannot take a ZTURN-T plan */
-                             vfft_k1fs_plan_t **fs_out,     /* NULL = caller cannot take a four-step plan */
-                             vfft_ilprime_plan_t **ilp_out) /* NULL = caller cannot take the prime cell */
+                             vfft_ilfd_plan_t **ilfd_out,
+                             vfft_ztt_plan_t **ztt_out,
+                             vfft_k1fs_plan_t **fs_out,
+                             vfft_ilprime_plan_t **ilp_out)
 {
     *il2p_out = NULL;
     *il3p_out = NULL;
@@ -1205,22 +1269,21 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     if (ztt_out) *ztt_out = NULL;
     if (fs_out) *fs_out = NULL;
     if (ilp_out) *ilp_out = NULL;
+    //! VFFT_NO_IL2P switches this function off: no plan comes back.
     if (getenv("VFFT_NO_IL2P"))
         return 0;
     int iR1 = 0, iR2 = 0;
     int stale = 0;
     vfft_oop_il_entry_t keb;
-    /* the request's ORDER CELL: an explicit SCRAMBLED request reads the
-     * ord=scr row — the scrambled pool's own verdict — and nothing else;
-     * DEFAULT and NATURAL read the ord=nat row. */
-    /* the request's PLACEMENT CELL: an in-place request reads and races the
-     * place=ip row -- its own verdict, every arm executed in place -- never
-     * the out-of-place cell's (one contract per request). */
+    /* The row of the request. Its order: a request for scrambled order reads the row of
+     * scrambled order and no other; a request for natural order, or one that names no order,
+     * reads the row of natural order. Its placement: an in-place request reads and measures
+     * the in-place row, never the out-of-place one. */
     const int ip_req = (cfg->placement == VFFT_INPLACE);
     const int scr_req = (vfft_policy_ord_k1(cfg, N, ip_req) == VW2_ORD_SCR);
-    const int T = _vfft_plan_threads(cfg);   /* the plan's thread count: its row's key (v1.3) */
-    /* the cell's INTERLEAVED axis (il/wisdom/wisdom2_oop_il.h); the
-     * vw2_off_oop kill switch reads the legacy line's IL fields */
+    const int T = _vfft_plan_threads(cfg); //! the thread count of the plan: part of the row's key
+    /* The row, decoded (il/wisdom/wisdom2_oop_il.h). With vw2_off_oop set, the older table is
+     * read instead (common/wisdom/wisdom2_oop_legacy.h). */
     const vfft_oop_wisdom_entry_t *kle =
         W->vw2_off_oop ? vfft_oop_wisdom_lookup_k1(&W->oop, N) : NULL;
     if (kle)
@@ -1228,38 +1291,39 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     const vfft_oop_il_entry_t *ke =
         W->vw2_off_oop ? (kle ? &keb : NULL)
                        : (vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, T, &keb) ? &keb : NULL);
-    /* the threaded plan's row (v1.3): a miss at T > 1 whose one-thread row exists. Natural order: the recipe is
-     * chosen AT T (_k1_il_t_race, 2026-11-18: every candidate that threads raced in its threaded form); where that
-     * race banks nothing (nothing in the pool threads, or a serial plan wins), and for the scrambled class, the
-     * one-thread row's recipe becomes the row at T, keyed nthreads=T, and the MT commits below race its threaded
-     * verdict there */
+    /* Several threads, no row at T, and a one-thread row exists. For natural order the whole
+     * choice is made again at T (_k1_il_t_race). Where that records nothing (no candidate has
+     * a threaded form, or a serial plan wins), and for scrambled order, the one-thread row is
+     * copied to a row at T. The threaded forms of its engine are measured later, on that row. */
     if (!ke && T > 1 && !W->vw2_off_oop && !cfg->recalibrate &&
         vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, scr_req, ip_req ? VW2_PL_IP : VW2_PL_OOP, 1))
     {
         const int tr = scr_req ? 0 : _k1_il_t_race(W, cfg, N, T);
         if (tr < 0)
-            return -1;   /* out of memory: nothing built, the caller refuses the create */
+            return -1; //! out of memory: nothing is built, and the caller refuses the create
         if (tr == 0 && vw2_oop_k1_row_at_T(&W->vw2, N, scr_req, ip_req, T))
             _vw2_persist(W, cfg);
         ke = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, T, &keb) ? &keb : NULL;
     }
-    /* the IL plan race: a MISS (no IL verdict on the row), a pair-only row
-     * whose forms were never raced, or recalibrate races the planner's pools
-     * and banks the one-thread row, then replays; _k1_il_plan_race carries
-     * the N gate. The scrambled pow2 band races here too: its writer is the
-     * PLAIN ZTURN-T schedule, banked on the ord=scr row like every other cell. */
+    /* The race of the engines (_k1_il_plan_race; it also asks the policy whether this length is
+     * measured at all). It runs when the request asks to measure again, when there is no row,
+     * when the row holds a pair whose kernel forms were never measured, and when the row is
+     * stale: it names the prime engine for a length that a chain serves, or a four-step
+     * without its child plan. The race records the one-thread row. A power of two in scrambled
+     * order is raced here too, and its row names the plain ZTURN-T schedule. */
     if (!W->vw2_off_oop &&
-        (cfg->recalibrate || !ke || !ke->il_kv_raced ||   /* a pair-only row (forms unraced) plans too */
-         (ke->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N)) ||   /* a prime verdict where a chain carries N: stale, the chains race */
-         _k1fs_row_stale(W, N, scr_req, ip_req, T, ke)))   /* a four-step verdict without its child: stale */
+        (cfg->recalibrate || !ke || !ke->il_kv_raced ||
+         (ke->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N)) ||
+         _k1fs_row_stale(W, N, scr_req, ip_req, T, ke)))
     {
         const int lines = _k1_il_plan_race(W, cfg, N);
         if (lines < 0)
-            return -1;   /* out of memory: nothing built, the caller refuses the create */
+            return -1; //! out of memory
         if (lines > 0)
         {
+            //! Several threads: the choice at T, made on the ranking that the race just left.
             if (T > 1)
-            {   /* the row at T: the recipe chosen at T on the ranking just raced (above) */
+            {
                 const int tr = scr_req ? 0 : _k1_il_t_race(W, cfg, N, T);
                 if (tr < 0)
                     return -1;
@@ -1269,26 +1333,25 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             ke = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, T, &keb) ? &keb : NULL;
         }
     }
-    /* a SCRAMBLED request at a pow2 cell with no scrambled row after the race
-     * builds NOTHING here — no default pair, no heuristic (NO FALLBACKS): the
-     * race is the only source of a scrambled plan, and a natural-writing pair
-     * is not one. */
-    {   /* the writer-band law (planning/policy.h): no fallback here */
+    /* A request for scrambled order at a power of two, and still no row of scrambled order
+     * after the race: nothing is built. The race is the only source of a plan in scrambled
+     * order, and a pair, which writes natural order, is not one. */
+    {
         const vfft_cell_t sc = vfft_policy_cell(cfg, N, 1, 1, 0, 1);
         if (scr_req && vfft_policy_scr_writer_band(&sc) && !ke)
             return 0;
     }
-    /* MONO verdict: the cell's plan is ONE solo kernel; no pair is built
-     * here — the caller serves the mono door (the OOP block reads the form
-     * itself; in place, _k1_il_mono_candidate). Without this return an
-     * in-place create would replay a MONO row as the balanced pair. */
+    /* The row names the one-kernel transform: no plan is built here, and the caller takes the
+     * kernel itself (in place: _k1_il_mono_candidate). Without this return, an in-place create
+     * would build a pair from a row that names one kernel. The kernel is looked up in two
+     * ways, because some lengths of the float library have only the fused forms and no form 0. */
     if (ke && ke->k1_il_route == VFFT_K1_IL_MONO &&
-        (vfft_k1_mono_il_fn(N, 0) || vfft_k1_mono_il_form_fn(N, ke->il_kv, 0)))   /* a length whose only solo kernels are the fused forms (FP32, 128 and up) has no form 0 */
+        (vfft_k1_mono_il_fn(N, 0) || vfft_k1_mono_il_form_fn(N, ke->il_kv, 0)))
         return 0;
-    /* PRIME verdict: the cell's plan is the prime cell. The race's warm plan
-     * is handed over when the race just ran (never rebuilt: under
-     * recalibrate a rebuild would race the inner a second time and could
-     * bank a different one); a replay builds it from the prime shard's row. */
+    /* The row names the prime engine. When the race has just run, its plan is taken over and
+     * not built again: under a request to measure again, a second build would measure the
+     * inner transform a second time, and could record a different one. A replay builds the
+     * plan from its stored choice. */
     if (ke && ke->k1_il_route == VFFT_K1_IL_PRIME)
     {
         if (ilp_out)
@@ -1307,26 +1370,27 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                         (*ilp_out)->method ? "RADER" : "BLUESTEIN", (*ilp_out)->M);
         }
         _k1pr_release();
-        return (ilp_out && !*ilp_out) ? 1 : 0;   /* a prime verdict whose cell does not build */
+        return (ilp_out && !*ilp_out) ? 1 : 0; //! 1: the row names the prime engine, and it does not build
     }
-    /* CHAIN3 verdict: the banked 3-stage chain replays as
-     * written; a build refusal falls through to the pair/default path */
+    /* The row names a three-stage chain: built as written. A chain that is refused goes on to
+     * the pair below, and the row is reported stale. */
     if (ke && ke->k1_il_route == VFFT_K1_IL_CHAIN3 && ke->il_c3[0])
     {
         *il3p_out = vfft_il3p_create(N, ke->il_c3[0], ke->il_c3[1], ke->il_c3[2]);
         if (*il3p_out)
         {
-            stale = _k1_il3p_apply_kv(*il3p_out, ke, &W->vw2, N, ip_req);   /* banked forms > default */
+            //! The row's kernel forms replace the defaults.
+            stale = _k1_il3p_apply_kv(*il3p_out, ke, &W->vw2, N, ip_req);
             if (getenv("VFFT_NAT_LOG"))
                 fprintf(stderr, "[k1c3] N=%d: replay chain %d.%d.%d src=wisdom\n",
                         N, ke->il_c3[0], ke->il_c3[1], ke->il_c3[2]);
             return stale;
         }
     }
-    /* FLAT DIT verdict: the banked chain + per-stage forms
-     * replay as written (validated by the engine's create/apply). Under a
-     * SCRAMBLED request ke is the ord=scr row and the plan is the flat DIT's
-     * scrambled class. A refusal falls through to the pair/default path. */
+    /* The row names a flat chain: the chain, the form of each stage and the tile width are
+     * built as written, and the engine checks them. For a request in scrambled order the row
+     * is the one of scrambled order, and the plan is the flat chain's scrambled form. A chain
+     * that is refused goes on to the pair below. */
     if (ke && ke->k1_il_route == VFFT_K1_IL_FLAT && ke->il_fl_n >= 2 && ilfd_out)
     {
         vfft_ilfd_plan_t *fp;
@@ -1341,8 +1405,9 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                 vfft_ilfd_destroy(fp);
                 fp = NULL;
             }
+            //! The inner transform and the tile width of the Rader stage, from the row.
             if (fp && ke->il_rd_n > 0 && fp->has_rd)
-            {   /* the Rader stage's banked inner and width */
+            {
                 int rs = 0;
                 if (!vfft_ilrd_get_inner(fp, &rs, NULL, NULL, NULL) ||
                     !vfft_ilrd_set_inner(fp, rs, ke->il_rd, ke->il_rd_n, (size_t)(ke->il_rdw > 0 ? ke->il_rdw : 0)))
@@ -1368,16 +1433,15 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             return 0;
         }
     }
-    /* ZTURN-T verdict: the banked chain replays as written (validated by the
-     * create: legality, the quarter-wave's octave, the registry cell). The
-     * ORDER CLASS is the row's: an ord=nat row replays the natural drivers,
-     * an ord=scr row the PLAIN schedule's — one plan, one order, never mixed.
-     * A refusal falls through to the pair/default path. */
+    /* The row names a ZTURN-T chain: built as written, and the create checks it. The order is
+     * the row's: a row of natural order gives the natural schedule, a row of scrambled order
+     * the plain one. One plan has one order. A refused chain goes on to the pair below. */
     if (ke && ke->k1_il_route == VFFT_K1_IL_ZTT && ke->il_zt_n >= 2 && ztt_out)
     {
         vfft_ztt_plan_t *zp = vfft_ztt_create_chain_ord(N, ke->il_zt, ke->il_zt_n, scr_req);
+        //! The row names a tile width that the chain refuses: no such plan exists.
         if (zp && ke->il_tw > 0 && !vfft_ztt_set_tile(zp, (size_t)ke->il_tw))
-        {   /* the row names a tile the cell refuses: not a plan that exists */
+        {
             vfft_ztt_destroy(zp);
             zp = NULL;
         }
@@ -1393,9 +1457,8 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             return 0;
         }
     }
-    /* the FOUR-STEP (route 10): a banked verdict replays its split with its
-     * child from the row (_k1fs_replay) -- the request's placement and
-     * thread count, the order class the row's */
+    /* The row names a four-step: its split is built with its child plan from the row
+     * (_k1fs_replay), in the placement and at the thread count of the request. */
     if (ke && ke->k1_il_route == VFFT_K1_IL_FS && fs_out && ke->il_R1 > 0 && ke->il_R2 > 0 &&
         (long)ke->il_R1 * (long)ke->il_R2 == (long)N)
     {
@@ -1406,14 +1469,16 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             return 0;
         }
     }
-    /* a banked MONO, CHAIN3, FLAT, ZTURN-T or four-step verdict that reaches
-     * this point was not built: what follows is the pair/default path, not the
-     * row's plan */
+    /* A row that names one kernel, a three-stage chain, a flat chain, a ZTURN-T chain or a
+     * four-step, and that arrives here, was not built. What follows is not the row's plan, and
+     * the return value says so. */
     if (ke && (ke->k1_il_route == VFFT_K1_IL_MONO || ke->k1_il_route == VFFT_K1_IL_CHAIN3 ||
                (ke->k1_il_route == VFFT_K1_IL_FLAT && ilfd_out) ||
                (ke->k1_il_route == VFFT_K1_IL_ZTT && ztt_out) ||
                (ke->k1_il_route == VFFT_K1_IL_FS && fs_out)))
         stale = 1;
+    /* The pair: the radices of the row. Without them, of all pairs that have kernels, the one
+     * whose two radices are closest. */
     if (ke && ke->il_R1)
     {
         iR1 = ke->il_R1;
@@ -1438,34 +1503,32 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         }
     }
     if (iR1)
-    {   /* braces load-bearing: apply_kv must not run when the pair axis
-         * was skipped. */
+    {
         *il2p_out = vfft_il2p_create(N, iR1, iR2);
-        if (_k1_il2p_apply_kv(*il2p_out, ke, &W->vw2, N, ip_req))   /* wisdom verdict > default */
+        if (_k1_il2p_apply_kv(*il2p_out, ke, &W->vw2, N, ip_req)) //! the row's kernel forms replace the defaults
             stale = 1;
     }
-    /* a banked pair that the pair engine refuses */
+    //! The row names a pair that the pair engine refuses.
     if (ke && ke->il_R1 && !*il2p_out &&
         (ke->k1_il_route == VFFT_K1_IL_2P_PURE || ke->k1_il_route == VFFT_K1_IL_2P ||
          ke->k1_il_route == VFFT_K1_IL_3P))
         stale = 1;
-    /* Ordering is a measured axis: (R1,R2) and (R2,R1) install different mid
-     * kernels. Heuristic pairs only — a wisdom pair is the calibrator's.
-     * See docs/design/vfft_front_door.md. */
-    /* Per-process MEMO of the ordering pick, keyed by N: the race must
-     * run at most ONCE per process per cell — without this, the natural
-     * and scrambled handles (and measure vs consume) each re-race, and a
-     * margin near the hysteresis flips on noise, breaking the
-     * bitwise-identity contracts between them. Planning-side, no locks:
-     * worst case a benign double race on concurrent first creates. */
+    /* The order of a pair that the rule chose. The pair (R1, R2) and the pair (R2, R1) use
+     * different kernels, and which is faster has to be measured. So the two are timed once,
+     * for a pair that no row names. The result is kept for the process, by length. A second
+     * race could come out the other way when the two are close, and two plans of one length,
+     * such as the plan of natural order and the plan of scrambled order, would then hold
+     * different pairs where their results must agree bit for bit. The table needs no lock:
+     * one create runs at a time. */
     static int _ord_n[8];
-    static signed char _ord_pick[8]; /* 0 = heuristic order, 1 = swapped */
+    static signed char _ord_pick[8]; //! 0: the order of the rule; 1: swapped
     int ord_slot = -1, ord_known = -1;
     for (int ci = 0; ci < 8; ci++)
     {
         if (_ord_n[ci] == N) { ord_slot = ci; ord_known = _ord_pick[ci]; }
         else if (_ord_n[ci] == 0 && ord_slot < 0) ord_slot = ci;
     }
+    //! The result is known and says swapped: the pair is built in the other order.
     if (ord_known == 1 && *il2p_out && !(ke && ke->il_R1) && iR1 != iR2)
     {
         vfft_il2p_plan_t *sw = vfft_il2p_create(N, iR2, iR1);
@@ -1475,6 +1538,7 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             *il2p_out = sw;
         }
     }
+    //! Not known yet: the two orders are timed. VFFT_NO_T2B skips the race.
     if (ord_known < 0 && *il2p_out && !(ke && ke->il_R1) && iR1 != iR2 &&
         !getenv("VFFT_NO_T2B"))
     {
@@ -1497,16 +1561,16 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                     const vfft_race_arm_t arms[2] = {
                         { "heuristic", _k1ord_arm_run, &ca },
                         { "swapped", _k1ord_arm_run, &cb } };
-                    /* 5 rounds, A then B, min; reseed before every burst:
-                     * repeated in-place fwd amplifies magnitudes toward inf */
+                    /* 5 samples of each, the minimum. The input is written again before every
+                     * sample: repeated forward transforms of one buffer grow without bound. */
                     const vfft_race_proto_t proto = { 5, reps, VFFT_RACE_MIN, 0, 0,
-                                                      _k1ord_reseed, &ca, 1 } /* single-thread arms: paced (VFFT_RACE_PACE_MS) */;
+                                                      _k1ord_reseed, &ca, 1 } /* pace: single-thread candidates */;
                     double ns[2];
                     vfft_race_run(&proto, arms, 2, ns);
                     ta = ns[0];
                     tb = ns[1];
                 }
-                /* 3% hysteresis, incumbent (heuristic) keeps ties. */
+                //! The swapped pair wins only when it is faster by more than 3 percent.
                 if (vfft_race_beats(tb, ta, 0.97))
                 {
                     vfft_il2p_destroy(*il2p_out);
@@ -1519,25 +1583,25 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                                     "swapped %d.%d=%.0f -> %s\n",
                             N, iR1, iR2, ta, iR2, iR1, tb,
                             picked_swap ? "SWAPPED" : "heuristic");
-                /* NOTHING IS BANKED (owner, 2026-10-04): the two arms are the two
-                 * orders of a pair a rule picked, not the cell's pool, so the
-                 * pick is no verdict. The per-process memo below keeps every
-                 * create in this process on one order. */
+                /* Nothing is recorded in the store. The two candidates are the two orders of
+                 * a pair that a rule chose, not the candidates of the length, so the result is
+                 * no measurement of the length. The table keeps every create of this process
+                 * on one order. */
             }
             vfft_aligned_free(rz);
             vfft_aligned_free(r0);
             if (alt)
                 vfft_il2p_destroy(alt);
         }
-        /* record the pick (even when the race could not run — alt-create
-         * failure defaults to heuristic) so every later create in this
-         * process agrees. */
+        /* The result is kept even when the race could not run (the order of the rule then
+         * stands), so that every later create in this process agrees with this one. */
         if (ord_slot >= 0)
         {
             _ord_n[ord_slot] = N;
             _ord_pick[ord_slot] = (signed char)picked_swap;
         }
     }
+    //! No pair: the default three-stage chain.
     if (!*il2p_out)
     {
         int cR2, cA, cB;
@@ -1548,13 +1612,22 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
 }
 
 
-/* ── the FLAT DIT's threading verdict (il_flatdit_mt.h): env pin > the
- * banked il_mt at THIS T
- * on the cell's kind-3 IL row (ord=nat or ord=scr — the plan's own class)
- * > the race at T (serial vs blocks vs tiles at every legal width, steady-
- * state samples), banked il_mt= il_mt_tw= on the plan's own row (its thread
- * count is the key, v1.3). The one-thread width
- * il_tw= stays what a T=1 plan replays. */
+/*!
+ * @brief Settles how a flat chain uses its threads: replayed from the row, or measured.
+ *
+ * A flat chain can run serially, in blocks shared among the threads, or in tiles of a width
+ * that has to be chosen (il/rank1/il_flatdit_mt.h). Which is fastest depends on the length
+ * and on the thread count, and a threaded form can be slower than the serial run. So the
+ * forms are measured once at the plan's thread count, and the result is stored on the plan's
+ * own row, whose key holds the thread count. The order is the one of this file: the
+ * environment variable VFFT_ILFD_MT=0|1|2 wins and is never stored, then the row, then the
+ * race. The tile width of the one-thread plan stays what a one-thread plan replays.
+ *
+ * @param h    the plan, with its flat chain and its thread count
+ * @param W    the wisdom store
+ * @param cfg  the request
+ * @param N    the length
+ */
 static void _ilfd_mt_replay_or_race(struct vfft_plan_s *h,
                                     struct vfft_wisdom_s *W,
                                     const vfft_cfg_t *cfg, int N)
@@ -1567,9 +1640,11 @@ static void _ilfd_mt_replay_or_race(struct vfft_plan_s *h,
     int mt_tw = 0;
     if (!p || T < 2)
         return;
+    //! The plan's own row: its order, its placement and its thread count are the key.
     if (W && !W->vw2_off_oop)
         r = vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, p->scr,
-                                h->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP, T);   /* the plan's own row (v1.3) */
+                                h->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP, T);
+    //! The environment variable: used, never stored.
     if (pin)
     {
         const int v = atoi(pin);
@@ -1582,6 +1657,7 @@ static void _ilfd_mt_replay_or_race(struct vfft_plan_s *h,
             fprintf(stderr, "[k1fd-mt] N=%d T=%d %s: mt=%d src=env\n", N, T, p->scr ? "scr" : "nat", p->mt);
         return;
     }
+    //! The row: the stored form and its tile width.
     if (r && !cfg->recalibrate && vw2_rec_get(r, "il_mt"))
     {
         const int v = vw2__oop_geti(r, "il_mt", 0);
@@ -1601,7 +1677,9 @@ static void _ilfd_mt_replay_or_race(struct vfft_plan_s *h,
                     N, T, p->scr ? "scr" : "nat", p->mt, p->tw);
         return;
     }
-    {   /* the race on scratch, out of place (the in-place serving is the same lists) */
+    /* The race, on buffers of its own and out of place. An in-place plan runs the same passes,
+     * so the result holds for it too. */
+    {
         vfft_real *zi = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N * sizeof(vfft_real));
         vfft_real *zo = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N * sizeof(vfft_real));
         size_t i;
@@ -1617,6 +1695,7 @@ static void _ilfd_mt_replay_or_race(struct vfft_plan_s *h,
         p->mt_tw = mt_tw;
         vfft_aligned_free(zi); vfft_aligned_free(zo);
     }
+    //! The result on the row: the form, and the tile width that was measured with it.
     if (r && !W->vw2_off_oop)
     {
         char b[16];
@@ -1630,18 +1709,22 @@ static void _ilfd_mt_replay_or_race(struct vfft_plan_s *h,
     }
 }
 
-/* ── ZTURN-T's threading verdict (ztt_mt.h; the flat DIT's law above):
- * env pin VFFT_ZTT_MT=0|1|2 (never banked) > the
- * banked arm at THIS T on the cell's il_route=ztt row of the plan's own
- * order class > the race at T (serial vs blocks vs tiles, steady-state
- * samples, hot), banked il_mt= on the plan's own row: placement and thread
- * count are its key (v1.3), so a plan bound IN PLACE, which races aliased
- * arms through the plane — a different measurement — banks on the place=ip
- * row at its T. The one-thread tile il_tw= is
- * untouched; the TILES arm races at every stage span the tile law admits
- * (vfft_ztt_mt_tile_cands, 2026-11-18) and its width banks as il_mt_tw= on
- * the row at T (the flat DIT's law): a 2^a x odd chain, untiled at one
- * thread, gets its tiles arm. */
+/*!
+ * @brief Settles how a ZTURN-T plan uses its threads: replayed from the row, or measured.
+ *
+ * As for the flat chain: serial, blocks or tiles (il/rank1/ztt_mt.h), measured once at the
+ * plan's thread count and stored on the plan's own row. The row is the one of the plan's
+ * placement, because an in-place plan is measured in place: its passes then read and write
+ * one buffer, which is another measurement. The tiles are measured at every width that the
+ * chain admits, and the fastest width is stored beside the form. So a chain that runs
+ * without tiles on one thread can still run in tiles on several. The tile width of the
+ * one-thread plan is not changed. VFFT_ZTT_MT=0|1|2 names the form and is never stored.
+ *
+ * @param h    the plan, with its ZTURN-T plan and its thread count
+ * @param W    the wisdom store
+ * @param cfg  the request
+ * @param N    the length
+ */
 static void _ztt_mt_replay_or_race(struct vfft_plan_s *h,
                                    struct vfft_wisdom_s *W,
                                    const vfft_cfg_t *cfg, int N)
@@ -1649,14 +1732,16 @@ static void _ztt_mt_replay_or_race(struct vfft_plan_s *h,
     vfft_ztt_plan_t *p = h->k1ztt;
     const int T = h->nthreads;
     const int ip = (h->placement == VFFT_INPLACE);
-    const char *tok_v = "il_mt";   /* the plan's own row: placement and thread count are its key (v1.3) */
+    const char *tok_v = "il_mt"; //! the field of the row that holds the threaded form
     const vw2_rec_t *r = NULL;
     const char *pin = getenv("VFFT_ZTT_MT");
     if (!p || T < 2)
         return;
+    //! The plan's own row: its order, its placement and its thread count are the key.
     if (W && !W->vw2_off_oop)
         r = vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, p->scr,
-                                h->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP, T);   /* the plan's own row (v1.3) */
+                                h->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP, T);
+    //! The environment variable: used, never stored.
     if (pin)
     {
         const int v = atoi(pin);
@@ -1665,15 +1750,17 @@ static void _ztt_mt_replay_or_race(struct vfft_plan_s *h,
             fprintf(stderr, "[ztt-mt] N=%d T=%d %s%s: mt=%d src=env\n", N, T, p->scr ? "scr" : "nat", ip ? " ip" : "", p->mt);
         return;
     }
+    //! The tile widths to measure: those that the chain admits, and the one-thread width.
     size_t cands[VFFT_ZTT_MAX_NF + 1], tw = 0;
     int nc = vfft_ztt_mt_tile_cands(p, cands, VFFT_ZTT_MAX_NF);
-    {   /* the one-thread width among them (the planner's ladder width at a power of two) */
+    {
         int q, have = 0;
         for (q = 0; q < nc; q++) have |= (cands[q] == p->tile);
         if (p->tile && !have && (size_t)N / p->tile >= 2) cands[nc++] = p->tile;
     }
-    /* the banked verdict at THIS T, with its tile width (il_mt_tw, 2026-11-18); a row raced before the widths
-     * (il_mt and no il_mt_tw) races again where the plan offers widths: its tiles arm was the one-thread width only */
+    /* The row: the stored form with its tile width. A row that holds a form and no width was
+     * measured with the one-thread width alone. Where the plan has widths to offer, it is
+     * measured again. */
     if (r && !cfg->recalibrate && vw2_rec_get(r, tok_v) && (vw2_rec_get(r, "il_mt_tw") || nc == 0))
     {
         int v = vw2__oop_geti(r, tok_v, 0);
@@ -1689,7 +1776,8 @@ static void _ztt_mt_replay_or_race(struct vfft_plan_s *h,
                     N, T, p->scr ? "scr" : "nat", ip ? " ip" : "", p->mt, p->tile);
         return;
     }
-    {   /* the race on 64-B aligned scratch, in the plan's own placement: serial, blocks, the tiles at every width */
+    //! The race, in the plan's placement: serial, blocks, and tiles at every width.
+    {
         const size_t nb = (size_t)2 * N * sizeof(vfft_real);
         vfft_real *zi = (vfft_real *)vfft_aligned_alloc(nb);
         vfft_real *zo = (vfft_real *)vfft_aligned_alloc(nb);
@@ -1701,9 +1789,10 @@ static void _ztt_mt_replay_or_race(struct vfft_plan_s *h,
         else vfft_ztt_mt_race(p, T, zi, zo, NULL, cands, nc, &tw);
         vfft_aligned_free(zi); vfft_aligned_free(zo);
     }
+    //! The result on the row.
     if (r && !W->vw2_off_oop)
     {
-        const vw2_key_t key = r->key;   /* an update may move the record */
+        const vw2_key_t key = r->key; //! copied: an update may move the row
         char b[24];
         int ok = 1;
         snprintf(b, sizeof b, "%d", p->mt);
@@ -1715,12 +1804,24 @@ static void _ztt_mt_replay_or_race(struct vfft_plan_s *h,
     }
 }
 
-/* ── the PRIME CELL's threading verdict (il_prime_mt.h; ZTURN-T's law above):
- * the banked arm at THIS T on the cell's own row (il_route=prime, the plan's
- * placement and order class, nthreads=T) > the race at T (serial vs blocks
- * vs tiles on the whole convolution, hot), banked il_mt= on that row -- the
- * K=1 record's word for a threaded arm. A cell whose inner is not ZTURN-T
- * has no threaded form and banks il_mt=0. */
+/*!
+ * @brief Settles how the prime engine uses its threads: replayed from the row, or measured.
+ *
+ * The threaded forms of the prime engine are those of its inner transform, run over the whole
+ * convolution (il/rank1/il_prime_mt.h). A prime engine whose inner transform is not ZTURN-T
+ * has none, and its row says serial. The form is stored on the plan's own row at its thread
+ * count.
+ *
+ * A plan that was created for several threads has measured its inner transform at that
+ * thread count already, and its threaded form with it (_ilprime_create_banked). The row did
+ * not exist then. It does now, so this function writes the kept result on it: the method,
+ * the inner transform, the form, and the child plan of a four-step inner.
+ *
+ * @param h    the plan, with its prime engine and its thread count
+ * @param W    the wisdom store
+ * @param cfg  the request
+ * @param N    the length
+ */
 static void _ilpr_mt_replay_or_race(struct vfft_plan_s *h,
                                     struct vfft_wisdom_s *W,
                                     const vfft_cfg_t *cfg, int N)
@@ -1732,12 +1833,15 @@ static void _ilpr_mt_replay_or_race(struct vfft_plan_s *h,
     const vw2_rec_t *r = NULL;
     if (!p || T < 2)
         return;
+    //! The plan's own row.
     if (W && !W->vw2_off_oop)
-        r = vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, scr, ip ? VW2_PL_IP : VW2_PL_OOP, T);   /* the plan's own row (v1.3) */
+        r = vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, scr, ip ? VW2_PL_IP : VW2_PL_OOP, T);
+    /* The choice was measured at T by this create (_ilprime_create_banked), and the plan runs
+     * in its form already. The inner transform, the form and the child plan of a four-step
+     * inner go on the row at T. A form that the row held before belonged to the inner transform
+     * of one thread, and is replaced. The key is copied, because an update may move the row. */
     if (_ilpr_tv.p == p && _ilpr_tv.N == N && _ilpr_tv.T == T)
-    {   /* THE VERDICT AT T raced in this create (_ilprime_create_banked): the plan is bound to its arm already; the
-         * inner, the arm and a four-step inner's child onto the row at T (a row's earlier il_mt named the one-thread
-         * inner's arm: the race at T replaces it). The key is copied: an update may move the record. */
+    {
         if (r && !W->vw2_off_oop)
         {
             const vw2_key_t key = r->key;
@@ -1754,8 +1858,9 @@ static void _ilpr_mt_replay_or_race(struct vfft_plan_s *h,
             if (ok && _ilpr_tv.d.kind == 4 && _ilpr_tv.S)
             {
                 const vw2_rec_t *r2 = vw2_lookup(&W->vw2, &key);
+                //! The child plan, at the thread count that it was built for.
                 ok = r2 && _k1fs_row_put_child(&W->vw2, r2, _ilpr_tv.S, _ilpr_tv.d.R1, _ilpr_tv.d.R2, 0,
-                                               _ilpr_tv.d.T > 1 ? _ilpr_tv.d.T : 1) == VW2_OK;   /* the child at the T it was built at */
+                                               _ilpr_tv.d.T > 1 ? _ilpr_tv.d.T : 1) == VW2_OK;
             }
             if (ok)
                 _vw2_persist(W, cfg);
@@ -1767,6 +1872,7 @@ static void _ilpr_mt_replay_or_race(struct vfft_plan_s *h,
         _ilpr_tv_clear();
         return;
     }
+    //! The row: the stored form.
     if (r && !cfg->recalibrate && vw2_rec_get(r, "il_mt"))
     {
         const int v = vw2__oop_geti(r, "il_mt", 0);
@@ -1775,6 +1881,7 @@ static void _ilpr_mt_replay_or_race(struct vfft_plan_s *h,
             fprintf(stderr, "[ilpr-mt] N=%d T=%d%s: replay mt=%d src=wisdom\n", N, T, ip ? " ip" : "", p->mt);
         return;
     }
+    //! The race: serial, blocks and tiles, on the whole convolution.
     _vfft_pool_arm(T);
     vfft_ilprime_mt_race(p, T, NULL);
     if (r && !W->vw2_off_oop)
@@ -1786,27 +1893,20 @@ static void _ilpr_mt_replay_or_race(struct vfft_plan_s *h,
     }
 }
 
-/* ── the FOUR-STEP's threaded arm: the SPLIT (and the natural class's FORM)
- * is the per-T verdict ──
- * The 1D race picks the split at one thread; at T > 1 the children's own
- * threaded verdicts reorder the ladder (4194304 at T=8: the serial winner
- * 1024x4096 runs 7.1 ms, 2048x2048 4.9 ms), so a plan at T races the
- * ladder's splits AT T — every child a 2D cell created at T, its threaded
- * verdict raced and banked on its own row — forward, in the plan's own
- * placement; the natural class races each split's form 0 and form 1 with
- * the residency sub-ladder of super-band chains. Banks il_mt=N1
- * il_mtsb=<chain|0> on the plan's own row (placement and thread count are
- * its key, v1.3): ZTURN-T's tokens, each route reading them as its own arm.
- * Replay rebuilds the banked plan when it differs from the row's serial
- * one. VFFT_K1_FS / VFFT_K1_FSSB (the probe pins) skip both. */
+//! One candidate of the race of splits: a four-step plan and the buffers that it runs on.
 typedef struct { vfft_k1fs_plan_t *p; const vfft_real *zi; vfft_real *zo; int ip; } _k1fs_mt_ctx_t;
+//! What an in-place race restores before each sample: the input, copied over the work buffer.
 typedef struct { vfft_real *dst; const vfft_real *src; size_t nb; } _k1fs_mt_rst_t;
+//! Runs the candidate once, forward.
 static void _k1fs_mt_arm_run(void *v)
 {
     const _k1fs_mt_ctx_t *c = (const _k1fs_mt_ctx_t *)v;
     vfft_k1fs_execute(c->p, VFFT_FORWARD, c->ip ? c->zo : c->zi, c->zo);
 }
+//! Restores the input of an in-place candidate.
 static void _k1fs_mt_reseed(void *v) { _k1fs_mt_rst_t *r = (_k1fs_mt_rst_t *)v; memcpy(r->dst, r->src, r->nb); }
+/*! Reads a chain of radices that is written like 8.8.4. Returns the number of radices, or 0
+ *  when the text is malformed. */
 static int _k1fs_parse_chain(const char *v, int *out)
 {
     int n = 0;
@@ -1821,6 +1921,7 @@ static int _k1fs_parse_chain(const char *v, int *out)
     }
     return n;
 }
+//! Writes the column chain of a four-step in form 1 as text; 0 for a four-step in form 0.
 static void _k1fs_chain_str(const vfft_k1fs_plan_t *p, char *b, size_t n)
 {
     int k, off = 0;
@@ -1828,10 +1929,23 @@ static void _k1fs_chain_str(const vfft_k1fs_plan_t *p, char *b, size_t n)
     for (k = 0; k < p->sbnst && off < (int)n - 4; k++)
         off += snprintf(b + off, n - (size_t)off, "%s%d", k ? "." : "", p->sbR[k]);
 }
-/* the natural class's serial form from the row (il_kv=1 + il_sb) or the
- * probe pin VFFT_K1_FSSB; returns the chain length (0 = form 0). The row is
- * the one-thread row of the request's PLACEMENT, where the planner banks
- * il_sb beside the il_kv the caller read (vfft_il_dp_emit_wisdom) */
+/*!
+ * @brief Reads which form a four-step of natural order has on one thread.
+ *
+ * For natural order a four-step has two forms (il/rank1/k1_fourstep.h). In form 0, a
+ * transpose pass puts the output in natural order. Form 1, the super-band form, has no
+ * transpose pass and a column chain of its own, which has to be chosen. The planner writes
+ * that chain on the one-thread row of the request's placement (il_sb), beside the form.
+ * VFFT_K1_FSSB names a chain for an experiment, and wins.
+ *
+ * @param W      the wisdom store
+ * @param N      the length
+ * @param ip     1 for the in-place row
+ * @param il_kv  the form that the caller read from the row
+ * @param chain  receives the chain of form 1
+ * @param form   receives 0 or 1
+ * @return the number of radices in chain; 0 for form 0
+ */
 static int _k1fs_row_sb(struct vfft_wisdom_s *W, int N, int ip, int il_kv, int *chain, int *form)
 {
     const char *e = getenv("VFFT_K1_FSSB");
@@ -1845,18 +1959,30 @@ static int _k1fs_row_sb(struct vfft_wisdom_s *W, int N, int ip, int il_kv, int *
     }
     return 0;
 }
-/* THE BANKED FOUR-STEP (owner, 2026-10-04: its child on its own row,
- * k1_fourstep.h). The request's row (order, placement, thread count) names
- * the split -- il_mt where a threaded row's split race banked one, il_pair
- * otherwise -- and carries the child (fs_ tokens) the build replays from a
- * private store. A row without its child (a threaded row before its split
- * race; a pinned split) builds on an empty private store: the child races
- * into it. A banked child that did not replay is said loudly; the plan is
- * still the row's split. Said only when the child MEASURED (a race counted
- * or a measuring scope entered across its build): a child store that
- * changed without it -- the 2D row put its row plan's recipe on itself
- * (rp_, wisdom2_child.h) where the row carried the older fs_row_ tokens --
- * is re-banked in silence. NULL = the split does not build. */
+/*!
+ * @brief Builds the four-step that a row names, with its child plan from that row.
+ *
+ * A four-step of length N = N1 x N2 runs a 2D plan of N1 x N2 as its child, and that child
+ * was measured like any plan. Its choices are stored on the row of the four-step itself and
+ * not in rows of their own, so that a four-step replays whole from one row. The build fills
+ * a private store from the row and plans the child in it. A row without its child (the row
+ * at T before its split was measured, or a split that the environment names) builds on an
+ * empty private store, and the child is measured into it.
+ *
+ * The split is the one that the row names: the split measured at T where the row at T holds
+ * one, else the row's two factors. When a stored child could not be rebuilt and was
+ * measured, that is printed, and the completed child goes back on the row. It is printed
+ * only when something was in fact measured: a child whose store changed for another reason
+ * (a row in an older format, completed) is written back without a message.
+ *
+ * @param W    the wisdom store
+ * @param cfg  the request
+ * @param N    the length
+ * @param scr  1 for scrambled order
+ * @param ip   1 for an in-place plan
+ * @param ke   the row, decoded
+ * @return the plan, or NULL when the split does not build
+ */
 static vfft_k1fs_plan_t *_k1fs_replay(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int scr, int ip,
                                       const vfft_oop_il_entry_t *ke)
 {
@@ -1869,8 +1995,9 @@ static vfft_k1fs_plan_t *_k1fs_replay(struct vfft_wisdom_s *W, const vfft_cfg_t 
     const int child = !pinned && _k1fs_row_has_child(r);
     long races0, scopes0;
     vfft_k1fs_plan_t *fp;
+    //! The row at T holds a split and a form of its own, measured at T, with their child.
     if (!pinned && T > 1 && child && vw2_rec_get(r, "il_mt"))
-    {   /* the threaded row's own split and form: its split race's verdict, the child its own */
+    {
         const int v = vw2__oop_geti(r, "il_mt", 0);
         const char *sv = vw2_rec_get(r, "il_mtsb");
         if (v >= 4 && N % v == 0) { pn1 = v; pn2 = N / v; }
@@ -1883,15 +2010,19 @@ static vfft_k1fs_plan_t *_k1fs_replay(struct vfft_wisdom_s *W, const vfft_cfg_t 
     }
     else if (!scr)
         sbn = _k1fs_row_sb(W, N, ip, ke->il_kv, sbc, &form);
-    races0 = _vfft_create_race_count;   /* did the child measure: every race counts (race.h), an outermost */
-    scopes0 = vfft_measure_scopes();    /* clock read enters a scope (race_scope.h); c2c_estimate_il.h's detectors */
+    /* Whether the child measures is read from two counters, taken before the build: every race
+     * counts (common/support/race.h), and every outermost reading of the clock enters a
+     * measurement scope (common/support/race_scope.h). */
+    races0 = _vfft_create_race_count;
+    scopes0 = vfft_measure_scopes();
     fp = _k1fs_build_own(N, pn1, pn2, scr, cfg, ip, T, form, sbc, sbn, child ? r : NULL, &grew);
     if (fp && grew)
     {
         if (_vfft_create_race_count != races0 || vfft_measure_scopes() != scopes0)
             fprintf(stderr, "vfft: the four-step's banked child at N=%d (%dx%d) did not replay -- it raced in the plan's "
                             "private store (the row's fs_ tokens are incomplete)\n", N, pn1, pn2);
-        /* the completed child back onto the row (re-banks it; r is stale after), so the cell does not race again */
+        /* The completed child goes back on the row, so that the next create does not measure
+         * again. The row is rewritten: r does not point to it after this. */
         if (r && W && !W->vw2_off_oop && _k1fs_row_put_child(&W->vw2, r, fp->own, fp->N1, fp->N2, ip, T) == VW2_OK)
             _vw2_persist(W, cfg);
     }
@@ -1900,20 +2031,41 @@ static vfft_k1fs_plan_t *_k1fs_replay(struct vfft_wisdom_s *W, const vfft_cfg_t 
                 pinned ? "pin" : child ? "wisdom" : "wisdom, child raced", ip ? "ip" : "oop", T);
     return fp;
 }
-/* a one-thread FOUR-STEP row without its child is stale: the cell races (a
- * threaded row's child is its split race's, _k1fs_mt_replay_or_race) */
+/*! Tells whether a one-thread row that names a four-step lacks its child plan. Such a row is
+ *  stale, and the length is measured again. A row at T gets its child from the race of
+ *  splits at T (_k1fs_mt_replay_or_race). */
 static int _k1fs_row_stale(struct vfft_wisdom_s *W, int N, int scr, int ip, int T, const vfft_oop_il_entry_t *ke)
 {
     return ke && ke->k1_il_route == VFFT_K1_IL_FS && T == 1 && W && !W->vw2_off_oop &&
            !_k1fs_row_has_child(vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, scr, ip ? VW2_PL_IP : VW2_PL_OOP, 1));
 }
-/* THE SPLITS AT T (the threaded split race's body; shared since 2026-11-18 with the zr2c child's threaded form,
- * il/real/zr2c_build.h): every split of N -- x form x chain for the natural class -- built AT T on 64-B aligned
- * scratch in the placement `ip`, the candidates' children racing into ONE private store mS (taken: the winner keeps
- * it, else it is freed). `p` (may be NULL) is a plan already at T, its own split's form-0 arm (the c2c door's served
- * plan) and the plan the reps are timed on; W lends the row cells under VFFT_HIGHN_PLAN=borrow. Returns the winner --
- * p, or a new plan owning mS -- every other candidate destroyed, p too when it lost; NULL when nothing raced (p
- * untouched, mS freed). */
+/*!
+ * @brief Measures the splits of a four-step at T threads and returns the fastest as a plan.
+ *
+ * The split that wins on one thread is often not the one that wins on several: each split
+ * has another 2D child plan, and the children do not use the threads equally well. So a
+ * four-step for T threads measures every split at T, each with its child created at T. For
+ * natural order, each split is measured in form 0, and in form 1 with every chain that the
+ * race offers. The children of all candidates are planned in one private store, which the
+ * winner keeps: its child is there.
+ *
+ * The 1D complex create calls it, and so does the create of a real transform whose inner
+ * transform is a four-step (il/real/zr2c_build.h).
+ *
+ * @param p    a plan that exists at T already, or NULL. It is the candidate of its own split
+ *             and form, and the plan on which the number of runs in a sample is timed.
+ * @param mS   the private store for the children. The function takes it: the winner keeps
+ *             it, or it is freed.
+ * @param W    the caller's store; with VFFT_HIGHN_PLAN=borrow its 1D rows are copied in
+ * @param cfg  the request
+ * @param N    the length
+ * @param scr  1 for scrambled order
+ * @param ip   1 to measure in place
+ * @param T    the thread count
+ * @return the winner: p, or a new plan that owns mS. Every other candidate is destroyed, and
+ *         p too when it lost. NULL when nothing could be measured: p is then untouched, and
+ *         mS is freed.
+ */
 static vfft_k1fs_plan_t *_k1fs_mt_split_race(vfft_k1fs_plan_t *p, struct vfft_wisdom_s *mS,
                                              const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int scr,
                                              int ip, int T)
@@ -1941,16 +2093,18 @@ static vfft_k1fs_plan_t *_k1fs_mt_split_race(vfft_k1fs_plan_t *p, struct vfft_wi
     mcfg.wisdom_write = 0;
     mcfg.recalibrate = 0;
     for (k = 0; k < 2 * (size_t)N; k++) zi[k] = 1.0 + 1e-6 * (double)(k & 1023);
+    /* The row transforms of the candidates: with VFFT_HIGHN_PLAN=borrow, the caller's 1D rows
+     * of length N2 are copied in. Without it, the rows that the one-thread child left in mS for
+     * its row plan serve them (_k1fs_child_row_store). */
     for (i = 0; i < ns; i++)
-    {   /* the candidates' row cells at T: the store's 1D rows at N2 (borrow); else the
-         * one-thread child's rp_ recipe in mS serves them (_k1fs_child_row_store) */
+    {
         if (vfft_policy_highn_borrow() && W) _k1fs_borrow_rows(mS, W, n2[i]);
     }
     _vfft_pool_arm(T);
     for (i = 0; i < ns && na < VFFT_RACE_MAX_ARMS; i++)
     {
         int ch[24][8], cl[24], nch = 0, c;
-        /* form 0 (the current plan when it is this split and form) */
+        //! Form 0. The plan that exists is the candidate of its own split and form.
         cand[na] = (p && n1[i] == p->N1 && p->form == 0) ? p
                  : vfft_k1fs_create(N, n1[i], n2[i], scr, mS, &mcfg, ip, T, 0, NULL, 0);
         if (cand[na])
@@ -1960,6 +2114,8 @@ static vfft_k1fs_plan_t *_k1fs_mt_split_race(vfft_k1fs_plan_t *p, struct vfft_wi
             arms[na].name = names[na]; arms[na].run = _k1fs_mt_arm_run; arms[na].ctx = &cx[na];
             na++;
         }
+        /* Form 1, for natural order, where the plane is larger than the last-level cache: one
+         * candidate for each column chain. */
         if (scr || !_k1fs_sb_admit(N, n2[i])) continue;
         nch = _k1fs_sb_chains(n1[i], ch, cl, 24, 1);
         for (c = 0; c < nch && na < VFFT_RACE_MAX_ARMS; c++)
@@ -1984,7 +2140,9 @@ static vfft_k1fs_plan_t *_k1fs_mt_split_race(vfft_k1fs_plan_t *p, struct vfft_wi
         _vfft_wisdom_free((vfft_wisdom *)mS);
         return NULL;
     }
-    {   /* reps from one timing of the serial verdict's plan at T (the first candidate when none is given) */
+    /* The runs in a sample: about 20 ms of them, from one timed run of the plan that exists,
+     * or of the first candidate. */
+    {
         const vfft_k1fs_plan_t *tp = p ? p : cx[0].p;
         double t0;
         if (ip) memcpy(zo, zi, nb);
@@ -1997,13 +2155,15 @@ static vfft_k1fs_plan_t *_k1fs_mt_split_race(vfft_k1fs_plan_t *p, struct vfft_wi
     }
     rs.dst = zo; rs.src = zi; rs.nb = nb;
     {
-        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, ip ? _k1fs_mt_reseed : NULL, ip ? &rs : NULL, 0 }; /* THREADED arms: never paused (VFFT_RACE_PACE_MS) */
+        //! Threaded candidates: no pause before the race.
+        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, ip ? _k1fs_mt_reseed : NULL, ip ? &rs : NULL, 0 };
         vfft_race_run(&proto, arms, na, tns);
     }
     for (a = 1; a < na; a++) if (tns[a] < tns[best]) best = a;
     win = cx[best].p;
+    //! The winner keeps the store of the race: its child plan is there.
     if (win != p)
-    {   /* the winner keeps the race's store: its child is there */
+    {
         win->own = mS;
         mS = NULL;
     }
@@ -2020,42 +2180,26 @@ static vfft_k1fs_plan_t *_k1fs_mt_split_race(vfft_k1fs_plan_t *p, struct vfft_wi
     return win;
 }
 
-/* ── THE 1D PLAN AT T (2026-11-18, the threading census; the owner: "I agree with the changes") ──────────────────
- * A K=1 create at T > 1 that finds no row at its T (natural order, not a prime cell) no longer copies the one-thread
- * row's recipe and races only that recipe's threaded arms: the recipe is chosen AT T. A near-tie at one thread decides
- * a gap at T, between routes (15625: chain3 ahead of the flat DIT by 9 % on one thread and 2.08x behind it at 8 --
- * chain3 has no threaded form) and between chains of a route (65536: a ZTURN-T chain 0.3 % behind the pick on one
- * thread and 13 % ahead of it at 4 and 8; 177147, 59049, 45045 the flat DIT's, 6 - 13 %); and a candidate with fewer
- * passes over memory or a smaller footprint can lose on one thread and win threaded (the owner). So:
- *   1. the pool ranked at one thread by the planner's own race (_k1_il_plan_race_ex, nothing banked; this process's
- *      last full race of the cell when it just ran): every live candidate of a route that threads and the best of
- *      each route that cannot (dp_planner_il.h fam) -- the one-thread rank filters nothing that threads;
- *   2. each built and bound to its own best threaded form at T -- ZTURN-T serial / blocks / tiles at every width the
- *      tile law admits (vfft_ztt_mt_race), the flat DIT likewise (vfft_ilfd_mt_race) -- gated against the planner's
- *      reference and timed at T as bound; the four-step: every split at T on its own private store, its row cells
- *      warmed into it (_k1fs_mt_split_race); chain3, the pair, the mono: their one-thread form;
- *   3. the fastest VFFT_K1T_FINAL of each route by that time raced against each other at T (same-run, alternated,
- *      unpaced: threaded arms never park);
- *   4. the winner's whole recipe banked on the row at T with its threaded verdict (il_mt, il_mt_tw; the four-step's
- *      split il_mt, il_mtsb and its child at T), which the MT commits then replay. A winner that runs serial banks
- *      nothing: the one-thread row's recipe is the plan at T then, as before (vw2_oop_k1_row_at_T), so serial plans
- *      are not reshuffled by this race's noise.
- * Returns 1 = the row at T banked, 0 = not (the caller copies the one-thread row), -1 = OUT OF MEMORY. */
+//! How many candidates of each engine enter the final of the race at T threads.
 #define VFFT_K1T_FINAL 3
+//! One candidate of the race at T threads.
 typedef struct
 {
-    vfft_il_cand_t c;            /* the recipe (ZTURN-T, flat DIT, chain3, pair, mono) */
-    int mt;                      /* its arm at T (ZTURN-T, flat DIT: 0 serial, 1 BLOCKS, 2 TILES) */
-    size_t tw;                   /* the TILES arm's width */
-    double ns;                   /* its time at T as bound */
-    _il_dp_built_t b;            /* built (the bound plan) */
-    vfft_k1fs_plan_t *fs;        /* route FS: the four-step at T (owns its store) */
-    vfft_ilprime_plan_t *ilp;    /* route PRIME (the prime sides at T, 2026-11-20): the whole-length cell built at T,
-                                  * its own race at T, bound to its arm (_ilprime_create_banked) */
+    vfft_il_cand_t c;     //!< the engine and its factorization, as the planner describes a candidate
+    int mt;               //!< its threaded form at T, for ZTURN-T and the flat chain: 0 serial, 1 blocks, 2 tiles
+    size_t tw;            //!< the tile width of the form in tiles
+    double ns;            //!< the time of one run at T in that form, in nanoseconds
+    _il_dp_built_t b;     //!< the built plan
+    vfft_k1fs_plan_t *fs; //!< a four-step at T; it owns its private store
+    /*! The prime engine, built for T threads: its own race at T chose its method, inner transform
+     *  and form (_ilprime_create_banked). */
+    vfft_ilprime_plan_t *ilp;
+    //! The buffers of the race, and 1 when it runs in place.
     const vfft_real *zi;
     vfft_real *zo;
     int ip;
 } _k1t_arm_t;
+//! Runs the candidate once, forward, in its threaded form where it has one.
 static void _k1t_arm_run(void *v)
 {
     _k1t_arm_t *a = (_k1t_arm_t *)v;
@@ -2071,11 +2215,13 @@ static void _k1t_arm_run(void *v)
     if (a->b.ifd && a->b.ifd->mt > 0 && vfft_ilfd_execute_mt(a->b.ifd, in, a->zo, 0)) return;
     (void)_il_dp_exec_io(&a->c, &a->b, in, a->zo, 0);
 }
+//! Destroys the plan of a candidate.
 static void _k1t_arm_free(_k1t_arm_t *a)
 {
     if (a->fs) vfft_k1fs_destroy(a->fs);
     else if (a->ilp)
-    {   /* the verdict its race at T left for the door (_ilpr_tv) goes with it */
+    {
+        //! The result that its race at T kept (_ilpr_tv) goes with it.
         if (_ilpr_tv.p == a->ilp)
             _ilpr_tv_clear();
         vfft_ilprime_destroy(a->ilp);
@@ -2085,8 +2231,23 @@ static void _k1t_arm_free(_k1t_arm_t *a)
     a->ilp = NULL;
     memset(&a->b, 0, sizeof a->b);
 }
-/* build the arm's recipe in the placement and bind it at T: race = 1 races its threaded form (a->mt, a->tw set);
- * race = 0 binds the form already raced. 0 = it does not build */
+/*!
+ * @brief Builds a candidate in the placement of the request and gives it its threaded form.
+ *
+ * It is called twice for a candidate. The first call measures the candidate's own threaded
+ * forms and keeps the fastest in a->mt and a->tw. The plan is then destroyed, so that the
+ * plans of all candidates are never held at once. The second call, for the final, builds the
+ * plan again in the form that was kept, and measures nothing.
+ *
+ * @param a     the candidate
+ * @param N     the length
+ * @param T     the thread count
+ * @param ip    1 for an in-place plan
+ * @param zi    the input buffer
+ * @param zo    the output buffer
+ * @param race  1 measures the threaded forms; 0 applies a->mt and a->tw
+ * @return 1, or 0 when the candidate does not build
+ */
 static int _k1t_build(_k1t_arm_t *a, int N, int T, int ip, vfft_real *zi, vfft_real *zo, int race)
 {
     const size_t nb = (size_t)2 * N * sizeof(vfft_real);
@@ -2096,8 +2257,9 @@ static int _k1t_build(_k1t_arm_t *a, int N, int T, int ip, vfft_real *zi, vfft_r
     if (a->b.ztt)
     {
         vfft_ztt_plan_t *p = a->b.ztt;
+        //! The tile widths to measure, chosen as in _ztt_mt_replay_or_race.
         if (race)
-        {   /* the tile widths at T with the one-thread width among them (_ztt_mt_replay_or_race's set) */
+        {
             size_t cands[VFFT_ZTT_MAX_NF + 1], tw = 0;
             int nc = vfft_ztt_mt_tile_cands(p, cands, VFFT_ZTT_MAX_NF), q, have = 0;
             for (q = 0; q < nc; q++)
@@ -2125,8 +2287,9 @@ static int _k1t_build(_k1t_arm_t *a, int N, int T, int ip, vfft_real *zi, vfft_r
     else if (a->b.ifd)
     {
         vfft_ilfd_plan_t *p = a->b.ifd;
+        //! Measured out of place: an in-place plan runs the same passes (_ilfd_mt_replay_or_race).
         if (race)
-        {   /* out of place: the in-place serving runs the same lists (_ilfd_mt_replay_or_race) */
+        {
             int mt_tw = 0;
             vfft_ilfd_mt_race(p, T, p->tw, zi, zo, &mt_tw);
             p->mt_tw = mt_tw;
@@ -2148,7 +2311,9 @@ static int _k1t_build(_k1t_arm_t *a, int N, int T, int ip, vfft_real *zi, vfft_r
         a->mt = 0;
     return 1;
 }
-/* the arm's forward from the pristine input against the reference spectrum (natural bins): the planner's gate */
+/*! Checks a candidate at T: its forward transform of the planner's input against the planner's
+ *  reference spectrum, within the planner's tolerance. The planner checked the serial run of
+ *  the candidate; a threaded form is other code. Returns 1 when it passes. */
 static int _k1t_gate(_k1t_arm_t *a, int N, const vfft_real *zorig, const vfft_real *zref, double scale)
 {
     const size_t nb = (size_t)2 * N * sizeof(vfft_real);
@@ -2164,7 +2329,8 @@ static int _k1t_gate(_k1t_arm_t *a, int N, const vfft_real *zorig, const vfft_re
     }
     return worst / scale <= VFFT_IL_DP_GATE_TOL;
 }
-/* the arm's time at T as bound: the median of 5 samples of at least 2 ms (the heats' sample), threaded arms unpaced */
+/*! The time of one run of a candidate at T, in the form that it holds: the median of 5 samples
+ *  of at least 2 ms each. Threaded candidates are timed without a pause. */
 static double _k1t_time(_k1t_arm_t *a)
 {
     double t[5], t0, one;
@@ -2188,6 +2354,40 @@ static double _k1t_time(_k1t_arm_t *a)
         for (j = i; j > 0 && t[j] < t[j - 1]; j--) { const double x = t[j]; t[j] = t[j - 1]; t[j - 1] = x; }
     return t[2];
 }
+/*!
+ * @brief Makes the whole choice of a 1D complex plan again at T threads, and records it.
+ *
+ * Why the one-thread choice is not kept. The plan that wins on one thread is often not the
+ * plan that wins on several. Two candidates that are level on one thread can be far apart at
+ * T: one engine has a threaded form and the other has none, or one chain of an engine shares
+ * its work among the threads better than another. A candidate that makes fewer passes over
+ * memory, or works in less of it, can lose on one thread and win on several. So a create for
+ * T threads that finds no row at T does not copy the one-thread row and measure only the
+ * threaded forms of its engine. It measures the candidates at T:
+ * @verbatim
+ *   1. The candidates come from the planner's one-thread race of this length: every
+ *      candidate of an engine that has threaded forms, and the best of each engine that has
+ *      none. The one-thread rank removes no candidate that can use the threads.
+ *   2. Each is built and measures its own threaded forms at T: ZTURN-T and the flat chain as
+ *      serial, blocks, and tiles at every width; the four-step over all of its splits, on a
+ *      private store. A three-stage chain, a pair and a one-kernel transform run as they do
+ *      on one thread. Each is checked against the planner's reference, and timed in its
+ *      fastest form.
+ *   3. The fastest VFFT_K1T_FINAL of each engine meet in a final at T.
+ *   4. The winner is recorded as the row at T, with its threaded form. A winner that runs
+ *      serially records nothing: the one-thread row then serves at T, as it would without
+ *      this race, and the plans that do not thread are not reshuffled by its noise.
+ * @endverbatim
+ * The prime engine takes part for one class of lengths only (the head of the function).
+ * Elsewhere it makes its own choice at T (_ilprime_create_banked).
+ *
+ * @param W    the wisdom store
+ * @param cfg  the request
+ * @param N    the length
+ * @param T    the thread count
+ * @return 1 when the row at T was recorded; 0 when it was not, and the caller copies the
+ *         one-thread row; -1 when out of memory
+ */
 static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int T)
 {
     const int ip = (cfg->placement == VFFT_INPLACE);
@@ -2200,15 +2400,16 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
     vfft_real *zorig = NULL, *zref = NULL, *zi = NULL, *zo = NULL;
     int nl, nl2, nc = 0, nfin = 0, i, j, threads = 0, best = 0, rc = 0, verbose = getenv("VFFT_NAT_LOG") != NULL;
     int have_prime = 0;
-    /* THE PRIME SIDES AT T (owner, 2026-11-20): a composite with a prime factor past the chain radices that splits at T
-     * and not at one thread -- [VFFT_K1FS_PRIME_MIN_N, VFFT_K1FS_MIN_N] -- races its four-step's splits at T against
-     * the one-thread pool's threaded forms and its whole-length cell at T. Every other prime cell keeps its own arm at
-     * T: the four-step's split race above VFFT_K1FS_MIN_N (the lean race banks the four-step there), the prime cell's
-     * race at T (_ilprime_create_banked) for a prime. */
+    /* One class of lengths with a large prime factor takes part with two candidates of its
+     * own: a composite that the four-step serves at T and not on one thread (the lengths from
+     * VFFT_K1FS_PRIME_MIN_N to VFFT_K1FS_MIN_N). Its four-step, over all splits at T, and its
+     * prime engine at T are measured against the threaded forms of the one-thread candidates.
+     * Every other length of the prime engine keeps its own choice at T: the race of splits
+     * above VFFT_K1FS_MIN_N, and the prime engine's own race at T for a prime. */
     const int primeT = T > 1 && vfft_k1fs_prime_composite(N) && vfft_k1fs_band_t(N, T) && !vfft_k1fs_band_t(N, 1);
     if (T < 2 || !W || W->vw2_off_oop || (vfft_policy_prime_cell(N) && !primeT))
         return 0;
-    /* 1. the ranking: this process's last full race of the cell, else the race now */
+    //! Step 1. The one-thread ranking: left by the last race of this length, or raced now.
     if (!(_k1_il_dp_ctx_ready && ctx->fam_N[0] == N && ctx->fam_ip[0] == ip && ctx->fam_role[0] == 0 && ctx->fam_n[0] > 0))
     {
         const int r = _k1_il_plan_race_ex(W, cfg, N, 0);
@@ -2216,17 +2417,18 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
         if (!primeT && (r == 0 || !(ctx->fam_N[0] == N && ctx->fam_ip[0] == ip && ctx->fam_role[0] == 0 && ctx->fam_n[0] > 0)))
             return 0;
     }
-    /* the prime sides at T go on with an empty ranking (no flat chain at one thread): their own two candidates race */
+    //! That class goes on with an empty ranking too: its own two candidates are measured.
     nl = (_k1_il_dp_ctx_ready && ctx->fam_N[0] == N && ctx->fam_ip[0] == ip && ctx->fam_role[0] == 0) ? ctx->fam_n[0] : 0;
     for (i = 0; i < nl; i++)
         threads |= (ctx->fam[0][i].route == VFFT_K1_IL_ZTT || ctx->fam[0][i].route == VFFT_K1_IL_FLAT ||
                     ctx->fam[0][i].route == VFFT_K1_IL_FS);
-    nl2 = nl + (primeT ? 2 : 0);   /* the prime sides at T: the four-step and the whole-length cell, added */
+    nl2 = nl + (primeT ? 2 : 0); //! that class adds its two: the four-step and the prime engine
     if (primeT)
         threads = 1;
     if (!threads)
-        return 0;   /* nothing in the pool threads: the one-thread row's recipe is the plan at T */
-    /* the candidates and the planner's input and reference, copied before any nested create touches the context */
+        return 0;                //! no candidate has a threaded form: the one-thread row serves at T
+    /* The candidates, and the planner's input and reference spectrum, are copied now: the
+     * creates below use the planner's work area and overwrite them. */
     if (ctx->ref_N != N && _il_dp_ref_build(ctx, N) != 0)
         return 0;
     scale = ctx->ref_scale;
@@ -2242,8 +2444,9 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
         goto out;
     }
     memcpy(list, ctx->fam[0], (size_t)nl * sizeof *list);
+    //! The two added candidates: the four-step, over all of its splits, and the prime engine.
     if (primeT)
-    {   /* the four-step (every split of its ladder at T, below) and the whole-length cell at T */
+    {
         list[nl].route = VFFT_K1_IL_FS;
         list[nl + 1].route = VFFT_K1_IL_PRIME;
     }
@@ -2251,7 +2454,8 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
     memcpy(zref, ctx->z_ref, nb);
     memcpy(zi, zorig, nb);
     _vfft_pool_arm(T);
-    /* 2. each candidate bound to its threaded form at T, gated, timed; the four-step once, over every split */
+    /* Step 2. Each candidate takes its fastest threaded form at T, and is checked and timed.
+     * The four-step is one candidate, measured over all of its splits. */
     for (i = 0; i < nl2; i++)
     {
         _k1t_arm_t *a = &cand[nc];
@@ -2259,14 +2463,16 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
         a->zi = zi;
         a->zo = zo;
         a->ip = ip;
+        /* The prime engine, for the class above only: built for T threads, once. Its own race
+         * at T settles its method, its inner transform and its threaded form. */
         if (list[i].route == VFFT_K1_IL_PRIME)
-        {   /* the whole-length cell (the prime sides at T only; elsewhere a prime cell never enters this race): built
-             * at T, its own race at T binding its method, inner and arm, once */
+        {
             if (!primeT || have_prime) continue;
             have_prime = 1;
+            /* The one-thread race of this create has built it for T threads already
+             * (_k1_il_plan_race_ex keeps it): taken over, so that it is not measured twice. */
             if (_k1pr_ctx.plan && _k1pr_ctx.N == N)
-            {   /* the cell the one-thread race of this create built at T (_k1_il_plan_race_ex keeps it for this race):
-                 * taken, never raced at T twice */
+            {
                 a->ilp = _k1pr_ctx.plan;
                 _k1pr_ctx.plan = NULL;
                 _k1pr_ctx.N = 0;
@@ -2284,7 +2490,7 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
             fscfg.wisdom_write = 0;
             fscfg.recalibrate = 0;
             fscfg.nthreads = 1;
-            _k1_il_fs_warm_t(mS, W, &fscfg, N, T);   /* the candidates' row cells, before the race (a nested create races them) */
+            _k1_il_fs_warm_t(mS, W, &fscfg, N, T); //! the row transforms of the splits, created before the race
             a->fs = _k1fs_mt_split_race(NULL, mS, W, cfg, N, 0, ip, T);
             if (!a->fs) continue;
         }
@@ -2301,12 +2507,12 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
         memcpy(zi, zorig, nb);
         a->ns = _k1t_time(a);
         if (!a->fs && !a->ilp)
-            _k1t_arm_free(a);   /* rebuilt for the final from its raced form; the four-step and the prime cell stay built */
+            _k1t_arm_free(a); //! freed here and built again for the final; a four-step and a prime engine stay built
         nc++;
     }
-    /* 3. the fastest VFFT_K1T_FINAL of each route by its time at T, raced against each other */
+    //! Step 3. The fastest VFFT_K1T_FINAL of each engine, by their times at T, meet in a final.
     {
-        int used[VFFT_IL_DP_FAM_MAX + 2];   /* + the prime sides' two added candidates */
+        int used[VFFT_IL_DP_FAM_MAX + 2]; //! 2 more, for the two added candidates
         memset(used, 0, sizeof used);
         for (j = 0; j < nc && nfin < (int)(sizeof fin / sizeof fin[0]); j++)
         {
@@ -2325,14 +2531,15 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
             }
             fin[nfin] = cand[bi];
             memset(&cand[bi].b, 0, sizeof cand[bi].b);
-            cand[bi].fs = NULL;   /* moved into the final */
+            cand[bi].fs = NULL; //! moved into the final
             cand[bi].ilp = NULL;
             if (!fin[nfin].fs && !fin[nfin].ilp && !_k1t_build(&fin[nfin], N, T, ip, zi, zo, 0))
                 continue;
             nfin++;
         }
+        //! A four-step or a prime engine that did not reach the final is destroyed.
         for (j = 0; j < nc; j++)
-            if (cand[j].fs || cand[j].ilp) _k1t_arm_free(&cand[j]);   /* a four-step or prime cell past the final's places */
+            if (cand[j].fs || cand[j].ilp) _k1t_arm_free(&cand[j]);
     }
     if (nfin == 0)
         goto out;
@@ -2358,7 +2565,7 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
         rs.dst = zo; rs.src = zorig; rs.nb = nb;
         {
             const vfft_race_proto_t proto = { 7, reps, VFFT_RACE_MEDIAN, 1, 2, ip ? _k1fs_mt_reseed : NULL,
-                                              ip ? &rs : NULL, 0 };   /* THREADED arms: never paused */
+                                              ip ? &rs : NULL, 0 }; //! threaded candidates: no pause before the race
             vfft_race_run(&proto, arms, nfin, ns);
         }
     }
@@ -2378,9 +2585,9 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
         }
         fprintf(stderr, " -> %d\n", best);
     }
-    /* 4. the winner's recipe on the row at T, when it threads; the whole-length cell (the prime sides at T) banks its
-     * route at T here and goes to the door as the race's own plan (_k1pr_ctx), whose finisher banks its verdict at T
-     * (_ilpr_mt_replay_or_race reads _ilpr_tv) */
+    /* Step 4. The winner on the row at T, when it runs threaded. A prime engine that wins
+     * records its engine on the row here. Its plan is kept for the create that follows
+     * (_k1pr_ctx), which writes the rest of its choice at T (_ilpr_mt_replay_or_race). */
     if (win->fs || win->ilp || win->mt > 0)
     {
         vfft_oop_il_entry_t e;
@@ -2418,11 +2625,12 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
         if (vw2_oop_bank_k1_il(&W->vw2, &e) == VW2_OK &&
             (r = vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, 0, ip ? VW2_PL_IP : VW2_PL_OOP, T)) != NULL)
         {
-            const vw2_key_t key = r->key;   /* an update may move the record */
+            const vw2_key_t key = r->key; //! copied: an update may move the row
             char b[48];
             int ok = 1;
+            //! The plan is kept for the create that follows, which records its choice at T.
             if (win->ilp)
-            {   /* the plan to the door, its verdict at T banked there */
+            {
                 _k1pr_release();
                 _k1pr_ctx.plan = win->ilp;
                 _k1pr_ctx.N = N;
@@ -2465,6 +2673,25 @@ out:
     return rc;
 }
 
+/*!
+ * @brief Settles the split of a four-step at T threads: replayed from the row, or measured.
+ *
+ * On several threads, what a four-step has to choose is its split, and for natural order its
+ * form. The split of the one-thread row is not kept: the 2D child plans of the splits use the
+ * threads differently, and the fastest split on one thread is often not the fastest at T. So
+ * the splits are measured at T (_k1fs_mt_split_race), and the winner is stored on the plan's
+ * own row together with its child plan. The row's fields for a threaded form hold it: il_mt
+ * is the first factor, il_mtsb the column chain of form 1, or 0. A replay builds the stored
+ * split when the plan in hand is another.
+ *
+ * VFFT_K1_FS and VFFT_K1_FSSB name a split or a chain for an experiment. With either, this
+ * function does nothing.
+ *
+ * @param h    the plan, with its four-step and its thread count; the four-step may be replaced
+ * @param W    the wisdom store
+ * @param cfg  the request
+ * @param N    the length
+ */
 static void _k1fs_mt_replay_or_race(struct vfft_plan_s *h,
                                     struct vfft_wisdom_s *W,
                                     const vfft_cfg_t *cfg, int N)
@@ -2472,17 +2699,19 @@ static void _k1fs_mt_replay_or_race(struct vfft_plan_s *h,
     vfft_k1fs_plan_t *p = h->k1fs;
     const int T = h->nthreads;
     const int ip = (h->placement == VFFT_INPLACE);
-    const char *tok_v = "il_mt";   /* the plan's own row: placement and thread count are its key (v1.3) */
+    const char *tok_v = "il_mt"; //! the field of the row that holds the split: its first factor
     const char *tok_s = "il_mtsb";
     const vw2_rec_t *r = NULL;
     int n1[8], n2[8], ns, i;
     if (!p || T < 2 || getenv("VFFT_K1_FS") || getenv("VFFT_K1_FSSB"))
         return;
+    //! The plan's own row: its order, its placement and its thread count are the key.
     if (W && !W->vw2_off_oop)
         r = vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, p->scr,
-                                h->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP, T);   /* the plan's own row (v1.3) */
+                                h->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP, T);
     ns = vfft_k1fs_splits(N, n1, n2, 8);
-    if (r && !cfg->recalibrate && vw2_rec_get(r, tok_v) && _k1fs_row_has_child(r))   /* the verdict AND its child at T */
+    //! The row holds the split and its child at T: built as stored, if the plan in hand differs.
+    if (r && !cfg->recalibrate && vw2_rec_get(r, tok_v) && _k1fs_row_has_child(r))
     {
         const int v = vw2__oop_geti(r, tok_v, 0);
         const char *sv = vw2_rec_get(r, tok_s);
@@ -2508,16 +2737,17 @@ static void _k1fs_mt_replay_or_race(struct vfft_plan_s *h,
         }
         return;
     }
-    {   /* the race: every split (x form x chain for the natural class) at T
-         * on 64-B aligned scratch, the plan's placement; the candidates'
-         * children race into ONE private store (a copy of the plan's own,
-         * k1_fourstep.h) that the winner keeps (_k1fs_mt_split_race) */
+    /* The race of the splits at T, in the plan's placement. The children of the candidates
+     * are planned in one private store, a copy of the plan's own, which the winner keeps
+     * (_k1fs_mt_split_race). */
+    {
         struct vfft_wisdom_s *mS = p->own ? _k1fs_store_dup(p->own) : _k1fs_store_new();
         vfft_k1fs_plan_t *w = _k1fs_mt_split_race(p, mS, W, cfg, N, p->scr, ip, T);
         if (!w)
             return;
         h->k1fs = p = w;
     }
+    //! The result on the row.
     if (r && W && !W->vw2_off_oop)
     {
         char b[48];
@@ -2526,7 +2756,8 @@ static void _k1fs_mt_replay_or_race(struct vfft_plan_s *h,
         ok = ok && vw2_update_field(&W->vw2, &r->key, tok_v, b) == VW2_OK;
         _k1fs_chain_str(p, b, sizeof b);
         ok = ok && vw2_update_field(&W->vw2, &r->key, tok_s, b) == VW2_OK;
-        /* and the served plan's child at T (re-banks the row: r is stale after) */
+        /* The child plan at T goes on the row too. The row is rewritten: r does not point to
+         * it after this. */
         ok = ok && _k1fs_row_put_child(&W->vw2, r, p->own, p->N1, p->N2, ip, T) == VW2_OK;
         if (ok)
             _vw2_persist(W, cfg);
@@ -2535,23 +2766,29 @@ static void _k1fs_mt_replay_or_race(struct vfft_plan_s *h,
     }
 }
 
-/* ── the IN-PLACE mono candidate ──
- * Served when the cell's kind-3 row (already planned by _k1_il_candidate's
- * race on a miss) says MONO: the row's form's in-place kernel, both
- * directions (vfft_k1_mono_il_ip_fn: form 0 and mono64 map onto the ONE
- * alias-safe solo, n1c(N); an FP32 fused form runs the in-place kernel
- * its registry entry names, the one the in-place race timed). Returns 1 and
- * fills the pair when served, 0 when the row is not a MONO verdict, -1 when
- * it is one and its kernel is missing (the row is empty); nothing is built
- * or left to free in either case. */
+/*!
+ * @brief Gives the kernels of an in-place plan whose row names the one-kernel transform.
+ *
+ * The in-place create calls it after _k1_il_candidate, which has measured the length where
+ * it had no row. An in-place plan needs kernels that may read and write one buffer, so they
+ * are looked up as in-place kernels: the row's form names the kernel that the in-place race
+ * timed. Nothing is built, and nothing is left to free.
+ *
+ * @param W    the wisdom store
+ * @param cfg  the request
+ * @param N    the length
+ * @param ilf  receives the forward kernel
+ * @param ilb  receives the backward kernel
+ * @return 1 when the kernels were found; 0 when the row does not name the one-kernel
+ *         transform; -1 when it does and a kernel is missing, so that the row is stale
+ */
 static int _k1_il_mono_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                                  int N, vfft_oop11_fn *ilf, vfft_oop11_fn *ilb)
 {
     vfft_oop_il_entry_t keb;
     const vfft_oop_il_entry_t *ke;
-    /* the REQUEST's order and placement cell: this is the in-place door's
-     * candidate, so it reads the place=ip row the in-place race banked (an
-     * explicit SCRAMBLED request reads its ord=scr row). */
+    /* The row of the request: the in-place row, and of scrambled order when the request names
+     * that order. It is the row that the in-place race recorded. */
     const int scr_req = (vfft_policy_ord_k1(cfg, N, 1) == VW2_ORD_SCR);
     *ilf = *ilb = 0;
     if (!W || W->vw2_off_oop) return 0;
@@ -2564,4 +2801,4 @@ static int _k1_il_mono_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
 }
 
 
-#endif /* VFFT_IL_K1_COMMIT_H */
+#endif // VFFT_IL_K1_COMMIT_H

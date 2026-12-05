@@ -114,10 +114,10 @@ int vfft_wisdom_reread(const char *dir)
     return 0;
 }
 
-//! The estimate create. It stands after the table of stores, which it reads.
+// The estimate create. It stands after the table of stores, which it reads.
 #include "il/estimate/c2c_estimate_il.h"
 
-static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out); //! defined below
+static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out); //!< defined below
 
 /* _vfft_api_translate - the caller's configuration into the internal request. Returns 1, or
  * 0 when the configuration is refused, with the reason recorded. */
@@ -262,17 +262,17 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
         c->layout = (trig || p->layout == VFFT_LAYOUT_SPLIT) ? VFI_LAYOUT_SPLIT : VFI_LAYOUT_IL;
     c->placement = p->placement == VFFT_PLACEMENT_IN ? VFFT_INPLACE : VFFT_OUTOFPLACE;
     if (trig)
-        c->order = VFI_ORDER_DEFAULT;                      //! no order to choose: the bins are natural
+        c->order = VFI_ORDER_DEFAULT; //! no order to choose: the bins are natural
     else if (p->order == VFFT_ORDER_SCRAMBLED)
         c->order = VFI_ORDER_SCRAMBLED;
     //! A split transform of rank 2 and above: its own order is scrambled, so natural is named.
     else if (c->layout == VFI_LAYOUT_SPLIT && rank >= 2 && p->transform == VFFT_C2C)
         c->order = VFI_ORDER_NATURAL;
     else
-        c->order = VFI_ORDER_DEFAULT;                      //! natural is the layout's own order
+        c->order = VFI_ORDER_DEFAULT; //! natural is the layout's own order
     c->batch_geom = trig ? VFFT_BATCH_DEFAULT : (int)p->batch;
     c->nthreads = p->nthreads > 1 ? p->nthreads : 1;
-    c->rigor = VFFT_PATIENT;                               //! every measuring create, with VFFT_FLAG_PATIENT or without
+    c->rigor = VFFT_PATIENT;          //! every measuring create, with VFFT_FLAG_PATIENT or without
     c->recalibrate = (p->flags & VFFT_FLAG_RECALIBRATE) != 0;
     /* Out of place, a C2R plan may overwrite its input unless the caller keeps it. Every
      * other plan keeps its input unless the caller lets it go. In place the input is the
@@ -342,11 +342,11 @@ __attribute__((noinline)) static vfft_plan _vfft_create_checked(const vfft_confi
     if (_vfft_api_translate(config, &c))
     {
 #ifdef VFFT_FLOAT
-        h = _vfft_create_cfg(&c);   //! the float library plans by measuring only
+        h = _vfft_create_cfg(&c); //! the float library plans by measuring only
 #else
         h = (config->flags & VFFT_FLAG_ESTIMATE) ? _vfft_create_estimate(&c) : _vfft_create_cfg(&c);
 #endif
-        if (h && h->nthreads > 1)   //! a threaded plan's executor is entered through _vfft_k1_go_mt
+        if (h && h->nthreads > 1) //! a threaded plan's executor is entered through _vfft_k1_go_mt
             for (int d = VFFT_FORWARD; d <= VFFT_BACKWARD; d++)
                 if (h->k1_go[d])
                 {
@@ -439,7 +439,7 @@ int vfft_execute(vfft_plan h, vfft_dir_t dir, void *in, void *out)
         return h->k1_go[dir](h, dir, s, d);
     return _vfft_api_execute_slow(h, dir, s, d);
 }
-#ifndef VFFT_FLOAT //! the float library has no split layout
+#ifndef VFFT_FLOAT // the float library has no split layout
 int vfft_execute_split(vfft_plan h, vfft_dir_t dir,
                        const double *in_re, const double *in_im,
                        double *out_re, double *out_im)
@@ -480,7 +480,7 @@ static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out
     const int trig = _VFFT_IS_TRIG(h->transform);
     const int il = (h->layout == VFI_LAYOUT_IL);
     const size_t K = h->K > 0 ? h->K : 1;
-    const size_t Kp = K;       //! the batch count of a split plan
+    const size_t Kp = K; //! the batch count of a split plan
     size_t lead = (size_t)h->N, last = (size_t)h->N, pts, half, a, b;
     int ovf = 0;
     /* The last extent, and the product of the extents before it. Above rank 3 the first zero
@@ -557,7 +557,7 @@ static size_t _vfft_api_stride(const struct vfft_plan_s *h)
     return h->K > 0 ? h->K : 1;
 }
 static int _vfft_info_checked(vfft_plan p, vfft_info_t *out);
-VFFT_BASELINE_FN int vfft_info(vfft_plan p, vfft_info_t *out) /* the CPU check first, as in vfft_create */
+VFFT_BASELINE_FN int vfft_info(vfft_plan p, vfft_info_t *out) //!< the CPU check first, as in vfft_create
 {
     const char *why;
     if (vfft__cpu_lacks(&why))
@@ -586,8 +586,8 @@ __attribute__((noinline)) static int _vfft_info_checked(vfft_plan p, vfft_info_t
     _vfft_api_sizes(h, &out->in_doubles, &out->out_doubles);
     return 0;
 }
-#ifndef VFFT_FLOAT /* one vfft_error serves both precisions: the double library defines it */
-VFFT_BASELINE_FN const char *vfft_error(void) /* baseline code: it must run to report the CPU check's refusal */
+#ifndef VFFT_FLOAT                            // one vfft_error serves both precisions: the double library defines it
+VFFT_BASELINE_FN const char *vfft_error(void) //!< baseline code: it must run to report the CPU check's refusal
 {
     return _vfft_err_buf;
 }
@@ -595,4 +595,4 @@ VFFT_BASELINE_FN const char *vfft_error(void) /* baseline code: it must run to r
 char *_vfft_err_shared(void) { return _vfft_err_buf; }
 #endif
 
-#endif //! VFFT_API_H
+#endif // VFFT_API_H
