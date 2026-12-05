@@ -1,51 +1,43 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* tw_exact.h -- cos/sin(2*pi*p/n) rounded ONCE to double, from the integers.
+/*!
+ * @file tw_exact.h
+ * @brief cos and sin of 2 pi p / n, computed from the integers and rounded once.
  *
- * THE ONE TRIG SOURCE OF EVERY CREATE-TIME TABLE. A twiddle, a chirp or a
- * stage record built as cos(a)/sin(a) of an angle a = 2*pi*p/n that was
- * already formed in double carries the angle's rounding (about 2|a|u) into
- * the value, hundreds of ulp where the value is small, and mirror angles
- * (k and n-k, k and n/2-k) come out as different doubles. Measured on the
- * 1D interleaved front door, N = 2..4096: that rounding is most of the
- * accuracy gap to the reference vendor library (median relative L2 error
- * 5.80e-16 against 4.05e-16; with the tables from here, 3.90e-16).
+ * Why. Every table that a create builds takes its cosines and sines from here. A twiddle
+ * built as cos(a) and sin(a) of an angle a = 2 pi p / n that was first formed in double
+ * carries the rounding of the angle into the value: hundreds of units in the last place
+ * where the value is small. And mirror angles, k and n - k, or k and n/2 - k, come out as
+ * different doubles. That rounding was most of the error of the transforms: with the tables
+ * from here, the median error of the 1D transforms fell by about a third.
  *
- * Contract: vfft_cs2pi_exact(p, n, &c, &s) gives c = cos(2*pi*p/n),
- * s = sin(2*pi*p/n) for integers p, n (n > 0, any p):
- *   1. p is reduced mod n in integers;
- *   2. the fraction of a turn t/(8n), t = 8p, is folded into [0, 1/8] with
- *      EXACT integer comparisons, each fold recording a sign flip or a
- *      cos/sin swap;
- *   3. only then is the angle pi*t/(4n) (at most pi/4) formed and evaluated;
- *   4. the result is rounded once to double and the recorded swap and flips
- *      are applied.
- * Mirror angles fold to the same t and come out bit-identical. A caller
- * whose angle carries a sign (-2*pi*p/n) negates s itself; one whose angle is
- * pi*m/n passes (m, 2n).
+ * What it does. vfft_cs2pi_exact(p, n, &c, &s) gives c = cos(2 pi p / n) and
+ * s = sin(2 pi p / n) for integers p and n, n > 0:
+ * @verbatim
+ *   1. p is reduced modulo n, in integers
+ *   2. the fraction of a turn, t / (8n) with t = 8p, is folded into [0, 1/8] by exact
+ *      comparisons of integers; each fold notes a change of sign, or an exchange of cos
+ *      and sin
+ *   3. only then is the angle pi t / (4n), at most pi / 4, formed and evaluated
+ *   4. the result is rounded once to double, and the noted exchange and signs are applied
+ * @endverbatim
+ * Mirror angles fold to the same t, so they give the same bits. A caller whose angle has a
+ * sign, -2 pi p / n, negates s itself; a caller whose angle is pi m / n passes (m, 2n).
  *
- * Evaluation: 80-bit long double (cosl/sinl), which is what gcc gives on
- * every host this library builds for (mingw on Windows, gcc on Linux), so
- * near-ties aside the result is the correctly rounded double. Under an MSVC
- * ABI front end (cl, clang-cl, ICX on Windows) long double is 64 bits and
- * the octant fold alone still holds; the double-double evaluation with
- * precise FP semantics pinned on this function is the portable form for that
- * toolchain. No build guard: the fold is exact on every toolchain, and the
- * evaluation degrades gracefully.
+ * The evaluation is in long double (cosl, sinl). With GCC that is the 80-bit format, and
+ * the result is the correctly rounded double, near ties apart. Where long double is 64
+ * bits, as with the compilers of the MSVC family on Windows, the fold is still exact and
+ * the evaluation loses some accuracy; nothing guards against such a build.
  *
- * Create-time only. Every caller builds a table inside create; nothing here
- * runs on an execute path. Callers (all under src/core): il2p.h (pair and
- * chain3 twiddles), il_flatdit.h (the flat DIT's five tables), ztt.h (the
- * 2^a*odd moduli and the fine table above the octave), il_prime.h (Bluestein
- * chirp, Rader table), k1_fourstep.h (the coarse and fine four-step records),
- * il/rank2/il2d_cols.h (the 2D column chirp and stage twiddles).
- * NOT the pow2 ZTURN-T: its streams expand from the baked quarter-wave
- * ztt_qw16384.h, which stays as shipped. Do not re-bake it from this fold:
- * the entries get closer to the exact sine (1,016 of 4,097 by 1 ulp) and a
- * textbook radix-2/4 FFT on it reads 4-8% more accurate, but the pow2
- * ZTURN-T engine reads 2-3% LESS accurate at 2048 and 4096 and the Bluestein
- * route, whose convolution runs that engine, 10-20% less (2,232 of 2,718
- * prime-route lengths). The mechanism is not identified. */
+ * These functions run in a create only: nothing here is on the path of an execute.
+ *
+ * The streams of ZTURN-T at powers of two do not come from here: they are expanded from
+ * the stored quarter wave (common/math/ztt_qw16384.h). Do not rebuild that table with this
+ * function. About a quarter of its entries would move by one unit in the last place, toward
+ * the exact sine, and a textbook FFT on such a table is more accurate; but ZTURN-T at
+ * powers of two becomes less accurate, and the prime engine, whose convolution runs it,
+ * markedly so. The cause is not known.
+ */
 #ifndef VFFT_TW_EXACT_H
 #define VFFT_TW_EXACT_H
 #include "common/math/pi.h"
@@ -53,6 +45,7 @@
 #include <math.h>
 #include <stdlib.h>
 
+//! Gives c = cos(2 pi p / n) and s = sin(2 pi p / n), rounded once: see the file header.
 static inline void vfft_cs2pi_exact(long long p, long long n, double *c, double *s)
 {
     long long t;
@@ -62,10 +55,10 @@ static inline void vfft_cs2pi_exact(long long p, long long n, double *c, double 
 
     p %= n;
     if (p < 0) p += n;
-    t = 8 * p;                                        /* t / (8n) of a turn, t in [0, 8n)   */
-    if (t > 4 * n) { t = 8 * n - t; flip_s = 1; }     /* (1/2, 1):  cos even, sin odd        */
-    if (t > 2 * n) { t = 4 * n - t; flip_c = 1; }     /* (1/4, 1/2]: cos(pi - x) = -cos x    */
-    if (t > n)     { t = 2 * n - t; swap = 1; }       /* (1/8, 1/4]: cos(pi/2 - x) = sin x   */
+    t = 8 * p;                                    //! t / (8n) of a turn, t in [0, 8n)
+    if (t > 4 * n) { t = 8 * n - t; flip_s = 1; } //! (1/2, 1): cos is even, sin is odd
+    if (t > 2 * n) { t = 4 * n - t; flip_c = 1; } //! (1/4, 1/2]: cos(pi - x) = -cos x
+    if (t > n)     { t = 2 * n - t; swap = 1; }   //! (1/8, 1/4]: cos(pi/2 - x) = sin x
 
     th = VFFT_PI_L * (long double)t / (4.0L * (long double)n);
     cv = (double)cosl(th);
@@ -77,11 +70,16 @@ static inline void vfft_cs2pi_exact(long long p, long long n, double *c, double 
     *s = sv;
 }
 
-/* the table c[f] = cos(2*pi*f/n), s[f] = sin(2*pi*f/n), f in [0, count): each entry bit for bit what
- * vfft_cs2pi_exact(f, n) gives, for the price of the first octant. The fold maps f to t = 8f folded into
- * [0, n] with a swap and two flips; where t lands on a multiple of 8 (every f when 4 divides n) the entry is
- * the unfolded value at f' = t/8 <= n/8 with the same swap and flips, so only f' in [0, n/8] is evaluated;
- * the other entries (n = 2 mod 4) are evaluated directly. For the create-time tables of many entries. */
+/*!
+ * @brief Fills the table c[f] = cos(2 pi f / n), s[f] = sin(2 pi f / n) for f below count.
+ *
+ * Each entry has the bits that vfft_cs2pi_exact(f, n) gives, at the cost of the first
+ * eighth of the circle. The fold maps f to t = 8f, folded into [0, n], with an exchange and
+ * two signs. Where t is a multiple of 8, which is every f when 4 divides n, the entry is the
+ * value at f' = t / 8 <= n / 8 with the same exchange and signs: so only the entries up to
+ * n / 8 are evaluated. The other entries, when n = 2 modulo 4, are evaluated directly. For
+ * the tables of many entries.
+ */
 static inline void vfft_cs2pi_table(long long n, long long count, double *c, double *s)
 {
     const long long nb = n / 8 + 1;
@@ -94,7 +92,7 @@ static inline void vfft_cs2pi_table(long long n, long long count, double *c, dou
         return;
     }
     for (f = 0; f < nb; f++)
-        vfft_cs2pi_exact(f, n, &bc[f], &bs[f]); /* t = 8f <= n: no fold */
+        vfft_cs2pi_exact(f, n, &bc[f], &bs[f]); //! t = 8f <= n: no fold
     for (f = 0; f < count; f++)
     {
         long long t = 8 * (f % n);
@@ -119,7 +117,7 @@ static inline void vfft_cs2pi_table(long long n, long long count, double *c, dou
     free(bc);
 }
 
-/* the same fold, the value kept in long double: for create-time sums that must not round per term */
+//! The same fold, with the value kept in long double, for sums that must not round each term.
 static inline void vfft_cs2pi_ld(long long p, long long n, long double *c, long double *s)
 {
     long long t;
@@ -143,4 +141,4 @@ static inline void vfft_cs2pi_ld(long long p, long long n, long double *c, long 
     *s = sv;
 }
 
-#endif /* VFFT_TW_EXACT_H */
+#endif // VFFT_TW_EXACT_H

@@ -1,119 +1,120 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* route_ids.h - the K=1 route ids of BOTH layouts and the OOP wisdom/plan kinds.
+/*!
+ * @file route_ids.h
+ * @brief The numbers of the engines of a single 1D transform, for both layouts, and the
+ *        kinds of the out-of-place rows of the split layout.
  *
- * Persisted vocabulary: kind-3 wisdom rows carry a split route (VFFT_K1_SP_*)
- * and an interleaved route (VFFT_K1_IL_*); the kind enum names the split OOP
- * plan kinds and the wisdom-only kinds (ZSPLIT, ZR2C). The numbers are a file
- * format - never renumber. Carved verbatim out of oop/oop_plan.h (layout
- * separation phase 4) so a layout can name its routes without including the
- * split OOP plan. */
+ * These numbers are written into the stored rows. A row of kind 3, the row of a single 1D
+ * transform, carries an engine of the split layout (VFFT_K1_SP_*) and an engine of the
+ * interleaved layout (VFFT_K1_IL_*). The numbers are a file format: never renumber them.
+ * They stand in a file of their own, so that a layout can name its engines without the plan
+ * type of the split out-of-place transform.
+ */
 #ifndef VFFT_ROUTE_IDS_H
 #define VFFT_ROUTE_IDS_H
 
-/* K=1 route ids (persisted in kind-3 wisdom lines).
- * Split axis routes run natural-order OOP split; bwd = pointer-swap identity.
- * IL axis routes run z->z, both directions. */
+/*!
+ * @brief The engines of the split layout for a single 1D transform, as a row of kind 3
+ *        stores them.
+ *
+ * They run out of place, in natural order. The backward transform is the forward one with
+ * the real and the imaginary pointers exchanged.
+ * @verbatim
+ *   3P       0   first pass, a transpose pass, second pass
+ *   2PA      1   first pass, then the second pass with the transpose in its loads
+ *   2PB      2   first pass with the transpose in its stores, then the second pass
+ *   TWL      3   2PA with its twiddles as one stream
+ *   MONO     4   the whole transform in one generated kernel
+ *   2PA_L3   5   2PA whose second pass loads the twiddles of the legs that are powers of
+ *                two, and derives the others from them
+ *   3P_L3    6   3P with that second pass
+ *   CCOL     7   a column pass built from the column plan of the batch engine, then a tiled
+ *                transpose that also undoes the digit reversal of that plan, then the
+ *                second pass. The row carries the column chain. The only engine from
+ *                N = 16384 on.
+ * @endverbatim
+ */
 enum
 {
-    VFFT_K1_SP_3P = 0,   /* leaf -> transpose -> t1            */
-    VFFT_K1_SP_2PA = 1,  /* leaf -> t1-UL (transpose in loads)  */
-    VFFT_K1_SP_2PB = 2,  /* leaf-UL (transpose in stores) -> t1 */
-    VFFT_K1_SP_TWL = 3,  /* 2pa with the linear twiddle stream  */
-    VFFT_K1_SP_MONO = 4, /* emitted whole-four-step mono (pair from R1: mono_pair_fn) */
-    VFFT_K1_SP_2PA_L3 = 5, /* 2pa with the log3 t1 (create swaps t1_ul -> t1_ul_l3) */
-    VFFT_K1_SP_3P_L3 = 6,  /* 3p with the log3 t1 (create swaps t1p -> t1_l3)       */
-    VFFT_K1_SP_CCOL = 7    /* composed column pass: batch-engine
-                            * column plan (contiguous stages, no leaf ceiling) ->
-                            * permuted tiled transpose (absorbs the column plan's
-                            * digit reversal) -> flat t1. Wisdom carries the
-                            * column chain (cc_chain code). ≥2048 winner cells +
-                            * the ONLY route for N ≥ 16384 (R2 > 128). */
+    VFFT_K1_SP_3P = 0,
+    VFFT_K1_SP_2PA = 1,
+    VFFT_K1_SP_2PB = 2,
+    VFFT_K1_SP_TWL = 3,
+    VFFT_K1_SP_MONO = 4,
+    VFFT_K1_SP_2PA_L3 = 5,
+    VFFT_K1_SP_3P_L3 = 6,
+    VFFT_K1_SP_CCOL = 7
 };
+/*!
+ * @brief The engines of the interleaved layout for a single 1D transform, as a row of kind 3
+ *        stores them. Each serves both directions.
+ * @verbatim
+ *   NONE      0    no interleaved engine for this length
+ *   3P, 2P    1, 2 retired. The numbers stay reserved, because an old row may still carry
+ *                  them: a create then tries the pair on the same two radices, and takes it
+ *                  (2P_PURE) or has no engine (NONE). No execute runs them.
+ *   MONO      3    the one-kernel transform
+ *             4    retired; the table of names keeps a placeholder, so that the numbers
+ *                  after it stand
+ *   2P_PURE   5    the pair (il/rank1/il2p.h): two passes, interleaved from end to end
+ *   CHAIN3    6    the three-stage chain (il/rank1/il2p.h): N = R2 x A x B, with odd factors
+ *                  as kernel radices; natural order. The chain comes from the row.
+ *   PRIME     7    the prime engine (il/rank1/il_prime.h): Rader or Bluestein, with an
+ *                  interleaved inner plan; natural order
+ *   FLAT      8    the flat chain (il/rank1/il_flatdit.h), for lengths with odd factors;
+ *                  natural order, in place by construction. The chain and the forms of its
+ *                  stages come from the row, and there is no default.
+ *   ZTT       9    ZTURN-T (il/rank1/ztt.h): 16 to 262144 points; natural order, or
+ *                  scrambled order with the plain schedule. The chain comes from the row,
+ *                  and there is no default.
+ *   FS        10   the four-step (il/rank1/k1_fourstep.h): the long transforms, as a 2D
+ *                  transform with a twiddle between its two passes; both orders and both
+ *                  placements. The split comes from the row.
+ * @endverbatim
+ */
 enum
 {
-    VFFT_K1_IL_NONE = 0, /* no IL route available for this N    */
-    /* 1, 2 = RETIRED hybrid routes. The VALUES stay reserved because kind-3
-     * wisdom lines may still carry them: plan-create normalizes either one to
-     * an il2p attempt on the same (iR1,iR2) pair — success -> IL_2P_PURE,
-     * failure -> IL_NONE. Never dispatched; the executor has no arm for them. */
-    VFFT_K1_IL_3P = 1,   /* legacy alias (wisdom-compat only)   */
-    VFFT_K1_IL_2P = 2,   /* legacy alias (wisdom-compat only)   */
-    VFFT_K1_IL_MONO = 3, /* emitted mono, il edges              */
-    /* 4 = retired (the deleted K=1 cascade); the name table keeps a
-     * placeholder so the numbering below stands */
-    /* 5 = PURE-IL two-pass (il2p.h): n1t -> z scratch -> t2, no split planes
-     * anywhere. THE canonical 2-pass IL route, BOTH DIRECTIONS (bwd = t2t
-     * then n1_bwd(R2)). */
+    VFFT_K1_IL_NONE = 0,
+    VFFT_K1_IL_3P = 1,
+    VFFT_K1_IL_2P = 2,
+    VFFT_K1_IL_MONO = 3,
     VFFT_K1_IL_2P_PURE = 5,
-    /* 6 = PURE-IL 3-STAGE CHAIN (il2p.h il3p): N = R2·A·B with odd factors
-     * as kernel RADICES, both directions (docs/roadmap/il_odd_chain.md).
-     * Natural order. The chain (R2, A, B) is PLAN INPUT from the kind-3 row;
-     * the planner races it. */
     VFFT_K1_IL_CHAIN3 = 6,
-    /* 7 = PRIME N on the pure-IL machinery (il_prime.h): Rader or Bluestein
-     * (raced when both build), the inner an IL plan — packed complex end to
-     * end, both directions, natural order. The IL counterpart of
-     * primes/prime_dispatch.h, not a wrapper around the in-place engine. */
     VFFT_K1_IL_PRIME = 7,
-    /* 8 = the FLAT mixed-radix DIT (oop/il_flatdit.h): the
-     * odd-N engine above the chain's reach and its challenger below it —
-     * un-turned DIT over the registry radices, per-stage kernel FORMS raced
-     * at plan time (t2cp | msz | t2csgn | t2csgn in natural-base order),
-     * natural order by the last stage's redirected stores, both directions
-     * (the inverse is the conjugate pipeline), in place by construction.
-     * Chain + forms are PLAN INPUT from the kind-3 row (il_flat=, il_forms=);
-     * there is no default build — the planner is the only source. */
     VFFT_K1_IL_FLAT = 8,
-    /* 9 = ZTURN-T (oop/ztt.h): the RUN-CONTIGUOUS DIT arrangement on the
-     * kinds t0tp / tmg / tlf, 16 <= N <= 262144 (pow2, and the 2^a*odd band
-     * with odd mids), natural order both directions (the inverse = conjugate
-     * roots, same stage order), in place legal; the scrambled class is the
-     * plain schedule. A pow2 cell is served as ONE fused driver per
-     * direction; a 2^a*odd cell is staged. The chain is PLAN INPUT from the
-     * kind-3 row (il_ztt=R0.R1...); no default build — the planner is the
-     * only source. */
     VFFT_K1_IL_ZTT = 9,
-    /* 10 = the FOUR-STEP above ZTURN-T's ceiling (oop/k1_fourstep.h;
-     * docs/design/k1_fourstep_design.md): N = N1 x N2 on the 2D
-     * interleaved tier with the inter-pass twiddle fused into its row pass,
-     * both directions, both order classes (scrambled = the plane as is,
-     * natural = the permuting transpose), both placements, 262144 (raced
-     * beside ZTURN-T) to 16777216 = 4096 x 4096, the side ladder's reach
-     * (k1_fourstep_band.h). The split (il_R1, il_R2) is PLAN INPUT from
-     * the kind-3 row; the planner races the ladder and is the only source. */
     VFFT_K1_IL_FS = 10
 };
 
+/*!
+ * @brief The kinds of the out-of-place rows of the split layout.
+ * @verbatim
+ *   LEAF, BAILEY2, MODEB   0, 1, 2   plan kinds of the batch transform; MODEB is the one
+ *                          whose output is not in natural order (vfft_oop_kind_natural)
+ *   BAILEY2V   3   a single transform in two passes. The first pass is one kernel call with
+ *                  count = R1: column c is lane c, so the pass is vectorized. Then a
+ *                  transpose in the registers, and the second pass. Natural order.
+ *   ZSPLIT     4   exists in stored rows only: the row of a retired engine. An old store
+ *                  may hold such rows, and a reader skips them.
+ *   ZR2C       5   exists in stored rows only: the row of a real transform of the
+ *                  interleaved layout. N is the real length, so the row never collides with
+ *                  a complex row of the same N. It carries zr_kv, the measured choice of the
+ *                  child plan, two bits for each transform and placement: 0 not measured (a
+ *                  default applies), 1 the out-of-place interleaved child, 2 the in-place
+ *                  child in natural order. zr_kv stands first after the kind in the line,
+ *                  where a program that does not know kind 5 expects the time: such a
+ *                  program writes it back as a number, and the choice survives.
+ * @endverbatim
+ */
 typedef enum
 {
     VFFT_OOP_KIND_LEAF = 0,
     VFFT_OOP_KIND_BAILEY2 = 1,
     VFFT_OOP_KIND_MODEB = 2,
-    /* K=1 vectorized four-step: stage 1 = ONE leaf call at count=R1 (the
-     * batch identity: column c IS lane c — fully vectorized, vs BAILEY2's
-     * R1 scalar leaf calls), then an explicit SIMD 4x4 transpose, then the
-     * SAME per-lane t1 stage as BAILEY2 (Qr/Qi identical). Natural order,
-     * OOP, K=1 only, split layout. Halves BAILEY2's time at every N. */
     VFFT_OOP_KIND_BAILEY2V = 3,
-    /* the retired K=1 cascade's cell: wisdom-only kind — never a
-     * vfft_oop_plan_t; rows may remain in old stores (wisdom2_oop.h skips
-     * them). Line: N 1 4 t2q cc_chain ns. */
     VFFT_OOP_KIND_ZSPLIT = 4,
-    /* K=1 INTERLEAVED-CCE real-transform composite (vfft.c _zr2c_build):
-     * wisdom-only kind — never a vfft_oop_plan_t. N is the REAL length (the
-     * child c2c runs at N/2), so a kind-5 row NEVER collides with the plain
-     * c2c kinds at the same numeric N — it is a different transform's cell,
-     * consulted only by the zr2c create path. Carries zr_kv, the packed
-     * child-route verdicts: 2 bits per (transform, placement) combo —
-     * 0 = UNMEASURED (structural default applies), 1 = child_oop_il,
-     * 2 = child_nat_ip. Line: N 1 5 zr_kv [ns].
-     * zr_kv sits FIRST after the kind ON PURPOSE: a wisdom-writing binary
-     * that predates kind 5 parses the first trailing token as ns and
-     * re-emits "N 1 5 <zr_kv>.0" — the verdict survives (only the
-     * informational ns is lost), and the kind-5 reader accepts the ".0"
-     * form (atoi stops at the dot). */
     VFFT_OOP_KIND_ZR2C = 5
 } vfft_oop_kind_t;
 
-#endif /* VFFT_ROUTE_IDS_H */
+#endif // VFFT_ROUTE_IDS_H

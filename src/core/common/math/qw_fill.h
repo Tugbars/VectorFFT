@@ -1,38 +1,46 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* qw_fill.h — the ZTURN-T twiddle streams expanded from the BAKED QUARTER-WAVE
- * (ztt_qw16384.h), for either library (common/: split cannot include il/).
+/*!
+ * @file qw_fill.h
+ * @brief The twiddle streams of ZTURN-T, expanded from the stored quarter wave, for either
+ *        layout.
  *
- * A stage of the run-contiguous DIT combines R adjacent runs of length L with
- * the column-varying pre-twiddle w_{RL}^{r*b}, b the column inside the run,
- * r = 1..R-1 the leg. Two record shapes carry it, both 2*(R-1)*L doubles per
- * stage, both the SAME angles:
- *   quad : for (column block k, leg r) the record [c x LANES][s x LANES] at
- *          tw + ((k/LANES)*(R-1) + (r-1)) * 2*LANES — ZTURN-T's own stream
- *          (il/rank1/ztt.h) and the split K=1 engine's (split/rank1/zts.h);
- *   pair : for (column b, leg r) the pair [c, s] at tw + 2*((R-1)*b + (r-1)),
- *          broadcast by the lane-major kernels (one twiddle serves every lane).
- * fwd s = -sin (c + i s = exp(-i th)), bwd s = +sin. Up to the table's octave
- * (RL <= 16384) every value is a table entry (index shift + quadrant
- * reflection + sign flip, no trig); above it the two-level product
- * table(a) * fine(b), one small cos/sin table per stage; a 2^a*odd modulus
- * goes through vfft_cs2pi_exact. The -0.0 at r*b == 0 falls out of the sign
- * flip, as ZTURN-T's record contract wants. These are ztt.h's own builders,
- * shared; ztt.h keeps its copies until the IL side adopts this header. */
+ * A stage of ZTURN-T combines R adjacent runs of length L, with a twiddle that varies along
+ * the run: w_(RL)^(r b), where b is the column inside the run and r = 1..R-1 the leg. Two
+ * shapes of record carry it. Both hold the same angles, in 2 (R - 1) L values for a stage:
+ * @verbatim
+ *   quad   for the block of columns that starts at k, and leg r: LANES cosines and then
+ *          LANES sines, at tw + ((k / LANES) (R - 1) + (r - 1)) x 2 LANES. The stream of
+ *          ZTURN-T itself (il/rank1/ztt.h), and of the split engine for one transform
+ *          (split/rank1/zts.h).
+ *   pair   for column b and leg r: the pair [c, s] at tw + 2 ((R - 1) b + (r - 1)), which
+ *          the kernels of a batch broadcast: one twiddle serves every lane.
+ * @endverbatim
+ * Forward, s = -sin, so that c + i s = exp(-i angle); backward, s = +sin. Up to RL = 16384
+ * every value is an entry of the table: a shift of the index, a reflection in the quarter
+ * and a change of sign, with no trigonometry. Above it, a value is the product of a table
+ * value and a fine value, from one small table of cosines and sines for the stage. A length
+ * that is an odd number times a power of two goes through vfft_cs2pi_exact. The -0.0 at
+ * r b = 0 comes from the change of sign, and the records of ZTURN-T are defined with it.
+ *
+ * The file is in common/ because the split layout cannot include il/. il/rank1/ztt.h has
+ * builders of its own for the same streams.
+ */
 #ifndef VFFT_QW_FILL_H
 #define VFFT_QW_FILL_H
 
 #include <stddef.h>
-#include "ztt_qw16384.h"   /* VFFT_ZTT_QW16384_SIN[0..4096]: sin(2*pi*k/16384) */
-#include "tw_exact.h"      /* vfft_cs2pi_exact: once-rounded cos/sin(2*pi*p/n) */
+#include "ztt_qw16384.h" // VFFT_ZTT_QW16384_SIN[0..4096]: sin(2 pi k / 16384)
+#include "tw_exact.h"    // vfft_cs2pi_exact: cos and sin of 2 pi p / n, rounded once
 
-#define VFFT_QW_M   16384L   /* the full circle of the baked table            */
+#define VFFT_QW_M   16384L //!< the whole circle of the stored table
 #define VFFT_QW_LGM 14
-#define VFFT_QW_Q   4096L    /* a quarter                                     */
+#define VFFT_QW_Q   4096L //!< a quarter of it
 #define VFFT_QW_LGQ 12
 
-/* sin(2*pi*u/M) from the quarter wave, u in [0, M): quadrant q = u / Q,
- * rem = u % Q: q=0 T[rem], q=1 T[Q-rem] (mirror about pi/2), q>=2 negated */
+/*! Returns sin(2 pi u / M) from the quarter wave, for u in [0, M). With the quarter
+ *  q = u / Q and rem = u % Q: q = 0 gives T[rem]; q = 1 gives T[Q - rem], the mirror about
+ *  pi / 2; q = 2 and q = 3 give the same two with the sign changed. */
 static inline double vfft_qw_sin(long u)
 {
     const long q = u >> VFFT_QW_LGQ;
@@ -42,6 +50,7 @@ static inline double vfft_qw_sin(long u)
     return (q & 2) ? -v : v;
 }
 
+//! Returns the least k with 2^k >= v: the base-2 logarithm of a power of two.
 static inline int _vfft_qw_log2(long v)
 {
     int k = 0;
@@ -49,9 +58,10 @@ static inline int _vfft_qw_log2(long v)
     return k;
 }
 
-/* cos and sin of 2*pi*pw/RL for one record entry: the octave path, the
- * two-level product above it, vfft_cs2pi_exact for a 2^a*odd modulus (whose
- * fine tables fc/fs the caller built when `up` > 0 and RL is a power of two) */
+/*! Gives the cosine and the sine of 2 pi pw / RL for one entry of a record: from the table up
+ *  to 16384; above it as the product of a table value and a fine value; from
+ *  vfft_cs2pi_exact for a length that is not a power of two. The caller built the fine
+ *  tables fc and fs where `up` is above 0. */
 static inline void _vfft_qw_cs(long pw, long RL, int pow2, int up, int sh,
                                const double *fc, const double *fs, double *c, double *s)
 {
@@ -70,7 +80,7 @@ static inline void _vfft_qw_cs(long pw, long RL, int pow2, int up, int sh,
         *c = vfft_qw_sin((idx + VFFT_QW_Q) & (VFFT_QW_M - 1));
     }
     else
-    {   /* pw = a*2^up + bb: w = table(a) * fine(bb) */
+    { //! pw = a x 2^up + bb: w = table(a) x fine(bb)
         const long a = pw >> up, bb = pw & ((1L << up) - 1);
         const double sa = vfft_qw_sin(a);
         const double ca = vfft_qw_sin((a + VFFT_QW_Q) & (VFFT_QW_M - 1));
@@ -79,7 +89,7 @@ static inline void _vfft_qw_cs(long pw, long RL, int pow2, int up, int sh,
     }
 }
 
-/* the per-stage preamble shared by both shapes: pow2 / octave / fine table */
+//! What both shapes set up for a stage: power of two or not, table or product, the fine table.
 #define _VFFT_QW_STAGE_SETUP(RL, pow2, up, sh, fc, fs)                                  \
     const int pow2 = ((RL) & ((RL) - 1)) == 0;                                          \
     const int lg_ = pow2 ? _vfft_qw_log2(RL) : 0;                                       \
@@ -90,8 +100,8 @@ static inline void _vfft_qw_cs(long pw, long RL, int pow2, int up, int sh,
         for (long bf_ = 0; bf_ < (1L << up); bf_++)                                     \
             vfft_cs2pi_exact((long long)bf_, (long long)(RL), &fc[bf_], &fs[bf_]);
 
-/* quad records, LANES columns per block (4 at AVX2, 8 at AVX-512); returns the
- * doubles written = 2*(R-1)*L */
+/*! Fills the records of the quad shape for one stage, with `lanes` columns in a block (4 at
+ *  256 bits, 8 at 512). Returns the number of values written, 2 (R - 1) L. */
 static inline size_t vfft_qw_fill_stage_quad(double *tw, long L, int R, long RL, int bwd, int lanes)
 {
     _VFFT_QW_STAGE_SETUP(RL, pow2, up, sh, fc, fs)
@@ -113,7 +123,8 @@ static inline size_t vfft_qw_fill_stage_quad(double *tw, long L, int R, long RL,
     return (size_t)2 * (size_t)(R - 1) * (size_t)L;
 }
 
-/* (c, s) pairs per (column, leg); returns the doubles written = 2*(R-1)*L */
+/*! Fills the pairs [c, s] of one stage, one for each column and leg. Returns the number of
+ *  values written, 2 (R - 1) L. */
 static inline size_t vfft_qw_fill_stage_pair(double *tw, long L, int R, long RL, int bwd)
 {
     _VFFT_QW_STAGE_SETUP(RL, pow2, up, sh, fc, fs)
@@ -133,9 +144,9 @@ static inline size_t vfft_qw_fill_stage_pair(double *tw, long L, int R, long RL,
 
 #undef _VFFT_QW_STAGE_SETUP
 
-/* mixed-radix digit reversal over R[0..nR-1]: n = d0 + R0*(d1 + ...), d0
- * fastest; digit d_s carries weight prod_{u>s} R[u] (the run-base table:
- * rb[digitrev(j, chain+1, nf-1)] = j) */
+/*! Returns the digit reversal of n over the radices R[0..nR-1]: n = d0 + R0 (d1 + ...), with
+ *  d0 the fastest digit, and digit d_s takes the weight of the product of the radices after
+ *  s. It gives the table of positions of the first stage: rb[digitrev(j)] = j. */
 static inline long vfft_qw_digitrev(long n, const int *R, int nR)
 {
     long out = 0;
@@ -151,4 +162,4 @@ static inline long vfft_qw_digitrev(long n, const int *R, int nR)
     return out;
 }
 
-#endif /* VFFT_QW_FILL_H */
+#endif // VFFT_QW_FILL_H

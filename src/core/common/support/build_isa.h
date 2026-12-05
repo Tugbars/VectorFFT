@@ -1,18 +1,21 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* build_isa.h — THE build's ISA, decided once.
+/*!
+ * @file build_isa.h
+ * @brief The vector instruction set of the build, decided in one place.
  *
- * The user picks the ISA when building (CMake -DVFFT_ISA=avx2|avx512, or
- * build.py's option); the build turns it into compiler flags (-mavx512f
- * -mavx512dq for avx512; -mavx2 plus the -mno-avx512f clamp for avx2), and
- * this header reads those flags back. It is the ONE test in the core: the
- * public vfft_isa() (VFFT_ISA_NAME, env.h), the IL family's kernel and
- * registry selection (il/isa/il_isa.h) and every split choice between
- * avx512 and avx2 code (codelet sets, registries, hand-vectorized loops;
- * owner decision D4, 2026-09-28) take it from here, so what the library
- * reports and what it runs cannot disagree. Guards that only ask whether
- * AVX2 intrinsics exist (__AVX2__ || __AVX512F__) are not choices and stay. Build-time only; there is
- * no runtime detection and no fallback from one ISA to another. */
+ * The user picks it when building (CMake -DVFFT_ISA=avx2|avx512). The build turns the choice
+ * into compiler options (-mavx512f -mavx512dq for avx512; -mavx2 and -mno-avx512f for avx2),
+ * and this file reads those options back. It is the only such test in the library. The
+ * public vfft_isa() (VFFT_ISA_NAME, common/support/env.h), the kernel lists of the
+ * interleaved layout (il/isa/il_isa.h) and every choice of the split layout between AVX-512
+ * code and AVX2 code take their answer from here, so what the library reports and what it
+ * runs cannot disagree. A guard that only asks whether AVX2 intrinsics exist
+ * (__AVX2__ || __AVX512F__) is not such a choice, and tests the compiler macros itself.
+ *
+ * The choice is made when the library is built. The library does not detect the instruction
+ * set of the CPU at run time, and never falls back from one set to another.
+ */
 #ifndef VFFT_BUILD_ISA_H
 #define VFFT_BUILD_ISA_H
 
@@ -26,4 +29,4 @@
 #define VFFT_ISA_NAME "scalar"
 #endif
 
-#endif /* VFFT_BUILD_ISA_H */
+#endif // VFFT_BUILD_ISA_H

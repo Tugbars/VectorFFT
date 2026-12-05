@@ -1,15 +1,19 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* vfft_prec.h -- the element precision of this translation unit.
+/*!
+ * @file vfft_prec.h
+ * @brief The element type of this translation unit: double, or float in the float library.
  *
- * The core is one translation unit (vfft.c). The FP32 library is the same source compiled a
- * second time with VFFT_FLOAT defined (vfftf.c): vfft_real is then float, and the kernels,
- * registries, twiddle tables and buffers of the served path are float. Everything that is not
- * sample data stays double at both precisions: timings, tolerances, the cos/sin computation
- * of every table (computed in double or long double, rounded once at the store).
+ * The library is one translation unit, vfft.c. The float library is the same source compiled
+ * a second time with VFFT_FLOAT defined (vfftf.c): vfft_real is then float, and so are the
+ * kernels, the kernel lists, the twiddle tables and the buffers of the path that it serves.
+ * Everything that is not sample data stays double in both: times, tolerances, and the
+ * cosines and sines of every table, which are computed in double or long double and rounded
+ * once when they are stored.
  *
- * At FP32 the served set is 1D C2C, interleaved, power-of-two N (include/vfftf.h); the engines
- * outside it are not compiled into the FP32 unit. */
+ * The float library serves the 1D complex transform, interleaved, at the lengths that are
+ * powers of two (include/vfftf.h). The engines outside that are not compiled into it.
+ */
 #ifndef VFFT_PREC_H
 #define VFFT_PREC_H
 
@@ -20,22 +24,25 @@
 typedef float vfft_real;
 #define VFFT_PREC_TAG "f32"
 #include <immintrin.h>
-/* The core's hand-written lane moves at FP32 (one complex = 64 bits; the FP64 forms stay in place at
- * each site): the 2 x 2 complex turn -- rows sa = [x0, x1] and sb = [y0, y1], two complex each, to
- * dlo = [x0, y0] and dhi = [x1, y1] -- in one xmm per row, and one complex moved. */
+/*! Turns 2 x 2 complex floats: from the rows sa = [x0, x1] and sb = [y0, y1] to
+ *  dlo = [x0, y0] and dhi = [x1, y1], with one 128-bit register for each row. This and the
+ *  two functions after it are the float forms of moves that the library writes by hand; a
+ *  complex value is 64 bits here. The double forms stand where they are used. */
 static inline void vfftf__turn2(float *dlo, float *dhi, const float *sa, const float *sb)
 {
     const __m128 a = _mm_loadu_ps(sa), b = _mm_loadu_ps(sb);
     _mm_storeu_ps(dlo, _mm_movelh_ps(a, b));
     _mm_storeu_ps(dhi, _mm_movehl_ps(b, a));
 }
+//! Copies one complex float.
 static inline void vfftf__cx1(float *d, const float *s)
 {
     d[0] = s[0];
     d[1] = s[1];
 }
-/* n floats copied (n even): whole ymm, then complex by complex; streaming when nt and both
- * pointers are 32-byte aligned (the caller fences) */
+/*! Copies n floats, n even: whole 256-bit vectors, then one complex value at a time. With nt
+ *  set and both pointers aligned to 32 bytes the stores bypass the cache; the caller then
+ *  issues the store fence. */
 static inline void vfftf__copy(float *d, const float *s, size_t n, int nt)
 {
     size_t q = 0;
@@ -50,7 +57,7 @@ typedef double vfft_real;
 #define VFFT_PREC_TAG "f64"
 #endif
 
-/* the bytes of one complex number: 16 at FP64, 8 at FP32 (the planning laws written in bytes) */
+//! The bytes of one complex number: 16 in double, 8 in float. The planning rules are in bytes.
 #define VFFT_CX_BYTES ((long)(2 * sizeof(vfft_real)))
 
-#endif /* VFFT_PREC_H */
+#endif // VFFT_PREC_H

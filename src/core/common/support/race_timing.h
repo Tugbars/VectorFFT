@@ -1,17 +1,14 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* race_timing.h — THE monotonic clock: every racer and planner times with it.
+/*!
+ * @file race_timing.h
+ * @brief The clock of every race and of the planner.
  *
- * vfft_now_ns() is nanoseconds as a double, for interval measurement only.
- * Windows reads QueryPerformanceCounter directly: MSVC-ABI toolchains (ICX,
- * clang-cl) have no clock_gettime, and on mingw-w64 CLOCK_MONOTONIC is itself
- * QPC-backed, so this is the same counter either way. Elsewhere
- * clock_gettime(CLOCK_MONOTONIC).
- *
- * The utilities merge (2026-09-27) folded the split planner's
- * vfft_now_ns (planning/dp_planner.h) into this one; on Linux the two
- * were already the same computation. The median lives beside the race body in
- * support/race.h (vfft_race_median).
+ * vfft_now_ns() returns nanoseconds as a double, for measuring intervals only. On Windows it
+ * reads QueryPerformanceCounter directly: some toolchains there have no clock_gettime, and
+ * where MinGW has CLOCK_MONOTONIC it is this same counter. Elsewhere it is
+ * clock_gettime(CLOCK_MONOTONIC). The median of a set of samples is in
+ * common/support/race.h (vfft_race_median).
  */
 #ifndef VFFT_SUPPORT_RACE_TIMING_H
 #define VFFT_SUPPORT_RACE_TIMING_H
@@ -21,6 +18,7 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+//! The monotonic clock, in nanoseconds.
 static inline double vfft_now_ns(void)
 {
     static LARGE_INTEGER freq = {0};
@@ -30,6 +28,7 @@ static inline double vfft_now_ns(void)
 }
 #else
 #  include <time.h>
+//! The monotonic clock, in nanoseconds.
 static inline double vfft_now_ns(void)
 {
     struct timespec t;
@@ -38,4 +37,4 @@ static inline double vfft_now_ns(void)
 }
 #endif
 
-#endif /* VFFT_SUPPORT_RACE_TIMING_H */
+#endif // VFFT_SUPPORT_RACE_TIMING_H

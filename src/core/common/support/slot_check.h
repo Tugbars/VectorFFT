@@ -1,67 +1,73 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* slot_check.h — the one SLOT-INVARIANT walk, shared by the form checkers.
+/*!
+ * @file slot_check.h
+ * @brief The walk that checks every kernel in every slot where a plan can put it.
  *
- * THE INVARIANT: every kernel a form resolver hands back for a slot must be
- * CORRECT in that slot. A resolver is a lookup table keyed by (radix,
- * variant, role); an entry is reachable the moment any plan puts that radix
- * in that role, whether or not today's banked plan happens to.
+ * What is checked. A slot is a place for a kernel in a plan: a radix in a role (first or
+ * second pass), with a form and a direction. A lookup of kernels is a table keyed by these,
+ * and every kernel that it returns for a slot must be correct in that slot. An entry can be
+ * reached as soon as any plan puts that radix in that role, whether or not a stored plan
+ * does so today; so the check walks all the entries, not the plans in use.
  *
- * The body owns the walk, as race.h owns the race protocol; the caller owns
- * the slots it enumerates and the probe that builds and checks one (see
- * planning/il_slot_probe.h for the interleaved pair tier). Drivers only parse
- * arguments and call in.
- *
- *   for each slot:   announce it on stderr, unbuffered, BEFORE probing
- *                    probe it -> OK / ABSENT / WRONG (+ a reason)
- *                    tally, and report every WRONG with its reason
- *   return           the number of WRONG slots (0 = the invariant holds)
- *
- * The announce comes first because a wrong-kind kernel is MEMORY-UNSAFE: a
- * plain-store kernel indexes zout[o*OLs+k] while a turned-store slot passes
- * OLs = R, so it writes past the plan's buffer and the process can die before
- * any check runs. The last stderr marker then names the slot that killed it.
+ * This file owns the walk, as common/support/race.h owns the protocol of a race. The caller
+ * owns the list of slots, and the probe that builds one and checks it
+ * (il/planning/il_slot_probe.h does that for the pair). A test program only reads its
+ * arguments and calls in.
+ * @verbatim
+ *   for each slot   name it on stderr, unbuffered, before the probe
+ *                   probe it: OK, ABSENT or WRONG, with a reason
+ *                   count, and report every WRONG with its reason
+ *   return          the number of WRONG slots; 0 means that the check holds
+ * @endverbatim
+ * Why the name is printed first. A kernel of the wrong kind is unsafe for memory: a kernel
+ * with plain stores writes zout[o*OLs + k], and a slot for a kernel with transposed stores
+ * passes OLs = R, so the kernel writes past the buffer of the plan, and the process may die
+ * before any check runs. The last name on stderr then tells which slot killed it.
  */
 #ifndef VFFT_SLOT_CHECK_H
 #define VFFT_SLOT_CHECK_H
 
 #include <stdio.h>
 
-/* a probe verdict */
+//! The result of a probe.
 enum {
-    VFFT_SLOT_OK     =  0,   /* built, ran, and passed an independent check  */
-    VFFT_SLOT_ABSENT =  1,   /* no kernel for this (radix, variant, role)    */
-    VFFT_SLOT_WRONG  = -1    /* a kernel EXISTS and is wrong here — a defect */
+    VFFT_SLOT_OK     =  0, //!< built, ran, and passed an independent check
+    VFFT_SLOT_ABSENT =  1, //!< no kernel for this radix, form and role
+    VFFT_SLOT_WRONG  = -1  //!< a kernel exists and is wrong here: a defect
 };
 
-/* one slot to check: an arrangement, the packed form code to install in it,
- * and the direction. (R1, R2) is what puts a radix in a given role, so a
- * caller that enumerates arrangements gates every role of every radix. */
+/*! One slot to check: a pair of radices, the form code to put on it, and the direction. The
+ *  pair (R1, R2) is what puts a radix in a role, so a caller that lists the pairs checks
+ *  every role of every radix. */
 typedef struct
 {
     int N;
     int R1, R2;
-    int form;        /* the packed form/variant code (kv forward, bkv backward) */
-    int bwd;         /* 0 = the forward slots, 1 = the backward slots           */
+    int form; //!< the form code (kv forward, bkv backward)
+    int bwd;  //!< 0 the forward slots, 1 the backward slots
 } vfft_slot_t;
 
-/* build the plan with `form` installed, run it, check it against something
- * independent. Sets *why to a short reason on ABSENT/WRONG (may be NULL). */
+/*! The probe: builds the plan with the form of the slot, runs it, and checks the result
+ *  against an independent reference. It sets *why to a short reason for ABSENT and WRONG;
+ *  why may be NULL. */
 typedef struct
 {
     int (*probe)(void *ctx, const vfft_slot_t *s, const char **why);
     void *ctx;
 } vfft_slot_probe_t;
 
+//! The counts of a walk.
 typedef struct { int live, absent, wrong; } vfft_slot_tally_t;
 
+//! Writes the name of a slot.
 static void _vfft_slot_name(const vfft_slot_t *s, char *buf, size_t n)
 {
     snprintf(buf, n, "N=%d %dx%d %s form=0x%02x",
              s->N, s->R1, s->R2, s->bwd ? "bwd" : "fwd", s->form);
 }
 
-/* Walk every slot. Returns the number of WRONG ones; `t` and `rep` optional. */
+//! Walks every slot. Returns the number of WRONG ones; t and rep may be NULL.
 static int vfft_slot_check(const vfft_slot_probe_t *p,
                            const vfft_slot_t *slots, int nslot,
                            vfft_slot_tally_t *t, FILE *rep, int verbose)
@@ -76,7 +82,7 @@ static int vfft_slot_check(const vfft_slot_probe_t *p,
         const char *why = NULL;
         int v;
         _vfft_slot_name(&slots[i], name, sizeof name);
-        /* unbuffered, before the probe: see THE ANNOUNCE above */
+        //! Unbuffered, and before the probe: the file header says why.
         fprintf(stderr, "\r[slot] %-34s", name);
         v = p->probe(p->ctx, &slots[i], &why);
         if (v == VFFT_SLOT_OK)
@@ -104,4 +110,4 @@ static int vfft_slot_check(const vfft_slot_probe_t *p,
     return wrong;
 }
 
-#endif /* VFFT_SLOT_CHECK_H */
+#endif // VFFT_SLOT_CHECK_H
