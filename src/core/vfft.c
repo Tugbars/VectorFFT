@@ -1,11 +1,79 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* vfft.c — the vfft_create / vfft_execute front door: resolve wisdom -> calibrate-on-miss
- * at the chosen rigor -> build -> execute. Feature coverage: src/core/README.md.
- * See docs/design/vfft_front_door.md. */
+/* vfft.c - the core of the library: one translation unit that holds create, execute and destroy.
+ *
+ * The library's own code compiles as this one file. The other sources under src/core are
+ * headers that this file includes, each at a point where what it needs is already defined.
+ * (vfftf.c compiles this file a second time, for float data. The generated kernels are
+ * compiled on their own and linked in.) Read this file for the shape of the library, and the
+ * header named at each step for the detail.
+ *
+ * What a create does
+ * ------------------
+ * vfft_create() (vfft_api.h) turns the caller's vfft_config_t into the internal request,
+ * vfft_cfg_t (common/plan/vfft_cfg.h), and calls _vfft_create_cfg. A plan that needs another
+ * plan (a 2D plan its row plan, a batch its inner plan) calls _vfft_create_cfg too, so
+ * creates nest.
+ *
+ *   _vfft_create_cfg     takes the create lock, counts the nesting and keeps the thread
+ *                        pool's workers alive for the plan
+ *   _vfft_create_outer   serves a plan that chooses its own row pitch (VFFT_FLAG_OWN_PITCH)
+ *   _vfft_create_inner   checks the request, refuses what is not served, builds a contiguous
+ *                        batch itself, and hands every other request to the create of its
+ *                        kind:
+ *                          a 1D real transform, a lane-major real    il/real/real_create_il.h
+ *                            batch, a real-to-real transform         and the creates beside it
+ *                          every other interleaved transform         il/il_create.h
+ *                          a split transform                         split/split_create.h
+ *
+ * How a plan is chosen
+ * --------------------
+ * One configuration can be computed in several ways: other factorizations of the length,
+ * other kernels, other uses of the threads. A create settles each such choice in the same
+ * order, at every level of the library:
+ *
+ *   1. An environment variable that names the choice. It is for experiments, and its result
+ *      is never stored.
+ *   2. The wisdom store: the choice measured earlier for this configuration on this CPU.
+ *      The plan is built from the stored row, and nothing is timed.
+ *   3. Measuring: the candidates are built and timed against each other, and the winner is
+ *      recorded in the store and saved to its files before the create returns.
+ *
+ * With VFFT_FLAG_ESTIMATE, formulas make the choices (il/estimate/); such a create reads no
+ * store and measures nothing.
+ *
+ * The code has three words for this. A race is a timed comparison of candidates. To bank is
+ * to record a winner in the store. To replay is to build a plan from a stored row.
+ *
+ * What is in this file
+ * --------------------
+ *   the counters that tell whether threads ran         declared in vfft_diagnostics.h
+ *   the thread pool, as a create uses it               _vfft_pool_arm, _vfft_plan_threads
+ *   the library's wisdom store: where it is, how it    _vfft_store_root, _bundle_load,
+ *     opens and how a winner is saved                  _default_wisdom, _vw2_persist
+ *   the contiguous batch: its clones and its threads   _tc_inner_mt_safe, _tc_slab_role,
+ *                                                      _tc_mt_decide, _tc_clone_equiv
+ *   create                                             _vfft_create_inner, _vfft_create_outer,
+ *                                                      _vfft_create_cfg
+ *   execute and destroy                                vfft_execute.h, included here
+ *   the public functions                               vfft_api.h, included here
+ *   what tests and tools read                          vfft_wisdom_report, _vfft_plan_route,
+ *                                                      the plan fingerprint
+ *
+ * The two layouts
+ * ---------------
+ * Interleaved and split transforms are served by two separate bodies of code, il/ and
+ * split/, which share only common/. This file includes both. It chooses between them once
+ * in create, at the end of _vfft_create_inner, and once in execute (vfft_execute.h).
+ *
+ * The two precisions
+ * ------------------
+ * vfftf.c defines VFFT_FLOAT and includes this file, which then compiles for float data.
+ * What only the double library has stands under #ifndef VFFT_FLOAT.
+ */
 #include "vfft.h"
-#include "common/plan/vfft_cfg.h" /* the request the engines read (API v2, 2026-10-15) */
-/* the library's own create, execute and store calls (the public eight are vfft_api.h, at the end) */
+#include "common/plan/vfft_cfg.h" //! the internal request, vfft_cfg_t
+//! The library's own create, execute and wisdom calls, declared first: the headers below call them.
 struct vfft_plan_s;
 static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg);
 static void _vfft_exec6(vfft_plan h, vfft_dir_t dir, vfft_real *sre, vfft_real *sim, vfft_real *dre, vfft_real *dim);
@@ -13,118 +81,113 @@ static vfft_wisdom *_vfft_wisdom_load(const char *dir);
 static int _vfft_wisdom_save(const vfft_wisdom *w, const char *dir);
 static void _vfft_wisdom_free(vfft_wisdom *w);
 static const char *_vfft_plan_route(vfft_plan p);
-static void _vfft_create_lock(void); /* one create at a time (defined with the front door) */
+static void _vfft_create_lock(void); //! one create at a time: defined beside _vfft_create_cfg
 static void _vfft_create_unlock(void);
-#include "vfft_diagnostics.h"                /* the MT engagement counters this file defines */
+#include "vfft_diagnostics.h" //! the counters and reports that this file defines
 
-#include "env.h"                                  /* vfft_env_init, ISA/version, pinning           */
-#include "threads.h"                              /* pool: set/get threads, dispatch/wait            */
-#include "common/support/race_scope.h"            /* THE RACE SCOPE (lock, pin, sibling guard, priority): before
-                                          every header that reads the clock -- it redefines vfft_now_ns */
-#include "wisdom2_oop.h"                          /* OOP wisdom structs/codecs + legacy loader (wisdom2 folder) */
-#include "il/wisdom/wisdom2_2d_il_reader.h"       /* wisdom2: the lay=il rank>=2 cells */
-#include "common/support/diag.h"                  /* loud-refusal helpers: _vfft_warn, _vfft_tname (step 6a) */
-#include "common/support/race_timing.h"           /* the racers' shared clock + median (step 5) */
-#include "common/support/race.h"                  /* the one race body: arms x protocol -> aggregates */
-#include "cpu_cache.h"                            /* L1d capacity for the tcut width stamp; PLANNING ONLY */
-#include "common/support/cpu_identity.h"          /* the CPU identity: the store's stamp, and which folder is this CPU's */
-#include "common/wisdom/wisdom2_folders.h"        /* one CPU, one folder: the folder of a store root this identity owns */
-#include "il2p.h"                                 /* PURE-IL 2-pass K=1 route (fwd); see il2p.h header */
-#include "zrp.h"                                  /* the real pair (il/real/zrp.h): its plan type, before vfft_internal.h */
-#include "il/rank2/il2d_col.h"                    /* the column-axis pass descriptor the plan embeds */
-#include "ztt.h"                                  /* ZTURN-T: the run-contiguous DIT, 16..16384 (2026-09-09); before il_prime.h: the prime inner's ZTURN-T branch is #ifdef VFFT_ZTT_H */
-#include "zttr.h"                                 /* ZTT-r (il/real/zttr.h): the real fold fused into the ZTT; its plan type, before vfft_internal.h */
-#include "zrm.h"                                  /* the real mono (il/real/zrm.h): one rn1 kernel = the whole small real transform; its resolver */
-#include "il_flatdit.h"                           /* the FLAT mixed-radix DIT: odd-N K=1 (2026-09-05); before il_prime.h: a Rader inner may be a flat chain (2026-10-13) */
-#include "il_prime.h"                             /* PRIME-N K=1 on the IL machinery (Rader/Bluestein) */
-#include "zrf.h"                                  /* the real flat DIT (il/real/zrf.h): odd-N r2c/c2r on the flat DIT's stages (2026-09-30) */
-#include "il/real/zrb.h"                          /* the real Bluestein (il/real/zrb.h): odd N without a chain as a chirp-z convolution at (3N-1)/2 (2026-10-01) */
-#include "il_flatdit_mt.h"                        /* its intra-transform threading (2026-09-07)         */
-#include "il/rank1/ztt_mt.h"                      /* ZTURN-T's threaded arm: the staged walk sectioned (2026-09-15) */
-#include "il/real/zttr_mt.h"                      /* ZTT-r's threaded arms: the same walk, the fold staying fused (2026-09-30) */
-#include "il/real/zrf_mt.h"                       /* the real flat DIT's threaded form: the first level cut by columns and tiles (2026-09-30) */
-#include "il/rank1/il_prime_mt.h"                 /* the prime cell's threaded form: the inner's walk + the passes cut (2026-10-03) */
-#include "il/real/zrb_mt.h"                       /* the real Bluestein's threaded form, the same (2026-10-03) */
-#include "il_flatdit_race.h"                      /* its FORM / TILE races on the shared race body      */
-#include "split/rank1/zts.h"                      /* zturn-ts: ZTURN-T's engine on the split layout (2026-11-04); its plan type, before vfft_internal.h */
-#include "split/wisdom/wisdom2_zts_split.h"       /* its cell rows (eng=zts on the split natural cell) */
-#include "split/rank1/zts_race.h"                 /* its create-time race on the shared race body */
-#ifdef VFFT_SPLIT_BLUESTEIN   /* the split Bluestein is OUT OF THE BUILD (owner 2026-11-07: too weak to refine and release unless customers ask); its files stay behind VFFT_SPLIT_BLUESTEIN, which no build defines */
-#include "split/rank1/zts_bluestein.h"            /* Bluestein over zturn-ts: the split lengths outside the bands (2026-11-06) */
-#endif
-#include "split/rank1/zts_mt.h"                   /* the sectioned walk: one transform over the pool (2026-11-06) */
+#include "env.h"                            //! vfft_env_init: the floating-point mode the kernels expect
+#include "threads.h"                        //! the thread pool
+/* The conditions a measurement runs under; before every header that reads the clock, which it
+ * redefines. */
+#include "common/support/race_scope.h"
+#include "wisdom2_oop.h"                    //! the wisdom rows of a 1D complex transform
+#include "il/wisdom/wisdom2_2d_il_reader.h" //! the wisdom rows of an interleaved transform of rank 2 and above
+#include "common/support/diag.h"            //! _vfft_warn: how a refusal records its reason
+#include "common/support/race_timing.h"     //! the clock that every measurement reads
+#include "common/support/race.h"            //! the race: candidates timed against each other
+#include "cpu_cache.h"                      //! the cache sizes of this CPU, read when planning
+#include "common/support/cpu_identity.h"    //! the identity of this CPU, which its wisdom rows are stamped with
+#include "common/wisdom/wisdom2_folders.h"  //! which folder of a wisdom store belongs to this CPU
+#include "il2p.h"                           //! engine: the pair (two passes, N = R1 x R2) and the three-stage chain
+#include "zrp.h"                            //! real engine: the real pair; vfft_internal.h needs its plan type
+#include "il/rank2/il2d_col.h"              //! the description of a pass over columns, which the plan struct holds
+//! Engine: ZTURN-T, for lengths 16 to 262144; before il_prime.h, which uses it when it is in scope.
+#include "ztt.h"
+//! Real engine: ZTURN-T with the real fold in it; vfft_internal.h needs its plan type.
+#include "zttr.h"
+#include "zrm.h"                            //! real engine: one kernel for a whole short real transform
+//! Engine: the flat chain, for lengths with odd factors; before il_prime.h, which may use one.
+#include "il_flatdit.h"
+#include "il_prime.h"                       //! engine: prime lengths, by Rader's or Bluestein's method
+#include "zrf.h"                            //! real engine: the flat chain at an odd real length
+#include "il/real/zrb.h"                    //! real engine: Bluestein's method at an odd real length without a chain
+#include "il_flatdit_mt.h"                  //! the flat chain on several threads
+#include "il/rank1/ztt_mt.h"                //! ZTURN-T on several threads
+#include "il/real/zttr_mt.h"                //! the real ZTURN-T on several threads
+#include "il/real/zrf_mt.h"                 //! the real flat chain on several threads
+#include "il/rank1/il_prime_mt.h"           //! the prime engine on several threads
+#include "il/real/zrb_mt.h"                 //! the real Bluestein on several threads
+#include "il_flatdit_race.h"                //! the flat chain's races: its kernel forms and its tile width
+//! Split engine: zturn-ts, the one engine of the split layout; vfft_internal.h needs its plan type.
+#include "split/rank1/zts.h"
+#include "split/wisdom/wisdom2_zts_split.h" //! its wisdom rows
+#include "split/rank1/zts_race.h"           //! its race at create
+//! Bluestein's method on the split layout: its files are kept, and no build defines the macro.
 #ifdef VFFT_SPLIT_BLUESTEIN
-#include "split/rank1/zts_blu_mt.h"             /* Bluestein over zturn-ts: its threaded forms (2026-11-06) */
+#include "split/rank1/zts_bluestein.h"      //! Bluestein's method over zturn-ts
+#endif
+#include "split/rank1/zts_mt.h" //! zturn-ts on several threads
+#ifdef VFFT_SPLIT_BLUESTEIN
+#include "split/rank1/zts_blu_mt.h" //! the split Bluestein on several threads
 #endif
 
-#include "zr2c.h"           /* §D2: interleaved-CCE real folds (zr2c route) */
-#include "fft2d_real_il.h"  /* native IL 2D real tier kernels */
+//! Real engine: the two passes that fold a real transform onto a complex one of half its length.
+#include "zr2c.h"
+#include "fft2d_real_il.h" //! the 2D real transform's own kernels
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
 
-/* _vfft_warn / _vfft_tname moved to support/diag.h (migration step 6a).
- * They moved FIRST because _vfft_warn has 92 call sites across 10 functions
- * spanning several later steps: any refuses-loudly function moved into a
- * module header would otherwise have to call back into vfft.c. */
 
-/* Engagement counter for the transform-contiguous MT dispatch. Clones
- * BUILT (vfft_plan_tc_workers) and work DISPATCHED are two independent
- * gates and both have failed silently here before — a wrapper can own
- * clones and still run its serial loop because the cell sits under the
- * engage floor, and an MT==ST check then compares the serial path with
- * itself and passes perfectly. This counts actual dispatches. */
-/* EXTERNAL linkage, not static. These engagement counters are incremented
- * from module headers (the MT executors moved out in steps 17 and 20), and a
- * static cannot be referenced across translation units. Duplicating one into
- * a header is worse than useless: each includer would get its own copy and
- * the public accessor would read a different object than the increment
- * writes - reporting a confident zero while threading actually ran. */
+/* The engagement counters.
+ *
+ * Each counts how often one kind of threaded pass ran. A plan created for several threads
+ * may still run on one: its clones may not have been built, or the form that won the
+ * measurement may be the serial one. Such a plan returns correct results, so no test of the
+ * output can tell whether threads ran. A test reads a counter before and after an execute.
+ *
+ * Each counter is defined here, once, with external linkage, above the headers that
+ * increment it. Its public accessor stands beside it (vfft_diagnostics.h). */
+
+//! Contiguous batch: the worker threads dispatched (il/il_execute.h).
 long _vfft_tc_mt_dispatch_count = 0;
 long vfft_tc_mt_dispatches(void) { return _vfft_tc_mt_dispatch_count; }
 
-/* The same engagement question for the native IL 2D real COLUMN pass
- * (INC-3): counts threaded column passes actually run. */
-/* EXTERNAL linkage, not static: the il2d tier moved to a module header in
- * step 17 and increments this from there. A static cannot be referenced
- * across translation units, and duplicating it into the header would give
- * each includer its own copy - the accessor below would then read a
- * different object than the increment writes and report a confident zero.
- * Step 21 does the same for the remaining engagement counters. */
+//! 2D real transform: the threaded column passes (il/rank2/il2d_tier.h).
 long _vfft_il2d_col_mt_count = 0;
 long vfft_il2d_col_mt_passes(void) { return _vfft_il2d_col_mt_count; }
-/* the 2D real ROW plan's threaded passes (il2d_real_plan.h, 2026-10-06) */
+//! 2D real transform: the threaded row passes (il/rank2/il2d_real_plan.h).
 long _vfft_il2d_row_mt_count = 0;
 long vfft_il2d_row_mt_passes(void) { return _vfft_il2d_row_mt_count; }
-/* the rank-N INTERLEAVED tier's MT engagement (fftnd_il.h, 2026-09-07) */
+//! Complex transform of rank 3 and above: the threaded passes (il/rank3/fftnd_il.h).
 long _vfft_ilnd_mt_count = 0;
 long vfft_ilnd_mt_passes(void) { return _vfft_ilnd_mt_count; }
-/* the flat DIT's (odd-N K=1 IL) intra-transform MT engagement (il_flatdit_mt.h) */
+//! Flat chain: the threaded executes (il/rank1/il_flatdit_mt.h).
 long _vfft_ilfd_mt_count = 0;
 long vfft_ilfd_mt_passes(void) { return _vfft_ilfd_mt_count; }
-/* ZTURN-T's threaded arm (ztt_mt.h): threaded executes actually run */
+//! ZTURN-T: the threaded executes (il/rank1/ztt_mt.h).
 long _vfft_ztt_mt_count = 0;
 long vfft_ztt_mt_passes(void) { return _vfft_ztt_mt_count; }
-/* the real four-step's order sweeps (il/real/zfsr.h): sweeps actually cut across workers */
-long _vfft_zttr_mt_count = 0; /* ZTT-r's threaded arms (il/real/zttr_mt.h): threaded executes run */
+long _vfft_zttr_mt_count = 0; //! the real ZTURN-T: threaded executes (il/real/zttr_mt.h)
 long vfft_zttr_mt_passes(void) { return _vfft_zttr_mt_count; }
-long _vfft_zr2c_fold_mt_count = 0; /* zr2c's fold cut across workers (il/real/zr2c.h) */
+long _vfft_zr2c_fold_mt_count = 0; //! the real fold cut across threads (il/real/zr2c.h)
 long vfft_zr2c_fold_mt_passes(void) { return _vfft_zr2c_fold_mt_count; }
+//! Real four-step: the order sweeps cut across threads (il/real/zfsr.h).
 long _vfft_zfsr_mt_count = 0;
 long vfft_zfsr_mt_passes(void) { return _vfft_zfsr_mt_count; }
-long _vfft_zrf_mt_count = 0; /* the real flat DIT's threaded form (il/real/zrf_mt.h): threaded executes run */
+long _vfft_zrf_mt_count = 0; //! the real flat chain: threaded executes (il/real/zrf_mt.h)
 long vfft_zrf_mt_passes(void) { return _vfft_zrf_mt_count; }
-long _vfft_ilpr_mt_count = 0; /* the prime cell's threaded form (il/rank1/il_prime_mt.h): threaded executes run */
+long _vfft_ilpr_mt_count = 0; //! the prime engine: threaded executes (il/rank1/il_prime_mt.h)
 long vfft_ilpr_mt_passes(void) { return _vfft_ilpr_mt_count; }
-long _vfft_zrb_mt_count = 0; /* the real Bluestein's threaded form (il/real/zrb_mt.h): threaded executes run */
+long _vfft_zrb_mt_count = 0; //! the real Bluestein: threaded executes (il/real/zrb_mt.h)
 long vfft_zrb_mt_passes(void) { return _vfft_zrb_mt_count; }
-/* the gate's hook (benches/ztt_mt_gate.c): build a ZTURN-T plan, bind the
- * arm for T, run it threaded on the process pool, write y; returns 1 when
- * the threaded walk ran, 0 when it declined (then y is untouched), -1 when
- * the plan refused. Lives here because the pool is this TU's. */
-static void _vfft_pool_arm(int n); /* defined below: grow-only */
+/* A test entry for ZTURN-T on several threads. It builds a ZTURN-T plan from the given chain,
+ * binds the threaded form `arm` for T threads, runs it on the pool and writes the result to
+ * y. Returns 1 when the threaded form ran, 0 when it declined (y is then untouched) and -1
+ * when the plan could not be built. It is defined here because it needs _vfft_pool_arm. */
+static void _vfft_pool_arm(int n); //! defined below
 int vfft__ztt_mt_probe(int N, const int *chain, int nf, int scr, int inplace, size_t tile,
                        int T, int arm, int bwd, const vfft_real *x, vfft_real *y)
 {
@@ -154,8 +217,9 @@ int vfft__ztt_mt_probe(int N, const int *chain, int nf, int scr, int inplace, si
     vfft_ztt_destroy(p);
     return rc;
 }
-/* the spike's hook: race serial / blocks / tiles at T on a plan bound as
- * asked, ns per arm into ns3 (-1 = not an arm); returns the winning arm */
+/* A second test entry: on such a plan, times the serial form against the threaded forms at T
+ * threads. ns3 receives the time of each form (-1 where the plan has no such form). Returns
+ * the form that won. */
 int vfft__ztt_mt_race_probe(int N, const int *chain, int nf, int scr, int inplace, size_t tile,
                             int T, const vfft_real *x, vfft_real *y, double *ns3)
 {
@@ -180,112 +244,76 @@ int vfft__ztt_mt_race_probe(int N, const int *chain, int nf, int scr, int inplac
     vfft_ztt_destroy(p);
     return mt;
 }
-/* the flat DIT's race property (il_flatdit_race.h): arms whose timed batch
- * was under half the sample target — reads 0 when every verdict was
- * decided above the clock's tick */
+/* Flat chain: the timed batches that ran for less than half the time a sample aims at. It
+ * stays 0 when every choice was decided well above the clock's resolution. */
 long _vfft_ilfd_short_count = 0;
 long vfft_ilfd_race_short_samples(void) { return _vfft_ilfd_short_count; }
 
-/* ── HARNESS COUNTERS (refactor safety, docs/design/refactor_safety_harness.md)
- *
- * TRIG MT had no observable signal at all: a DCT/DST/DHT create sets tplan and
- * nthreads and never touches tcb, so none of the four exported counters can
- * move for the whole trig family — an MT==ST bitwise pass there is vacuous,
- * because it passes just as happily when no thread ever ran. A `long++` next to
- * an FFT is free.
- *
- * CREATE RACES is the REPLAY-PURITY counter. The differential harness replays a
- * frozen wisdom store and diffs the resulting plans; that is only a valid test
- * if create is a PURE FUNCTION of the store. A cell that races under replay has
- * the clock inside its own baseline and will false-diff on the first thermal
- * wobble. Counting the races converts "no racer fires under replay" from an
- * assumption into an assertion the sweep can fail on.
- *
- * Both are tentative definitions HERE, never `static` in a header: a static in
- * a header is one copy PER INCLUDER, which would let the accessor read a
- * different object than the increment writes and silently report zero. */
+/* The races that creates have run (common/support/race.h increments it). A create that finds
+ * its configuration in the wisdom store times nothing. Tests that replay a stored plan and
+ * compare the result depend on that, and read this counter to prove it: it does not move
+ * across such a create. */
 long _vfft_create_race_count = 0;
 
-/* the 2D plane queue's loop-vs-queue race, defined with its executor;
- * called from the dims==2 howmany>1 create branch through the replay-or-
- * race wrapper (banked on the batch's own row, plane_queue.h). */
+//! A batch of 2D planes: the race between its forms, defined with its execute (il/rank2/plane_queue.h).
 static double _pq_mt_race(struct vfft_plan_s *h);
 static void _pq_mt_replay_or_race(struct vfft_plan_s *h,
                                   struct vfft_wisdom_s *W,
                                   const vfft_cfg_t *cfg);
 
-/* ── POOL ARMING: a plan may GROW the process pool, never SHRINK it ──
- * 🔴 MEASURED BUG (2026-08-26, pool_teardown_probe.c, deleted 2026-10-07; in git at 9c78df17): every
- * tier builds inner plans with `nthreads = 1` (the house spelling of
- * "this child is serial"), create asserts that count on the GLOBAL pool,
- * and thread_pool_resize(n<=1) DESTROYS the pool (threads.h). So
- * creating ONE 2D real IL plan tore the pool down for the WHOLE PROCESS
- * — verbatim: pool 8 -> 1 after the create, 8 -> 1 again after every
- * execute, leaving other tiers' plans holding clone workers that could
- * never be dispatched (their dispatch clamps to _thread_pool_nworkers+1).
+/* The thread pool, as a create uses it.
  *
- * The fix is these two helpers, applied at every plan create/execute
- * assert. Shrinking the pool stays available to the CALLER through the
- * public vfft_set_num_threads(); a plan simply never does it, because a
- * plan does not need an empty pool to run serially — every engine clamps
- * its worker count by its OWN plan-time snapshot (below). */
+ * A plan may grow the pool and never shrinks it. Plans build their child plans for one
+ * thread, and a child that resized the pool to its own count would destroy the workers of
+ * every other plan in the process. A plan needs no smaller pool to run on fewer threads: it
+ * records its own count (_vfft_plan_threads) and uses at most that many workers. */
 static void _vfft_pool_arm(int n)
 {
-    /* the workers a create's races or a plan need, alive and counted as
-     * needed (threads.h). The pool never pins the calling thread: a create
-     * gives it back as it found it (race_scope.h), and an execute that forks
-     * pins it to the core the pool left to it, from its first fork-join to
-     * the end of the call, and puts it back (threads.h,
-     * thread_pool_caller_arm). A live plan's
-     * workers are kept by thread_pool_plan_retain at the front door. */
+    /* Start the workers that a create's measurements or a plan need. The pool never pins the
+     * calling thread here: a create leaves the thread as it found it
+     * (common/support/race_scope.h), and an execute that forks pins it for the length of the
+     * call (thread_pool_caller_arm). The workers of a live plan are kept by
+     * thread_pool_plan_retain, in _vfft_create_cfg. */
     if (n > 1)
     {
-        _vfs_proc_set_read(); /* Linux: the set this process may run on, before the workers pin */
+        _vfs_proc_set_read(); //! Linux: read the CPUs this process may run on, before the workers pin themselves
         thread_pool_ensure(n);
     }
 }
 
-/* The count a plan RECORDS: an explicitly requested smaller budget wins
- * over the live pool, so a child asked for 1 stays serial while the pool
- * it was created under survives untouched. cfg == NULL / nthreads <= 0
- * keeps the historical "inherit the pool" behaviour exactly. */
+/* The thread count that a plan records. A count in the request wins. Without one the plan
+ * takes the pool's setting. A child plan asked for one thread therefore stays on one
+ * thread, whatever the size of the pool it is created under. */
 static int _vfft_plan_threads(const vfft_cfg_t *cfg)
 {
     if (cfg && cfg->nthreads > 0)
-        return cfg->nthreads;     /* the request's own count, bounded at the front door; its workers are ensured there */
-    return thread_pool_setting(); /* 0 = the setting for creates (vfft_set_num_threads) */
+        return cfg->nthreads;     //! the request's count: _vfft_create_inner checked its range and started its workers
+    return thread_pool_setting(); //! no count in the request: the pool's setting
 }
 
-#include "vfft_internal.h"             /* the three private structs (migration step 15) */
-#include "il/rank1/k1_fourstep_band.h" /* the four-step's BAND alone: standalone, and policy.h needs
-                                  * it in scope. k1_fourstep.h includes it too (a no-op). */
-#include "il/planning/policy_il.h"     /* THE planning policy: one place a law about a REQUEST is written
-                             * (planning_policy_design.md, 2026-09-16). Sits above every engine
-                             * (the bands are in scope by here) and below every planner and door.
-                             * AHEAD of k1_fourstep.h since 2026-09-16: the four-step's super-band
-                             * gate is an L8 law and calls vfft_policy_exceeds_l3. */
-#include "il/rank1/k1_fourstep.h"      /* the K=1 interleaved FOUR-STEP above ZTURN-T's ceiling (2026-09-15) */
+#include "vfft_internal.h"             //! the plan struct and the wisdom bundle
+#include "il/rank1/k1_fourstep_band.h" //! the lengths the four-step serves, which policy_il.h reads
+/* The planning policy: what is served, refused and measured for a request. After the engines'
+ * length bands, before the planners and creates that ask it, and before k1_fourstep.h, which calls
+ * it. */
+#include "il/planning/policy_il.h"
+#include "il/rank1/k1_fourstep.h"      //! engine: the four-step, for lengths above ZTURN-T's
 
 
-/* trig predicate: any DCT/DST/DHT transform enum. */
+//! A real-to-real transform: a DCT, a DST or the DHT.
 #define _VFFT_IS_TRIG(t) ((t) >= VFFT_DCT1 && (t) <= VFFT_DHT)
-/* the real-to-real transforms that are served: the interleaved library's, each on a 1D real FFT
- * (il/real/dct1_dst1.h: DCT-I, DST-I; il/real/dct.h: DCT-II, DCT-III; il/real/dst.h: DST-II, DST-III), and
- * DCT-IV and DST-IV on a complex FFT of half the length at an even N, a real FFT at an odd one
- * (il/real/dct4_dst4.h): the enum's VFFT_DCT1 .. VFFT_DST4, every one but VFFT_DHT */
+/* The real-to-real transforms that are served: DCT-I to DCT-IV and DST-I to DST-IV, each
+ * built on a real or a complex FFT (il/real/dct1_dst1.h, dct.h, dst.h, dct4_dst4.h). The
+ * DHT is not served. */
 #define _VFFT_IS_R2R_SERVED(t) ((t) >= VFFT_DCT1 && (t) <= VFFT_DST4)
 
-/* ════════════════════════════════════════════════════════════════════════
- * LIBRARY SINGLETONS (lazy)
- * ════════════════════════════════════════════════════════════════════════ */
 
 
-/* THE BUILD'S ID: <library version>-<commit>, the stamp (bld=) of every
- * wisdom row this build banks (common/wisdom/wisdom2.h, vw2_set_build). The
- * commit is the last one that touched the library's sources, -dirty when they
- * carry uncommitted changes; the build supplies it as VFFT_BUILD_COMMIT (a
- * definition, or the generated vfft_build_id.h of gauntlet/build.py). A build
- * that knows no commit carries the version alone. */
+/* The build's id: the library's version, a dash, and the last commit that touched the
+ * library's sources, with -dirty when they held uncommitted changes. Every wisdom row that
+ * this build records carries it (bld=, vw2_set_build). The build supplies the commit as
+ * VFFT_BUILD_COMMIT, by a definition or in a generated vfft_build_id.h. A build that knows
+ * no commit uses the version alone. */
 #if !defined(VFFT_BUILD_COMMIT) && defined(__has_include)
 #if __has_include("vfft_build_id.h")
 #include "vfft_build_id.h"
@@ -300,12 +328,15 @@ static const char *_vfft_build_id(void)
 #endif
 }
 
+/* _bundle_paths - give a wisdom bundle its directory: dir, or "." when none is named, which
+ * _bundle_load reads as the library's own store. */
 static void _bundle_paths(struct vfft_wisdom_s *W, const char *dir)
 {
     const char *d = (dir && dir[0]) ? dir : ".";
     W->dir_too_long = 0;
+    //! A path too long for the bundle is never cut short: the store opens in memory, read-only, and says so.
     if (strlen(d) >= sizeof W->dir)
-    { /* never cut silently: the store opens in memory, read-only, and says so */
+    {
         _vfft_warn("vfft_create: wisdom_dir is %zu characters, over the %zu the "
                    "store holds; it is not used: the library's own store serves READ-ONLY and the "
                    "winners are kept for this process",
@@ -315,16 +346,21 @@ static void _bundle_paths(struct vfft_wisdom_s *W, const char *dir)
     }
     snprintf(W->dir, sizeof W->dir, "%s", d);
 }
-/* THE ROOT OF THE LIBRARY'S OWN STORE, for a create that names no directory while VFFT_WISDOM_DIR is unset. A
- * shared library looks for a folder named wisdom beside its own file first, so a library unpacked or copied
- * anywhere brings its wisdom along; then the path the build compiled in (VFFT_WISDOM_DIR_DEFAULT). When neither
- * folder exists (a library copied without its wisdom folder) it makes the folder beside itself, so what it
- * measures is saved and read back from the next run on. A static library has no file of its own and uses the
- * compiled path alone. NULL: this build knows no store. */
+/* _vfft_store_root - the root of the library's own wisdom store, for a create that names no
+ * directory while VFFT_WISDOM_DIR is unset.
+ *
+ * A shared library looks first for a folder named wisdom beside its own file, so a library
+ * that is unpacked or copied anywhere brings its wisdom along. Next comes the path that the
+ * build compiled in (VFFT_WISDOM_DIR_DEFAULT). When neither folder exists, the library makes
+ * the folder beside itself, so that what it measures is saved and found by the next run. A
+ * static library has no file of its own and uses the compiled path alone.
+ *
+ * Returns the path (in buf, or the compiled constant), or NULL when this build knows no
+ * store. */
 static const char *_vfft_store_root(char *buf, size_t cap)
 {
 #ifdef VFFT_SHARED_BUILD
-    static const char anchor = 1;   /* an address inside the library's file */
+    static const char anchor = 1; //! an address inside the library's file
     char *cut = NULL, *p;
     buf[0] = 0;
 #if defined(_WIN32)
@@ -342,7 +378,8 @@ static const char *_vfft_store_root(char *buf, size_t cap)
                 cut = p;
     }
 #else
-    {   /* the line of /proc/self/maps whose address range holds the anchor ends in the file's path */
+    //! The line of /proc/self/maps whose address range holds the anchor ends in the library's path.
+    {
         FILE *f = fopen("/proc/self/maps", "r");
         char line[4400];
         const unsigned long long at = (unsigned long long)(uintptr_t)&anchor;
@@ -391,36 +428,33 @@ static const char *_vfft_store_root(char *buf, size_t cap)
     return NULL;
 #endif
 }
+/* _bundle_load - open the store of a wisdom bundle.
+ *
+ * The store is the directory that the bundle names, else the directory in VFFT_WISDOM_DIR,
+ * else the library's own store. That one is a root with a folder for each CPU, and this
+ * process uses the folder stamped with this CPU's identity
+ * (common/wisdom/wisdom2_folders.h). Files that are missing give an empty store.
+ *
+ * A winner is always recorded in memory. It is saved to the files when the store can be
+ * written. A build that knows no store keeps its winners in memory for the life of the
+ * process. */
 static void _bundle_load(struct vfft_wisdom_s *W)
-{ /* missing files -> empty tables */
-    /* wisdom2 (the live store). A bank always lands in memory, and a
-     * create's winner is saved before the create returns (owner,
-     * 2026-10-04): an explicit directory, VFFT_WISDOM_DIR or the build's
-     * compiled default opens writable. A build that knows no store keeps
-     * its winners in memory (vw2_open). */
+{
     {
-        /* a bundle with no directory of its own ("." from a NULL dir) lets
-         * vw2_open resolve the store: VFFT_WISDOM_DIR, else the compiled
-         * default. The working directory is never the store by accident
-         * (vfft_wisdom_load(NULL) with the env set used to open it). */
+        /* "." stands for no directory named. vw2_open then resolves the store itself, so the
+         * working directory never becomes the store by accident. */
         int dir_known = (strcmp(W->dir, ".") != 0);
-        /* KILL SWITCHES RETIRED 2026-08-20 together with the legacy files
-         * they read. Equivalence was machine-proven first: every cell the
-         * legacy readers could serve resolved field-identical from the
-         * store (122 oop + 34 2D + 338 stride cells, 0 mismatches) and the
-         * front door produced bitwise-identical output on both arms. The
-         * env name stays RESERVED — never reuse it for another meaning. */
+        /* VFFT_WISDOM2_OFF selected a file format that no longer exists. The name stays
+         * reserved: it is reported and ignored. */
         if (getenv("VFFT_WISDOM2_OFF"))
             fprintf(stderr, "[wisdom2] VFFT_WISDOM2_OFF is RETIRED and ignored — "
                             "the legacy wisdom files it selected are deleted\n");
-        /* ONE CPU, ONE FOLDER (owner, 2026-10-04; docs/design/wisdom_system.md
-         * §2-§3). The library's own store -- no directory named by the caller
-         * or by VFFT_WISDOM_DIR -- is a ROOT of per-CPU folders, and this
-         * process uses the one stamped with this CPU's identity: the unstamped
-         * new/ for a CPU the root has not seen (the first save stamps it), a
-         * folder created for it when new/ is another CPU's by now. Nothing is
-         * read from another CPU's folder. A directory the caller names is the
-         * store by itself, never scanned. */
+        /* The library's own store is a root of folders, one for each CPU. This process uses
+         * the folder stamped with this CPU's identity. A CPU that the root has not seen
+         * takes the unstamped folder new/, which the first save stamps; when new/ belongs to
+         * another CPU by then, a folder is created. Nothing is read from another CPU's
+         * folder. A directory that the caller names is the store by itself and is never
+         * searched. */
         {
             const char *id = vfft_cpu_identity();
             const char *env = getenv("VFFT_WISDOM_DIR");
@@ -433,24 +467,23 @@ static void _bundle_load(struct vfft_wisdom_s *W)
                 vw2_folder_select(root, id, id_name, folder, sizeof folder);
                 open_dir = folder;
             }
+            //! In memory and read-only: the path that was named could not be held.
             if (W->dir_too_long)
-                vw2_open(&W->vw2, NULL, 0); /* in memory, read-only: the path named could not be held */
+                vw2_open(&W->vw2, NULL, 0);
             else
                 vw2_open(&W->vw2, open_dir, 1);
-            vw2_set_build(&W->vw2, _vfft_build_id()); /* every row banked here carries bld= */
-            /* THE STAMP. An unstamped store becomes this CPU's (in memory now,
-             * on disk at the first save). A stamp from before the identity
-             * carried its caches and core counts, naming this host and ISA,
-             * is this CPU's older stamp: the full identity replaces it. A
-             * store the caller named that was raced on ANOTHER CPU is served
-             * as it is, and said once: its rows are that machine's
-             * measurements. */
+            vw2_set_build(&W->vw2, _vfft_build_id()); //! every row recorded from here on carries this build's id
+            /* The stamp. A store without one becomes this CPU's, in memory now and on disk at
+             * the first save. An older stamp of this same CPU is replaced by the full
+             * identity. A store that the caller named and that was measured on another CPU is
+             * served as it is, with one notice: its rows are that machine's measurements. */
             if (!W->vw2.meta[0])
                 vw2_set_meta(&W->vw2, id);
             else if (strcmp(W->vw2.meta, id) != 0)
             {
+                //! A virtual machine on this CPU: the folder keeps the stamp of the machine itself.
                 if (vfft_cpu_virtual() && vw2_meta_same_machine(W->vw2.meta, id))
-                    ;   /* a virtual machine on this CPU: the folder keeps the stamp of the machine itself */
+                    ;
                 else if (vw2_meta_same_cpu(W->vw2.meta, id))
                     vw2_set_meta(&W->vw2, id);
                 else
@@ -464,6 +497,7 @@ static void _bundle_load(struct vfft_wisdom_s *W)
     }
 }
 
+//! The library's own wisdom bundle: opened on first use and kept for the life of the process.
 static struct vfft_wisdom_s _def;
 static int _def_loaded = 0;
 static struct vfft_wisdom_s *_default_wisdom(void)
@@ -478,41 +512,14 @@ static struct vfft_wisdom_s *_default_wisdom(void)
     return &_def;
 }
 
-/* OOP wisdom is write-by-entry (no in-memory add/save round-trip helper); provide
- * one: replace-or-append in memory, then rewrite the whole file. */
-
-/* _oop_wisdom_put_and_save: DELETED at the wisdom2 wave-1 flip (2026-08-20).
- * oop_wisdom.txt is FROZEN — nothing may rewrite it again. Banks go through
- * vw2_oop_bank_entry (the ONE family constructor, wisdom2_oop_reader.h) into
- * the wisdom2 store, persisted under the config.wisdom_write guard via
- * _vw2_persist. Its (N,K,kind-class) dedup policy lives on as the wisdom2
- * full-key upsert. See src/core/wisdom2/README.md. */
 
 
-/* [2026-07-27] The 4-arm ROUTE race (_calibrate_zroute: legacy{sterm,sterm2}
- * x zturn{stf,stf2}, joint fwd+bwd verdict) was DELETED here when the runtime
- * went ZTURN-only: a paced best-chains A/B (all 8 controls PASS) showed the
- * ZTURN cascade beating legacy at EVERY cell joint AND fwd, so the per-cell
- * engine race died. The dual-engine capability survives OFFLINE only —
- * dp_planner_il.h's route axis / calibrate_zchain.c. */
 
-/* ════════════════════════════════════════════════════════════════════════
- * R2C DECOUPLE-THRESHOLD BAKE-OFF (high rigor) — instead of the fixed K=32
- * crossover, build BOTH the rfft and the decoupled-stride plan for this exact
- * (N,K), time them, and keep the winner. Closes the "decouple threshold" axis:
- * the K=32 default is the N=256 crossover, but the true crossover shifts per N.
- * ════════════════════════════════════════════════════════════════════════ */
-/* Route pick, same law as _zr2c_build: VFFT_R2C_ROUTE env (never banks) > banked eng=route verdict
- * > race both arms and bank the winner > decouple_min_k default. may_race gates only the race.
- * See docs/design/vfft_front_door.md. */
+
 static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg);
 
-/* cfg.layout -> the wisdom lay= axis (v1.2). Defined here, ABOVE the
- * route-race machinery, because both the real route deciders and the
- * @nat/@natoop bankers stamp it. The @nat story: layout-gated candidates
- * in a shared cell made alternating-layout callers erase each other's
- * verdict (audit FD4). The route story: verdicts are timed under the
- * caller's own execution door, so the label names what was measured. */
+/* The layout as the wisdom store keys it (lay=). A row is keyed by the caller's layout, so an
+ * interleaved plan and a split plan of the same length never share a row. */
 static inline uint8_t _vw2_lay_of(const vfft_cfg_t *cfg)
 {
     return cfg->layout == VFI_LAYOUT_IL ? VW2_LAY_IL : VW2_LAY_SPLIT;
@@ -521,23 +528,26 @@ static inline uint8_t _vw2_lay_of(const vfft_cfg_t *cfg)
 
 static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg);
 
-#include "il/rank2/il2d_cols.h" /* IL2D column kernels, chain enumerator,
-                                          * table builders (migration step 6b) */
-#include "il/real/zrb_lanes.h"  /* the lane Bluestein: the real batch's lane-major geometry on the column pass (2026-10-01) */
+#include "il/rank2/il2d_cols.h" //! the 2D column pass: its kernels, its chains and its tables
+#include "il/real/zrb_lanes.h"  //! the real Bluestein over the lanes of a batch
 
-#include "il/rank1/il_rader_stage.h" /* the RADER STAGE of the flat chain: a prime radix above the pool (2026-10-13); after il2d_cols.h (its column machinery) */
-#include "il/rank2/il2d_tier.h"      /* IL 2D real/c2c tier: passes, MT,
-                                         * and the four racers (step 17) */
+/* A prime radix inside a flat chain, by Rader's method; after il2d_cols.h, whose column code it
+ * uses. */
+#include "il/rank1/il_rader_stage.h"
+#include "il/rank2/il2d_tier.h" //! the interleaved 2D transform, complex and real: its passes, its threading, its races
 
-/* THE SAVE (owner, 2026-10-04: "the planner found the winner, why don't
- * write it to wisdom?"). A bank is always in memory; this writes the rows
- * this process banked to the store, under the store lock, before the create
- * returns. cfg->wisdom_write is the create's SAVE flag: the front door sets
- * it for the outermost create (vfft_create), and a create the library makes
- * inside another one carries what its parent passed -- a worker clone and a
- * private store's plan carry 0 and never save. A process with saving turned
- * off, or a store whose directory cannot be written, says so once and keeps
- * its winners in memory. */
+/* _vw2_persist - save the rows that this process recorded to the store's files.
+ *
+ * A winner is always recorded in memory. This writes the recorded rows to disk under the
+ * store's lock, and every create that measured calls it before it returns.
+ * cfg->wisdom_write is the create's permission to save: _vfft_create_cfg sets it for the
+ * outermost create, and a nested create carries what its parent passed. A clone, and a plan
+ * built on a private store, carry 0 and never save.
+ *
+ * Nothing is saved, and the winners stay in memory for this process, when saving is turned
+ * off (VFFT_WISDOM_WRITE=0), when the store's directory cannot be written, or when the
+ * measurement ran under conditions that the library knows are bad. Each case is reported
+ * once. */
 static int _vfft_save_enabled(void);
 static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg)
 {
@@ -552,10 +562,11 @@ static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg)
         }
         return;
     }
+    /* The measurement did not get the machine's measurement lock, or its thread was not
+     * pinned to a performance core (common/support/race_scope.h). The rows recorded so far
+     * are served to this process and never saved. */
     if (_vfft_scope_nosave())
-    { /* a race scope the library knows measured badly (the measurement lock
-       * not obtained, or no P-core pin; each said once by the scope): the
-       * rows banked so far are served and never saved */
+    {
         vw2_disown(&W->vw2);
         return;
     }
@@ -571,18 +582,14 @@ static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg)
         return;
     }
     {
-        /* A FAILED SAVE IS LOUD, AND RETRIED (2026-09-20). vw2_save's atomic
-         * replace returns VW2_EIO when the target cannot be swapped in -- on
-         * Windows that is a transient share violation whenever another
-         * process holds the file, an editor's watcher being the usual one.
-         * This helper used to drop that return: the verdict stayed in
-         * memory, the caller printed "banked", the process exited, and the
-         * row was gone. Found by the 2026-09-20 gauntlet, cell 515: raced,
-         * reported banked, absent from every shard. A watcher's lock lasts
-         * milliseconds, so retry briefly; then say so, with the reason. */
+        /* A save that fails is retried, then reported. The store's file is replaced in one
+         * step, and on Windows that step fails while another process holds the file open: a
+         * file watcher does so for a few milliseconds. Without the retry the winner would
+         * stay in memory only and be lost when the process exits. */
         int rc = vw2_save_banked(&W->vw2), tries = 0;
+        //! The directory is missing or cannot be written: trying again does not help.
         if (rc == VW2_EREADONLY)
-        { /* the directory is missing or cannot be written: not a transient */
+        {
             W->vw2.writable = 0;
             if (!said_unwritable)
             {
@@ -605,147 +612,144 @@ static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg)
     }
 }
 
-#include "il/planning/dp_planner_il.h" /* the IL plan race at create (2026-09-03): pair x forms, chain3 x forms */
-#include "il/rank1/k1_commit.h"        /* K=1 replay, race-and-bank, commit (step 19) */
-/* The real engines: AFTER _vw2_persist above (their bankers call it), and
- * after the IL planner and the K=1 commit -- the zr2c child is raced in the
- * real role on the planner and built by its builder. */
-#include "il/real/zr2c_build.h"       /* interleaved-CCE real route (step 18) */
-#include "il/real/zrp_build.h"        /* the real pair + the real door's engine race (2026-09-29) */
-#include "il/real/odd_build.h"        /* the real door's odd-N engine pick: zrm / zrf / zrb, the odd real race (2026-10-03) */
-#include "il/rank2/il2d_real_plan.h"  /* the 2D real tier's row engine and its planner: the row race in the row role (2026-10-01) */
-#include "il/rank2/il2d_real_axis.h"  /* the real axis on N1: the r2c plan's whole-plan form at an even N1 and an odd N2, raced vs the standard walk (2026-10-07) */
-#include "il/rank2/il2d_real_fuse.h"  /* the fused walk: the r2c rows fused into column stage 0 by digit, the suffix tiled, raced vs the standard walk (2026-10-07) */
-#include "il/rank2/il2d_real_pitch.h" /* the pitch forms: the c2r column-inverse plane off hp1, the r2c one-kernel pass on a skewed plane, raced (2026-10-07) */
-#include "il/rank3/fftnd_il.h"        /* the rank-N INTERLEAVED c2c tier (2026-09-06) */
-#include "il/rank3/fftnd_real_il.h"   /* the rank-3 INTERLEAVED REAL tier: planes first, then axis 0; child vs pay-once raced (2026-10-07) */
+#include "il/planning/dp_planner_il.h" //! the planner: builds and times the candidate plans of a 1D complex transform
+//! The plan of a 1D complex transform: replayed from the store, or raced and recorded.
+#include "il/rank1/k1_commit.h"
+/* The creates of the real transforms. They come after _vw2_persist, which they call, and
+ * after the planner, which measures the complex transform inside a real one. */
+#include "il/real/zr2c_build.h"      //! real: a complex transform of half the length between two folds
+/* Real: the real pair, the real ZTURN-T and the one-kernel transform, and the race between the real
+ * engines. */
+#include "il/real/zrp_build.h"
+#include "il/real/odd_build.h"       //! real: the engine of an odd length
+#include "il/rank2/il2d_real_plan.h" //! 2D real: the row pass and the column pass, and how each is chosen
+#include "il/rank2/il2d_real_axis.h" //! 2D real: the form with the real transform along N1, at an even N1 and an odd N2
+#include "il/rank2/il2d_real_fuse.h" //! 2D real: the form with the rows fused into the first column stage
+//! 2D real: the forms that keep an internal plane off the row pitch at which it aliases.
+#include "il/rank2/il2d_real_pitch.h"
+#include "il/rank3/fftnd_il.h"       //! complex transforms of rank 3 and above
+#include "il/rank3/fftnd_real_il.h"  //! real transforms of rank 3
 
-/* the split execute: the serial-vs-slabs race of zturn-ts's threaded
- * contiguous form runs the deployed execute as both arms (split/rank1/c2c_create_split.h) */
+//! Declared for the split create: its race of a contiguous batch runs the split execute.
 static void _vfft_split_execute(vfft_plan h, vfft_dir_t dir, double *sre, double *sim, double *dre, double *dim);
-#include "split/split_create.h"      /* the SPLIT create: the split side of the one fork */
-#include "il/rank1/lm_batch_il.h"    /* the LANE-MAJOR 1D batch on the column pass (2026-10-14); after the 2D tier, before the door */
-#include "il/rank2/lm_batch2d_il.h"  /* the LANE-MAJOR 2D batch: the first axis a column pass, the last the 1D batch per block (2026-10-15) */
-#include "il/rank2/lm_batch2dr_il.h" /* its real twin, r2c and c2r: the 1D real batch per block, a complex column pass over the spectrum */
-#include "il/rank3/lm_batch3d_il.h"  /* the LANE-MAJOR 3D batch: the first axis a column pass over the volume's width, the 2D batch per block (2026-10-15) */
-#include "il/rank3/lm_batch3dr_il.h" /* its real twin, r2c and c2r: the 2D real batch per block, a complex column pass over the spectrum (2026-10-19) */
-#include "il/rank3/fftnd_realn_il.h" /* R2C and C2R of rank 4 to 7: the real plan one rank down per block, a complex column pass over the spectrum (2026-11-22) */
-#include "il/il_create.h"            /* the INTERLEAVED create: the IL side of the one fork */
-#include "il/real/real_create_il.h"  /* the 1D real door, interleaved (the bridge deleted 2026-11-06) */
-#include "il/real/dst.h"             /* DST-II / DST-III: one real FFT of length N between two passes (2026-11-14) */
-#include "il/real/dct1_dst1.h"       /* DCT-I / DST-I: one real FFT of the input extended even or odd (2026-11-14) */
-#include "il/real/dct.h"             /* DCT-II / DCT-III: the sine pair's machine without the sign flip and the reversal (2026-11-23) */
-#include "il/real/dct4_dst4.h"       /* DCT-IV / DST-IV: a complex FFT of N/2 (even N) or a real FFT of N (odd N) between two passes (2026-11-23) */
+#include "split/split_create.h"      //! create, split layout
+//! The lane-major batch of 1D transforms; after the 2D transform, whose column pass it runs.
+#include "il/rank1/lm_batch_il.h"
+#include "il/rank2/lm_batch2d_il.h"  //! the lane-major batch of 2D transforms
+#include "il/rank2/lm_batch2dr_il.h" //! the lane-major batch of 2D real transforms
+#include "il/rank3/lm_batch3d_il.h"  //! the lane-major batch of 3D transforms
+#include "il/rank3/lm_batch3dr_il.h" //! the lane-major batch of 3D real transforms
+#include "il/rank3/fftnd_realn_il.h" //! real transforms of rank 4 to 7
+#include "il/il_create.h"            //! create, interleaved layout
+#include "il/real/real_create_il.h"  //! create of a 1D real transform
+#include "il/real/dst.h"             //! DST-II and DST-III
+#include "il/real/dct1_dst1.h"       //! DCT-I and DST-I
+#include "il/real/dct.h"             //! DCT-II and DCT-III
+#include "il/real/dct4_dst4.h"       //! DCT-IV and DST-IV
 
-/* ── TRANSFORM-CONTIGUOUS MT: clone safety + equivalence ─────────────────
- * A TC worker calls vfft_execute on its clone from a POOL THREAD, so the
- * clone's whole execute path must be pool-free: it may never call
- * vfft_set_num_threads (pool create/destroy from a worker) nor dispatch to
- * _thread_pool_workers (a worker dispatching to itself deadlocks the wait).
- * The native K=1 IL engines qualify — mono is stateless, il2p/il3p/ilprime
- * and both cascade routes are pure plan-plus-scratch calls. What does NOT
- * qualify is anything that re-asserts the pool or slabs work across it (the
- * split OOP classic path's _oop_mt; the retired convert arms did too).
- * The predicate is therefore conservative PER DIRECTION: a route whose bwd
- * does not resolve inside its engine (il2p with no resolvable bwd arm) is
- * unsafe even though its fwd is fine — execute takes either dir. */
+/* The contiguous batch: K transforms of one length, one after another in the buffer.
+ *
+ * Its plan is a wrapper around the plan of one transform (tcb), which runs K times. On
+ * several threads, each thread runs its share of the K transforms on its own clone of that
+ * plan. The functions from here to _tc_clone_equiv decide whether clones can be built and
+ * how the batch uses them; _vfft_create_inner builds the wrapper.
+ *
+ * _tc_inner_mt_safe - can this plan run on a thread of the pool?
+ *
+ * A clone runs on a worker of the pool, so its execute must not use the pool itself: a worker
+ * that handed work to the pool would wait on itself. A plan qualifies when its execute is
+ * kernels on the plan's own scratch and nothing more. It does not qualify when it runs a
+ * threaded form, or holds a child plan that does. The answer covers both directions, because
+ * an execute may ask for either. */
 static int _tc_inner_mt_safe(const struct vfft_plan_s *g)
 {
+    //! The one-kernel real transform: no pool, no child plan, no scratch.
     if (g->zrm)
-        return 1; /* the real mono: one pure kernel, no pool, no child, no scratch */
+        return 1;
+    //! The real four-step threads on the pool.
     if (g->zfsr)
-        return 0; /* the real four-step: its four-step team threads on the pool */
+        return 0;
+    /* The real flat chain: a clone owns its work planes, and the serial execute never uses the
+     * pool. The threaded form does. */
     if (g->zrf)
-        /* the real flat DIT: its level planes are the plan's own (a clone owns
-         * its own set), its serial execute is pool-free; the threaded arm
-         * (il/real/zrf_mt.h, bound when the cell's row says so) slabs the pool */
         return g->zrf->mt == 0;
+    /* The real Bluestein: a clone owns its two planes, and the serial execute never uses the
+     * pool. The threaded form does, and so does an inner four-step built for several threads. */
     if (g->zrb)
-        /* the real Bluestein: its two planes are the plan's own (a clone owns
-         * its own), its inner pair is built directly (il2p / il3p / ZTT, no
-         * pool) and its serial execute never touches the pool; the threaded
-         * form (il/real/zrb_mt.h) slabs the pool, and a four-step inner built
-         * at T threads on it by itself (never a slab clone) */
         return g->zrb->mt == 0 && !_ilprime_inner_threads(&g->zrb->inner);
+    //! The Bluestein over a batch's lanes owns one plane for the whole batch.
     if (g->zrbl)
-        return 0; /* the lane Bluestein owns its M x K plane */
+        return 0;
+    //! The real pair: two serial kernels, no pool, no child plan.
     if (g->zrp)
-        return 1; /* the real pair: two serial kernels, no pool, no child */
+        return 1;
+    //! The real ZTURN-T: serial kernels. Safe only without a scratch plane and without a threaded form.
     if (g->zttr)
-        /* ZTT-r: serial kernels, pool-free; an in-place plan owns ONE scratch
-         * plane; the threaded arm (il/real/zttr_mt.h) slabs the pool */
         return g->zttr->scratch == NULL && g->zttr->mt == 0;
+    /* A real transform on a complex one of half its length: the fold is serial, and the
+     * engines of the child are called directly, on one thread. Not safe when the fold or the
+     * child runs a threaded form. */
     if (g->zr2c_kid)
-        /* §D2 real composite: a fold (pure, serial, no pool) and the child's
-         * engines called directly (the IL planner's builds: serial, pool-free,
-         * plan-owned scratch, the four-step at one thread); the R2C/C2R execute
-         * branches skip the pool re-assert on this path. A batch clone is its
-         * own create: its own child. The threaded fold (fold=mt) and the
-         * child's threaded form (a prime cell's, ZTURN-T's or the flat DIT's
-         * arm; a four-step built at T) slab the pool. */
         return !g->zr2c_fold_mt && !_zr2c_kid_threaded(g->zr2c_kid);
+    /* An in-place complex plan: safe when the engine it holds runs without the pool. Those are
+     * the pair, the three-stage chain and the one-kernel transform, and the serial forms of
+     * the flat chain, ZTURN-T and the prime engine. A threaded form uses the pool. So does a
+     * four-step at more than one thread, through its 2D child plan, and a prime engine whose
+     * inner four-step was built for several threads. */
     if (g->placement == VFFT_INPLACE)
-        /* in-place interleaved: the K=1 engine arms are engine-pure; a
-         * handle with none of them is treated as unsafe. A threaded arm
-         * (ZTURN-T's, the flat DIT's) slabs the pool, and the four-step's 2D
-         * child threads on it at T > 1 (no serial form to fall to). */
         return (g->k1il2p || g->k1il3p || (g->k1ilfd && g->k1ilfd->mt == 0) ||
                 (g->k1ztt && g->k1ztt->mt == 0) || (g->k1fs && g->nthreads <= 1) ||
-                (g->k1_mono_ilf && g->k1_mono_ilb) || /* the mono: one pure kernel, alias-safe in place */
+                (g->k1_mono_ilf && g->k1_mono_ilb) ||
                 (g->k1ilpr && g->k1ilpr->mt == 0 &&
-                 !_ilprime_inner_threads(&g->k1ilpr->inner)))   /* the prime cell's serial form: plan-owned planes,
-                                                                  * pool-free -- not with a four-step inner built at T,
-                                                                  * which threads on the pool by itself */
+                 !_ilprime_inner_threads(&g->k1ilpr->inner)))
                    ? 1
                    : 0;
     if (!g->k1_on)
-        return 0; /* OOP classic path: _oop_mt re-asserts + slabs the pool */
+        return 0; //! an out-of-place plan without such an engine
     switch (g->k1_il_route)
     {
     case VFFT_K1_IL_MONO:
         return g->k1_mono_ilf && g->k1_mono_ilb;
     case VFFT_K1_IL_2P_PURE:
-        /* bwd must resolve INSIDE il2p (t2t arm or F-DIAG) or execute
-         * breaks to the convert fallback. Same availability logic as
-         * vfft_il2p_execute_bwd's own arms. */
+        /* The pair: the backward transform must find its kernels inside the pair, by the test
+         * that vfft_il2p_execute_bwd makes. */
         return g->k1il2p &&
                ((g->k1il2p->t2t_b && g->k1il2p->n1_b_r2) || g->k1il2p->n1_b);
     case VFFT_K1_IL_CHAIN3:
         return g->k1il3p != NULL;
     case VFFT_K1_IL_FLAT:
-        return g->k1ilfd != NULL && g->k1ilfd->mt == 0; /* engine-pure: own staging plane, both dirs; the threaded arm slabs the pool */
+        //! Its own work plane, both directions; the threaded form uses the pool.
+        return g->k1ilfd != NULL && g->k1ilfd->mt == 0;
     case VFFT_K1_IL_ZTT:
-        return g->k1ztt != NULL && g->k1ztt->mt == 0; /* engine-pure: one fused driver, own plane, both dirs; the threaded arm slabs the pool */
+        //! One fused driver on its own plane, both directions; the threaded form uses the pool.
+        return g->k1ztt != NULL && g->k1ztt->mt == 0;
     case VFFT_K1_IL_FS:
-        /* the four-step: its 2D child owns its scratch, both dirs -- but at
-         * T > 1 that child threads on the pool and has no serial form to fall
-         * to, so it is never a slab clone: its batch runs the serial loop */
+        /* The four-step: its 2D child plan owns its scratch. At more than one thread that
+         * child threads on the pool and has no serial form, so such a plan is never a clone
+         * and its batch runs the serial loop. */
         return g->k1fs != NULL && g->nthreads <= 1;
     case VFFT_K1_IL_PRIME:
-        /* the threaded form slabs the pool; a four-step inner built at T threads on it by itself (no serial form to
-         * fall to: never a slab clone, as the four-step above) */
+        //! The prime engine: the same test as in place.
         return g->k1ilpr != NULL && g->k1ilpr->mt == 0 && !_ilprime_inner_threads(&g->k1ilpr->inner);
     default:
-        return 0; /* no IL route -> convert fallback */
+        return 0; //! no engine
     }
 }
 
-/* ── THE SLAB ROLE (2026-10-03) ───────────────────────────────────────────
- * A slab worker IS the thread: the batch's per-transform plan in the slab arm
- * runs one transform on one core. The K=1 create the batch replays is the
- * cell's T-row, whose verdict is for ONE transform at T threads -- where a
- * threaded arm can win -- so a clone in the slab role runs the SERIAL form of
- * the same recipe. The threaded forms the real door binds are flags set on
- * the plan (no allocation; the serial run is bitwise the threaded one, gated
- * in src/tools/gates/zrf_mt_gate.c and zttr_mt_gate.c): zrf's arm, ZTT-r's arm,
- * zr2c's threaded fold, the convolutions' threaded forms (zrb's, a zr2c
- * prime child's, the c2c prime cell's: il_prime_mt.h, zrb_mt.h, bitwise the
- * serial run), and the c2c K=1 arms (ZTURN-T's, the flat DIT's; ztt_mt.h,
- * il_flatdit_mt.h, bitwise the serial walk). A c2c four-step at T > 1 is
- * never cloned (_tc_inner_mt_safe). _tc_threaded_form says whether a plan runs one; _tc_slab_role
- * unbinds them and, for a real plan, rebinds its execute to the serial path
- * (a c2c plan's K=1 execute reads the arm at run time). The primary keeps its threaded form for the serial-loop arm; the two
- * arms are raced per cell (_tc_mt_decide). */
+/* A clone runs one transform on one thread.
+ *
+ * The plan of one transform may itself use threads: the choice stored for it was measured
+ * for a single transform on T threads. In a batch on T threads every thread already has
+ * transforms of its own, so a clone runs the serial form of the same plan. The threaded
+ * forms are switches on the plan, and the serial run gives the same bits.
+ *
+ *   _tc_threaded_form   does this plan run a threaded form?
+ *   _tc_slab_role       switches a clone to its serial form; a real plan also gets the
+ *                       executor of that form
+ *
+ * The first plan keeps its threaded form, for the batch that runs as a serial loop over the
+ * K transforms. The two ways of running the batch are timed against each other
+ * (_tc_mt_decide). */
 static int _tc_threaded_form(const struct vfft_plan_s *g)
 {
     return (g->zrf && g->zrf->mt) || (g->zttr && g->zttr->mt) || (g->zr2c_kid && g->zr2c_fold_mt) ||
@@ -758,43 +762,42 @@ static void _tc_slab_role(struct vfft_plan_s *c)
     if (!_tc_threaded_form(c))
         return;
     if (c->zrf && c->zrf->mt)
-        vfft_zrf_mt_bind(c->zrf, c->nthreads, 0); /* arm 0: unbound */
+        vfft_zrf_mt_bind(c->zrf, c->nthreads, 0);                 //! form 0: serial
     if (c->zttr && c->zttr->mt)
-        vfft_zttr_mt_bind(c->zttr, c->nthreads, 0); /* arm 0: unbound */
+        vfft_zttr_mt_bind(c->zttr, c->nthreads, 0);               //! form 0: serial
     if (c->zrb && c->zrb->mt)
-        vfft_zrb_mt_bind(c->zrb, c->nthreads, 0); /* arm 0: unbound */
+        vfft_zrb_mt_bind(c->zrb, c->nthreads, 0);                 //! form 0: serial
     if (c->zr2c_kid)
     {
         c->zr2c_fold_mt = 0;
         if (c->zr2c_kid->ilp)
             vfft_ilprime_mt_bind(c->zr2c_kid->ilp, c->nthreads, 0);
         if (c->zr2c_kid->b.ztt && c->zr2c_kid->b.ztt->mt)
-            vfft_ztt_mt_bind(c->zr2c_kid->b.ztt, c->nthreads, 0); /* arm 0: unbound */
+            vfft_ztt_mt_bind(c->zr2c_kid->b.ztt, c->nthreads, 0); //! form 0: serial
         if (c->zr2c_kid->b.ifd && c->zr2c_kid->b.ifd->mt)
-            c->zr2c_kid->b.ifd->mt = 0; /* the flat DIT's serial run */
+            c->zr2c_kid->b.ifd->mt = 0;                           //! the flat chain's serial run
     }
     if (c->k1ilpr && c->k1ilpr->mt)
         vfft_ilprime_mt_bind(c->k1ilpr, c->nthreads, 0);
     if (c->k1ztt && c->k1ztt->mt)
-        vfft_ztt_mt_bind(c->k1ztt, c->nthreads, 0); /* arm 0: unbound */
+        vfft_ztt_mt_bind(c->k1ztt, c->nthreads, 0);               //! form 0: serial
     if (c->k1ilfd && c->k1ilfd->mt)
-        c->k1ilfd->mt = 0; /* the flat DIT's serial run */
+        c->k1ilfd->mt = 0;                                        //! the flat chain's serial run
     if (c->transform == VFFT_R2C || c->transform == VFFT_C2R)
-        _vfft_real_bind_exec((vfft_plan)c); /* the serial execute path */
+        _vfft_real_bind_exec((vfft_plan)c);                       //! the executor of the serial form
 }
 
-/* ── K>1 TRANSFORM-CONTIGUOUS batch: the THREADING verdict (2026-09-04) ──
- * The one arm of the contiguous batch: the SERIAL loop vs SLABS over the
- * worker clones, raced at create on the batch's own cell and banked as
- * eng=tcb tcmt= on its q=K row at the plan's thread count
- * (vw2_tcmt_bank; nthreads= since 2026-11-01: a slab is ceil(K/T)
- * transforms, so the verdict moves with T and a lookup never crosses it).
- * No clones (no pool, inner not pool-free,
- * K=1 workers) => no arm: serial by construction. VFFT_TCMT=0|1 pins the
- * verdict (the tcut law: an env pin never replays and never banks);
- * VFFT_NO_TCMT (no clones at all) stays the create-time kill switch.
- * This replaces the 2048-complex-point scalar floor, which was an offline
- * table (2026-08-22) and never a verdict. */
+/* How a contiguous batch uses its threads.
+ *
+ * There are two ways. A serial loop runs the K transforms one after another, each using the
+ * threads inside itself as its own plan does. Slabs give every thread its share of whole
+ * transforms, on its clone.
+ *
+ * _tc_mt_decide settles it in the usual order: the environment variable VFFT_TCMT (0 or 1,
+ * never stored), then the batch's row in the wisdom store, then a race of the two on
+ * buffers of the batch's size, whose winner is recorded and saved. The row is keyed by the
+ * thread count, because the size of a slab depends on it. A batch without clones runs the
+ * serial loop. VFFT_NO_TCMT, read at create, builds no clones at all. */
 typedef struct
 {
     struct vfft_plan_s *h;
@@ -826,11 +829,8 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
                   : cfg->transform == VFFT_R2C ? VW2_T_R2C
                                                : VW2_T_C2R;
     const int pl = cfg->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP;
-    /* the RANK-1 law (2026-09-17), not the rank-N spelling this line carried:
-     * this is a rank-1 cell (vw2__tcmt_key keys rank 1, q = K) and the two
-     * laws differ at DEFAULT order, where rank-1 says NATURAL. Written the
-     * old way, a DEFAULT batch and a NATURAL batch of the same size filed
-     * their threading verdict under different labels and never shared it. */
+    /* The order as a 1D row is keyed. The default order of a 1D transform is natural, so a
+     * request for the default and a request for natural order share one row. */
     const int ord = vfft_policy_ord_k1(cfg, N, cfg->placement == VFFT_INPLACE);
     const uint8_t lay = _vw2_lay_of(cfg);
     const int T = h->nthreads;
@@ -840,7 +840,7 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
     const char *tn = _vfft_tname(h->transform);
     h->tc_mt = 0;
     if (h->tcbw_n == 0)
-        return; /* no workers: no arm */
+        return;     //! no clones: the serial loop
     if (pin)
     {
         h->tc_mt = atoi(pin) ? 1 : 0;
@@ -861,7 +861,8 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
             return;
         }
     }
-    { /* the race: serial loop vs slabs, on this cell's own buffers */
+    //! The race: the serial loop against the slabs.
+    {
         const vfft_dir_t dir = (cfg->transform == VFFT_C2R) ? VFFT_BACKWARD : VFFT_FORWARD;
         const size_t ns_ = K * h->tcb_sn, nd_ = K * h->tcb_dn;
         const size_t nb = ns_ * sizeof(vfft_real);
@@ -876,7 +877,7 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
             if (!ip)
                 vfft_aligned_free(dst);
             vfft_aligned_free(s0);
-            return; /* no buffers: serial */
+            return; //! out of memory: the serial loop
         }
         for (i = 0; i < ns_; i++)
             src[i] = 1.0 + 1e-6 * (double)(i & 511);
@@ -893,7 +894,8 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
             const size_t pts = (cfg->transform == VFFT_C2C ? (size_t)N : (size_t)N / 2u) * K;
             memset(&proto, 0, sizeof proto);
             proto.rounds = ip ? 9 : 7;
-            proto.reps = ip ? 1 : (int)(32768u / (pts ? pts : 1)) + 1; /* >= ~30 us a sample */
+            //! Enough transforms for a sample of about 30 microseconds.
+            proto.reps = ip ? 1 : (int)(32768u / (pts ? pts : 1)) + 1;
             proto.agg = VFFT_RACE_MIN;
             proto.alternate = 1;
             proto.warm = 1;
@@ -918,7 +920,7 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
     }
 }
 
-/* two rows' payloads (level-1 tokens) are the same set of name=value */
+//! 1 when two wisdom rows carry the same payload: the same name=value tokens.
 static int _vw2_payload_eq(const vw2_rec_t *a, const vw2_rec_t *b)
 {
     int i, na = 0, nb = 0;
@@ -936,20 +938,22 @@ static int _vw2_payload_eq(const vw2_rec_t *a, const vw2_rec_t *b)
     return na == nb;
 }
 
-/* Clones are built by RE-RUNNING create, and create is only deterministic
- * when every verdict it needs is banked: a wisdom-absent cascade cell
- * re-races per create and can pick a DIFFERENT chain — whose scrambled comb
- * is a different output permutation. One batch must never mix them, and the
- * MT==ST gate must hold BITWISE, so a clone is accepted only if everything
- * that determines output bits matches the primary: the attach pattern, the
- * cascade chain + natord, and the exact kernel pointers (il_kv blocked
- * variants n1tb48/t2b48 are ~e-16 different bits, so fn identity matters).
- * Deliberately NOT compared: t2q/thonest (bit-identical pairs by design),
- * tiled/tw (memcmp-identical to untiled, P0a-gated). */
+/* _tc_clone_equiv - will these two plans produce the same output bits?
+ *
+ * A clone is built by running create again, and create gives the same plan only when every
+ * choice it needs is in the wisdom store. Where a choice is missing, the second create
+ * measures again and may pick another factorization, which rounds differently or leaves a
+ * scrambled output in another order. One batch must never mix two such plans, and a batch
+ * on several threads must equal the serial one bit for bit. So a clone is accepted only
+ * when everything that decides the output bits is the same in both plans: the engine, its
+ * chain, its order, and the kernels by address. A choice that is known to leave the bits
+ * unchanged is not compared.
+ *
+ * Returns 1 when the plans are equivalent. With VFFT_IL2D_LOG set, a refusal prints the
+ * part that differs. */
 static int _tc_clone_equiv(const struct vfft_plan_s *a,
                            const struct vfft_plan_s *b)
 {
-    /* a refused clone names the field group when VFFT_IL2D_LOG is set (2026-09-25) */
 #define TC_NEQ(what)                                                                                                           \
     do                                                                                                                         \
     {                                                                                                                          \
@@ -959,9 +963,10 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
     } while (0)
     if (!a->lm != !b->lm)
         TC_NEQ("lane-major batch");
+    /* A lane-major batch: the extents, the chain and order of its column pass, its measured
+     * choices, and its kernels by address. */
     if (a->lm)
-    { /* the lane-major batch: the extents, the column descriptor's chain and class, its raced knobs
-       * and the kernels by identity (a 2D or 3D batch's child is compared through its own plan) */
+    {
         const vfft_ilcol_t *x = &a->il2d_col, *y = &b->il2d_col;
         if (a->N != b->N || a->N2 != b->N2 || a->N3 != b->N3 || a->N4 != b->N4 || a->N5 != b->N5 || a->N6 != b->N6 ||
             a->N7 != b->N7 || a->K != b->K || x->nst != y->nst ||
@@ -971,15 +976,14 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
             memcmp(x->f, y->f, sizeof x->f) || memcmp(x->b, y->b, sizeof x->b))
             TC_NEQ("lane-major batch chain or verdicts");
         if (x->tpc && (!x->tpcplan || !y->tpcplan || !_tc_clone_equiv(x->tpcplan, y->tpcplan)))
-            TC_NEQ("lane-major batch's turned prime pass");   /* its 1D plan at N1: the same recipe, or other bits */
+            TC_NEQ("lane-major batch's turned prime pass"); //! its 1D plan at N1 must be the same plan too
         return 1;
     }
     if (!a->zfsr != !b->zfsr)
         TC_NEQ("real four-step");
     if (a->zfsr)
     {
-        /* the real four-step: the split and the child's rows (its private
-         * store's: the 2D plan's, the row plan's and its backward twin's) */
+        //! The real four-step: the same split, and the same stored rows for its 2D child plan.
         const vw2_rec_t *a2, *ar, *ab, *b2, *br, *bb;
         if (a->zfsr->N1 != b->zfsr->N1 || a->zfsr->N2 != b->zfsr->N2)
             TC_NEQ("real four-step split");
@@ -994,7 +998,7 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
         TC_NEQ("lane Bluestein");
     if (a->zrbl)
     {
-        /* the lane Bluestein: the plan IS the length, the column chain, its forms and the window */
+        //! The Bluestein over a batch's lanes: the same length, chain, kernel forms and window.
         if (a->zrbl->M != b->zrbl->M || a->zrbl->K != b->zrbl->K || a->zrbl->nst != b->zrbl->nst ||
             a->zrbl->wc != b->zrbl->wc || strcmp(a->zrbl->forms, b->zrbl->forms) ||
             memcmp(a->zrbl->Rs, b->zrbl->Rs, sizeof(int) * (size_t)a->zrbl->nst))
@@ -1005,7 +1009,7 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
         TC_NEQ("real Bluestein");
     if (a->zrb)
     {
-        /* the real Bluestein: the plan IS the length and the inner */
+        //! The real Bluestein: the same length and the same inner transform.
         if (a->zrb->M != b->zrb->M || a->zrb->itw != b->zrb->itw ||
             strcmp(a->zrb->ikind, b->zrb->ikind) || strcmp(a->zrb->ishape, b->zrb->ishape))
             TC_NEQ("real Bluestein length/inner");
@@ -1015,7 +1019,7 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
         TC_NEQ("real flat DIT");
     if (a->zrf)
     {
-        /* the real flat DIT: the plan IS the chain, the form switch and the tile budget */
+        //! The real flat chain: the same chain, kernel forms and tile width.
         if (a->zrf->K != b->zrf->K || a->zrf->nomsz != b->zrf->nomsz || a->zrf->tile != b->zrf->tile ||
             memcmp(a->zrf->R, b->zrf->R, sizeof(int) * (size_t)a->zrf->K))
             TC_NEQ("real flat DIT chain");
@@ -1025,7 +1029,7 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
         TC_NEQ("real mono");
     if (a->zrm)
     {
-        /* the real mono: the plan IS the kernel */
+        //! The one-kernel real transform: the same kernel.
         if (a->zrm != b->zrm)
             TC_NEQ("real mono kernel");
         return 1;
@@ -1034,7 +1038,7 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
         TC_NEQ("ZTT-r");
     if (a->zttr)
     {
-        /* ZTT-r: the plan IS the chain, the tile and the stack state */
+        //! The real ZTURN-T: the same chain, tile width and stack setting.
         if (a->zttr->zt->nf != b->zttr->zt->nf || a->zttr->zt->tile != b->zttr->zt->tile ||
             a->zttr->stk != b->zttr->stk ||
             memcmp(a->zttr->zt->chain, b->zttr->zt->chain, sizeof(int) * (size_t)a->zttr->zt->nf))
@@ -1045,7 +1049,7 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
         TC_NEQ("real pair");
     if (a->zrp)
     {
-        /* the real pair: the plan IS the pair (both kernels follow from it) */
+        //! The real pair: the same two radices, which fix both kernels.
         if (a->zrp->R1 != b->zrp->R1 || a->zrp->R2 != b->zrp->R2)
             TC_NEQ("real pair radices");
         return 1;
@@ -1054,11 +1058,10 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
         TC_NEQ("real composite");
     if (a->zr2c_kid)
     {
-        /* §D2 real composite. Everything that decides output bits lives in
-         * the CHILD's recipe (route, chain, forms, tile), so compare it.
-         * zr2c_route is compared too: child_oop_il and child_nat_ip are
-         * numerically equivalent but reach the child through different
-         * placements, and a batch must not mix routes. */
+        /* A real transform on a complex one of half its length: everything that decides the
+         * bits is in the child, so the child's recipes are compared. The route is compared
+         * too: two routes give equal numbers but run the child in different placements, and
+         * a batch must not mix them. */
         vw2_zr2c_child_t ca, cb;
         if (a->zr2c_route != b->zr2c_route)
             TC_NEQ("real composite route");
@@ -1091,8 +1094,9 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
             x->tBg_b != y->tBg_b || x->n1_b != y->n1_b)
             TC_NEQ("chain3 plan");
     }
+    //! The flat chain: the same chain, and the same kernel form at every stage.
     if (a->k1ilfd)
-    { /* the flat DIT: same chain and the same per-stage forms */
+    {
         const vfft_ilfd_plan_t *x = a->k1ilfd, *y = b->k1ilfd;
         int s;
         if (!y || x->K != y->K || x->gord != y->gord || x->scr != y->scr || x->tw != y->tw)
@@ -1101,17 +1105,17 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
             if (x->R[s] != y->R[s] || x->msz[s] != y->msz[s] || x->gl[s] != y->gl[s])
                 TC_NEQ("flat DIT stages");
     }
+    //! The four-step: the same split and order. Its child plan is replayed from the same row.
     if (a->k1fs)
-    { /* the four-step: the same split and order class (the child replays
-       * from the same row's fs_ tokens, so equal here) */
+    {
         const vfft_k1fs_plan_t *x = a->k1fs, *y = b->k1fs;
         if (!y || x->N != y->N || x->N1 != y->N1 || x->N2 != y->N2 || x->scr != y->scr)
             TC_NEQ("four-step plan");
     }
+    /* ZTURN-T: the same chain, order, tile width and placement. Each of them selects another
+     * fused kernel, or another walk of the same kernel. */
     if (a->k1ztt)
-    { /* ZTURN-T: the same chain, ORDER CLASS (natural or the plain schedule,
-       * 2026-09-14), tile width and placement binding — each names a
-       * different fused codelet or a different walk of the same one */
+    {
         const vfft_ztt_plan_t *x = a->k1ztt, *y = b->k1ztt;
         int s;
         if (!y || x->N != y->N || x->nf != y->nf || x->scr != y->scr ||
@@ -1132,11 +1136,11 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
 #undef TC_NEQ
 }
 
-static vfft_plan _vfft_k1_bind_exec(vfft_plan hp); /* vfft_execute.h: the bound K=1 IL dispatch */
-/* THE THREAD COUNT'S BOUND: a worker beyond this machine's logical CPUs has no core to run on and no measured
- * form (the pool pins one worker per core), and the pool dispatches at most THREAD_POOL_MAX_DISPATCH workers; a
- * count past either is refused, never clamped -- by both planning methods (the measuring create and
- * VFFT_FLAG_ESTIMATE's). 1 = refused, the reason recorded. */
+static vfft_plan _vfft_k1_bind_exec(vfft_plan hp); //! il/il_execute.h: stores the plan's executor
+/* The bound on a request's thread count. The pool pins one worker to each logical CPU and
+ * dispatches at most THREAD_POOL_MAX_DISPATCH workers, so a larger count would have no core
+ * to run on and no measured form. Such a count is refused, never lowered, whether the plan
+ * is measured or estimated. Returns 1 when the count is refused, with the reason recorded. */
 static int _vfft_nthreads_refused(const vfft_cfg_t *cfg)
 {
     if (cfg->nthreads < 0 || cfg->nthreads > _thread_pool_ncpu() || cfg->nthreads > THREAD_POOL_MAX_DISPATCH)
@@ -1151,6 +1155,23 @@ static int _vfft_nthreads_refused(const vfft_cfg_t *cfg)
     }
     return 0;
 }
+/* _vfft_create_inner - check a request and build its plan.
+ *
+ * In order:
+ *
+ *   1. Every field of the request is range-checked, and every combination that no code
+ *      serves is refused with its reason.
+ *   2. A contiguous batch of 1D interleaved transforms is built here: a wrapper around the
+ *      plan of one transform, its clones, and its way of using the threads.
+ *   3. The batch geometries and the in-place real requests that are not served are refused.
+ *   4. The thread pool grows to the request's count, and the wisdom store is chosen: the one
+ *      the request names, or the library's own.
+ *   5. The request goes to the create of its kind. A lane-major real batch, a real transform
+ *      of rank 4 to 7, a 1D real transform and a real-to-real transform have creates of
+ *      their own. Every other request goes by its layout: interleaved (il/il_create.h) or
+ *      split (split/split_create.h).
+ *
+ * Returns the plan, or NULL with the reason recorded (_vfft_warn). */
 static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
 {
     if (!cfg)
@@ -1158,13 +1179,13 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
         _vfft_warn("vfft_create: NULL config");
         return NULL;
     }
+    /* The floating-point mode that the kernels expect: flush-to-zero and denormals-are-zero,
+     * set on the calling thread and left set. Execute never changes it. */
     vfft_env_init();
     int N = cfg->n[0];
     size_t K = cfg->howmany;
-    /* ── CONFIG-SPACE VALIDATION (the matrix commit starts here). Every knob is
-     * range-checked and every unsupported (transform x placement x layout x
-     * order) cell is REJECTED LOUDLY — an out-of-range enum must never leak
-     * into the kind machinery as a de-facto DEFAULT. ── */
+    /* The range checks. A value out of range is refused here, so that none is ever read as a
+     * default further down. */
     if ((int)cfg->transform < (int)VFFT_C2C || (int)cfg->transform > (int)VFFT_DHT)
     {
         _vfft_warn("vfft_create: invalid transform enum %d (valid: VFFT_C2C..VFFT_DHT)",
@@ -1196,7 +1217,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    (int)cfg->rigor);
         return NULL;
     }
-    if (cfg->dims < 0 || cfg->dims > 7) /* ranks 1 to 7; 0 == 1D */
+    if (cfg->dims < 0 || cfg->dims > 7)                //! ranks 1 to 7; 0 means 1D
     {
         _vfft_warn("vfft_create: dims=%d out of range (1..7; 0 is accepted as 1D)", cfg->dims);
         return NULL;
@@ -1216,10 +1237,12 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
         _vfft_warn("vfft_create: howmany=0 invalid (batch count must be >= 1)");
         return NULL;
     }
-    {   /* THE BATCH MUST FIT ONE BUFFER: points x K transforms, every product checked in size_t, at most a quarter
-         * of the largest addressable buffer in doubles (two doubles a complex point, a real batch's padded rows
-         * within twice its points). A batch count past that (howmany = SIZE_MAX, an int -1 stored in it, or a
-         * product that wraps) is refused here, before any plan or buffer is sized on it */
+    /* The batch must fit one buffer. The points times the batch count are multiplied with
+     * every product checked, against a quarter of the largest buffer that can be addressed,
+     * in doubles: a complex point takes two doubles, and the padded rows of a real batch stay
+     * within twice its points. A larger count, such as -1 stored in the unsigned howmany, is
+     * refused before any plan or buffer is sized from it. */
+    {
         const size_t lim = (size_t)PTRDIFF_MAX / sizeof(double) / 4;
         const int nd = cfg->dims < 1 ? 1 : cfg->dims;
         size_t pts = 1;
@@ -1239,27 +1262,20 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
             return NULL;
         }
     }
-    /* Order axis (NATURAL/SCRAMBLED) — the 1D C2C scrambled<->natural selector, honored for BOTH
-     * placements: 1D in-place (native scrambled vs PURE/PSWAP natural), 1D OOP (MODEB scrambled vs
-     * LEAF/BAILEY2 natural), and 2D c2c (native scrambled vs a per-axis digit-reversal reorder).
-     * r2c/c2r/trig are inherently natural, and padded (batch) order isn't wired, so a non-DEFAULT
-     * order there is rejected up front — the same no-silent-wrong-order contract as the padding gate
-     * below. natural_order_inplace_design.md §2e.
+    /* The order. Natural or scrambled order may be asked of a complex transform, and natural
+     * order of an interleaved real transform of rank 2 or 3. Any other request that names an
+     * order is refused: the bins of a real spectrum are always in natural order.
      *
-     * SCRAMBLED is a CONTRACT, not a specific permutation: the engine may emit ANY self-consistent
-     * output order provided its own bwd consumes its own fwd comb (zroute §2.6). The IDENTITY
-     * permutation qualifies — so where the fastest engine for a cell is natural-native (the K=1 IL
-     * tiers below the cascade), an explicit-SCRAMBLED request is served by it AS natural output,
-     * legally and at full speed (il_coverage_plan.md Phase A). Callers must never assume WHICH
-     * permutation scrambled output carries; that has been the contract since §2.6. */
+     * Scrambled order is a contract, not one permutation: a plan may leave its forward output
+     * in any order that its own backward transform accepts. The identity qualifies, so where
+     * the fastest plan writes natural order, it also serves a request for scrambled order. A
+     * caller must never assume which permutation scrambled output carries. */
     if ((cfg->order == VFI_ORDER_NATURAL || cfg->order == VFI_ORDER_SCRAMBLED) &&
         !(cfg->transform == VFFT_C2C && cfg->dims <= 7) &&
-        /* 2D REAL grew a caller-visible n1 order axis with the native
-         * IL tier (its multi-stage serving is ord=scr on n1): NATURAL
-         * there = the M4-lite leaf redirection / the blu route, both
-         * wired 2026-08-27. The bins (n2 axis) stay natural always. */
+        /* An interleaved real transform of rank 2 or 3 has an order along its first axis, and
+         * natural order may be named there. Its bins along the last axis are always natural. */
         !((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
-          (cfg->dims == 2 || cfg->dims == 3) && cfg->order == VFI_ORDER_NATURAL && /* 3D: the real tier (fftnd_real_il.h, 2026-10-07) */
+          (cfg->dims == 2 || cfg->dims == 3) && cfg->order == VFI_ORDER_NATURAL &&
           cfg->layout == VFI_LAYOUT_IL))
     {
         _vfft_warn("vfft_create: order=%s is only wired for C2C plans "
@@ -1269,30 +1285,24 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    cfg->transform == VFFT_C2C ? "?" : "not C2C");
         return NULL;
     }
-    /* Layout axis gates that are transform-global:
-     *  - real->real transforms have no complex layout;
-     *  - padded batches are split-plane by construction (vfft_batch_planes'
-     *    role table is split), so batch + INTERLEAVED cannot mean anything. */
+    //! The DHT is the one real-to-real transform that is not served; it has no interleaved form.
     if (cfg->layout == VFI_LAYOUT_IL && _VFFT_IS_TRIG(cfg->transform) &&
-        !_VFFT_IS_R2R_SERVED(cfg->transform))   /* the served ones are the interleaved library's (il/real/dst.h, dct.h, dct1_dst1.h, dct4_dst4.h) */
+        !_VFFT_IS_R2R_SERVED(cfg->transform))
     {
         _vfft_warn("vfft_create: layout=INTERLEAVED is meaningless for the real->real %s "
                    "(real planes in, real planes out) — use VFFT_LAYOUT_SPLIT",
                    _vfft_tname(cfg->transform));
         return NULL;
     }
-    if (_vfft_nthreads_refused(cfg))   /* the thread count's bound (above) */
+    if (_vfft_nthreads_refused(cfg))                   //! the bound on the thread count
         return NULL;
-    /* THE LANE-MAJOR INTERLEAVED REAL BATCH IS REFUSED (owner, 2026-10-14; field trial V02): the
-     * split real engines that served it stage every slab through one scratch at the same lanes and
-     * thread by the live pool's size, a data race once the pool is above 1 -- a silent misread. The
-     * geometry is refused with its reason until the native interleaved batch engine exists; a 1D
-     * interleaved real batch is served transform-contiguous, named. */
+    /* A lane-major batch of 1D real transforms is served where the policy admits it
+     * (vfft_policy_batch_lane_major). Elsewhere it is refused, and the message names the
+     * contiguous batch, which is served. */
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims < 2 &&
         cfg->layout == VFI_LAYOUT_IL && K > 1 &&
         cfg->batch_geom != VFFT_BATCH_CONTIGUOUS && !vfft_policy_batch_lane_major(cfg))
-    { /* the lane-major real batch serves r2c at an even N out of place (il/rank1/lm_batch_il.h, 2026-10-14);
-       * the rest of the real lane-major space is refused with its reason until its piece */
+    {
         _vfft_warn("vfft_create: the lane-major interleaved %s batch (N=%d, howmany=%zu, batch=%s) is not "
                    "served: %s; no native interleaved engine serves the real lane-major geometry yet "
                    "(the split real engines were retired 2026-11-06) -- name batch=VFFT_BATCH_CONTIGUOUS "
@@ -1303,9 +1313,9 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    K);
         return NULL;
     }
-    /* TRANSFORM-CONTIGUOUS BATCH: one K=1 handle through this same front door, run K times at the per-transform block
-     * strides derived below. Gate: 1D INTERLEAVED K>1; C2C on DEFAULT-or-explicit, real on the EXPLICIT flag only.
-     * See docs/design/vfft_front_door.md. */
+    /* The contiguous batch: K transforms of one length, each in a block of its own in the
+     * buffer. It is served for 1D interleaved transforms: complex by default or by name,
+     * real by name only. Its plan is a wrapper that runs the plan of one transform K times. */
     {
         const int tc_c2c = (cfg->transform == VFFT_C2C) &&
                            (cfg->batch_geom == VFFT_BATCH_DEFAULT ||
@@ -1317,8 +1327,8 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
         {
             vfft_cfg_t c1 = *cfg;
             c1.howmany = 1;
-            c1.batch_geom = VFFT_BATCH_LANE_MAJOR; /* identical at K=1; keeps the
-                                                    * inner create off this path */
+            //! The same addressing at one transform; it keeps the inner create out of this branch.
+            c1.batch_geom = VFFT_BATCH_LANE_MAJOR;
             struct vfft_plan_s *inner = _vfft_create_cfg(&c1);
             if (!inner)
             {
@@ -1328,9 +1338,9 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                            N);
                 return NULL;
             }
-            c1.recalibrate = 0; /* the clones below replay what the primary just raced and
-                                 * banked (fft2d_create_il.h's law for its clones): a clone
-                                 * carrying the flag would re-race and re-save the cell T times */
+            /* A clone replays what the first plan stored; with the flag each would measure and save
+             * again. */
+            c1.recalibrate = 0;
             struct vfft_plan_s *h = (struct vfft_plan_s *)calloc(1, sizeof *h);
             if (!h)
             {
@@ -1344,8 +1354,9 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
             h->K = K;
             h->nthreads = _vfft_plan_threads(cfg);
             h->tcb = inner;
-            /* Block strides in doubles from the committed (transform, placement). N/2+1 is the
-             * CCE bin count for either parity; even-N is the inner K=1 create's gate, not this one. */
+            /* The size of one transform's block in doubles, at the source and at the
+             * destination. The two sides of a real transform differ: N reals, and the half
+             * spectrum's 2 * (N/2 + 1) doubles. In place both sides take the larger. */
             {
                 const size_t cce = 2u * ((size_t)N / 2u + 1u);
                 const size_t re = (size_t)N;
@@ -1364,30 +1375,23 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                     h->tcb_dn = re;
                 }
             }
-            /* MT worker clones (struct comment at tcbw). Built only when the
-             * pool exists AND the inner route is pool-free (_tc_inner_mt_safe).
-             * The inner create above already applied cfg->nthreads to the global
-             * pool (the K=1 path's own snapshot-before-build), so h->nthreads
-             * and the clone count see the requested value, not a stale one.
-             * Clone creates replay the SAME banked wisdom the primary just used
-             * (any create-time race banks in-process on the first create), so
-             * the equivalence check is an invariant, not a coin flip — but it is
-             * what turns a nondeterministic-create bug into fewer workers
-             * instead of a mixed-permutation batch. */
+            /* The clones, one for each worker thread. They are built only from a plan that may
+             * run on a pool thread (_tc_inner_mt_safe); VFFT_NO_TCMT builds none. Each clone is
+             * a create of the same request, which replays what the first create stored. It is
+             * switched to its serial form (_tc_slab_role) and kept only when it equals the
+             * first plan (_tc_clone_equiv). A clone that differs ends the building: the batch
+             * then has fewer workers, never two different plans.
+             *
+             * When the first plan runs a threaded form, the calling thread's share of the
+             * batch needs a serial plan as well: tcb0. */
             if (h->nthreads > 1 && !getenv("VFFT_NO_TCMT"))
-            { /* VFFT_NO_TCMT: create-time kill switch (VFFT_NO_ZTURN precedent)
-               * — no clones => execute is the serial loop, the pre-MT behavior.
-               * Also the bench's A/B hook through the front door.
-               * Every clone is built in the SLAB ROLE (_tc_slab_role): replayed,
-               * checked equivalent, then run serially. When the primary runs a
-               * threaded form, the caller's own slab needs a serial plan too:
-               * tcb0, its twin in the slab role. */
+            {
                 const int thr = _tc_threaded_form(inner);
                 int nw = h->nthreads - 1;
                 if ((size_t)nw > K - 1)
                     nw = (int)(K - 1);
                 if (nw > THREAD_POOL_MAX_DISPATCH - 1)
-                    nw = THREAD_POOL_MAX_DISPATCH - 1; /* one clone per dispatchable worker */
+                    nw = THREAD_POOL_MAX_DISPATCH - 1; //! one clone for each worker that the pool can dispatch
                 if (thr && nw > 0)
                 {
                     struct vfft_plan_s *c0 = _vfft_create_cfg(&c1);
@@ -1430,24 +1434,21 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                     free(h->tcbw);
                     h->tcbw = NULL;
                 }
+                //! Without clones the batch runs the serial loop, and tcb0 has no use.
                 if (!h->tcbw && h->tcb0)
-                { /* no workers: the caller's slab has nothing to share */
+                {
                     vfft_destroy(h->tcb0);
                     h->tcb0 = NULL;
                 }
             }
-            /* VFFT_TCMT_VERBOSE: report the worker count on stderr (the
-             * VFFT_ZRACE_VERBOSE precedent). Clone building is CONDITIONAL --
-             * pool size, the inner route's pool-freedom, and clone equivalence
-             * can each silently reduce it to zero -- and a wrapper with zero
-             * workers runs the serial loop, which makes an MT==ST check pass
-             * without ever having threaded. Gates assert this line is > 0 so a
-             * green result cannot mean "MT never ran". */
+            /* VFFT_TCMT_VERBOSE prints the number of clones. The number can come out zero for
+             * several reasons, and a batch without clones runs serially and still returns
+             * correct results, so a test of the threaded batch reads this line. */
             if (getenv("VFFT_TCMT_VERBOSE"))
                 fprintf(stderr, "[tcmt] %s N=%d K=%zu nthreads=%d workers=%d\n",
                         _vfft_tname(h->transform), h->N, h->K, h->nthreads,
                         h->tcbw_n);
-            _tc_mt_decide(h, cfg, N, K); /* the threading verdict: replay or race */
+            _tc_mt_decide(h, cfg, N, K);               //! the serial loop or the slabs: stored, or raced
             return h;
         }
     }
@@ -1460,18 +1461,10 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    cfg->batch_geom);
         return NULL;
     }
-    /* SPLIT has exactly one batch geometry — lane-major (plane[e*K + t]) is
-     * the stride executors' own contract, baked into every group stride, the
-     * K-split MT slicing and the 2D/3D column passes. An EXPLICIT request for
-     * transform-contiguous split planes is refused here rather than silently
-     * served as lane-major: the padding design's rule is that no combination
-     * quietly means something other than what it says. (batch_geom is simply
-     * not applicable at K==1, where both geometries are the same addressing.) */
-    /* The one exception (owner 2026-11-04): a 1D C2C split batch, both
-     * placements, which zturn-ts serves transform-contiguous from the K=1
-     * cell (split/rank1/c2c_ip_create_split.h, c2c_oop_create_split.h — a
-     * loud refusal of their own where that cell's engine has no contiguous
-     * form). */
+    /* A split batch is lane-major: element e of transform t at plane[e * K + t]. A contiguous
+     * split batch exists for 1D complex transforms only (split/rank1/c2c_create_split.h).
+     * Any other request for one is refused, never served as lane-major: no combination means
+     * something other than what it says. */
     if (cfg->batch_geom == VFFT_BATCH_CONTIGUOUS &&
         cfg->layout != VFI_LAYOUT_IL && K > 1 &&
         !(cfg->transform == VFFT_C2C && cfg->dims <= 1))
@@ -1482,65 +1475,34 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    "for a transform-contiguous batch, or VFFT_BATCH_DEFAULT/LANE_MAJOR here");
         return NULL;
     }
-    /* A real INTERLEAVED batch of rank 3 is contiguous volumes by DEFAULT (the
-     * volume queue, il/rank2/plane_queue.h one rank up, 2026-10-18) and
-     * lane-major when named (il/rank3/lm_batch3dr_il.h, 2026-10-19: the door
-     * below the in-place admission, which refuses its own cells with its own
-     * reason). A rank-4 interleaved request is refused in every geometry by
-     * the rank-3/4 tier's own text. */
-    /* In-place real FFT: SUPPORTED for the 1D INTERLEAVED-CCE zr2c route
-     * (even N, K==1) — one padded plane of 2*(N/2+1) doubles, the standard
-     * CCE convention, closing the law-(f) hole (2026-08-13, §D2). Every OTHER
-     * real shape still refuses: split spectrum and real data are separate
-     * planes there and an in-place contract would be a lie.
-     *
-     * K>1 IS REACHABLE, AND DELIBERATELY NOT BY WIDENING THIS TEST. The
-     * TRANSFORM-CONTIGUOUS wrapper returns above this point, so an in-place
-     * real batch asked for by name (batch_geom=VFFT_BATCH_TRANSFORM_CONTIGUOUS)
-     * is served as K INDEPENDENT in-place K=1 transforms, each on its own
-     * padded 2*(N/2+1)-double plane -- the contract below, replicated, with
-     * the inner create passing this very test. The in-place real batch in the
-     * LANE-MAJOR geometry (2026-10-15) is the lane-major door's: one buffer
-     * of (N + 2) K doubles, the reals first and the bins over them, served
-     * because its pack copies the whole input into the plan's scratch plane
-     * before its fold writes a bin (and its unfold consumes every bin before
-     * its unpack writes a real). It is admitted by its own law below, never by
-     * widening the K == 1 test. */
+    /* A real transform in place. Its one buffer holds the real data and the half spectrum,
+     * every row padded to 2 * (N_last/2 + 1) doubles. This is served for interleaved plans:
+     * one 1D transform at an even N, or at an odd N that a real engine serves; 2D and 3D
+     * where the policy admits them; and the batches below. The condition lists every case
+     * that is served, each batch by a rule of its own and never by widening the rule for
+     * one transform. Everything else is refused. */
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
         cfg->placement == VFFT_INPLACE &&
-        /* 🔴 dims <= 1, not dims == 1: 0 IS the documented spelling of 1D
-         * (":3097" range check, and nd = cfg->dims < 1 ? 1 : cfg->dims just
-         * below), and every other rank test in this function uses dims < 2.
-         * Testing == 1 refused a zeroed config -- the header's own QUICK
-         * START shape -- with a message saying in-place is supported for 1D,
-         * which is exactly what the caller asked for. The OOP zr2c branches
-         * have no dims test at all, so the same feature accepted dims==0
-         * out-of-place and rejected it in-place. */
+        //! A rank of 0 means 1D, here as everywhere in this function.
         !(cfg->dims <= 1 && cfg->layout == VFI_LAYOUT_IL &&
           cfg->howmany == 1 && (cfg->n[0] % 2) == 0) &&
-        /* an odd cell with an IL real engine (the mono, the real flat DIT,
-         * the real Bluestein: one pipeline in both placements) goes on to the
-         * real door's odd race (il/real/odd_build.h) */
+        //! An odd length that a real engine serves (il/real/odd_build.h).
         !(cfg->dims <= 1 && cfg->layout == VFI_LAYOUT_IL && cfg->howmany == 1 &&
           _real_il_odd_admits(cfg->n[0], cfg->transform == VFFT_C2R)) &&
-        /* 2D R2C in place (docs/roadmap/real_inplace_design.md, 2026-10-08): one plane,
-         * every row padded to 2*(N2/2+1) doubles (FFTW's and MKL's in-place layout);
-         * the law of admission is the policy's (both directions, every thread count) */
+        //! 2D in place: one plane, every row padded. The policy says which plans are served.
         !(cfg->dims == 2 && vfft_policy_il2d_ip_ok(cfg, _vfft_plan_threads(cfg))) &&
-        /* 3D R2C and C2R in place (the same layout per row; c2r destroys its input by nature) */
+        //! 3D in place: the same layout of each row.
         !(cfg->dims == 3 && vfft_policy_ilndr_ip_ok(cfg, cfg->howmany, _vfft_plan_threads(cfg))) &&
-        /* the contiguous batches in place (the plane queue and the volume queue, 2026-10-18): K padded
-         * planes or volumes one after another, each the in-place K = 1 contract; their own laws, never a
-         * widening of the two K = 1 tests above (door 2 reads the tier's handle through those) */
+        //! A contiguous batch of planes or volumes in place: each one laid out as a single transform.
         !(cfg->dims == 2 && vfft_policy_il2d_ip_batch_ok(cfg)) &&
         !(cfg->dims == 3 && vfft_policy_ilndr_batch_ok(cfg, cfg->howmany)) &&
-        /* the 1D lane-major real batch in place (il/rank1/lm_batch_il.h, step 5) */
+        //! A lane-major batch of 1D real transforms in place (il/rank1/lm_batch_il.h).
         !(cfg->dims < 2 && cfg->howmany > 1 && cfg->layout == VFI_LAYOUT_IL &&
           cfg->batch_geom != VFFT_BATCH_CONTIGUOUS && vfft_policy_batch_lane_major(cfg)) &&
-        /* the 2D lane-major real batch in place (il/rank2/lm_batch2dr_il.h): N1 blocks of (N2 + 2) K doubles */
+        //! A lane-major batch of 2D real transforms in place: N1 blocks of (N2 + 2) K doubles.
         !(cfg->dims == 2 && cfg->howmany > 1 && cfg->layout == VFI_LAYOUT_IL &&
           cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && vfft_policy_batch_lane_major(cfg)) &&
-        /* the 3D lane-major real batch in place (il/rank3/lm_batch3dr_il.h): N1 N2 rows of (N3 + 2) K doubles */
+        //! A lane-major batch of 3D real transforms in place: N1 N2 rows of (N3 + 2) K doubles.
         !(cfg->dims == 3 && cfg->howmany > 1 && cfg->layout == VFI_LAYOUT_IL &&
           cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && vfft_policy_batch_lane_major(cfg)))
     {
@@ -1556,103 +1518,74 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
         return NULL;
     }
     if (cfg->nthreads > 0)
-        _vfft_pool_arm(cfg->nthreads); /* grow-only: a child asking for 1
-                                        * must not destroy the caller's
-                                        * pool (see _vfft_pool_arm) */
+        _vfft_pool_arm(cfg->nthreads);                 //! grows the pool, never shrinks it
     struct vfft_wisdom_s *W = cfg->wisdom ? cfg->wisdom : _default_wisdom();
 
-    /* ── 2D (dims==2): n[0]=N1, n[1]=N2. c2c in-place (tiled-row + native-col);
-     * r2c/c2r out-of-place (real plane <-> N1 x (N2/2+1) split spectrum, same plan). ── */
-    /* ── 3D (dims==3): n = {N1,N2,N3}. c2c A/B/C passes on one split pair
-     * (OOP = copy then in-place, same shape as 2D). howmany==1 (the wrap is a
-     * K=1 override plan), order DEFAULT/SCRAMBLED only (3D natural is the
-     * fft3d.h nat_col_list follow-up). Wisdom: dedicated (N1,N2,N3) table —
-     * HIT -> stride_plan_3d_from (the fft3d.h-requested path); MISS -> greedy
-     * per-axis exhaustive with the inners visible, banked when expressible. */
+    //! The real-to-real transforms are 1D.
     if (cfg->dims >= 2 && _VFFT_IS_TRIG(cfg->transform))
     {
         _vfft_warn("vfft_create: %dD %s is not implemented — DCT/DST/DHT plans are 1D only",
                    cfg->dims, _vfft_tname(cfg->transform));
         return NULL;
     }
-    /* 1D real: the interleaved doors (the bridge to the split real engines was
-     * deleted 2026-11-06; a split real request falls to the split create, which
-     * refuses it). Every transform/rank below is served by ONE side, chosen
-     * here, once. */
-#ifndef VFFT_FLOAT   /* FP64 only: the FP32 unit serves 1D C2C interleaved (vfftf.c) */
+    /* The creates that are reached before the layout fork. Each stores executors of its own
+     * in the plan, and returns here: the fork's _vfft_k1_bind_exec would replace them. */
+//! The float library serves 1D interleaved complex transforms only.
+#ifndef VFFT_FLOAT
     if (cfg->dims == 2 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && K > 1 &&
         cfg->layout == VFI_LAYOUT_IL && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-        return _vfft_create_lm2dr_il(cfg, W, K); /* the LANE-MAJOR 2D real batch (lm_batch2dr_il.h): its own executors */
+        return _vfft_create_lm2dr_il(cfg, W, K);       //! a lane-major batch of 2D real transforms
     if (cfg->dims >= 3 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && K > 1 &&
-        cfg->layout == VFI_LAYOUT_IL && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)   /* rank 3; rank 4 to 7 the same door one rank up */
-        return _vfft_create_lm3dr_il(cfg, W, K); /* the LANE-MAJOR 3D real batch (lm_batch3dr_il.h): the same executors, before the fork so the lean door never rebinds them */
+        cfg->layout == VFI_LAYOUT_IL && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
+        return _vfft_create_lm3dr_il(cfg, W, K);       //! a lane-major batch of real transforms of rank 3 and above
     if (cfg->dims >= 4 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->layout == VFI_LAYOUT_IL &&
-        !vfft_policy_ilrn_batch_ok(cfg, K))   /* a contiguous batch goes on to the fork: the queue over this plan (il_create.h) */
-        return _vfft_create_realn_il(cfg, W, K); /* R2C and C2R of rank 4 to 7 (fftnd_realn_il.h): its own executors, before the fork as the real batches above */
+        !vfft_policy_ilrn_batch_ok(cfg, K))            //! a contiguous batch goes on to the layout fork
+        return _vfft_create_realn_il(cfg, W, K);       //! a real transform of rank 4 to 7
     if (cfg->dims < 2 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && K > 1 &&
         cfg->layout == VFI_LAYOUT_IL && cfg->batch_geom != VFFT_BATCH_CONTIGUOUS)
-        return _vfft_create_lmr_il(cfg, W, N, K); /* the LANE-MAJOR real batch, r2c or c2r (lm_batch_il.h): the policy admitted it above */
+        return _vfft_create_lmr_il(cfg, W, N, K);      //! a lane-major batch of 1D real transforms
     if (cfg->dims < 2 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
         cfg->layout == VFI_LAYOUT_IL)
-        return _vfft_create_real_door(cfg, W, N, K); /* the K = 1 real door (il/real/real_create_il.h) */
+        return _vfft_create_real_door(cfg, W, N, K);   //! one 1D real transform
     if (cfg->transform == VFFT_DST2 || cfg->transform == VFFT_DST3)
-        return _vfft_create_dst_il(cfg, W, 0); /* DST-II / DST-III: a real FFT at N in the DST's role, on the DST cell's own rows (il/real/dst.h) */
+        return _vfft_create_dst_il(cfg, W, 0);         //! DST-II and DST-III
     if (cfg->transform == VFFT_DCT1 || cfg->transform == VFFT_DST1)
-        return _vfft_create_type1_il(cfg, W, 0); /* DCT-I / DST-I: a real FFT of the extended input in the transform's role, on the cell's own row (il/real/dct1_dst1.h) */
+        return _vfft_create_type1_il(cfg, W, 0);       //! DCT-I and DST-I
     if (cfg->transform == VFFT_DCT2 || cfg->transform == VFFT_DCT3)
-        return _vfft_create_dct_il(cfg, W, 0); /* DCT-II / DCT-III: a real FFT at N in the DCT's role, on the DCT cell's own rows (il/real/dct.h) */
+        return _vfft_create_dct_il(cfg, W, 0);         //! DCT-II and DCT-III
     if (cfg->transform == VFFT_DCT4 || cfg->transform == VFFT_DST4)
-        return _vfft_create_type4_il(cfg, W, 0); /* DCT-IV / DST-IV: a complex FFT at N/2 or a real FFT at N as the cell's child, on the cell's own row (il/real/dct4_dst4.h) */
+        return _vfft_create_type4_il(cfg, W, 0);       //! DCT-IV and DST-IV
 #endif
-    /* ── THE LAYOUT FORK ── */
+    //! The layout fork. An interleaved plan gets its executor on the way out (il/il_execute.h).
     if (cfg->layout == VFI_LAYOUT_IL)
         return _vfft_k1_bind_exec(_vfft_il_create(cfg, W, N, K));
 #ifndef VFFT_FLOAT
     return _vfft_split_create(cfg, W, N, K);
 #else
-    return NULL;   /* the FP32 front door refused every split request */
+    //! The float library has no split layout: vfft_api.h refused the request.
+    return NULL;
 #endif
 }
 
-/* The engagement COUNTER stays here, with its public accessor. It is mutable
- * file-scope state, and a static in a header is one copy per includer - the
- * accessor would then read a different object than the increment writes, and
- * report a confident zero. Same rule that kept _il_ab_runs behind in step 5.
- * _zt_execute_mt, which increments it and also dereferences vfft_plan_s,
- * stays for both reasons; the racer stays with the wisdom write path. */
 
-/* ══ 2D PLANE QUEUE execute (howmany > 1) ════════════════════════════
- * Serial mode: loop the PRIMARY over the planes (it intra-MTs per its
- * own verdicts). Queue mode: an atomic plane counter, worker t pulling
- * planes onto its own SERIAL clone — plane-per-worker, zero barriers,
- * no nested pool dispatch by construction. */
+//! A batch of planes or volumes: the executes that gave each worker thread whole planes (il/rank2/plane_queue.h).
 long _vfft_pq_mt_count = 0;
 long vfft_pq_mt_passes(void) { return _vfft_pq_mt_count; }
-/* the GROUPS arm's executes (K groups of T / K threads at once, 2026-10-19): the same
- * rule, one definition in this TU, the public accessor beside it */
+//! The same batch run as groups of threads, one group to a volume.
 long _vfft_pq_grp_count = 0;
 long vfft_pq_grp_passes(void) { return _vfft_pq_grp_count; }
 
 
-#include "plane_queue.h" /* 2D plane queue, howmany>1 (step 20) */
+#include "plane_queue.h" //! the batch of 2D planes or 3D volumes
 
-/* THE execute entry point - every transform, BOTH layouts.
- *
- * The include still cannot move earlier: _pq_execute is also called from the
- * create side (il/rank2/fft2d_create_il.h), so it stays in
- * il/rank2/plane_queue.h, included just above, and the declaration order that
- * forces the include to sit here is its. */
-#define VFFT_EXECUTE_IMPL /* this TU owns the definition - see the header */
+/* Execute and destroy. The include stands here, after plane_queue.h: the execute code calls
+ * _pq_execute, which that file defines because the create code calls it too. */
+#define VFFT_EXECUTE_IMPL //! this file is the one that defines what vfft_execute.h holds
 #include "vfft_execute.h"
-#include "vfft_api.h" /* THE PUBLIC API v2: create, execute, execute_split, info, error (2026-10-15) */
+#include "vfft_api.h" //! the public functions: vfft_create, vfft_execute, vfft_execute_split, vfft_info, vfft_error
 
-/* owned_buffers=1: the plan owns its planes, built from the SAME cfg — so the
- * inner create's batch cross-checks are invariants, and vfft_destroy frees them.
- * See docs/design/vfft_front_door.md. */
-/* saving is on unless the process turned it off (VFFT_WISDOM_WRITE=0, read
- * once): for a rare test whose subject makes a save meaningless. Tests run
- * with saving on against a scratch store -- the save and its read-back are
- * where wisdom defects show. */
+/* 1 unless the process turned saving off with VFFT_WISDOM_WRITE=0, which is read once. With
+ * saving off, winners stay in memory for the process. */
 static int _vfft_save_enabled(void)
 {
     static int v = -1;
@@ -1664,16 +1597,23 @@ static int _vfft_save_enabled(void)
     return v;
 }
 
+/* _vfft_create_outer - the request for a plan that chooses its own row pitch
+ * (VFFT_FLAG_OWN_PITCH; owned_buffers in the request).
+ *
+ * It is served for the in-place interleaved real plan of rank 2 or 3. Such a plan works in
+ * one buffer whose rows are padded, and with the flag it pads them to the pitch that suits
+ * it. The caller reads the pitch from vfft_info().stride and lays the buffer out at it.
+ * Every other request with the flag is refused. A request without it goes straight to
+ * _vfft_create_inner. */
 static vfft_plan _vfft_create_outer(const vfft_cfg_t *cfg)
 {
     if (!cfg->owned_buffers)
         return _vfft_create_inner(cfg);
+    /* The plan is built at the pitch that the policy names for it. A nested create (the plane
+     * child of a rank 3 plan) ends there: only the caller's own plan reports a pitch. */
     if ((cfg->dims == 2 && vfft_policy_il2d_ip_ok(cfg, _vfft_plan_threads(cfg))) ||
         (cfg->dims == 3 && vfft_policy_ilndr_ip_ok(cfg, cfg->howmany, _vfft_plan_threads(cfg))))
-    { /* THE PLAN'S OWN PLANE (docs/roadmap/real_inplace_design.md §1, door 2): the in-place 2D or
-       * 3D real plan at the pitch the policy names; one padded plane (volume) allocated here,
-       * zeroed, read back through vfft_plan_planes (both roles) and vfft_plan_stride (its row
-       * pitch). A NESTED create (a rank-3 plan's plane child) takes the pitch and no plane. */
+    {
         struct vfft_plan_s *h = (struct vfft_plan_s *)_vfft_create_inner(cfg);
         size_t rows, pitch;
         if (!h)
@@ -1690,7 +1630,7 @@ static vfft_plan _vfft_create_outer(const vfft_cfg_t *cfg)
             rows = (size_t)h->N;
             pitch = 2 * h->il2d_ipP;
         }
-        h->own_pitch = pitch; /* the caller lays its plane at this pitch (vfft_info().stride) */
+        h->own_pitch = pitch; //! the caller lays its buffer out at this pitch (vfft_info().stride)
         (void)rows;
         return h;
     }
@@ -1701,17 +1641,12 @@ static vfft_plan _vfft_create_outer(const vfft_cfg_t *cfg)
     return NULL;
 }
 
-/* THE FRONT DOOR. The caller's create saves its winner: config.wisdom_write
- * is retired there (ignored), and the save flag is on unless the process
- * turned saving off. A nested create keeps the flag its parent passed.
- * _vfft_create_depth (common/support/race_scope.h) counts the nesting; the
- * race scope a clock read entered on the way is left here, on every path. */
-/* ONE CREATE AT A TIME (2026-10-12): the K=1 planner's context, the prime
- * arm, the four-step map and the 2D Bluestein context are process statics
- * ("one create at a time" by their own comment), and two races at once would
- * corrupt each other's timings; so creates on two threads take turns here.
- * Recursive: creates nest (a tier's row child). Execute never takes it; the
- * pool lock (threads.h) is taken inside it, never the other way round. */
+/* The create lock: one create at a time in the process.
+ *
+ * The planner keeps its work planes and its candidate lists in statics, and two measurements
+ * at once would disturb each other's timings. So creates on two threads take turns. The
+ * lock is recursive, because creates nest. Execute never takes it. The pool's lock
+ * (common/support/threads.h) is taken inside this one, never the other way round. */
 #ifdef _WIN32
 static CRITICAL_SECTION _vfft_create_cs;
 static volatile LONG _vfft_create_cs_init = 0;
@@ -1740,6 +1675,21 @@ static void _vfft_create_lock(void) {}
 static void _vfft_create_unlock(void) {}
 #endif
 
+/* _vfft_create_cfg - the library's own create.
+ *
+ * vfft_create() calls it for the caller's request, and every plan that needs another plan
+ * calls it for that plan. It:
+ *
+ *   - takes the create lock;
+ *   - gives the outermost create its permission to save winners (wisdom_write); a nested
+ *     create keeps the permission in the request it was passed;
+ *   - counts the nesting (_vfft_create_depth). When the outermost create returns, it leaves
+ *     the measurement scope that the first clock read of a measuring create entered
+ *     (common/support/race_scope.h);
+ *   - on success, keeps the plan's worker threads alive until vfft_destroy, and gives an
+ *     out-of-place interleaved real plan its copy buffer.
+ *
+ * Returns the plan, or NULL with the reason recorded. */
 static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
 {
     vfft_cfg_t c;
@@ -1751,9 +1701,7 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
     }
     c = *cfg;
     _vfft_create_lock();
-    /* THE FP MODE (owner, 2026-10-13): the create enables FTZ|DAZ on the calling thread (vfft_env_init)
-     * and LEAVES it so -- the kernels run in that mode, the workers keep it for life, and execute does
-     * nothing about MXCSR (nothing of this leaks into the execute phase); vfft.h states it */
+    //! The outermost create decides whether winners are saved.
     if (_vfft_create_depth == 0)
         c.wisdom_write = _vfft_save_enabled();
     _vfft_create_depth++;
@@ -1763,11 +1711,13 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
     if (h)
     {
         struct vfft_plan_s *hp = (struct vfft_plan_s *)h;
-        thread_pool_plan_retain(hp->nthreads); /* its workers stay until vfft_destroy */
+        thread_pool_plan_retain(hp->nthreads); //! its workers stay alive until vfft_destroy
+        /* The copy buffer of an out-of-place interleaved real plan, for a call with one buffer
+         * (vfft_execute.h). It has the size of the input: the real data for R2C, the half
+         * spectrum for C2R, times the batch count. */
         if (hp->layout == (int)VFI_LAYOUT_IL && hp->placement != VFFT_INPLACE &&
             (hp->transform == VFFT_R2C || hp->transform == VFFT_C2R) && !hp->alias_scr)
-        { /* the alias copy buffer (V11): the input's size -- K x the real cube for r2c, K x the CCE
-           * cube for c2r (the last axis N/2 + 1 bins, interleaved) */
+        {
             const size_t n1 = (size_t)hp->N, n2 = hp->N2 > 0 ? (size_t)hp->N2 : 1, n3 = hp->N3 > 0 ? (size_t)hp->N3 : 1;
             const size_t last = hp->N3 > 0 ? n3 : hp->N2 > 0 ? n2
                                                              : n1;
@@ -1790,10 +1740,12 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
     return h;
 }
 
-#include "vfft_memory.h"  /* vfft_malloc / vfft_free / vfft_alignment, vfft_plan_alloc / vfft_buffers_free */
-#include "vfft_measure.h" /* vfft_measure_configure / _begin / _end / _confine / _describe: the race scope, for a caller's own timing */
+#include "vfft_memory.h" //! vfft_malloc, vfft_free, vfft_alignment and the plan's buffers
+/* The measurement scope for a caller's own timing: vfft_measure_begin, vfft_measure_end and the
+ * rest. */
+#include "vfft_measure.h"
 
-/* ── wisdom (caller-owned bundle; `dir` holds the per-feature files) ── */
+//! A wisdom bundle for a directory: load, save and free.
 static vfft_wisdom *_vfft_wisdom_load(const char *dir)
 {
     struct vfft_wisdom_s *W = (struct vfft_wisdom_s *)calloc(1, sizeof *W);
@@ -1807,15 +1759,12 @@ static int _vfft_wisdom_save(const vfft_wisdom *w, const char *dir)
 {
     if (!w)
         return -1;
-    struct vfft_wisdom_s tmp = *w; /* repoint paths if dir given */
+    struct vfft_wisdom_s tmp = *w; //! a copy, pointed at dir when one is given
     if (dir && dir[0])
         _bundle_paths(&tmp, dir);
     int rc = 0;
-    /* wave-4: spike_wisdom.txt + rfft_wisdom.txt are FROZEN — the
-     * explicit-save API persists the wisdom2 store below instead. */
-    /* oop family: FROZEN legacy file is never rewritten — the explicit-save
-     * API persists the wisdom2 store instead (all shards, atomically). The
-     * local copy aliases w's records read-only; dirty flags are ours. */
+    /* Write every file of the store. The copy shares w's rows; only its own dirty flags
+     * change. */
     {
         int i;
         if (dir && dir[0])
@@ -1839,7 +1788,7 @@ const char *vfft_wisdom_folder(void) { return _default_wisdom()->vw2.dir; }
 const char *vfft_wisdom_identity(void) { return vfft_cpu_identity(); }
 const char *vfft_wisdom_build(void) { return _vfft_build_id(); }
 
-/* one more formatted piece of the report text (grown as needed) */
+//! The text of a report, which grows as pieces are added.
 typedef struct
 {
     char *t;
@@ -1872,11 +1821,10 @@ static void _vfft_rep(_vfft_rep_t *r, const char *fmt, ...)
     r->len += (size_t)need;
 }
 
-/* The report of the library's own store: the folder, the identity, this
- * build's id, and its rows counted by the build that raced them. With
- * list_build, one line per row of that build as well ("" = the rows banked
- * before the stamp existed). snprintf's contract: the text is cut to n - 1
- * characters and the full length is returned. */
+/* vfft_wisdom_report - describe the library's own store: its folder, its identity, this
+ * build's id, and its rows counted by the build that measured them. With list_build it also
+ * lists the rows of that build, one a line ("" lists the rows that carry no build id). Like
+ * snprintf, it writes at most n - 1 characters and returns the full length. */
 size_t vfft_wisdom_report(const char *list_build, char *buf, size_t n)
 {
     const vw2_store_t *s = &_default_wisdom()->vw2;
@@ -1958,28 +1906,24 @@ size_t vfft_wisdom_report(const char *list_build, char *buf, size_t n)
     return len;
 }
 
-/* ── the pool, as the diagnostics header reports it ── */
+//! What the diagnostics header reports about the pool and a plan.
 int vfft_pool_threads(void) { return thread_pool_size(); }
 int vfft_plan_tc_workers(vfft_plan p)
 {
     const struct vfft_plan_s *h = (const struct vfft_plan_s *)p;
     if (!h)
         return -1;
+    //! A 2D real plan: the count of its row plan, which is the batch that threads.
     if (h->il2d_row)
-        /* native IL 2D real: the ROW DOOR is the TC handle, so report its
-         * worker count — that is the number a caller must assert on to
-         * know this tier's row pass actually threaded. */
         return vfft_plan_tc_workers(h->il2d_row);
     if (!h->tcb)
-        return -1; /* not a transform-contiguous wrapper handle */
+        return -1; //! not a contiguous batch
     return h->tcbw_n;
 }
 const char *vfft_isa(void) { return VFFT_ISA_NAME; }
-/* the committed K=1 interleaved ROUTE, by name (2026-09-19). A bench asks
- * the library which engine served a length instead of grepping the store for
- * il_route=, which is what every band-map check did until today. The names
- * are the wisdom row's own (vw2_oop_il_name), so a CSV column and a store row
- * cannot drift apart. */
+/* _vfft_plan_route - the name of the engine or form that serves a plan, as vfft_info()
+ * reports it. A 1D interleaved plan reports the name that its wisdom row uses, so a tool's
+ * column and a store's row agree. "-" when there is nothing to name. */
 static const char *_vfft_plan_route(vfft_plan p)
 {
     const struct vfft_plan_s *h = (const struct vfft_plan_s *)p;
@@ -1988,12 +1932,13 @@ static const char *_vfft_plan_route(vfft_plan p)
               || h->zts_blu
 #endif
               ))
-        return "zts"; /* zturn-ts, the split 1D c2c engine (2026-11-04) */
+        return "zts";   //! zturn-ts, the engine of the split layout
     if (!h || h->layout != (int)VFI_LAYOUT_IL)
         return "-";
+    /* A real plan of rank 3: its structure and the form of its first axis. A plan that
+     * threads reports the threaded form, with the prefix plane+. */
     if (h->ilndr)
-    { /* the rank-3 real tier (2026-10-07): the structure and axis 0's form -- the threaded verdict's
-       * where the plan threads (prefixed plane+), the serial one otherwise */
+    {
         const int mt = h->ilndr->mt == 2 && h->ilndr->mt_t > 1;
         const int a = mt ? h->ilndr->mts : h->ilndr->arm, f = mt ? h->ilndr->mtf : h->ilndr->nf;
         const char *s = a == 3 ? (f == 2 ? "band+strips" : "band") : a == 2 ? (f == 2 ? "payonce+strips" : "payonce")
@@ -2005,17 +1950,19 @@ static const char *_vfft_plan_route(vfft_plan p)
                                               : (f == 2 ? "plane+child+strips" : "plane+child");
     }
     if (h->lm && h->N4 > 0 && h->transform != VFFT_C2C && h->K == 1)
-        return "child"; /* R2C and C2R of rank 4 to 7 (il/rank3/fftnd_realn_il.h): the real plan one rank down per block, then the first axis */
+        return "child"; //! a real plan of rank 4 to 7: the plan one rank down for each block, then the first axis
+    //! A lane-major batch, on its column pass.
     if (h->lm)
-        return h->il2d_col.blu ? (h->il2d_col.tpc ? "lm+tpc" : "lm+blu") : "lm"; /* the lane-major batch on the column pass, c2c, r2c and c2r at ranks 1 to 3 (the 1D real batch's chain at N / 2; the 2D and 3D real batches' first axis over the spectrum) */
+        return h->il2d_col.blu ? (h->il2d_col.tpc ? "lm+tpc" : "lm+blu") : "lm";
+    /* A 2D interleaved plan: the form of its column pass. +rb and +rb2 mark batched rows,
+     * turn the whole plane run through the 1D engine, csk the skewed column pass, tpc the
+     * turned pass of a prime N1. */
     if (h->N2 > 0 && h->N3 == 0 && h->il2d_col.nst > 0)
-    { /* the 2D interleaved tier (2026-09-23): the column engine; +rb = the
-       * batched rows, +rb2 = the batched two-pass rows; turn = the whole
-       * plane through the 1D engine; csk = the skewed column pass */
+    {
         if (h->il2d_turn)
             return "turn";
         if (h->il2d_col.blu)
-            return h->il2d_col.tpc ? "tpc" : "blu"; /* tpc = the turned prime pass (2026-09-24) */
+            return h->il2d_col.tpc ? "tpc" : "blu";
         if (h->il2d_csk)
             return h->il2d_rowb2 ? "csk+rb2" : h->il2d_rowb ? "csk+rb"
                                                             : "csk";
@@ -2024,10 +1971,8 @@ static const char *_vfft_plan_route(vfft_plan p)
     }
     if (!h->k1_on)
     {
-        /* the IN-PLACE door (c2c_ip_create.h) attaches the K=1 engine
-         * handles without the out-of-place door's route field, so the route
-         * is read off whichever handle is attached (2026-09-21, the in-place
-         * gauntlet's route column). One handle at most is non-NULL. */
+        /* An in-place plan carries no route field. The name comes from the engine that it
+         * holds, of which there is one. */
         if (h->k1il2p)
             return "2p";
         if (h->k1il3p)
@@ -2049,14 +1994,9 @@ static const char *_vfft_plan_route(vfft_plan p)
     return vw2_oop_il_name[h->k1_il_route];
 }
 
-/* ════════════════════════════════════════════════════════════════════════
- * PLAN FINGERPRINT — see src/core/vfft_fingerprint.h for the contract and
- * for why this is text with named tokens rather than a hash.
- *
- * Compiled ONLY under -DVFFT_FINGERPRINT. With the flag off this section is
- * empty, which is what keeps the identity build byte-identical: obj_equiv
- * must report EQUIVALENT and the nm census must not move.
- * ════════════════════════════════════════════════════════════════════════ */
+/* The plan fingerprint (vfft_fingerprint.h): a text that names every choice a plan was built
+ * from, for tests that compare the plans of two builds. It is compiled only with
+ * VFFT_FINGERPRINT defined; without it this section is empty. */
 #ifdef VFFT_FINGERPRINT
 #include "vfft_fingerprint.h"
 
@@ -2069,7 +2009,7 @@ static const char *_vfft_plan_route(vfft_plan p)
             used += (size_t)_w;                                    \
     } while (0)
 
-/* presence, never the address: a pointer value is not reproducible */
+//! Whether a pointer is set, never its value: an address differs from run to run.
 #define FP__P(f) ((h->f) ? 1 : 0)
 
 
@@ -2091,50 +2031,44 @@ static size_t vfft__fp_node(const struct vfft_plan_s *h, int depth,
     if (!h)
         return used;
 
-    /* 1 — config echo: what the caller asked for */
+    //! 1. What the request asked for.
     FP__ADD("t=%d place=%d lay=%d n=%d,%d,%d,%d q=%zu nthr=%d "
             "padded=%d exec_me=%d",
             (int)h->transform, (int)h->placement, h->layout,
             h->N, h->N2, h->N3, h->N4, h->K, h->nthreads,
             h->padded, h->exec_me);
 
-    /* 2 — route selectors: the "chose differently" surface */
+    //! 2. The engine and form that were chosen.
     FP__ADD(" | k1=%d il=%d zr2c=%d",
             h->k1_on, h->k1_il_route,
             h->zr2c_route);
-    /* zroute/ztmt/ztf left with the cascade 2026-09-15 */ /* ilme/ilrace retired 2026-09-03 with the convert machinery */
     FP__ADD(" tcbw=%d tcmt=%d tcbsn=%zu tcbdn=%zu pqw=%d pqmt=%d pqn=%zu",
             h->tcbw_n, h->tc_mt, h->tcb_sn, h->tcb_dn,
             h->pq_wn, h->pq_mt, h->pq_n);
     FP__ADD(" il2d=[nst=%d wc=%d wl=%d cut=%d tf=%d roop=%d cmt=%d"
             " oddn2=%d nat=%d blu=%d turn=%d csk=%d tpc=%d]",
             h->il2d_col.nst, h->il2d_col.wc, h->il2d_col.wl, h->il2d_col.cut, h->il2d_col.tfuse,
-            _il2d_ro_of(h), h->il2d_col.colmt, h->il2d_oddn2, /* roop = the row-route value 0|2|3 */
+            _il2d_ro_of(h), h->il2d_col.colmt, h->il2d_oddn2, //! roop: the row route, 0, 2 or 3
             h->il2d_col.nat, h->il2d_col.blu, h->il2d_turn, h->il2d_csk,
-            h->il2d_col.tpc); /* tpc = the turned prime column pass (2026-09-24); rw= and norowz= (ROWSPLIT) retired 2026-10-03 */
+            h->il2d_col.tpc);                                 //! tpc: the turned column pass of a prime N1
 
-    /* 3 — subplan PRESENCE bitmap, in a fixed order */
-    FP__ADD(" | have=%d%d%d%d%d%d%d%d%d", /* cplan, rplan, c2rdisp, own_batch and the JIT bit retired 2026-11-06 with the stride engine */
+    //! 3. Which child plans and engines the plan holds, in a fixed order.
+    FP__ADD(" | have=%d%d%d%d%d%d%d%d%d",
             FP__P(k1il2p), FP__P(k1il3p), FP__P(k1ilpr), FP__P(k1ilfd), FP__P(k1ztt),
-            FP__P(k1fs), /* D5, 2026-09-18: route 10 had no bit and no line */
+            FP__P(k1fs),
             FP__P(tcb), FP__P(tcbw),
-            FP__P(zr2c_kid)); /* the odd-real bridge's bit retired 2026-10-03 */
-    FP__ADD(" il2dhave=%d%d%d%d",          /* the OOP row child's slot deleted 2026-09-23; the rowsplit slot 2026-10-03 */
+            FP__P(zr2c_kid));
+    FP__ADD(" il2dhave=%d%d%d%d",
             FP__P(il2d_row), FP__P(il2d_roww),
-            ((h->il2d_col.natperm) ? 1 : 0), FP__P(pq_inner)); /* natperm moved into il2d_col */
-    /* the K=1 FOUR-STEP (route 10, k1_fourstep.h): the raced split, the order
-     * class, the natural form and its band width. Until 2026-09-18 the plan
-     * had neither a presence bit nor a detail line, so two four-step plans
-     * differing in their split -- the verdict the tier races per cell and per
-     * thread count -- hashed the SAME and a regression there was invisible to
-     * the refactor harness (survey section D). */
+            ((h->il2d_col.natperm) ? 1 : 0), FP__P(pq_inner));
+    //! The four-step: its split, order, form and band width, and its child plan's thread count.
     FP__ADD(" k1fs=[%dx%d scr=%d form=%d wl=%d B=%d thr=%d]",
             h->k1fs ? h->k1fs->N1 : 0, h->k1fs ? h->k1fs->N2 : 0,
             h->k1fs ? h->k1fs->scr : 0, h->k1fs ? h->k1fs->form : 0,
             h->k1fs ? h->k1fs->sbwl : 0, h->k1fs ? h->k1fs->B : 0,
             h->k1fs ? h->k1fs->nthreads : 0);
-    /* the rank-N INTERLEAVED tier (fftnd_il.h): the raced structure and
-     * each column axis's chain length + Bluestein M (0 = a chain) */
+    /* The flat chain's threading. Then a complex plan of rank 3 and above: its structure and,
+     * for each column axis, the chain's length and the Bluestein length (0 for a chain). */
     FP__ADD(" ilfd=[mt=%d/%d tw=%d/%d]",
             h->k1ilfd ? h->k1ilfd->mt : 0, h->k1ilfd ? h->k1ilfd->mt_t : 0,
             h->k1ilfd ? h->k1ilfd->tw : 0, h->k1ilfd ? h->k1ilfd->mt_tw : 0);
@@ -2147,14 +2081,13 @@ static size_t vfft__fp_node(const struct vfft_plan_s *h, int depth,
             h->ilnd ? h->ilnd->mt : 0, h->ilnd ? h->ilnd->mt_t : 0,
             h->ilnd ? (h->ilnd->arm == 1 ? h->ilnd->wn1 : h->ilnd->wn2) : 0);
 
-    /* the real pair (il/real/zrp.h): its plan input, printed only when the
-     * handle carries one so every other plan's line is unchanged */
+    //! The real engines: each prints its choices only when the plan holds it.
     if (h->zrp)
         FP__ADD(" zrp=[%dx%d]", h->zrp->R1, h->zrp->R2);
     if (h->zrm)
         FP__ADD(" zrm=rn1");
     if (h->zfsr)
-        FP__ADD(" zfsr=[%dx%d]", h->zfsr->N1, h->zfsr->N2); /* its child recurses below */
+        FP__ADD(" zfsr=[%dx%d]", h->zfsr->N1, h->zfsr->N2);   //! its child plan follows below
     if (h->zrf)
     {
         char cs[48];
@@ -2184,10 +2117,10 @@ static size_t vfft__fp_node(const struct vfft_plan_s *h, int depth,
         vfft_ztt_chain_str(h->zttr->zt, cs, sizeof cs);
         FP__ADD(" zttr=[%s/%zu/s%d/m%d]", cs, h->zttr->zt->tile, h->zttr->stk, h->zttr->mt);
     }
-    /* 4 — recurse. create re-enters itself for these, so the fingerprint is a
-     * TREE; a child that silently changed route is otherwise invisible. */
+    //! 4. The child plans, each on a line of its own: a child that changed its choices shows here.
+    //! The complex transform inside a real one: its recipe, which the real plan's row stores.
     if (h->zr2c_kid)
-    { /* the zr2c child: its recipe (it is the real cell's own verdict, not a plan node) */
+    {
         const vfft_il_cand_t *kc = &h->zr2c_kid->c;
         FP__ADD(" zr2c_child=[r%d %d.%d c3=%d.%d fl=%d zt=%d tw=%d kv=%d bkv=%d %s]", kc->route, kc->R1, kc->R2,
                 kc->c3_A, kc->c3_B, kc->il_fl_n, kc->il_zt_n, kc->il_tw, kc->il_kv, kc->il_bkv, kc->il_flf);
@@ -2198,7 +2131,8 @@ static size_t vfft__fp_node(const struct vfft_plan_s *h, int depth,
             FP__ADD(" zr2c_prime=[m%d %s %s tw=%d mt=%d]", kr.pm, kr.pin, kr.psh, kr.ptw, kr.mt);
         }
         else if (_zr2c_kid_threaded(h->zr2c_kid))
-        {   /* the child's own threaded form (2026-11-18): its arm and width, a four-step's split at T */
+        {
+            //! The child's own threaded form: its form and width, and a four-step's split.
             vw2_zr2c_child_t kr;
             _zr2c_child_of_kid(&kr, h->zr2c_kid);
             FP__ADD(" zr2c_mt=[%d tw=%d sb=%d]", kr.mt, kr.mt_tw, kr.mtsb_n);
@@ -2244,12 +2178,12 @@ void vfft__fp_counters(long *out6)
         return;
     out6[0] = _vfft_tc_mt_dispatch_count;
     out6[1] = _vfft_il2d_col_mt_count;
-    out6[2] = _vfft_il2d_row_mt_count; /* the 2D real row plan's threaded passes (2026-10-06; the cascade's slot, retired 2026-09-15) */
+    out6[2] = _vfft_il2d_row_mt_count; //! the 2D real row passes
     out6[3] = _vfft_pq_mt_count;
-    out6[4] = 0; /* the trig counter retired with the real-to-real transforms (2026-11-05) */
+    out6[4] = 0;                       //! unused
     out6[5] = _vfft_create_race_count;
 }
 
 #undef FP__P
 #undef FP__ADD
-#endif /* VFFT_FINGERPRINT */
+#endif //! VFFT_FINGERPRINT
