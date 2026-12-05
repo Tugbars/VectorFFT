@@ -1,57 +1,57 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il2d_proto.h — SCALAR SIMULATOR for the native IL 2D c2c tier's stage
- * maps (docs/roadmap/fft2d_il_c2c_design.md).
+/*!
+ * @file il2d_proto.h
+ * @brief A scalar model of the stages of the 2D complex plan: the algebra of the column pass,
+ *        in plain loops.
  *
- * LAW: stride maps are derived with the algebra shown, then proven by a
- * running simulator, BEFORE any SIMD code uses them — guessed maps do not
- * survive. This header is that simulator; il2d_proto_gate.c (deleted in
- * 1d0b0e72, "bench cleanup") was its gate vs a naive separable DFT, elementwise, per
- * direction (roundtrip never gates a permuted transform).
+ * Why it exists. The strides of a stage are derived by the algebra below, and then checked
+ * by a model that runs, before any vector code uses them: a stride that was guessed does not
+ * hold. This file is that model, to be compared with a plain separable DFT element by
+ * element, and for each direction: a round trip proves nothing for a transform whose output
+ * is permuted. Nothing in the tree includes this file at present.
  *
- * ── THE ALGEBRA (column pass: same-slot in-place DIF along axis i) ──
+ * The algebra of the column pass: decimation in frequency along the first axis, in place,
+ * with each value stored in a slot that its legs came from. Take one column of length
+ * L = R D, where R is the radix of the stage and D the length that remains. With the output
+ * index split as k = R u + r:
+ * @verbatim
+ *   X[R u + r] = sum_{d=0}^{D-1} [ ( sum_{t=0}^{R-1} x[d + t D] W_R^(r t) ) W_L^(d r) ] W_D^(d u)
+ * @endverbatim
+ * So the work of the stage for the slots (d, r) is:
+ * @verbatim
+ *   legs        x[d + t D], t in [0, R)       the stride between legs is D
+ *   butterfly   y_r = sum_t x[d + t D] W_R^(r t)
+ *   twiddle     y_r = y_r W_L^(d r)           W_L = e^(sign 2 pi i / L)
+ *   store       slot d + r D                  the same slots that the legs came from
+ * @endverbatim
+ * and then the same on each block of length D. The output lands digit-reversed. Writing k
+ * with its least significant digit first along the chain (r0 = k mod R0, u = k / R0,
+ * r1 = u mod R1, ...), the digit of the first stage is the most significant digit of the
+ * position:
+ * @verbatim
+ *   pos(k) = r0 (N1 / R0) + r1 (N1 / (R0 R1)) + ... + r_(m-1)
+ * @endverbatim
+ * On the 2D plane z[2 (i N2 + j)], every unit of i is N2 complex values: the legs are D N2
+ * apart, the blocks L N2 apart, the groups of a digit N2 apart, and the column index j is
+ * the axis that the vectors and the count of a kernel run along.
  *
- * One column of length L = R*D (R = this stage's radix, D = remaining
- * length). Split the output index k = R*u + r:
+ * The two facts that the model is there to hold:
+ * @verbatim
+ *   1. The twiddle W_L^(d r) depends on (r, d) only: never on the column j, and never on
+ *      the base of the block. The column kernels with twiddles are built on that: one
+ *      record for each (d, leg), the same for the whole loop over the columns.
+ *   2. The last stage has D = 1, so W_L^(d r) = 1: it is the kernel without twiddles. A
+ *      chain of one stage is served by those kernels, with the input stride N2.
+ * @endverbatim
+ * The row pass of the model is a plain DFT of N2 points for each row, with natural output: it
+ * keeps the algebra of the column pass apart.
  *
- *   X[R*u + r] = sum_{d=0}^{D-1} [ ( sum_{t=0}^{R-1} x[d + t*D] * W_R^{r t} )
- *                                  * W_L^{d r} ] * W_D^{d u}
+ * Backward: the conjugate twiddles (sign +1), not scaled, with a map of its own, to be
+ * compared with the plain inverse on its own.
  *
- * so stage work at slot pair (d, r):
- *   legs      x[d + t*D],  t in [0,R)          leg stride  = D
- *   butterfly y_r = sum_t x[d+t*D] * W_R^{rt}
- *   twiddle   y_r *= W_L^{d*r}                 (W_L = e^{sgn*2*pi*i/L})
- *   store     slot d + r*D  (same slot set the legs came from: in-place)
- * then recurse on each length-D block. The output lands digit-reversed:
- * decomposing k least-significant-first along the chain (r0 = k mod R0,
- * u = k/R0, r1 = u mod R1, ...), the FIRST stage's digit is the MOST
- * significant position digit:
- *
- *   pos(k) = r0*(N1/R0) + r1*(N1/(R0*R1)) + ... + r_{m-1}*1
- *
- * On the 2D plane z[2*(i*N2 + j)] every i-unit scales by N2 complex:
- * leg stride D*N2, block stride L*N2, d-groups at stride N2, and the
- * column index j is the vector/count axis (unit complex stride).
- *
- * ── THE TWO FACTS THE SIMULATOR EXISTS TO PIN ──
- * 1. The twiddle W_L^{d r} depends on (r, d) ONLY — never on the column j
- *    and never on the block base. This is the broadcast-record (z-T1S)
- *    admissibility fact the t2c kernels are built on: one record per
- *    (d, leg), the same for the whole column loop.
- * 2. The last stage has D = 1 ⇒ W_L^{d r} = 1: it is the twiddle-free
- *    n1 shape. A single-stage chain (N1 <= codelet radix) is served by the
- *    n1 kernels with Ls = N2 and no new emission.
- *
- * Row pass in this simulator: a naive N2-point DFT per row, NATURAL output
- * — it isolates the column-pass algebra. The production row pass is the K=1
- * IL engine and carries its own per-plan contract.
- *
- * Direction: bwd = conjugated twiddles (sign +1), unscaled, own map, gated
- * against the naive inverse independently (per-direction law).
- *
- * Scope: chain radices are the cil codelet set {4,8,16,32,64}; N1 =
- * product of the chain; N2 any >= 1 (the kernels' count contract is
- * ANY >= 1 via the VEX-128 odd tail).
+ * The chain radices are those of the column kernels, N1 is the product of the chain, and N2
+ * is any length from 1.
  */
 #ifndef VFFT_IL2D_PROTO_H
 #define VFFT_IL2D_PROTO_H
@@ -60,23 +60,24 @@
 #include <math.h>
 #include <stddef.h>
 
+//! The most stages of a chain in the model.
 #define IL2D_MAX_STAGES 8
 
-/* one in-place DIF stage over every length-L block of every column.
- * z = interleaved plane, N1 x N2 complex; L = current block length,
- * R = stage radix; sgn = -1.0 fwd, +1.0 bwd. Scalar on purpose. */
+/*! Runs one stage in place over every block of length L of every column. z is the
+ *  interleaved plane of N1 x N2 complex values; L is the length of a block and R the radix of
+ *  the stage; sgn is -1.0 forward and +1.0 backward. Scalar on purpose. */
 static void il2d_sim_col_stage(double *z, int N1, int N2,
                                int L, int R, double sgn)
 {
     const int D = L / R;
     const double pi = VFFT_PI;
-    /* scratch for one butterfly's R legs (R <= 64) */
+    //! The room for the R legs of one butterfly; R is at most 64.
     double yr[64], yi[64];
     int b, d, j, t, r;
-    for (b = 0; b < N1; b += L) {                 /* block base (i units)  */
-        for (d = 0; d < D; d++) {                 /* twiddle-bearing digit */
-            for (j = 0; j < N2; j++) {            /* column = count axis   */
-                /* butterfly: y_r = sum_t x[d + t*D] * W_R^{r t} */
+    for (b = 0; b < N1; b += L) {      //! the base of a block, in units of i
+        for (d = 0; d < D; d++) {      //! the digit that the twiddle depends on
+            for (j = 0; j < N2; j++) { //! the column: the count axis
+                //! The butterfly: y_r = sum_t x[d + t D] W_R^(r t).
                 for (r = 0; r < R; r++) {
                     double sr = 0.0, si = 0.0;
                     for (t = 0; t < R; t++) {
@@ -88,7 +89,7 @@ static void il2d_sim_col_stage(double *z, int N1, int N2,
                         sr += z[idx] * c - z[idx + 1] * s;
                         si += z[idx] * s + z[idx + 1] * c;
                     }
-                    /* stage twiddle W_L^{d r} — depends on (d, r) only */
+                    //! The twiddle of the stage, W_L^(d r): it depends on (d, r) only.
                     {
                         const double a = sgn * 2.0 * pi * (double)(d * r)
                                          / (double)L;
@@ -97,7 +98,7 @@ static void il2d_sim_col_stage(double *z, int N1, int N2,
                         yi[r] = sr * s + si * c;
                     }
                 }
-                /* same-slot stores: slot d + r*D of this block */
+                //! The stores, to the slots d + r D of this block: where the legs came from.
                 for (r = 0; r < R; r++) {
                     const size_t idx =
                         2 * ((size_t)(b + d + r * D) * N2 + j);
@@ -109,8 +110,8 @@ static void il2d_sim_col_stage(double *z, int N1, int N2,
     }
 }
 
-/* full column pass: chain[0..nf) applied at shrinking L; returns 0, or -1
- * if the chain does not multiply to N1. */
+/*! Runs the whole column pass: the chain[0..nf), at a length L that shrinks. Returns 0, or -1
+ *  when the product of the chain is not N1. */
 static int il2d_sim_col_pass(double *z, int N1, int N2,
                              const int *chain, int nf, double sgn)
 {
@@ -125,8 +126,9 @@ static int il2d_sim_col_pass(double *z, int N1, int N2,
     return 0;
 }
 
-/* output row map: k (natural frequency) -> plane row (scrambled position).
- * First stage's digit = most significant position digit (derivation above). */
+/*! Returns the row of the plane that holds the natural frequency k: its position in the
+ *  scrambled order. The digit of the first stage is the most significant digit of the
+ *  position, as derived in the file header. */
 static int il2d_sim_row_pos(int k, int N1, const int *chain, int nf)
 {
     int pos = 0, w = N1, s;
@@ -139,7 +141,7 @@ static int il2d_sim_row_pos(int k, int N1, const int *chain, int nf)
     return pos;
 }
 
-/* naive N2-point DFT per row, natural output, out-of-place row buffer. */
+//! Runs a plain DFT of N2 points on each row, with natural output, through a row buffer.
 static void il2d_sim_row_pass(double *z, int N1, int N2, double sgn)
 {
     const double pi = VFFT_PI;
@@ -163,16 +165,17 @@ static void il2d_sim_row_pass(double *z, int N1, int N2, double sgn)
     }
 }
 
-/* the composed simulator: column DIF pass (scrambled-i) + naive rows
- * (natural-j). Output element (ki, kj) of the DFT sits at plane position
- * (il2d_sim_row_pos(ki), kj). sgn = -1 fwd, +1 bwd (unscaled). */
+/*! Runs the model of the 2D transform: the column pass, which leaves the first axis in
+ *  scrambled order, and plain rows, in natural order. The element (ki, kj) of the DFT is at
+ *  the position (il2d_sim_row_pos(ki), kj) of the plane. sgn is -1 forward and +1
+ *  backward; the result is not scaled. */
 static int il2d_sim_2d(double *z, int N1, int N2,
                        const int *chain, int nf, double sgn)
 {
-    if (N2 > 4096) return -1;                 /* row scratch bound */
+    if (N2 > 4096) return -1; //! the room of the row buffer
     if (il2d_sim_col_pass(z, N1, N2, chain, nf, sgn)) return -1;
     il2d_sim_row_pass(z, N1, N2, sgn);
     return 0;
 }
 
-#endif /* VFFT_IL2D_PROTO_H */
+#endif // VFFT_IL2D_PROTO_H

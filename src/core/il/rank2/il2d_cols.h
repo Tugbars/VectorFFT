@@ -1,38 +1,32 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il2d_cols.h - native IL 2D: the column-chain machinery.
+/*!
+ * @file il2d_cols.h
+ * @brief The column pass of the interleaved plans: its chains, its twiddle tables, and the
+ *        walks that run it.
  *
- * The chain enumerator, the twiddle-table builders, and the column-pass
- * kernels that execute and the create-time races both serve through.
+ * What is here: the pieces that take everything they need as arguments. The listing of the
+ * candidate chains of a length, and their kernels; the building of the tables; and the walks
+ * over the columns: the whole plane, a range of columns, the banded walk, natural order, and
+ * the Bluestein of the column axis. An execute and the races of a create run the same walks.
  *
- * WHAT IS HERE, AND WHAT DELIBERATELY IS NOT
- * ------------------------------------------
- * Here: the pieces that take their inputs as explicit arguments - chain
- * enumeration and resolution, table construction, and the column walkers
- * (wide, ranged, banded, natural, Bluestein).
+ * What is not here, on purpose; both are in il/rank2/il2d_tier.h:
+ * @verbatim
+ *   the races   _il2d_race_chains, _il2d_axis_race, _il2d_real_wlrace and the races of the
+ *               threaded forms. They carry the rules of a create and the recording, and
+ *               belong with the writing of the wisdom store, not with the kernels.
+ *   the plan    Anything that reads a plan structure (_il2d_real_wl_cut reads h->N,
+ *               h->il2d_col.nst and h->il2d_col.L).
+ * @endverbatim
+ * Forward declarations. The chain builders call _il2d_build_tables, which is defined at the
+ * end of this file, and the Bluestein builder calls back into the column pass.
  *
- * NOT here, and not by oversight (both live in il2d_tier.h):
- *   - the RACERS (_il2d_race_chains, _il2d_axis_race, _il2d_real_wlrace,
- *     the MT races). They carry the create-time protocol and the banking, and
- *     they belong with the wisdom write path, not with the kernels.
- *   - anything that dereferences a plan (_il2d_real_wl_cut reads h->N,
- *     h->il2d_col.nst and h->il2d_col.L).
- *
- * FORWARD DECLARATIONS
- * --------------------
- * the chain builders call _il2d_build_tables, which is defined at the bottom of
- * this file, and the Bluestein builder calls back into the column pass;
- * forward declarations resolve both.
- *
- * ON THE POOL
- * -----------
- * The candidate pool is complete: VFFT_IL2D_POOL_MAX is its storage, above
- * the largest pool in reach (170, at N1 = 8640; past the reach 720, at
- * N1 = 196560, up to N1 = 200000), and the race takes it in
- * heats (il2d_tier.h). Were the storage ever exceeded the drop is LOGGED -
- * the no-silent-caps law. A truncated pool is a biased pool (the enumerator
- * walks the largest radices first, so a cut drops the small-radix openings),
- * and a cut that trims quietly would skew every verdict that followed it.
+ * The candidates are complete. VFFT_IL2D_POOL_MAX is the room for them, above the most
+ * chains that a length in reach has (720, at N1 = 196560, for lengths up to 200000), and the
+ * race takes them in heats (il/rank2/il2d_tier.h). If the room were ever passed, the chains
+ * left out would be reported, and not dropped without a word. A list that is cut is a biased
+ * list: the listing goes through the largest radices first, so a cut leaves out the chains
+ * that open with small radices, and every result after it would be skewed.
  */
 #ifndef VFFT_TRANSFORMS_FFT2D_IL2D_COLS_H
 #define VFFT_TRANSFORMS_FFT2D_IL2D_COLS_H
@@ -41,50 +35,55 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "il2p.h"             /* vfft_il2p_fn, the t2c/n1c kernel resolvers */
-#include "il2d_col.h"         /* VFFT_IL_SCR_PAD, the natural pass's own row pitch */
-#include "tw_exact.h"         /* once-rounded cos/sin(2*pi*p/n) for the column tables */
-#include "fft2d_real_il.h"    /* _il2d_row_cmul, used by the Bluestein pass */
-#include "common/support/diag.h"     /* _vfft_warn - the chain builder refuses loudly */
+#include "il2p.h"                // vfft_il2p_fn, and the lookups of the column kernels
+#include "il2d_col.h"            // VFFT_IL_SCR_PAD, and the row pitch of the natural pass
+#include "tw_exact.h"            // cos and sin of 2 pi p / n, rounded once, for the tables
+#include "fft2d_real_il.h"       // _il2d_row_cmul, for the Bluestein pass
+#include "common/support/diag.h" // _vfft_warn: the chain builder reports what it refuses
 
-/* ── native IL 2D c2c: column-chain builders
- * (docs/roadmap/fft2d_il_c2c_design.md).
- * _il2d_enum_rec: every ordered composition of N1 over the t2c/n1c radix
- * set (within VFFT_IL2D_CHAIN_REACH stages, past it at the fewest stages
- * that compose N1; every one) -- THE candidate pool; the race picks, wisdom
- * banks. _il2d_env_chain: the VFFT_IL2D_CHAIN pin, and nothing else (a
- * chain is raced, never derived). A chain's stages 0..m-2 resolve t2c
- * pairs, the last resolves the n1c pair.
- * _il2d_build_tables: per t2c stage, the d-major record table — per digit
- * d in [0,D), per leg r in 1..R-1, the t2c record [Re w, Im w] (il_isa.h)
- * for w = e^{sgn*2*pi*i*(d*r)/L} (fwd sgn=-1; bwd table CONJUGATED — the
- * kernels are shape-identical, conj is table-side, never text
- * derivation). Algebra simulator-proven: src/core/oop/il2d_proto.h. */
+/*!
+ * @brief Builds the twiddle tables of a chain (defined at the end of the file).
+ *
+ * The chains. _il2d_enum_rec lists every ordered way to write N1 as a product of the column
+ * radices, within VFFT_IL2D_CHAIN_REACH stages, or, for a length with none there, at the
+ * fewest stages that give N1. Those are the candidates: the race picks one, and the wisdom
+ * store records it. _il2d_env_chain reads the chain that VFFT_IL2D_CHAIN forces, and nothing
+ * else: a chain is raced, and never derived by a rule. The stages 0 .. m-2 of a chain take
+ * the kernels with twiddles (t2c), and the last one the kernel without (n1c).
+ *
+ * The tables. For each stage with twiddles, one record for each digit d in [0, D) and each
+ * leg r in 1 .. R-1: the pair [Re w, Im w] (il/isa/il_isa.h) of
+ * w = e^(sign 2 pi i d r / L). Forward, the sign is -1; the backward table is the conjugate.
+ * The kernels of the two directions have the same shape: the conjugation is in the table.
+ * il/rank2/il2d_proto.h is a scalar model of this algebra.
+ */
 static int _il2d_build_tables(int N1, int nst, const int *Rs, int *Ls,
                               vfft_real **tf, vfft_real **tb);
 
-/* ── the RADER STAGE at stage 0 of a column chain (il_rader_stage.h) ─────
- * A first radix at or above VFFT_IL2D_RADER_MIN is a prime above the kernel
- * pool, served by the Rader engine over the plane's columns: f[0] = b[0] =
- * NULL, tf[0] / tb[0] = the engine's direction tags. The walkers reach it
- * through these hooks, tentative here and installed by il_rader_stage.h (a
- * translation unit without it builds no such chain: the resolver refuses). */
+/* A Rader stage at stage 0 of a column chain (il/rank1/il_rader_stage.h). A first radix at or
+ * above VFFT_IL2D_RADER_MIN is a prime above the kernels, and the Rader engine serves it
+ * over the columns of the plane: f[0] and b[0] are NULL, and tf[0] and tb[0] are the
+ * direction tags of the engine. The walks reach the engine through the hooks below, which
+ * are only declared here; il_rader_stage.h sets them. A translation unit without that file
+ * builds no such chain: the lookup of the kernels refuses it. */
 #define VFFT_IL2D_RADER_MIN 48
-/* a Rader radix: odd and above the pool (64 is a kernel radix; every prime above 47 is odd) */
+/*! Tells a Rader radix: odd, and above the kernels. 64 is a kernel radix, and every prime
+ *  above 47 is odd. */
 #define VFFT_IL2D_RADER_RADIX(R) ((R) >= VFFT_IL2D_RADER_MIN && ((R) & 1))
-/* run stage 0 over digits [d0, d0 + nd) and lanes [sk, sk + w) of src (row
- * pitch spitch) into lanes [dk, dk + w) of dst (row pitch dpitch): digit d's
- * p rows are l * D0 + d; the direction is the tag's */
+/*! Runs stage 0 over the digits [d0, d0 + nd) and the lanes [sk, sk + w) of src, with row
+ *  pitch spitch, into the lanes [dk, dk + w) of dst, with row pitch dpitch. The p rows of
+ *  digit d are the rows l D0 + d. The tag gives the direction. */
 static void (*_il2d_rd0_hook)(const void *tab, const vfft_real *src, size_t spitch, vfft_real *dst,
                               size_t dpitch, size_t sk, size_t dk, size_t w, size_t d0, size_t nd);
-static int (*_il2d_rd0_ok_hook)(int p);      /* p is a prime the engine serves (p - 1 chains) */
-static void (*_il2d_rd0_free_hook)(void *rd);
-/* a direction tag for a table set whose stage 0 is the prime p at N1: a small block
- * (vfft_aligned_alloc) naming the engine the column build attached for this (p, N1),
- * freed with the set's tables like any table; NULL = no engine attached (the set does
- * not build) */
+static int (*_il2d_rd0_ok_hook)(int p);       //!< 1 = the engine serves the prime p
+static void (*_il2d_rd0_free_hook)(void *rd); //!< frees an engine
+/*! Returns a direction tag for a set of tables whose stage 0 is the prime p at N1: a small
+ *  block (vfft_aligned_alloc) that names the engine which the column builder attached for
+ *  this (p, N1). It is freed with the tables of the set, as any table is. NULL = no engine
+ *  is attached, and the set is not built. */
 static void *(*_il2d_rd0_tag_hook)(int N1, int p, int bwd);
 
+//! Returns the product of the m radices of a chain.
 static long _il2d_chain_prod(const int *Rs, int m)
 {
     long p = 1;
@@ -94,7 +93,8 @@ static long _il2d_chain_prod(const int *Rs, int m)
     return p;
 }
 
-/* resolve a chain's kernel pairs: mids = t2c, last = n1c. */
+/*! Finds the kernels of a chain, forward and backward: with twiddles (t2c) for every stage
+ *  but the last, without (n1c) for the last. Returns 0 when a kernel is missing. */
 static int _il2d_resolve(const int *Rs, int m, vfft_il2p_fn *ff,
                          vfft_il2p_fn *fb)
 {
@@ -102,8 +102,9 @@ static int _il2d_resolve(const int *Rs, int m, vfft_il2p_fn *ff,
     for (s = 0; s < m; s++)
     {
         const int last = (s == m - 1);
+        //! A Rader stage has no kernel: the builder attaches the engine.
         if (s == 0 && VFFT_IL2D_RADER_RADIX(Rs[0]))
-        {   /* the Rader stage: no kernel; the builder attaches the engine */
+        {
             if (!_il2d_rd0_ok_hook || !_il2d_rd0_ok_hook(Rs[0]))
                 return 0;
             ff[0] = fb[0] = NULL;
@@ -117,10 +118,10 @@ static int _il2d_resolve(const int *Rs, int m, vfft_il2p_fn *ff,
     return 1;
 }
 
-/* the per-stage FORM list: "b48.-.b84" = one name per
- * stage, "-" = the stage's single form; installs the named kernels over the
- * resolved defaults. A name that is not a form of that stage's radix, or a
- * list of the wrong length, refuses (the validator is the law). */
+/*! Applies the kernel forms of the stages: "b48.-.b84" has one name for each stage, and "-"
+ *  stands for a stage with one form only. The named kernels take the place of the default
+ *  ones. Returns 0 when a name is no form of the radix of its stage, or when the list has
+ *  another length than the chain. */
 static int _il2d_apply_forms(const int *Rs, int m, const char *forms,
                              vfft_il2p_fn *ff, vfft_il2p_fn *fb)
 {
@@ -152,36 +153,34 @@ static int _il2d_apply_forms(const int *Rs, int m, const char *forms,
             fb[s] = b;
         }
     }
-    return *p == 0; /* exactly m names */
+    return *p == 0; //! exactly m names
 }
 
-/* ordered compositions of N1 over the codelet radices within the reach
- * (VFFT_IL2D_CHAIN_REACH stages; an N1 with none there: the fewest stages
- * that compose it, up to VFFT_IL2D_CHAIN_MAX), all of them (stored up to
- * VFFT_IL2D_POOL_MAX, planning/policy_il.h). The recursion is
- * _il2d_enum_rec_to, the reach its body _il2d_enum_rec_body; the entry below
- * them is what callers reach, and it enforces the no-silent-caps law
- * ITSELF, so no caller has to remember to warn. */
-/* the column radices with an n1c kind and NO t2c kind (the registry's two
- * lists differ by exactly these): legal only as the closing stage */
+/* The listing of the chains: every ordered way to write N1 as a product of the column radices
+ * within the reach (VFFT_IL2D_CHAIN_REACH stages; for a length with none there, the fewest
+ * stages that give it, up to VFFT_IL2D_CHAIN_MAX), stored up to VFFT_IL2D_POOL_MAX
+ * (il/planning/policy_il.h). _il2d_enum_rec_to is the recursion, _il2d_enum_rec_body applies
+ * the reach, and _il2d_enum_rec is what callers use: it reports a list that did not fit
+ * itself, so that no caller has to remember to. */
+
+/*! Tells a column radix that has a kernel without twiddles and none with: the two lists of
+ *  the kernel registry differ by exactly these. Such a radix can only close a chain. */
 static int _il2d_pool_closing_only(int R)
 {
     return R == 2 || R == 6 || R == 10 || R == 12 || R == 14 || R == 22 || R == 26;
 }
+//! The recursion: every chain of L from stage `depth` on, with at most maxd stages in all.
 static void _il2d_enum_rec_to(int L, int depth, int maxd, int *cur, int (*out)[8],
                               int *lens, int *n, int *dropped)
 {
 #define _IL2D_POOL_R(r) r,
     static const int POOL[] = { 64, 32, 16, 8, 4,
-                                /* odd radices: odd-N1 chains —
-                                 * emitted t2c/n1c kinds (t2c + n1c at
-                                 * every one); policy_il.h names the list */
+                                /* The odd radices (il/planning/policy_il.h), for an odd N1:
+                                 * each has a kernel with twiddles and one without them. */
                                 VFFT_IL2D_COL_ODD_RADICES(_IL2D_POOL_R)
-                                /* n1c-ONLY radices (no t2c kind): legal
-                                 * as the CLOSING stage alone -- the flat
-                                 * DIT's lone-2 leaf rule for columns
-                                 * (without them a 2 x prime column
-                                 * length has no chain: Bluestein) */
+                                /* The radices with no kernel with twiddles: legal as the
+                                 * last stage only. Without them a column length of
+                                 * 2 x prime has no chain, and takes the Bluestein. */
                                 26, 22, 14, 12, 10, 6, 2 };
 #undef _IL2D_POOL_R
     int p;
@@ -204,10 +203,9 @@ static void _il2d_enum_rec_to(int L, int depth, int maxd, int *cur, int (*out)[8
     for (p = 0; p < (int)(sizeof POOL / sizeof POOL[0]); p++)
         if (L % POOL[p] == 0)
         {
-            /* an n1c-only radix closes the chain or stays out: with no t2c
-             * kind it cannot be a mid stage, and the resolver would refuse
-             * the chain later anyway -- enumerating it would only fill the
-             * candidate cap with arrangements that never build */
+            /* A radix with no kernel with twiddles closes the chain or stays out. It cannot be
+             * an earlier stage, and the lookup of the kernels would refuse the chain later:
+             * listing it would only fill the room with chains that are never built. */
             if (_il2d_pool_closing_only(POOL[p]) && L != POOL[p])
                 continue;
             cur[depth] = POOL[p];
@@ -215,12 +213,11 @@ static void _il2d_enum_rec_to(int L, int depth, int maxd, int *cur, int (*out)[8
                               dropped);
         }
 }
-/* THE REACH (planning/policy_il.h VFFT_IL2D_CHAIN_REACH, 2026-11-18): every composition of L
- * from stage `depth` on (the stages before it are the caller's: the Rader prime at stage 0)
- * within the reach; an L with none there takes every composition at the fewest stages that
- * compose it, up to VFFT_IL2D_CHAIN_MAX -- at the next depth the pool holds exactly the
- * compositions of that many stages, since none has fewer. An L composed within the reach
- * keeps exactly that pool. */
+/*! Applies the reach (VFFT_IL2D_CHAIN_REACH, il/planning/policy_il.h): every chain of L from
+ *  stage `depth` on within the reach; the stages before `depth` are the caller's, such as the
+ *  Rader prime at stage 0. An L with no chain there takes every chain at the fewest stages
+ *  that give it, up to VFFT_IL2D_CHAIN_MAX: at the next depth the list holds exactly the
+ *  chains of that many stages, since none has fewer. */
 static void _il2d_enum_rec_body(int L, int depth, int *cur, int (*out)[8],
                                 int *lens, int *n, int *dropped)
 {
@@ -235,30 +232,32 @@ static void _il2d_enum_rec_body(int L, int depth, int *cur, int (*out)[8],
 }
 static void _il2d_enum_rec_w(int L, int depth, int *cur, int (*out)[8], int *lens, int *n, int *dropped,
                              int warn);
+//! Lists the candidate chains of L, and reports a list that did not fit.
 static void _il2d_enum_rec(int L, int depth, int *cur, int (*out)[8],
                            int *lens, int *n, int *dropped)
 {
     _il2d_enum_rec_w(L, depth, cur, out, lens, n, dropped, 1);
 }
-/* does a column of N1 chain at all: the pool _il2d_enum_rec builds (the Rader leaf where it applies) is not
- * empty -- asked by the four-step's ladder (k1_fourstep.h _k1fs_col_chainable), a test and not a build, so a
- * full pool is a yes and nothing is warned */
+/*! Tells whether a column of N1 has any chain: the list of _il2d_enum_rec, with a Rader stage
+ *  where it applies, is not empty. The four-step asks this of its splits
+ *  (_k1fs_col_chainable, il/rank1/k1_fourstep.h). It is a test and builds nothing, so a full
+ *  list is a yes, and nothing is reported. */
 static int _il2d_col_chains(int N1)
 {
-    static int cand[VFFT_IL2D_POOL_MAX][8];   /* planning side, one create at a time */
+    static int cand[VFFT_IL2D_POOL_MAX][8]; //! static: used in a create, one at a time
     static int cl[VFFT_IL2D_POOL_MAX];
     int cur[8], n = 0, dropped = 0;
     _il2d_enum_rec_w(N1, 0, cur, cand, cl, &n, &dropped, 0);
     return n > 0 || dropped > 0;
 }
+//! The same listing; with warn = 0 nothing is reported when the list does not fit.
 static void _il2d_enum_rec_w(int L, int depth, int *cur, int (*out)[8], int *lens, int *n, int *dropped,
                              int warn)
 {
-    /* THE LEAF CANDIDATES (docs/roadmap/rader_leaf_design.md section 13): an N1 whose
-     * part above the pool is one prime p (planning/policy_il.h) takes p as stage 0, the
-     * Rader stage, with the pool's compositions of N1 / p after it (the chain [p] alone
-     * at a prime N1) -- when the engine builds p (the hook). No other chain exists for
-     * such an N1 (the pool carries no p), so these ARE its pool. */
+    /* The chains with a Rader stage. An N1 whose part above the kernels is one prime p
+     * (il/planning/policy_il.h) takes p as stage 0, the Rader stage, with the chains of
+     * N1 / p after it, or the chain [p] alone for a prime N1, where the engine can build p.
+     * No kernel radix holds p, so such an N1 has no other chain than these. */
     const int rp = depth == 0 ? vfft_policy_il2d_rader_prime(L) : 0;
     if (rp && _il2d_rd0_ok_hook && _il2d_rd0_ok_hook(rp))
     {
@@ -285,17 +284,33 @@ static void _il2d_enum_rec_w(int L, int depth, int *cur, int (*out)[8], int *len
                    VFFT_IL2D_POOL_MAX, *dropped, L);
 }
 
-/* the column pass, shared by execute and the create-time chain race
- * (component-pinned timing: the race times exactly this).
- * fwd: stages 0..nst-1 (DIF, natural -> chain-digit-reversed comb).
- * bwd (reverse != 0): the HERMITIAN TRANSPOSE — stages nst-1..0, each a
- * PRE-twiddle conj stage (the t2c bwd kernels), CONSUMING the comb and
- * producing natural — the matched-roundtrip law (bwd eats the SAME
- * route's comb; any chain roundtrips, palindromic or not). */
-/* run stages [s_lo, s_hi) over a ROW RANGE of nrows rows starting at the
- * given base pointers (nrows = N1 for the wide walk, = the band width for
- * the banded walk; every block of a stage in [s_lo,s_hi) fits the range
- * by the cut derivation L_s | wl). reverse = the Hermitian bwd order. */
+/*!
+ * @brief Runs the stages [s_lo, s_hi) of a column chain over a range of rows.
+ *
+ * The column pass is the same code for an execute and for the chain race of a create, so the
+ * race times exactly what serves. Forward, the stages run from 0 to nst-1: decimation in
+ * frequency, from natural order to the scrambled order of the chain. Backward (reverse not
+ * 0) is the Hermitian transpose: the stages from nst-1 down to 0, each with its conjugate
+ * twiddle before its butterfly (the backward t2c kernels). It takes the scrambled order and
+ * gives natural order, so the backward pass undoes the forward pass of the same chain,
+ * whatever the chain.
+ *
+ * @param src      the first row of the range in the source
+ * @param dst      the first row of the range in the destination; the stages after the first
+ *                 run in place there
+ * @param nrows    the rows of the range: N1 for the whole plane, the width of a band for the
+ *                 banded walk. Every block of a stage in [s_lo, s_hi) fits in the range,
+ *                 because the cut of a banded walk is a stage whose L_s divides the band.
+ * @param pitch    the row pitch, in complex values
+ * @param cnt      the lanes: the complex values of a row that are transformed
+ * @param s_lo     the first stage
+ * @param s_hi     one past the last stage
+ * @param Rst      the radices of the chain
+ * @param Lst      the sub-lengths of the stages
+ * @param fns      the kernels of the direction
+ * @param tabs     the tables of the direction
+ * @param reverse  1 for the backward order
+ */
 static void _il2d_col_stages2(const vfft_real *src, vfft_real *dst, int nrows,
                               size_t pitch, size_t cnt, int s_lo,
                               int s_hi, const int *Rst, const int *Lst,
@@ -309,8 +324,9 @@ static void _il2d_col_stages2(const vfft_real *src, vfft_real *dst, int nrows,
         const int R = Rst[s], D = Lst[s] / R;
         const vfft_real *s0 = (si == s_lo) ? src : dst;
         int b;
+        //! A Rader stage at stage 0, over the lanes of the plane.
         if (s == 0 && !fns[0])
-        {   /* the Rader stage over the plane's lanes */
+        {
             _il2d_rd0_hook((const void *)tabs[0], s0, pitch, dst, pitch, 0, 0, cnt, 0, (size_t)D);
             continue;
         }
@@ -328,6 +344,7 @@ static void _il2d_col_stages2(const vfft_real *src, vfft_real *dst, int nrows,
     }
 }
 
+//! The same, with the lanes equal to the row pitch: whole rows.
 static void _il2d_col_stages(const vfft_real *src, vfft_real *dst, int nrows,
                              size_t rn, int s_lo, int s_hi,
                              const int *Rst, const int *Lst,
@@ -338,11 +355,13 @@ static void _il2d_col_stages(const vfft_real *src, vfft_real *dst, int nrows,
                       tabs, reverse);
 }
 
-/* ONE STAGE ACROSS TWO ROW PITCHES: stage s over nrows rows from src (row pitch spitch) into dst (row pitch dpitch),
- * cnt lanes. The stage kernels advance input and output by ONE pitch per digit, so two pitches are a caller loop over
- * the digits -- the table advanced one digit's records, (R - 1) t2c records (_il2d_build_tables' layout) -- as the
- * strip form's stage 0 (_il2d_col_pass_nat_strip). Same kernel, table and values as the block call: bitwise. Equal
- * pitches are the block call itself. The direction is the kernel set's and the table's. */
+/*! Runs one stage across two row pitches: stage s over nrows rows from src, with row pitch
+ *  spitch, into dst, with row pitch dpitch, for cnt lanes. A stage kernel steps its input
+ *  and its output by one pitch for each digit, so two pitches need a loop over the digits
+ *  here, with the table moved on by the records of one digit: (R - 1) records, in the layout
+ *  of _il2d_build_tables. It is the same kernel, the same table and the same values as the
+ *  call for a whole block: the same bits. With equal pitches it is that call. The kernels
+ *  and the table give the direction. */
 static void _il2d_col_stage_x(const vfft_real *src, size_t spitch, vfft_real *dst, size_t dpitch, int nrows,
                               size_t cnt, int s, const int *Rst, const int *Lst, vfft_il2p_fn const *fns,
                               vfft_real *const *tabs)
@@ -354,8 +373,9 @@ static void _il2d_col_stage_x(const vfft_real *src, size_t spitch, vfft_real *ds
         _il2d_col_stages2(src, dst, nrows, spitch, cnt, s, s + 1, Rst, Lst, fns, tabs, 0);
         return;
     }
+    //! A Rader stage takes the two pitches itself.
     if (s == 0 && !fns[0])
-    {   /* the Rader stage takes the two pitches itself */
+    {
         _il2d_rd0_hook((const void *)tabs[0], src, spitch, dst, dpitch, 0, 0, cnt, 0, (size_t)D);
         return;
     }
@@ -372,8 +392,9 @@ static void _il2d_col_stage_x(const vfft_real *src, size_t spitch, vfft_real *ds
                        (size_t)D * spitch, spitch, (size_t)D * dpitch, 1, cnt);
         }
 }
-/* stages [s_lo, s_hi) as _il2d_col_stages2 runs them, src at spitch and dst at dpitch: the first stage run crosses
- * the pitches (src -> dst), the others run in place on dst */
+/*! Runs the stages [s_lo, s_hi) as _il2d_col_stages2 does, with src at spitch and dst at
+ *  dpitch: the first stage that runs crosses the pitches, from src into dst, and the others
+ *  run in place on dst. */
 static void _il2d_col_stages_x(const vfft_real *src, size_t spitch, vfft_real *dst, size_t dpitch, int nrows,
                                size_t cnt, int s_lo, int s_hi, const int *Rst, const int *Lst,
                                vfft_il2p_fn const *fns, vfft_real *const *tabs, int reverse)
@@ -392,34 +413,44 @@ static void _il2d_col_stages_x(const vfft_real *src, size_t spitch, vfft_real *d
         _il2d_col_stages2(dst, dst, nrows, dpitch, cnt, s_lo + 1, s_hi, Rst, Lst, fns, tabs, 0);
 }
 
-/* ── the natural leaf's STAGING (il2d_natural_leaf_design.md) ─────────────
- * The leaf's R output rows sit N1/R rows apart — 2 MB at 2048x2048 — and
- * map to the same L1/L2 sets, so stored at their stride the R streams
- * evict each other line by line (3.4x the scrambled pass at 64 MB).
- * Staged, the leaf writes R contiguous rows into a per-worker block and
- * each row leaves as ONE sequential stream (non-temporal when aligned);
- * backward each natural row is copied in sequentially before the leaf
- * reads it. The kernels see the same values in the same order: bitwise
- * the strided leaf. `stage` NULL = the strided leaf: the callers that
- * carry no staging (the real tier, the 3D tier) and the threaded arm
- * whose raced verdict is the stride (nls=0). The staging's rows lie stp
- * complexes apart (the caller's: the natural pass's own pitch, il2d_col.h
- * VFFT_IL2D_NAT_PITCH, or the row itself). */
+/*!
+ * @brief Copies one row of w complex values, for the staging of the last stage in natural
+ *        order.
+ *
+ * Why the last stage is staged. Its R output rows lie N1 / R rows apart, which is megabytes
+ * on a large plane, and map to the same sets of the L1 and the L2: stored at their stride,
+ * the R streams throw one another out line by line, and the pass is several times slower
+ * than the scrambled pass on a plane past the caches. Staged, the last stage writes R rows
+ * one after another into a block of its worker, and each row then leaves as one sequential
+ * stream. Backward, each natural row is copied in sequentially before the stage reads it.
+ * The kernels see the same values in the same order: the same bits as the stage at its
+ * stride.
+ *
+ * A caller with stage = NULL runs the last stage at its stride: the walks that carry no
+ * staging (the real plans, the 3D plans), and the threaded form whose race chose the stride
+ * (nls=0). The rows of the staging lie stp complex values apart: the natural pass's own
+ * pitch (VFFT_IL2D_NAT_PITCH, il/rank2/il2d_col.h), or the row itself.
+ *
+ * nt = 1 says that the row is finished, because its row plan already ran in the staging: it
+ * is stored past the cache. Otherwise it is copied through the cache, and the row pass reads
+ * it back from the L2.
+ */
 static void _il2d_row_stream(vfft_real *dst, const vfft_real *src, size_t w, int nt)
-{   /* nt: the row is FINISHED (its plan ran in the staging) — bypass the
-     * cache; else a cached copy, the row phase reads it back from L2 */
+{
 #ifdef VFFT_FLOAT
     if (nt)
-        vfftf__copy(dst, src, 2 * w, 1);   /* whole ymm streamed when aligned, the last complex cached */
+        vfftf__copy(dst, src, 2 * w, 1); //! whole vectors past the cache where aligned
     else
         memcpy(dst, src, 2 * w * sizeof(vfft_real));
 #else
+    /* Two complex values in a store. The last value of an odd row goes alone: a store of four
+     * doubles there would write the first element of the next row. */
     if (nt && (((uintptr_t)dst | (uintptr_t)src) & 31) == 0)
-    {   /* two complex per store; an odd row's last complex goes alone (a
-         * 4-double store there would write the next row's first element) */
+    {
         size_t q = 0;
 #if defined(__AVX512F__)
-        if ((((uintptr_t)dst | (uintptr_t)src) & 63) == 0)   /* four complex per store where both rows sit on a 64-byte boundary */
+        //! Four complex values in a store, where both rows lie on a 64-byte boundary.
+        if ((((uintptr_t)dst | (uintptr_t)src) & 63) == 0)
             for (; q + 8 <= 2 * w; q += 8)
                 _mm512_stream_pd(dst + q, _mm512_load_pd(src + q));
 #endif
@@ -432,6 +463,8 @@ static void _il2d_row_stream(vfft_real *dst, const vfft_real *src, size_t w, int
         memcpy(dst, src, 2 * w * sizeof(vfft_real));
 #endif
 }
+/*! Sends the R rows of a finished block from the staging to their natural rows,
+ *  nrow0 + r nstride_rows, for the lanes [k_lo, k_lo + w). */
 static void _il2d_nat_stage_out(const vfft_real *stage, vfft_real *dst, size_t nrow0,
                                 size_t nstride_rows, int R, size_t rn, size_t k_lo, size_t w, size_t stp, int nt)
 {
@@ -441,15 +474,11 @@ static void _il2d_nat_stage_out(const vfft_real *stage, vfft_real *dst, size_t n
                          stage + 2 * (size_t)r * stp, w, nt);
     if (nt) _mm_sfence();
 }
-/* the gather into the staging: the block's R natural rows copied, one row
- * at a time (interleaving the rows' streams and prefetching the next row
- * were both measured 2026-10-06 at 2048x1024: no change -- the phase reads
- * the plane at the single-core DRAM roof already) */
-/* the scatter of a finished block to the rows (N1 - i) mod N1 of its natural
- * rows i = nrow0 + r*nstride_rows: THE BACKWARD THROUGH THE FORWARD'S WALK
- * (2026-10-06). The inverse DFT along the column axis is the forward DFT
- * with its output index negated, so a natural backward runs the forward's
- * shape and kernels and only this scatter's addressing differs. */
+/*! Sends a finished block to the rows (N1 - i) mod N1 of its natural rows
+ *  i = nrow0 + r nstride_rows: the backward transform through the walk of the forward one.
+ *  The inverse DFT along the column axis is the forward DFT with its output index negated,
+ *  so a natural backward pass runs the shape and the kernels of the forward one, and only
+ *  the addresses of this step differ. */
 static void _il2d_nat_stage_out_rev(const vfft_real *stage, vfft_real *dst, size_t nrow0,
                                     size_t nstride_rows, int R, size_t rn, size_t k_lo, size_t w, size_t stp,
                                     int nt, size_t N1)
@@ -463,6 +492,9 @@ static void _il2d_nat_stage_out_rev(const vfft_real *stage, vfft_real *dst, size
     }
     if (nt) _mm_sfence();
 }
+/*! Copies the R natural rows of a block into the staging, one row at a time. Mixing the
+ *  streams of the rows, and prefetching the next row, change nothing here: this phase
+ *  already reads the plane as fast as one core reads memory. */
 static void _il2d_nat_stage_in(vfft_real *stage, const vfft_real *src, size_t nrow0,
                                size_t nstride_rows, int R, size_t rn, size_t k_lo, size_t w, size_t stp)
 {
@@ -472,8 +504,9 @@ static void _il2d_nat_stage_in(vfft_real *stage, const vfft_real *src, size_t nr
                src + 2 * ((nrow0 + (size_t)r * nstride_rows) * rn + k_lo),
                2 * w * sizeof(vfft_real));
 }
-/* block b's leaf through the staging, lanes [k_lo, k_lo + w): the pre-leaf plane's rows lie sp complexes apart, the
- * staging's stp, the natural plane's rn */
+/*! Runs the last stage of block b through the staging, for the lanes [k_lo, k_lo + w). The
+ *  rows of the plane before the last stage lie sp complex values apart, those of the
+ *  staging stp, and those of the natural plane rn. */
 static void _il2d_nat_leaf_block_st(const vfft_real *from, vfft_real *to, int N1, size_t rn, size_t sp,
                                     int Rl, vfft_il2p_fn fn, const int *perm, size_t b,
                                     size_t k_lo, size_t w, size_t stp, int reverse, vfft_real *stage)
@@ -484,7 +517,8 @@ static void _il2d_nat_leaf_block_st(const vfft_real *from, vfft_real *to, int N1
     if (!reverse)
     {
         fn(from + coff, NULL, stage, NULL, NULL, NULL, sp, 0, stp, 0, w);
-        _il2d_nat_stage_out(stage, to, nrow0, nstride_rows, Rl, rn, k_lo, w, stp, 0);   /* the rows come later: cached */
+        //! The rows run later: through the cache.
+        _il2d_nat_stage_out(stage, to, nrow0, nstride_rows, Rl, rn, k_lo, w, stp, 0);
     }
     else
     {
@@ -492,14 +526,14 @@ static void _il2d_nat_leaf_block_st(const vfft_real *from, vfft_real *to, int N1
         fn(stage, NULL, to + coff, NULL, NULL, NULL, stp, 0, sp, 0, w);
     }
 }
-/* the NATURAL leaf over a BLOCK RANGE [blo, bhi) (natural x MT): fwd
- * SCATTERS block b's R rows from the pre-leaf scratch to natural rows
- * perm[b*R] + r*(N1/R); bwd GATHERS them back into the scratch's comb.
- * Blocks own disjoint natural row sets (perm is a bijection), so any block
- * partition is a pure map => MT == ST bitwise. fwd: from = scratch, to =
- * dst plane; bwd: from = natural src, to = scratch. sp: the scratch's row
- * pitch (the natural plane's is rn); the staging, where given, lies at it
- * too. */
+/*! Runs the last stage in natural order over the blocks [blo, bhi). Forward, it sends the R
+ *  rows of block b from the plane before the last stage to the natural rows
+ *  perm[b R] + r (N1 / R); backward, it gathers them back into that plane, in the scrambled
+ *  order of the chain. The blocks own separate sets of natural rows, because perm is a
+ *  one-to-one map: so any split of the blocks over threads gives the same bits as one
+ *  thread. Forward, `from` is the scratch plane and `to` the destination; backward, `from`
+ *  is the natural source and `to` the scratch. sp is the row pitch of the scratch (that of
+ *  the natural plane is rn); the staging, where one is given, lies at sp as well. */
 static void _il2d_nat_leaf_range(const vfft_real *from, vfft_real *to, int N1,
                                  size_t rn, size_t sp, int Rl, vfft_il2p_fn fn,
                                  const int *perm, size_t blo, size_t bhi,
@@ -526,10 +560,9 @@ static void _il2d_nat_leaf_range(const vfft_real *from, vfft_real *to, int N1,
     }
 }
 
-/* Column sub-range variant: run the whole chain over columns [k_lo,k_hi)
- * only. Columns are independent across EVERY stage (the strip axis the
- * single-thread walk already uses), so this is a pure loop restriction —
- * bit-identical to the full pass, and the unit of the MT strip arm. */
+/*! Runs the whole chain over the columns [k_lo, k_hi) only. The columns are independent in
+ *  every stage, so this only limits the loops: the same bits as the whole pass. It is the
+ *  unit of work of the threaded strips. */
 static void _il2d_col_pass_range(const vfft_real *src, vfft_real *dst, int N1,
                                  size_t rn, size_t k_lo, size_t k_hi,
                                  int nst, const int *Rst, const int *Lst,
@@ -546,8 +579,9 @@ static void _il2d_col_pass_range(const vfft_real *src, vfft_real *dst, int N1,
         const int R = Rst[s], D = Lst[s] / R;
         const vfft_real *s0 = (si == 0) ? src : dst;
         int b;
+        //! A Rader stage at stage 0, over the lanes [k_lo, k_hi).
         if (s == 0 && !fns[0])
-        {   /* the Rader stage over lanes [k_lo, k_hi) */
+        {
             _il2d_rd0_hook((const void *)tabs[0], s0, rn, dst, rn, k_lo, k_lo, w, 0, (size_t)D);
             continue;
         }
@@ -564,11 +598,12 @@ static void _il2d_col_pass_range(const vfft_real *src, vfft_real *dst, int N1,
     }
 }
 
-/* the SCRAMBLED chain over one strip [k, k + w) through a strip-pitched scratch (the dense arm the
- * natural chain has in _il2d_col_pass_nat_strip, for the scrambled class, 2026-10-15): the strip
- * copied into scr (pitch w, in L2), the plain walker in place there, the strip copied back. The rows
- * land where the in-place walk puts them and the kernels see the same values, so the output is
- * bitwise the plane form's; the two copies are strip-sized. */
+/*! Runs a scrambled chain over one strip [k, k + w) through a scratch with the pitch of the
+ *  strip: the dense form that _il2d_col_pass_nat_strip is for a natural chain. The strip is
+ *  copied into scr, with row pitch w, which fits the L2; the plain walk runs in place there;
+ *  and the strip is copied back. The rows land where the walk in place puts them, and the
+ *  kernels see the same values: the same bits as the walk on the plane. The two copies are
+ *  the size of a strip. */
 static void _il2d_col_pass_scr_strip(const vfft_real *src, vfft_real *dst, int N1, size_t rn, size_t k, size_t w,
                                      int nst, const int *Rst, const int *Lst, vfft_il2p_fn const *fns,
                                      vfft_real *const *tabs, int reverse, vfft_real *scr)
@@ -583,6 +618,7 @@ static void _il2d_col_pass_scr_strip(const vfft_real *src, vfft_real *dst, int N
         memcpy(dst + 2 * (r * rn + k), scr + 2 * r * w, 2 * w * sizeof(vfft_real));
 }
 
+//! Runs the whole chain over the plane in tiles of wc columns; wc = 0 or above rn is one tile.
 static void _il2d_col_pass(const vfft_real *src, vfft_real *dst, int N1,
                            size_t rn, size_t wc, int nst, const int *Rst,
                            const int *Lst, vfft_il2p_fn const *fns,
@@ -601,8 +637,9 @@ static void _il2d_col_pass(const vfft_real *src, vfft_real *dst, int N1,
             const int R = Rst[s], D = Lst[s] / R;
             const vfft_real *s0 = (si == 0) ? src : dst;
             int b;
+            //! A Rader stage at stage 0, over the lanes of the tile.
             if (s == 0 && !fns[0])
-            {   /* the Rader stage over the tile's lanes */
+            {
                 _il2d_rd0_hook((const void *)tabs[0], s0, rn, dst, rn, k0, k0, w, 0, (size_t)D);
                 continue;
             }
@@ -621,16 +658,15 @@ static void _il2d_col_pass(const vfft_real *src, vfft_real *dst, int N1,
     }
 }
 
-/* THE ENV PIN, and nothing else. VFFT_IL2D_CHAIN="64.16" (dot-separated
- * radices, product == N1) is the raced axis's escape hatch: env BEATS
- * wisdom and never banks. Returns 1 with Rs/nst/ff/fb filled, 0 when the
- * variable is unset OR names an invalid chain (warned LOUDLY) -- and 0
- * means the caller RACES, exactly as it would with no pin.
+/*! Reads the chain that the environment forces, and nothing else. VFFT_IL2D_CHAIN="64.16",
+ *  radices joined by dots with the product N1, is the way to set the chain by hand: it beats
+ *  the wisdom store, and its result is never recorded. Returns 1 with Rs, nst, ff and fb
+ *  filled; 0 when the variable is not set, or names a chain that is not valid, which is
+ *  reported. On 0 the caller races, exactly as it would with no variable.
  *
- * There is no greedy fallback: never a heuristic, always wisdom. A
- * one-candidate cell goes through the same race as any other and BANKS; a
- * race with no buildable arm has no chain and falls to Bluestein or
- * refuses; every tier installs the Bluestein chain provider. */
+ *  There is no chain by a rule to fall back on. A length with one candidate goes through
+ *  the same race as any other, and is recorded. A race in which no candidate can be built
+ *  has no chain: the axis takes the Bluestein, or the create refuses. */
 static int _il2d_env_chain(int N1, int *Rs, vfft_il2p_fn *ff,
                            vfft_il2p_fn *fb, int *nst)
 {
@@ -669,22 +705,21 @@ static int _il2d_env_chain(int N1, int *Rs, vfft_il2p_fn *ff,
     return 0;
 }
 
-/* ── NATURAL n1 (struct comment at vfft_ilcol_t.nat, il2d_col.h) ──────
- * The perm builder: the chain's comb is the mixed-radix digit reversal;
- * the exact digit convention is settled EMPIRICALLY at create — both
- * peel orders are built and the one satisfying the block-affine
- * property is kept; neither fitting refuses the create LOUDLY. */
+/*! Builds the permutation of natural order: perm[j] is the natural row of row j in the
+ *  scrambled order of the chain, which is a digit reversal in the mixed radices of the
+ *  chain. Returns NULL when the result fails the two properties that the redirection of the
+ *  last stage needs (see inside), or when memory runs out: the create then refuses, and
+ *  never serves a wrong order. */
 static int *_il2d_nat_perm(const int *Rs, int nst, int N1)
 {
-    /* SAME-SLOT DIF: stage s deposits the frequency digit
-     * f_s = (f / prod_{u<s} R_u) mod R_s at row-weight D_s = L_s/R_s,
-     * so scr row j = sum f_s * D_s, and inverting (the D_s are the
-     * nested mixed-radix weights of j):
-     *     perm[j] = sum_s ((j / D_s) mod R_s) * prod_{u<s} R_u.
-     * The leaf (D=1) contributes (j mod R_leaf) * (N1/R_leaf) — the
-     * block-affine property the OLs redirection needs, asserted below
-     * together with bijectivity (a wrong derivation refuses create,
-     * never serves silently). */
+    /* Each stage leaves its digit in the same slot. Stage s puts the frequency digit
+     * f_s = (f / prod_{u<s} R_u) mod R_s at the row weight D_s = L_s / R_s, so the row in
+     * scrambled order is j = sum f_s D_s. The D_s are the nested weights of j in the mixed
+     * radices, so inverting gives
+     *     perm[j] = sum_s ((j / D_s) mod R_s) prod_{u<s} R_u.
+     * The last stage (D = 1) gives (j mod R_last) (N1 / R_last): within a block of the last
+     * stage, the natural rows are one stride apart. The redirection needs that, and it is
+     * checked below, together with perm being one-to-one. */
     int *perm = (int *)malloc((size_t)N1 * sizeof(int));
     int D[8], W[8];
     int s2, j, L = N1, w = 1;
@@ -695,8 +730,9 @@ static int *_il2d_nat_perm(const int *Rs, int nst, int N1)
     }
     for (s2 = 0; s2 < nst; s2++)
     {
+        //! No radix at this stage, as for a Bluestein or a turned axis: no permutation.
         if (Rs[s2] <= 0)
-        {   /* no stage radix (a Bluestein or turned axis carries none): no permutation */
+        {
             free(perm);
             return NULL;
         }
@@ -712,6 +748,7 @@ static int *_il2d_nat_perm(const int *Rs, int nst, int N1)
             nat += ((j / D[s2]) % Rs[s2]) * W[s2];
         perm[j] = nat;
     }
+    //! The two checks: the rows of a block one stride apart, and a one-to-one map.
     {
         const int Rl = Rs[nst - 1], stride = N1 / Rl;
         char *seen = (char *)calloc((size_t)N1, 1);
@@ -735,27 +772,27 @@ static int *_il2d_nat_perm(const int *Rs, int nst, int N1)
     return perm;
 }
 
-/* the natural column pass: standard stages, the LEAF redirected — fwd
- * stores block b's rows at perm[b*R] with OLs = (N1/R)*rn; bwd (the
- * Hermitian transpose, leaf first) GATHERS its legs from the natural
- * positions via Ls, the exact mirror. Unbanded, full plane. sp: the row
- * pitch of the pass's own buffers, the pre-leaf plane scr and the staging
- * (rn, or the natural pass's own pitch: il2d_col.h VFFT_IL2D_NAT_PITCH). */
+/*! The column pass in natural order, over the whole plane and without bands: the ordinary
+ *  stages, with the last stage redirected. Forward, the last stage stores the rows of block
+ *  b at perm[b R], with the output stride (N1 / R) rn. Backward, the Hermitian transpose
+ *  with the last stage first, it gathers its legs from the natural positions through the
+ *  input stride: the exact mirror. sp is the row pitch of the buffers that the pass owns,
+ *  the plane before the last stage (scr) and the staging: rn, or the pitch of
+ *  VFFT_IL2D_NAT_PITCH (il/rank2/il2d_col.h), the natural pass's own. */
 static void _il2d_col_pass_nat(const vfft_real *src, vfft_real *dst, int N1,
                                size_t rn, size_t sp, int nst, const int *Rst,
                                const int *Lst, vfft_il2p_fn const *fns,
                                vfft_real *const *tabs, int reverse,
                                const int *perm, vfft_real *scr, vfft_real *stage)
 {
-    /* fwd: stages 0..nst-2 run src -> scr (stage 0 is the OOP move,
-     * the rest in place on scr); the LEAF reads scr and SCATTERS to
-     * dst (out-base perm[b*R], OLs = (N1/R)*rn). bwd mirrors: the leaf
-     * GATHERS from the natural src into scr's comb, mids run in place,
-     * and stage 0 writes scr -> dst (the kernels take separate bases —
-     * no extra copy pass anywhere). The scatter/gather NEVER shares a
-     * plane with the stages still reading it. The stage that moves
-     * between the caller's plane and scr crosses the two pitches
-     * (_il2d_col_stage_x). */
+    /* Forward: the stages 0 .. nst-2 run from src into scr (stage 0 moves the data out of
+     * place, and the others work in place on scr); the last stage reads scr and sends its
+     * rows to dst, at the output base perm[b R] with the stride (N1 / R) rn. Backward is the
+     * mirror: the last stage gathers from the natural src into scr, in the scrambled order;
+     * the middle stages run in place; and stage 0 writes from scr into dst. The kernels take
+     * separate bases for input and output, so there is no copy pass anywhere. The redirected
+     * stage never shares a plane with stages that still read it. The stage that moves
+     * between the caller's plane and scr crosses the two pitches (_il2d_col_stage_x). */
     const int Rl = Rst[nst - 1];
     if (!reverse)
     {
@@ -772,11 +809,10 @@ static void _il2d_col_pass_nat(const vfft_real *src, vfft_real *dst, int N1,
     }
 }
 
-/* the natural pass over a COLUMN RANGE [k_lo, k_hi) — the STRIP arm of
- * natural x MT. Every stage, the leaf included, is
- * column-independent, so a strip is a pure loop restriction of
- * _il2d_col_pass_nat: same bases + 2*k_lo, count = k_hi - k_lo; the
- * scratch plane is shared but the columns are disjoint. */
+/*! The natural pass over a range of columns [k_lo, k_hi): the strips of the threaded natural
+ *  form. Every stage, the last one included, treats the columns independently, so a strip
+ *  only limits the loops of _il2d_col_pass_nat: the same bases moved by 2 k_lo, and
+ *  k_hi - k_lo lanes. The scratch plane is shared, but the columns are separate. */
 static void _il2d_col_pass_nat_range(const vfft_real *src, vfft_real *dst,
                                      int N1, size_t rn, size_t k_lo,
                                      size_t k_hi, int nst, const int *Rst,
@@ -798,8 +834,9 @@ static void _il2d_col_pass_nat_range(const vfft_real *src, vfft_real *dst,
         {
             const int R = Rst[s], D = Lst[s] / R;
             const vfft_real *s0 = (s == 0) ? src : scr;
+            //! A Rader stage at stage 0, over the lanes of the strip.
             if (s == 0 && !fns[0])
-            {   /* the Rader stage over the strip's lanes */
+            {
                 _il2d_rd0_hook((const void *)tabs[0], s0, rn, scr, rn, k_lo, k_lo, w, 0, (size_t)D);
                 continue;
             }
@@ -831,8 +868,9 @@ static void _il2d_col_pass_nat_range(const vfft_real *src, vfft_real *dst,
         {
             const int R = Rst[s], D = Lst[s] / R;
             vfft_real *out = (s == 0) ? dst : scr;
+            //! A Rader stage at stage 0, backward, over the lanes of the strip.
             if (s == 0 && !fns[0])
-            {   /* the Rader stage, backward, over the strip's lanes */
+            {
                 _il2d_rd0_hook((const void *)tabs[0], scr, rn, out, rn, k_lo, k_lo, w, 0, (size_t)D);
                 continue;
             }
@@ -846,36 +884,38 @@ static void _il2d_col_pass_nat_range(const vfft_real *src, vfft_real *dst,
     }
 }
 
-/* THE DENSE STRIP SCRATCH'S ROW PITCH, in complexes, for a strip of w lanes: w, and one cache line
- * more when a row of w complexes is a multiple of 512 B. At such a pitch the rows a radix-8 stage
- * touches (8 apart) lie a multiple of 4 KB apart -- one L1 set, one 4 KB alias class -- so whether the
- * scratch's stores stall the plane's loads is decided by where the two buffers happen to start (the
- * lane-major 64 x 256 batch at a 256-lane tile ran 0.98..1.52x the 32-lane tile by placement alone,
- * and 0.74..0.96x with the line; 2026-11-16). A narrower row keeps its pitch: there the line costs a
- * quarter or more of the scratch and bought nothing (8 and 16 lanes: 0.97..1.01x). Every builder of a
- * strip scratch sizes its rows for its widest strip plus the line (_il2d_scr_cap; VFFT_IL_SCR_PAD, one cache line
- * in complexes: il2d_col.h). */
+/*! Returns the row pitch of the dense strip scratch, in complex values, for a strip of w
+ *  lanes: w, and one cache line more where a row of w complex values is a multiple of 512
+ *  bytes. At such a pitch, the rows that a radix-8 stage touches, 8 rows apart, lie a
+ *  multiple of 4 KB apart: one set of the L1, and the same low 12 bits of the address.
+ *  Whether the stores to the scratch then stall the loads from the plane depends on where
+ *  the two buffers happen to start, so the same strip runs fast or half again as slow from
+ *  one placement to the next; with the line it is steadily faster. A narrower row keeps its
+ *  pitch: there the line would cost a quarter or more of the scratch, and gains nothing.
+ *  Every builder of a strip scratch sizes its rows for its widest strip and the line
+ *  (_il2d_scr_cap; VFFT_IL_SCR_PAD, il/rank2/il2d_col.h, is one cache line). */
 static inline size_t _il2d_scr_pitch(size_t w)
 {
     return (w * 2 * sizeof(vfft_real)) % 512 == 0 ? w + VFFT_IL_SCR_PAD : w;
 }
-/* the complexes a strip scratch's row is sized for: every strip up to swcap lanes, at its pitch */
+/*! Returns the complex values that a row of a strip scratch is sized for: every strip up to
+ *  swcap lanes, at its pitch. */
 static inline size_t _il2d_scr_cap(size_t swcap)
 {
     return swcap + VFFT_IL_SCR_PAD;
 }
 
-/* the natural pass over ONE STRIP [k, k+w) with a STRIP-PITCHED scratch:
- * scr is a dense N1 x w block (pitch sp = _il2d_scr_pitch(w)) that lives in L1/L2, so the digit
- * reversal is resolved in cache and the strip is written back in NATURAL order — in
- * place by construction (every row of the strip is read into scr before
- * any row of it is written). The stage kernels advance input and output by
- * ONE pitch per digit, so the pitch change of stage 0 (rn -> sp) is a caller
- * loop over the digits (OGs = 1, the table advanced one digit's records =
- * (R-1) t2c records, _il2d_build_tables' layout); the mids run in place on
- * scr at pitch sp; the leaf scatters scr -> dst (fwd) / gathers src -> scr
- * (bwd) through its separate strides. Same kernels, tables and values as
- * _il2d_col_pass_nat: the output is bitwise. Requires nst >= 2. */
+/*! The natural pass over one strip [k, k + w), through a scratch with the pitch of the strip.
+ *  scr is a dense block of N1 x w, with the row pitch sp = _il2d_scr_pitch(w), that stays in
+ *  the L1 or the L2: the reordering happens in cache, and the strip is written back in
+ *  natural order. It works in place, because every row of the strip is read into scr before
+ *  any row of it is written. A stage kernel steps its input and its output by one pitch for
+ *  each digit, so the change of pitch in stage 0, from rn to sp, is a loop over the digits
+ *  here, with the table moved on by the records of one digit ((R - 1) records, in the layout
+ *  of _il2d_build_tables). The middle stages run in place on scr, at the pitch sp. The last
+ *  stage sends its rows from scr to dst (forward), or gathers them from src into scr
+ *  (backward), through its separate strides. The kernels, the tables and the values are
+ *  those of _il2d_col_pass_nat: the same bits. It needs nst >= 2. */
 static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N1,
                                      size_t rn, size_t k, size_t w, int nst,
                                      const int *Rst, const int *Lst,
@@ -891,7 +931,7 @@ static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N
         return;
     if (!reverse)
     {
-        if (!fns[0])   /* the Rader stage: the plane's lanes [k, k + w) into the dense strip */
+        if (!fns[0]) //! a Rader stage: the lanes [k, k + w) into the strip
             _il2d_rd0_hook((const void *)tabs[0], src, rn, scr, sp, k, 0, w, 0, (size_t)D0);
         else
         for (b = 0; b < N1 / Lst[0]; b++)
@@ -933,7 +973,7 @@ static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N
                        (size_t)D * sp, sp, (size_t)D * sp, (size_t)D, w);
             }
         }
-        if (!fns[0])   /* the Rader stage, backward: the dense strip to the plane's lanes */
+        if (!fns[0]) //! a Rader stage, backward: the strip to the lanes
             _il2d_rd0_hook((const void *)tabs[0], scr, sp, dst, rn, 0, k, w, 0, (size_t)D0);
         else
         for (b = 0; b < N1 / Lst[0]; b++)
@@ -947,19 +987,17 @@ static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N
     }
 }
 
-/* the natural pass over ONE TILE [k, k+w), forward: the tile's columns
- * COPIED into a dense scratch (N1 x w, pitch w), every stage but the leaf
- * run IN PLACE there with the stock block calls -- the whole chain in cache
- * -- and the leaf scattering scr -> dst at the natural rows. The plane is
- * read once and written once and no second plane exists: the natural pass
- * through the pre-leaf plane costs 1.6-2x the in-place pass once plane +
- * scratch leave L1 (measured 2026-10-01, 128 x 17: stage 0 961 ns into the
- * scratch against 586 in place, the leaf 960 against 595). In place by
- * construction (the tile is read whole before any row of it is written).
- * The copy is the move the strip form (above) folds into stage 0 at one
- * kernel call per row digit; here it is one vector loop and stage 0 keeps
- * its one call per block. Same kernels, tables and values as
- * _il2d_col_pass_nat: the output is bitwise. Requires nst >= 2. */
+/*! The natural pass over one tile [k, k + w), forward. The columns of the tile are copied
+ *  into a dense scratch of N1 x w, with row pitch w; every stage but the last runs in place
+ *  there with the ordinary calls for a block, so the whole chain works in cache; and the
+ *  last stage sends its rows from scr to the natural rows of dst. The plane is read once and
+ *  written once, and there is no second plane: the natural pass through the plane before
+ *  the last stage costs well over half again as much as the pass in place, once that plane
+ *  and the scratch leave the L1. It works in place, because the tile is read whole before
+ *  any row of it is written. The copy is the move that the strip form above folds into
+ *  stage 0, at one kernel call for each row digit; here it is one vector loop, and stage 0
+ *  keeps its one call for each block. The kernels, the tables and the values are those of
+ *  _il2d_col_pass_nat: the same bits. It needs nst >= 2. */
 static void _il2d_col_pass_nat_tile(const vfft_real *src, vfft_real *dst, int N1,
                                     size_t rn, size_t k, size_t w, int nst,
                                     const int *Rst, const int *Lst,
@@ -997,8 +1035,9 @@ static void _il2d_col_pass_nat_tile(const vfft_real *src, vfft_real *dst, int N1
     for (s = 0; s < nst - 1; s++)
     {
         const int R = Rst[s], D = Lst[s] / R;
+        //! A Rader stage at stage 0, in place on the dense tile.
         if (s == 0 && !fns[0])
-        {   /* the Rader stage in place on the dense tile */
+        {
             _il2d_rd0_hook((const void *)tabs[0], scr, w, scr, w, 0, 0, w, 0, (size_t)D);
             continue;
         }
@@ -1015,10 +1054,10 @@ static void _il2d_col_pass_nat_tile(const vfft_real *src, vfft_real *dst, int N1
                      NULL, NULL, w, 0, nstride, 0, w);
 }
 
-/* ── the COLUMN-AXIS BLUESTEIN: ONE implementation for THREE users: the
- * c2c no-chain path, the chain-vs-blu RACE (the odd chains are emitted,
- * so both arms exist for odd N1), and the REAL tier (rn = hp1 there; the
- * pipeline is C-linear over any count). ─────────────────────────────── */
+/* The Bluestein of the column axis. One implementation serves three users: a complex plan
+ * whose N1 has no chain; the race between a chain and the Bluestein (both exist for an odd
+ * N1 that has a chain); and the real plans, where rn is N2/2 + 1. The steps are linear over
+ * the columns, for any number of them. */
 
 static void _il2d_col_pass(const vfft_real *src, vfft_real *dst, int N1,
                            size_t rn, size_t wc, int nst, const int *Rst,
@@ -1026,25 +1065,30 @@ static void _il2d_col_pass(const vfft_real *src, vfft_real *dst, int N1,
                            vfft_real *const *tabs, int reverse);
 static int _il2d_build_tables(int N1, int nst, const int *Rs, int *Ls,
                               vfft_real **tf, vfft_real **tb);
-/* BLUESTEIN INNER CHAIN HOOK: the 2D create installs a provider that
- * fills the length-M column chain from wisdom (the (M, N2) chain row,
- * raced and banked there on a miss). NULL, or a provider that declines,
- * means NO M chain (never a heuristic); both the 2D create and the 3D
- * tier install the provider. Set at each create's entry — planning side,
- * one at a time. Returns 1 = the chain, 0 = none, -1 = OUT OF MEMORY (its
- * chain race's planes could not be allocated; the reason recorded). */
+/*! The provider of the inner chain of the Bluestein. The create of a 2D plan and that of a
+ *  3D plan set a function here that fills the column chain of length M from the wisdom
+ *  store: the row of the (M, N2) chain, which is raced and recorded there when it is
+ *  absent. With NULL, or a provider that gives nothing, there is no chain of M, and no rule
+ *  makes one. It is set at the entry of each create, of which one runs at a time. The
+ *  provider returns 1 with the chain, 0 for none, and -1 when memory ran out for the planes
+ *  of its chain race, with the reason recorded. */
 typedef int (*_il2d_blu_chain_fn)(int M, int *Rs, int *nst, char *forms,
                                   size_t fsz);
 static _il2d_blu_chain_fn _il2d_blu_chain_hook = 0;
 
-/* build the M-chain + tables + chirps + comb-order kernels + scratch
- * into the CALLER's arrays. Returns M (>0) or 0. rn = the plane's row
- * width in complex (N2 for c2c, hp1 for real). M is found in 64 bits: an M
- * past an int is no M chain (the column pool chains none that long).
- * *oom (when given): 1 when the 0 is OUT OF MEMORY -- the inner chain race's
- * planes, the M chain's tables, or the chirps, kernels and scratch could not
- * be allocated (the reason recorded) -- so the caller refuses with that cause
- * instead of reading it as "no Bluestein". */
+/*!
+ * @brief Builds the Bluestein of a column axis into the caller's arrays: the chain of M, its
+ *        tables, the chirps, the kernels of the convolution, and the scratch plane.
+ *
+ * rn is the width of a row of the plane in complex values: N2, or N2/2 + 1 for a real plan.
+ * M is found in 64 bits: an M that does not fit an int has no chain, because no column chain
+ * is that long.
+ *
+ * @return M, above 0; or 0. With oom given, *oom = 1 says that the 0 means that memory ran
+ *         out (for the planes of the inner chain race, the tables of the chain of M, or the
+ *         chirps, the kernels and the scratch; the reason is recorded), so that the caller
+ *         refuses with that cause and does not read it as "no Bluestein".
+ */
 static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
                            vfft_il2p_fn *ff, vfft_il2p_fn *fb,
                            vfft_real **tf, vfft_real **tb, int *nst,
@@ -1064,18 +1108,20 @@ static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
     M = (int)Mll;
     if (_il2d_blu_chain_hook)
         hk = _il2d_blu_chain_hook(M, Rs, nst, forms, sizeof forms);
+    //! The inner chain race ran out of memory; its reason is recorded.
     if (hk < 0)
-    {   /* the inner chain race ran out of memory (its reason recorded) */
+    {
         if (oom) *oom = 1;
         return 0;
     }
     if (hk)
-        served = _il2d_resolve(Rs, *nst, ff, fb) &&      /* the validator is the law */
+        served = _il2d_resolve(Rs, *nst, ff, fb) && //! checked like any other chain
                  _il2d_apply_forms(Rs, *nst, forms, ff, fb);
     if (!served)
-        return 0;   /* no provider, or it declined: no M chain, no heuristic */
+        return 0;                                   //! no provider, or no chain from it
+    //! The chain of M is a power of two, with no Rader stage: only an allocation can fail.
     if (_il2d_build_tables(M, *nst, Rs, Ls, tf, tb))
-    {   /* the M chain is a power of two (no Rader stage): only an allocation fails here */
+    {
         if (oom) *oom = 1;
         _vfft_warn("vfft_create: IL column pass %dx%zu: out of memory (the Bluestein column route's tables at M=%d)",
                    N1, rn, M);
@@ -1094,7 +1140,7 @@ static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
         for (r = 0; r < N1; r++)
         {
             const long long m2 = ((long long)r * r) % (2LL * N1);
-            double c, s;   /* a = -pi*m2/N1 = -2*pi*m2/(2*N1): sin(a) = -s (tw_exact.h) */
+            double c, s; //! the angle is -pi m2 / N1 = -2 pi m2 / (2 N1): its sine is -s
             vfft_cs2pi_exact(m2, 2LL * N1, &c, &s);
             (*chf)[2 * r] = c;
             (*chf)[2 * r + 1] = -s;
@@ -1124,8 +1170,9 @@ static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
     }
     vfft_aligned_free(za);
     vfft_aligned_free(zb2);
+    //! The chirps, the kernels or the scratch of M x rn could not be allocated.
     if (!ok)
-    {   /* the chirps, kernels or the M x rn scratch could not be allocated: OUT OF MEMORY */
+    {
         if (oom) *oom = 1;
         _vfft_warn("vfft_create: IL column pass %dx%zu: out of memory (the Bluestein column route at M=%d needs %.1f MB)",
                    N1, rn, M, (2.0 * (double)M * (double)rn + 4.0 * (double)M + 4.0 * (double)N1) * sizeof(double) / 1048576.0);
@@ -1141,11 +1188,11 @@ static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
     return M;
 }
 
-/* the Bluestein pipeline over a column WINDOW [c0, c1) of an rn-wide plane:
- * every step is column-local (row-wise chirp/kernel multiplies touch each
- * column independently; the M-chain column passes take a column range), so
- * a window is an independent unit and windows share `scr` disjointly —
- * this is what the threaded column walk partitions. */
+/*! Runs the Bluestein over a window of columns [c0, c1) of a plane of rn columns. Every step
+ *  works on each column alone: the products with the chirp and with the kernel go row by
+ *  row over the columns, and the column passes of the chain of M take a range of columns.
+ *  So a window is a unit of work of its own, and the windows share scr without overlap: the
+ *  threaded column walk splits the plane into them. */
 static void _il2d_blu_cols_range(const vfft_real *src, vfft_real *dst, int N1,
                                  size_t rn, size_t c0, size_t c1, int M,
                                  int nst, const int *Rs, const int *Ls,
@@ -1158,7 +1205,7 @@ static void _il2d_blu_cols_range(const vfft_real *src, vfft_real *dst, int N1,
     const size_t wc = c1 - c0;
     long r2;
     if (c1 <= c0) return;
-    for (r2 = N1; r2 < M; r2++)              /* the zero pad, this window */
+    for (r2 = N1; r2 < M; r2++) //! the rows of zeros, for this window
         memset(scr + 2 * ((size_t)r2 * rn + c0), 0, 2 * wc * sizeof(vfft_real));
     for (r2 = 0; r2 < N1; r2++)
         _il2d_row_cmul(scr + 2 * ((size_t)r2 * rn + c0),
@@ -1176,10 +1223,9 @@ static void _il2d_blu_cols_range(const vfft_real *src, vfft_real *dst, int N1,
                        ch[2 * r2 + 1], wc);
 }
 
-/* the blu column pipeline over an N1 x rn plane (explicit args — the
- * execute branches and the race both serve through THIS). The inverse
- * transform = the caller passes the conjugated chirp/kernel. src/dst may
- * alias. */
+/*! Runs the Bluestein of the column axis over a plane of N1 x rn. The branches of an execute
+ *  and the race both call this. For the inverse transform, the caller passes the conjugate
+ *  chirp and kernel. src and dst may be the same. */
 static void _il2d_blu_cols(const vfft_real *src, vfft_real *dst, int N1,
                            size_t rn, int M, int nst, const int *Rs,
                            const int *Ls, vfft_il2p_fn const *ff,
@@ -1191,6 +1237,7 @@ static void _il2d_blu_cols(const vfft_real *src, vfft_real *dst, int N1,
                          tf, tb, ch, kn, scr);
 }
 
+//! Builds the twiddle tables of a chain: see its declaration above. Returns 0, or -1.
 static int _il2d_build_tables(int N1, int nst, const int *Rs, int *Ls,
                               vfft_real **tf, vfft_real **tb)
 {
@@ -1201,12 +1248,12 @@ static int _il2d_build_tables(int N1, int nst, const int *Rs, int *Ls,
         Ls[s] = L;
         tf[s] = NULL;
         tb[s] = NULL;
+        /* A Rader stage carries its own twiddles. Where a column pass is being built, its slots
+         * take the direction tags of the engine, which are blocks of this set of tables.
+         * Elsewhere, as for the nested inner chain of the 1D engine or the inner chain of a
+         * column engine itself, the stage runs through its nested engine, with NULL slots. */
         if (s == 0 && VFFT_IL2D_RADER_RADIX(R))
-        {   /* the Rader stage carries its own twiddles: the slots take the engine's
-             * direction tags, this set's own blocks, where a column build is on
-             * (its engine context); outside one (the 1D engine's nested inner
-             * chain, a column engine's own inner) the stage runs through its
-             * nest and the slots stay NULL */
+        {
             tf[s] = _il2d_rd0_tag_hook ? (vfft_real *)_il2d_rd0_tag_hook(N1, R, 0) : NULL;
             tb[s] = _il2d_rd0_tag_hook ? (vfft_real *)_il2d_rd0_tag_hook(N1, R, 1) : NULL;
             if ((tf[s] != NULL) != (tb[s] != NULL))
@@ -1219,9 +1266,9 @@ static int _il2d_build_tables(int N1, int nst, const int *Rs, int *Ls,
             L /= R;
             continue;
         }
-        if (D > 1) /* the n1c leaf carries no table */
+        if (D > 1) //! the last stage has no table
         {
-            /* one t2c record per (digit d, leg r) (il_isa.h): Q = d, L = this stage's span */
+            //! One record for each digit d and leg r (il/isa/il_isa.h), over the span L.
             vfft_real *f = (vfft_real *)vfft_aligned_alloc(vfft_il_t2c_doubles((size_t)D, R) * sizeof(vfft_real));
             vfft_real *bt = (vfft_real *)vfft_aligned_alloc(vfft_il_t2c_doubles((size_t)D, R) * sizeof(vfft_real));
             if (!f || !bt)
@@ -1231,7 +1278,7 @@ static int _il2d_build_tables(int N1, int nst, const int *Rs, int *Ls,
                 return -1;
             }
             vfft_il_t2c_fill(f, (size_t)D, R, (size_t)L, NULL, NULL, 0);
-            vfft_il_t2c_fill(bt, (size_t)D, R, (size_t)L, NULL, NULL, 1);   /* conj */
+            vfft_il_t2c_fill(bt, (size_t)D, R, (size_t)L, NULL, NULL, 1); //! the conjugate
             tf[s] = f;
             tb[s] = bt;
         }
@@ -1240,4 +1287,4 @@ static int _il2d_build_tables(int N1, int nst, const int *Rs, int *Ls,
     return 0;
 }
 
-#endif /* VFFT_TRANSFORMS_FFT2D_IL2D_COLS_H */
+#endif // VFFT_TRANSFORMS_FFT2D_IL2D_COLS_H

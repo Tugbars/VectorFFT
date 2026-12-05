@@ -1,53 +1,51 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* wisdom2_real_il.h - the interleaved 1D real cell's ENGINE verdict.
+/*!
+ * @file wisdom2_real_il.h
+ * @brief The rows of the 1D real transforms of the interleaved library: which engine serves,
+ *        and what that engine needs to build its plan.
  *
- * One record per (transform, N, placement, thread count) at q=1 ord=nat in the
- * real shard (nthreads= on a threaded plan's row; nothing serves across thread counts),
- * exactly the key the zr2c route records use; the level-1 tokens name the
- * engine and its plan input:
- *   eng=zr2c route=child_oop_il|child_nat_ip      (il/real/zr2c_build.h: the child's
- *            [fold=st|mt] il_route=... il_*=...   placement; on a threaded plan's row the
- *                                                  fold's serving; and the CHILD -- the
- *                                                  c2c(N/2) plan raced in the real role --
- *                                                  in the c2c K=1 record's own words:
- *                                                  il_route il_pair il_chain il_flat il_forms
- *                                                  il_tw il_ztt il_sb il_kv, and il_bkv =
- *                                                  the backward forms a c2r child runs;
- *                                                  a four-step child (il_route=fs) adds
- *                                                  its own child's rows, fs_* as on the
- *                                                  zfsr row)
- *   eng=zrp  pair=R1.R2 leaf=n1t|r2z              (the real pair, il/real/zrp.h:
- *                                                  n1t = form A, r2z = form B)
- *   eng=zttr chain=4.8.8.4 tile=512 stk=3 [mt=1|2] (ZTT-r, il/real/zttr.h: the chain,
- *                                                  the tile width, the stack state; on a
- *                                                  threaded plan's row the threaded arm)
- *   eng=zfsr split=1024x2048 fs_*=..             (the real four-step, il/real/zfsr.h:
- *                                                  the split of N/2, and its CHILD in its
- *                                                  own row's words: the 2D plan's payload
- *                                                  under fs_ (fs_chain fs_wl fs_tf fs_ro
- *                                                  ...), which carries the row plan at N2
- *                                                  itself as rp_* (il/wisdom/wisdom2_child.h);
- *                                                  rows from before that carry fs_row_*
- *                                                  tokens, read as optional)
- *   eng=zrm                                       (the real mono, il/real/zrm.h: one
- *                                                  rn1 kernel, N <= 64, no plan input)
- *   eng=zrf  chain=9.9.5 msz=0|1 tile=256 [mt=1|2] (the real flat DIT, il/real/zrf.h, odd N:
- *                                                  the chain, whether the split-body stage
- *                                                  form runs where it exists, the tile
- *                                                  budget in complex, 0 = untiled; on a
- *                                                  threaded plan's row the threaded arm:
- *                                                  1 FIRST, 2 LEVELS)
- *   eng=zrb  m=1152 in=ztt in_sh=4.4.8.9 in_tw=0  (the real Bluestein, il/real/zrb.h, odd N
- *            [mt=1|2]                              without a chain: the convolution length
- *                                                  and the inner pair's descriptor, the
- *                                                  prime route's own spelling; on a
- *                                                  threaded plan's row the threaded arm,
- *                                                  zrb_mt.h: 1 BLOCKS, 2 TILES)
- * The door (il/real/real_create_il.h) reads the engine first and lets the
- * engine read its own plan input; a miss races the engines and banks the
- * winner here. The zr2c route banker keeps its own-engine guard, so a cell
- * the pair owns does not take a zr2c route bank until the door re-banks it.
+ * One row for each transform, N, placement and thread count, with q=1 and ord=nat, in the
+ * real shard. A plan for several threads has nthreads= in its key, and nothing serves across
+ * thread counts. The key is the one that the zr2c rows use. The payload names the engine,
+ * and then what the engine itself reads:
+ * @verbatim
+ *   eng=zr2c route=child_oop_il|child_nat_ip [fold=st|mt] il_route=... il_*=...
+ *        The complex transform of N/2 with a fold (il/real/zr2c_build.h). route= is the
+ *        placement of the child; fold= says how the fold runs, on a row for several
+ *        threads. The child, the complex plan of N/2 raced as a part of the real
+ *        transform, is written in the tokens of the row of one complex transform
+ *        (il_route, il_pair, il_chain, il_flat, il_forms, il_tw, il_ztt, il_sb, il_kv),
+ *        with il_bkv for the backward forms that the child of a C2R runs. A four-step
+ *        child (il_route=fs) adds the rows of its own child under fs_, as the zfsr row
+ *        does.
+ *   eng=zrp pair=R1.R2 leaf=n1t|r2z
+ *        The real pair (il/real/zrp.h): n1t is form A, r2z is form B.
+ *   eng=zttr chain=4.8.8.4 tile=512 stk=3 [mt=1|2]
+ *        ZTURN-T for real data (il/real/zttr.h): the chain, the tile, the stack alignment;
+ *        on a row for several threads, the threaded form.
+ *   eng=zfsr split=1024x2048 fs_*=...
+ *        The real four-step (il/real/zfsr.h): the split of N/2, and its child in the
+ *        tokens of the child's own row: the payload of the 2D plan under fs_ (fs_chain,
+ *        fs_wl, fs_tf, fs_ro, ...), which carries the row plan of N2 itself under rp_
+ *        (il/wisdom/wisdom2_child.h). An older row carries fs_row_ tokens, which are read
+ *        where they are present.
+ *   eng=zrm
+ *        One kernel for the whole transform, N <= 64 (il/real/zrm.h): nothing more to
+ *        read.
+ *   eng=zrf chain=9.9.5 msz=0|1 tile=256 [mt=1|2]
+ *        The real flat chain, for odd N (il/real/zrf.h): the chain; whether the stage form
+ *        with separate real and imaginary values runs where it exists; the tile in
+ *        complex values, 0 for none; on a row for several threads, the threaded form.
+ *   eng=zrb m=1152 in=ztt in_sh=4.4.8.9 in_tw=0 [mt=1|2]
+ *        The real Bluestein, for an odd N with no chain (il/real/zrb.h): the length of the
+ *        convolution, and the inner plan in the tokens of the prime row; on a row for
+ *        several threads, the threaded form (il/real/zrb_mt.h: 1 = blocks, 2 = tiles).
+ * @endverbatim
+ * The create (il/real/real_create_il.h) reads the engine first, and lets the engine read the
+ * rest. With no row it races the engines and records the winner here. The writer of the
+ * zr2c rows keeps its guard against another engine (vw2_oop_zr2c_cell_taken), so a key that
+ * the pair holds takes no zr2c row until the create records it again.
  */
 #ifndef VFFT_WISDOM2_REAL_IL_H
 #define VFFT_WISDOM2_REAL_IL_H
@@ -56,9 +54,10 @@
 #include <string.h>
 
 #include "wisdom2.h"
-#include "wisdom2_oop_rows.h" /* vw2__oop_stamp_date */
-#include "wisdom2_oop_il.h"   /* the c2c K=1 vocabulary: the zr2c child's recipe */
+#include "wisdom2_oop_rows.h" // vw2__oop_stamp_date
+#include "wisdom2_oop_il.h"   // the tokens of the row of one complex transform, for the zr2c child
 
+//! Builds the key of the row of a 1D real transform.
 static inline void vw2_real_il_key(vw2_key_t *k, int realN, int is_c2r, int is_inplace, int T)
 {
     memset(k, 0, sizeof *k);
@@ -66,43 +65,58 @@ static inline void vw2_real_il_key(vw2_key_t *k, int realN, int is_c2r, int is_i
     k->rank = 1; k->n[0] = realN;
     k->q = 1; k->ord = VW2_ORD_NAT;
     k->pl = is_inplace ? VW2_PL_IP : VW2_PL_OOP;
-    k->nthreads = (uint8_t)(T > 1 ? T : 0);   /* a threaded plan's row is its own (v1.3) */
+    k->nthreads = (uint8_t)(T > 1 ? T : 0); //! a row for each thread count (1.3)
 }
 
-/* THE REAL-TO-REAL CELLS (owner, 2026-11-14): one row per mathematical transform in this shard,
- *     t=dst2|dst3 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dst dst_k1=... dst_1_eng=... | ran=1 ns=...
- *     t=dst1      n=N q=1 ord=nat place=oop [nthreads=T] | eng=dst dst_k1=t=r2c,n=<2(N+1)>,... | ran=1 ns=...
- *     t=dct1      n=N q=1 ord=nat place=oop [nthreads=T] | eng=dct dct_k1=t=r2c,n=<2(N-1)>,... | ran=1 ns=...
- *     t=dct2|dct3 n=N q=1 ord=nat place=oop [nthreads=T] | eng=dct dct_k1=... dct_1_eng=... | ran=1 ns=...
- *     t=dct4      n=N q=1 ord=nat place=oop [nthreads=T] | eng=dct dct_k1=t=c2c,n=<N/2>,... (odd N: t=r2c,n=N) | ran=1
- *     t=dst4      n=N q=1 ord=nat place=oop [nthreads=T] | eng=dst dst_k1=t=c2c,n=<N/2>,... (odd N: t=r2c,n=N) | ran=1
- * A DST-II is a reorder pass, an R2C at N and a rotation pass; a DST-III a rotation pass, a C2R at N and a
- * reorder pass (il/real/dst.h). A DST-I is an R2C at 2 (N + 1) of the input extended odd and a DCT-I an R2C at
- * 2 (N - 1) of the input extended even, each between the pass that extends and the pass that takes the
- * outputs from the half spectrum (il/real/dct1_dst1.h). A DCT-II and a DCT-III are the sine pair's steps
- * without the sign flip and the reversal (il/real/dct.h: an R2C's on dct2, a C2R's on dct3). A DCT-IV and a
- * DST-IV are one FFT between two passes, a C2C at N/2 at an even N and an R2C at N at an odd one
- * (il/real/dct4_dst4.h; the C2C races in its private store as the complex door races a component, and its
- * cell's row carries no ns). The real FFT inside is a CHILD IN ROLE
- * (il/wisdom/wisdom2_child.h, il/real/real_child.h): raced in the cell's own private store, each candidate
- * timed as the whole real-to-real transform (il/real/real_role.h), and its rows ride here under the cell's
- * prefix -- dst_ on the sine cells' rows (an R2C's on dst2 and dst1, a C2R's on dst3), dct_ on the cosine
- * cell's. A real-to-real create never reads or writes an r2c or a c2r row. The plans are placement-blind
- * (the FFT runs out of place for either placement), so one row, stamped place=oop, serves both, as the
- * rank-2 rows do. A VFFT_DST2 plan and a VFFT_DST3 plan each read both of their rows: one transform forward,
- * the other backward; DCT-I and DST-I are their own inverses and have one row each. ns is one call of the
- * whole transform, the race's winner. */
+/*!
+ * @brief Builds the key of the row of a real-to-real transform.
+ *
+ * One row for each transform, in the real shard:
+ * @verbatim
+ *   t=dst2|dst3  n=N q=1 ord=nat place=oop [nthreads=T] | eng=dst dst_k1=... dst_1_eng=...
+ *   t=dst1       ... | eng=dst dst_k1=t=r2c,n=<2(N+1)>,...
+ *   t=dct1       ... | eng=dct dct_k1=t=r2c,n=<2(N-1)>,...
+ *   t=dct2|dct3  ... | eng=dct dct_k1=... dct_1_eng=...
+ *   t=dct4       ... | eng=dct dct_k1=t=c2c,n=<N/2>,...   (odd N: t=r2c,n=N)
+ *   t=dst4       ... | eng=dst dst_k1=t=c2c,n=<N/2>,...   (odd N: t=r2c,n=N)
+ * @endverbatim
+ * What each transform is. A DST-II is a pass that reorders, an R2C of N and a pass that
+ * rotates; a DST-III is a pass that rotates, a C2R of N and a pass that reorders
+ * (il/real/dst.h). A DST-I is an R2C of 2 (N + 1) of the input extended as an odd sequence,
+ * and a DCT-I an R2C of 2 (N - 1) of the input extended as an even one, each between the
+ * pass that extends and the pass that takes the outputs from the half spectrum
+ * (il/real/dct1_dst1.h). A DCT-II and a DCT-III are the steps of the sine pair without the
+ * change of sign and the reversal (il/real/dct.h). A DCT-IV and a DST-IV are one FFT between
+ * two passes: a C2C of N/2 for an even N, an R2C of N for an odd one (il/real/dct4_dst4.h);
+ * their rows carry no time.
+ *
+ * The FFT inside is a child plan (il/wisdom/wisdom2_child.h, il/real/real_child.h): it is
+ * raced in the private store of the transform, each candidate timed as the whole
+ * real-to-real transform (il/real/real_role.h), and its rows travel on this row under the
+ * prefix dst_ or dct_. A real-to-real create never reads or writes an R2C or a C2R row. The
+ * plans do not depend on the placement, because the FFT runs out of place for either one: so
+ * one row, with place=oop, serves both, as the rows of rank 2 do. A DST-II plan and a
+ * DST-III plan each read both of their rows, one transform forward and the other backward;
+ * DCT-I and DST-I are their own inverses and have one row each. ns is the time of one call
+ * of the whole transform, for the winner of the race.
+ *
+ * @param k  the key to fill
+ * @param t  VW2_T_DCT1 .. VW2_T_DST4
+ * @param N  the length
+ * @param T  the thread count
+ */
 static inline void vw2_r2r_key(vw2_key_t *k, int t, int N, int T)
 {
     memset(k, 0, sizeof *k);
-    k->t = (uint8_t)t;   /* VW2_T_DCT1 .. VW2_T_DST4: the DCT and DST of types I to IV */
+    k->t = (uint8_t)t;
     k->rank = 1; k->n[0] = N;
     k->q = 1; k->ord = VW2_ORD_NAT;
     k->pl = VW2_PL_OOP;
     k->nthreads = (uint8_t)(T > 1 ? T : 0);
 }
-/* the cell's row without its child (wisdom2_child.h puts the child's rows on it): its eng= value, and the time
- * of one call of the whole transform when the race gave one (ns > 0). Replaces whatever row held the cell. */
+/*! Records the row of a real-to-real transform without its child, whose rows
+ *  il/wisdom/wisdom2_child.h puts on it: the eng= value, and the time of one call of the whole
+ *  transform where the race gave one (ns > 0). It takes the place of any row at the key. */
 static inline int vw2_r2r_bank(vw2_store_t *s, const vw2_key_t *key, const char *eng, double ns)
 {
     vw2_rec_t r;
@@ -125,10 +139,10 @@ static inline int vw2_r2r_bank(vw2_store_t *s, const vw2_key_t *key, const char 
     return VW2_OK;
 }
 
-/* The cell's banked engine ("zr2c", "zrp", "zttr", "zfsr", "zrm", "zrf", "zrb") or NULL
- * (no measured record; a seed row counts as none). For eng=zrp the pair and the form are decoded
- * (*R1 = 0 when the pair token is missing or malformed: a miss; *form = 0
- * for leaf=n1t or no leaf token, 1 for leaf=r2z). */
+/*! Returns the engine recorded for a 1D real transform ("zr2c", "zrp", "zttr", "zfsr", "zrm",
+ *  "zrf", "zrb"), or NULL when there is no measured row; a seed row counts as none. For
+ *  eng=zrp the pair and the form are read as well: a pair token that is missing or malformed
+ *  gives NULL; *form is 0 for leaf=n1t or no leaf token, 1 for leaf=r2z. */
 static inline const char *vw2_real_il_lookup(const vw2_store_t *s, int realN,
                                              int is_c2r, int is_inplace, int T,
                                              int *R1, int *R2, int *form)
@@ -152,9 +166,9 @@ static inline const char *vw2_real_il_lookup(const vw2_store_t *s, int realN,
     return eng;
 }
 
-/* Bank the real pair verdict at the cell (replacing whatever engine held it:
- * the pinned upsert says so on stderr when the engine changes). ns = the
- * winner's per-shot median; <= 0 omits the measurement. */
+/*! Records the real pair at the key, in place of whatever engine held it; the store reports
+ *  a change of engine on standard error. ns is the median time of the winner, and a value
+ *  <= 0 writes no measure. */
 static inline int vw2_real_il_bank_zrp(vw2_store_t *s, int realN, int is_c2r,
                                        int is_inplace, int T, int R1, int R2, int form, double ns)
 {
@@ -181,9 +195,8 @@ static inline int vw2_real_il_bank_zrp(vw2_store_t *s, int realN, int is_c2r,
     return VW2_OK;
 }
 
-/* Bank an engine with no plan input at the cell (replacing whatever engine
- * held it): eng=zrm (the real mono; the kernel follows from the transform
- * and N). */
+/*! Records an engine that needs nothing more to build its plan, in place of whatever engine
+ *  held the key: eng=zrm, whose kernel follows from the transform and N. */
 static inline int vw2_real_il_bank_eng(vw2_store_t *s, int realN, int is_c2r,
                                        int is_inplace, int T, const char *eng, double ns)
 {
@@ -206,14 +219,15 @@ static inline int vw2_real_il_bank_eng(vw2_store_t *s, int realN, int is_c2r,
     if (rc != VW2_OK) { vw2_rec_free(&r); return rc; }
     return VW2_OK;
 }
+//! Records eng=zrm at the key.
 static inline int vw2_real_il_bank_zrm(vw2_store_t *s, int realN, int is_c2r, int is_inplace, int T, double ns)
 {
     return vw2_real_il_bank_eng(s, realN, is_c2r, is_inplace, T, "zrm", ns);
 }
 
-/* The banked real flat DIT plan input at the cell: 1 with chain[0..*K-1],
- * *nomsz and *tile filled, 0 when the cell's engine is not zrf or the tokens
- * are malformed (a miss). max = the capacity of chain[]. */
+/*! Reads what the real flat chain recorded at the key. Returns 1 with chain[0..*K-1], *nomsz,
+ *  *tile and *mt filled; 0 when the engine of the row is not zrf, or a token is malformed.
+ *  max is the room in chain. */
 static inline int vw2_real_il_lookup_zrf(const vw2_store_t *s, int realN, int is_c2r,
                                          int is_inplace, int T, int *chain, int max, int *K, int *nomsz,
                                          int *tile, int *mt)
@@ -245,14 +259,15 @@ static inline int vw2_real_il_lookup_zrf(const vw2_store_t *s, int realN, int is
     *K = n;
     *nomsz = (ms && ms[0] == '0') ? 1 : 0;
     if (tl) { const int v = atoi(tl); if (v < 0) return 0; *tile = v; }
-    {   /* the threaded arm of a threaded plan's row: 1 FIRST, 2 LEVELS; absent = serial */
+    //! The threaded form, on a row for several threads: 1 or 2; absent = serial.
+    {
         const char *m = vw2_rec_get(r, "mt");
         if (m) { const int v = atoi(m); if (v >= 1 && v <= 2) *mt = v; }
     }
     return 1;
 }
 
-/* Bank the real flat DIT verdict at the cell (replacing whatever engine held it). */
+//! Records the real flat chain at the key, in place of whatever engine held it.
 static inline int vw2_real_il_bank_zrf(vw2_store_t *s, int realN, int is_c2r, int is_inplace, int T,
                                        const int *chain, int K, int nomsz, int tile, int mt, double ns)
 {
@@ -283,9 +298,9 @@ static inline int vw2_real_il_bank_zrf(vw2_store_t *s, int realN, int is_c2r, in
     return VW2_OK;
 }
 
-/* The banked real Bluestein plan input at the cell: 1 with *M and the inner's
- * kind / shape / tile filled, 0 when the cell's engine is not zrb or the
- * tokens are malformed (a miss). */
+/*! Reads what the real Bluestein recorded at the key with q = K. Returns 1 with *M and the
+ *  kind, the shape and the tile of the inner plan filled; 0 when the engine of the row is
+ *  not zrb, or a token is malformed. */
 static inline int vw2_real_il_lookup_zrb_q(const vw2_store_t *s, int realN, int K, int is_c2r,
                                            int is_inplace, int T, int *M, char *kind, size_t ksz,
                                            char *shape, size_t ssz, int *tw, int *mt)
@@ -296,7 +311,7 @@ static inline int vw2_real_il_lookup_zrb_q(const vw2_store_t *s, int realN, int 
     *M = 0; *tw = 0; kind[0] = 0; shape[0] = 0;
     if (mt) *mt = 0;
     vw2_real_il_key(&k, realN, is_c2r, is_inplace, T);
-    k.q = K;   /* the q=1 row is the one-row cell; a batch's lane-major verdict is its q=K row */
+    k.q = K; //! q = 1: one transform; q = K: a lane-major batch
     r = vw2_lookup(s, &k);
     if (!r || vw2__is_seed(r)) return 0;
     eng = vw2_rec_get(r, "eng");
@@ -311,7 +326,7 @@ static inline int vw2_real_il_lookup_zrb_q(const vw2_store_t *s, int realN, int 
     if (mt) { const int v = vw2__oop_geti(r, "mt", 0); *mt = (v >= 0 && v <= 2) ? v : 0; }
     return 1;
 }
-/* the one-row cell; *mt = the threaded arm on a threaded plan's row (zrb_mt.h) */
+//! The same for one transform; *mt gets the threaded form of a row for several threads.
 static inline int vw2_real_il_lookup_zrb(const vw2_store_t *s, int realN, int is_c2r,
                                          int is_inplace, int T, int *M, char *kind, size_t ksz,
                                          char *shape, size_t ssz, int *tw, int *mt)
@@ -319,8 +334,8 @@ static inline int vw2_real_il_lookup_zrb(const vw2_store_t *s, int realN, int is
     return vw2_real_il_lookup_zrb_q(s, realN, 1, is_c2r, is_inplace, T, M, kind, ksz, shape, ssz, tw, mt);
 }
 
-/* Bank the real Bluestein verdict at the cell (replacing whatever engine held it);
- * K > 1 = the lane-major batch's q=K row. */
+/*! Records the real Bluestein at the key, in place of whatever engine held it. K > 1 is the
+ *  row of a lane-major batch, with q = K. */
 static inline int vw2_real_il_bank_zrb_q(vw2_store_t *s, int realN, int K, int is_c2r, int is_inplace, int T,
                                          int M, const char *kind, const char *shape, int tw, int mt, double ns)
 {
@@ -337,8 +352,9 @@ static inline int vw2_real_il_bank_zrb_q(vw2_store_t *s, int realN, int K, int i
         vw2_rec_set(&r, 1, "in_sh", shape) != VW2_OK) { vw2_rec_free(&r); return -1; }
     snprintf(b, sizeof b, "%d", tw > 0 ? tw : 0);
     if (vw2_rec_set(&r, 1, "in_tw", b) != VW2_OK) { vw2_rec_free(&r); return -1; }
+    //! The threaded form, on a row for several threads (il/real/zrb_mt.h).
     if (mt > 0)
-    {   /* the threaded arm (zrb_mt.h), on a threaded plan's row */
+    {
         snprintf(b, sizeof b, "%d", mt);
         if (vw2_rec_set(&r, 1, "mt", b) != VW2_OK) { vw2_rec_free(&r); return -1; }
     }
@@ -355,19 +371,22 @@ static inline int vw2_real_il_bank_zrb_q(vw2_store_t *s, int realN, int K, int i
     if (rc != VW2_OK) { vw2_rec_free(&r); return rc; }
     return VW2_OK;
 }
+//! The same for one transform.
 static inline int vw2_real_il_bank_zrb(vw2_store_t *s, int realN, int is_c2r, int is_inplace, int T,
                                        int M, const char *kind, const char *shape, int tw, int mt, double ns)
 {
     return vw2_real_il_bank_zrb_q(s, realN, 1, is_c2r, is_inplace, T, M, kind, shape, tw, mt, ns);
 }
 
-/* The lane Bluestein's cell is the q=K row (the batch count is the key's
- * quantity): eng=zrbl m= chain= forms= wc=. */
+/*! Builds the key of a real row with q = K. The Bluestein over the lanes of a batch has the
+ *  row with q = K, the batch count: eng=zrbl m= chain= forms= wc=. */
 static inline void vw2_real_il_key_k(vw2_key_t *k, int realN, int K, int is_c2r, int is_inplace, int T)
 {
     vw2_real_il_key(k, realN, is_c2r, is_inplace, T);
     k->q = K;
 }
+/*! Reads what the Bluestein over lanes recorded at the key with q = K: m=, chain=, forms=
+ *  and wc=. Returns 1 when the row has eng=zrbl and its tokens read. */
 static inline int vw2_real_il_lookup_zrbl(const vw2_store_t *s, int realN, int K, int is_c2r,
                                           int is_inplace, int T, int *M, int *chain, int max, int *nst,
                                           char *forms, size_t fsz, int *wc)
@@ -403,6 +422,7 @@ static inline int vw2_real_il_lookup_zrbl(const vw2_store_t *s, int realN, int K
     if (w) { const int v = atoi(w); if (v < 0) return 0; *wc = v; }
     return 1;
 }
+//! Records the Bluestein over lanes at the key with q = K.
 static inline int vw2_real_il_bank_zrbl(vw2_store_t *s, int realN, int K, int is_c2r, int is_inplace, int T,
                                         int M, const int *chain, int nst, const char *forms, int wc, double ns)
 {
@@ -433,42 +453,52 @@ static inline int vw2_real_il_bank_zrbl(vw2_store_t *s, int realN, int K, int is
     return VW2_OK;
 }
 
-/* THE zr2c ROW. The child -- the c2c(N/2) plan raced IN THE REAL ROLE (with
- * the fold, at the route's placement) -- is the cell's own verdict, so its
- * recipe rides on the cell's row, never in the c2c cell's: a zr2c create
- * reads and writes no c2c row. The recipe is written in the c2c K=1 record's
- * vocabulary (wisdom2_oop_il.h), plus il_bkv (the backward forms, the only
- * forms a c2r child runs). One record per (transform, N, placement, T); on a
- * threaded plan's row fold= says how the fold is served. A PRIME child's
- * prime cell rides here too, in the prime row's vocabulary under il_prime*:
- * the method and the inner, raced on the cell's own convolution with no
- * store -- a zr2c create reads and writes no prime row either. */
+/*!
+ * @brief The child of a zr2c row: the complex plan of N/2, as the row stores it.
+ *
+ * The child is raced as a part of the real transform, with the fold and at the placement of
+ * the row, so it is the result of this row: its tokens are on this row and never on a
+ * complex row. A zr2c create reads and writes no complex row. The tokens are those of the
+ * row of one complex transform (il/wisdom/wisdom2_oop_il.h), with il_bkv for the backward
+ * forms, the only forms that the child of a C2R runs. There is one row for each transform,
+ * N, placement and thread count; on a row for several threads, fold= says how the fold runs.
+ * The row of a prime child travels here as well, in the tokens of the prime row under
+ * il_prime: the method and the inner plan, raced on the convolution of this transform with
+ * no store. So a zr2c create reads and writes no prime row either.
+ * @verbatim
+ *   mt      il_mt, on a row for several threads: the threaded form of the child, in the
+ *           tokens of the row of one complex transform at T. For ZTURN-T, the flat chain
+ *           and the prime engine it is their form (1 = blocks, 2 = tiles); for the
+ *           four-step, the N1 of its split at T, with its child at T under fs_. Absent =
+ *           the child for one thread.
+ *   mt_tw   il_mt_tw: the width of the tiles (ZTURN-T, the flat chain)
+ *   mtsb    il_mtsb: the super-band chain of the four-step at T; "0" = form 0
+ *   fs      il_route=fs: the rows of the child of the four-step, as the tokens fs_*,
+ *           fs_row_* and fs_row_bwd_* joined by spaces. The buffer is sized for the longest
+ *           row: about 1070 characters at N/2 = 500000.
+ * @endverbatim
+ */
 typedef struct
 {
-    int  route;            /* il_route: VFFT_K1_IL_* */
-    int  R1, R2;           /* il_pair (the pair; the four-step's N1 x N2) */
-    int  c3[3];            /* il_chain (chain3: R2.A.B) */
-    int  fl[10], fl_n;     /* il_flat (the flat DIT's chain) */
-    char flf[24];          /* il_forms (its per-stage forms) */
-    int  tw;               /* il_tw (the flat DIT's / ZTURN-T's tile) */
-    int  zt[7], zt_n;      /* il_ztt (ZTURN-T's chain) / il_sb (the four-step's super-band chain) */
-    int  kv, bkv;          /* il_kv (forward forms), il_bkv (backward forms) */
-    int  pm;               /* il_prime: 1 rader, 2 bluestein (route PRIME only) */
-    char pin[8];           /* il_prime_in (the inner's kind: 2p | 3p | ztt) */
-    char psh[64];          /* il_prime_sh (its shape) */
-    int  ptw;              /* il_prime_tw (its tile, 0 = untiled) */
-    int  mt;               /* il_mt: on a threaded plan's row, the child's threaded form (the c2c K=1
-                            * T row's words, 2026-11-18): ZTURN-T, the flat DIT and the prime cell
-                            * their arm (ztt_mt.h, il_flatdit_mt.h, il_prime_mt.h: 1 BLOCKS,
-                            * 2 TILES); the four-step the N1 of its split at T, its child at T
-                            * under fs_; absent = the one-thread child */
-    int  mt_tw;            /* il_mt_tw: the TILES arm's width (ZTURN-T, the flat DIT) */
-    int  mtsb[8], mtsb_n;  /* il_mtsb: the four-step's super-band chain at T (0 = form 0) */
-    char fs[4096];         /* route FS: its four-step child's rows -- the fs_*
-                            * fs_row_* fs_row_bwd_* tokens, space-joined (N/2 = 500000:
-                            * about 1070 characters; 512 left that row unbanked) */
+    int  route;           //!< il_route: VFFT_K1_IL_*
+    int  R1, R2;          //!< il_pair: the pair; for the four-step, N1 x N2
+    int  c3[3];           //!< il_chain: the chain of three, R2.A.B
+    int  fl[10], fl_n;    //!< il_flat: the radices of the flat chain
+    char flf[24];         //!< il_forms: the form of each of its stages
+    int  tw;              //!< il_tw: the tile of the flat chain or of ZTURN-T
+    int  zt[7], zt_n;     //!< il_ztt: the chain of ZTURN-T; il_sb: the super-band chain
+    int  kv, bkv;         //!< il_kv: the forward forms; il_bkv: the backward forms
+    int  pm;              //!< il_prime: 1 Rader, 2 Bluestein; the prime engine only
+    char pin[8];          //!< il_prime_in: the kind of the inner plan: 2p, 3p, ztt
+    char psh[64];         //!< il_prime_sh: its shape
+    int  ptw;             //!< il_prime_tw: its tile; 0 = none
+    int  mt;              //!< il_mt: the threaded form of the child
+    int  mt_tw;           //!< il_mt_tw: the width of the tiles
+    int  mtsb[8], mtsb_n; //!< il_mtsb: the super-band chain at T
+    char fs[4096];        //!< the rows of the child of a four-step
 } vw2_zr2c_child_t;
 
+//! Writes n integers joined by dots into b. Returns 0; not 0 when they do not fit.
 static inline int vw2__zr2c_ints_str(char *b, size_t cap, const int *v, int n)
 {
     size_t off = 0;
@@ -483,6 +513,9 @@ static inline int vw2__zr2c_ints_str(char *b, size_t cap, const int *v, int n)
     return 0;
 }
 
+/*! Records the zr2c row: the placement of the child, how the fold runs, and the child. A
+ *  child that is not complete is not recorded: a prime child needs its method and its inner
+ *  plan, and a four-step child needs the rows of its own child. */
 static inline int vw2_real_il_bank_zr2c(vw2_store_t *s, int realN, int is_c2r, int is_inplace, int T,
                                         int route, int fold_mt, const vw2_zr2c_child_t *ch, double ns)
 {
@@ -511,16 +544,18 @@ static inline int vw2_real_il_bank_zr2c(vw2_store_t *s, int realN, int is_c2r, i
         VW2__ZS(ch->route == VFFT_K1_IL_ZTT ? "il_ztt" : "il_sb", b);
     }
     if (ch->tw > 0) { snprintf(b, sizeof b, "%d", ch->tw); VW2__ZS("il_tw", b); }
+    //! A prime child: without its method and its inner plan it is not recorded.
     if (ch->route == VFFT_K1_IL_PRIME)
-    {   /* the prime cell: no method and inner, no recipe */
+    {
         if ((ch->pm != 1 && ch->pm != 2) || !ch->pin[0] || !ch->psh[0]) goto bad;
         VW2__ZS("il_prime", ch->pm == 1 ? "rader" : "bluestein");
         VW2__ZS("il_prime_in", ch->pin);
         VW2__ZS("il_prime_sh", ch->psh);
         snprintf(b, sizeof b, "%d", ch->ptw); VW2__ZS("il_prime_tw", b);
     }
+    //! The threaded form of the child, on a row for several threads.
     if (ch->mt > 0)
-    {   /* the child's threaded form, on a threaded plan's row */
+    {
         snprintf(b, sizeof b, "%d", ch->mt); VW2__ZS("il_mt", b);
         if (ch->route == VFFT_K1_IL_ZTT || ch->route == VFFT_K1_IL_FLAT)
         {
@@ -533,8 +568,10 @@ static inline int vw2_real_il_bank_zr2c(vw2_store_t *s, int realN, int is_c2r, i
             VW2__ZS("il_mtsb", b);
         }
     }
+    /* The child of a four-step: without its rows it is not recorded. The four-step inner plan
+     * of a prime child carries its rows in the same way. */
     if (ch->route == VFFT_K1_IL_FS || (ch->route == VFFT_K1_IL_PRIME && ch->fs[0]))
-    {   /* the four-step's child: no rows, no recipe (a prime child's four-step inner carries its rows the same way) */
+    {
         char fb[sizeof ch->fs], *sp = fb, *t;
         if (!ch->fs[0]) goto bad;
         memcpy(fb, ch->fs, sizeof fb);
@@ -554,7 +591,7 @@ static inline int vw2_real_il_bank_zr2c(vw2_store_t *s, int realN, int is_c2r, i
     {
         snprintf(b, sizeof b, "%.1f", ns);
         if (vw2_rec_set(&r, 2, "ns", b) != VW2_OK ||
-            /* the c2r composite runs the fold and then the child backward: bwd1 */
+            //! A C2R runs the fold and then the child backward: the metric is bwd1.
             vw2_rec_set(&r, 2, "metric", is_c2r ? "bwd1" : "fwd1") != VW2_OK ||
             vw2_rec_set(&r, 2, "units", "ns") != VW2_OK) goto bad;
     }
@@ -567,9 +604,9 @@ bad:
     return -1;
 }
 
-/* 1 with *route, *fold_mt and the child's recipe filled; 0 on a miss -- and a
- * zr2c row WITHOUT a child recipe is a miss: it predates the in-role child
- * (its child was the c2c cell's verdict), so the cell races again. */
+/*! Reads the zr2c row. Returns 1 with *route, *fold_mt and the child filled; 0 when there is
+ *  no usable row. A zr2c row without a child is not usable: it is from before the child was
+ *  raced as a part of the real transform, so the engines race again. */
 static inline int vw2_real_il_lookup_zr2c(const vw2_store_t *s, int realN, int is_c2r, int is_inplace,
                                           int T, int *route, int *fold_mt, vw2_zr2c_child_t *ch)
 {
@@ -602,8 +639,9 @@ static inline int vw2_real_il_lookup_zr2c(const vw2_store_t *s, int realN, int i
     ch->tw = vw2__oop_geti(r, "il_tw", 0);
     ch->kv = vw2__oop_geti(r, "il_kv", 0);
     ch->bkv = vw2__oop_geti(r, "il_bkv", 0);
+    //! A prime child without its method and its inner plan is not usable.
     if (ch->route == VFFT_K1_IL_PRIME)
-    {   /* a prime child without its method and inner is no recipe */
+    {
         pm = vw2_rec_get(r, "il_prime"); pin = vw2_rec_get(r, "il_prime_in"); psh = vw2_rec_get(r, "il_prime_sh");
         if (!pm || !pin || !psh || strlen(pin) >= sizeof ch->pin || strlen(psh) >= sizeof ch->psh) return 0;
         if (!strcmp(pm, "rader")) ch->pm = 1;
@@ -613,17 +651,20 @@ static inline int vw2_real_il_lookup_zr2c(const vw2_store_t *s, int realN, int i
         strcpy(ch->psh, psh);
         ch->ptw = vw2__oop_geti(r, "il_prime_tw", 0);
     }
-    ch->mt = vw2__oop_geti(r, "il_mt", 0);   /* the child's threaded form (absent: the one-thread child) */
+    ch->mt = vw2__oop_geti(r, "il_mt", 0); //! absent: the child for one thread
     ch->mt_tw = vw2__oop_geti(r, "il_mt_tw", 0);
+    //! The split of the four-step at T, and its super-band chain there; "0" is form 0.
     if (ch->route == VFFT_K1_IL_FS && ch->mt > 0)
-    {   /* the four-step's split at T and its super-band chain there ("0": form 0) */
+    {
         n = vw2__oop_split_ints(vw2_rec_get(r, "il_mtsb"), v, 8);
         if (n >= 2) { memcpy(ch->mtsb, v, sizeof(int) * (size_t)n); ch->mtsb_n = n; }
         if (ch->mt < 4 || ch->mt > 8 * 1024 * 1024) return 0;
     }
+    /* A four-step child without the rows of its own child is not usable. The four-step inner
+     * plan of a prime child may carry its rows in the same way; where they are absent, the
+     * child of that inner plan races. */
     if (ch->route == VFFT_K1_IL_FS || ch->route == VFFT_K1_IL_PRIME)
-    {   /* a four-step child without its own child's rows is no recipe; a prime child's
-         * four-step inner may carry its rows the same way (absent: the inner's child races) */
+    {
         size_t off = 0;
         int i;
         for (i = 0; i < r->ntok; i++)
@@ -636,7 +677,7 @@ static inline int vw2_real_il_lookup_zr2c(const vw2_store_t *s, int realN, int i
         }
         if (!off && ch->route == VFFT_K1_IL_FS) return 0;
     }
-    /* the recipe's own shape: a route without its payload is no recipe */
+    //! The shape of the child: an engine without what it needs is not usable.
     if ((ch->route == VFFT_K1_IL_2P_PURE || ch->route == VFFT_K1_IL_FS) && !(ch->R1 > 0 && ch->R2 > 0)) return 0;
     if (ch->route == VFFT_K1_IL_CHAIN3 && !ch->c3[0]) return 0;
     if (ch->route == VFFT_K1_IL_FLAT && ch->fl_n < 2) return 0;
@@ -644,21 +685,24 @@ static inline int vw2_real_il_lookup_zr2c(const vw2_store_t *s, int realN, int i
     return 1;
 }
 
-/* THE FOUR-STEP CHILD on the real row (owner, 2026-10-03). The real
- * four-step's child -- the 2D plan at N1 x N2 and its row plan at N2, raced
- * into the plan's private store (il/rank1/k1_fourstep.h) -- rides here in its
- * own rows' words: every payload token of the 2D row under fs_, of the row
- * plan's under fs_row_ (older rows only: a 2D row carries its row plan as rp_*
- * since 2026-10-05), of the row plan's backward twin under fs_row_bwd_. Replay
- * rebuilds the rows from them (their keys follow from the split and the
- * thread count). *//* (the fs_ codec, vw2__fs_put / vw2__fs_get: wisdom2_oop_il.h, the c2c
- * four-step's row carries the same child) */
-
-/* The banked real four-step at the cell: 1 with *n1, *n2 and the child's
- * rows (payload only, *cbwd empty where the row plan has no backward twin;
- * the caller keys them and frees them) filled; 0 when the cell's engine is
- * not zfsr, a token is malformed, or the row carries no child -- a zfsr row
- * from before the child rode on it is a miss, so the cell races again. */
+/*!
+ * @brief Reads what the real four-step recorded at the key.
+ *
+ * The child of the real four-step, the 2D plan of N1 x N2 and its row plan of N2, is raced
+ * into the private store of the plan (il/rank1/k1_fourstep.h) and travels on this row in the
+ * tokens of its own rows: every payload token of the 2D row under fs_. A 2D row carries its
+ * row plan itself under rp_; an older row carries the row plan under fs_row_, and its
+ * backward companion under fs_row_bwd_. A replay builds the rows again from the tokens:
+ * their keys follow from the split and the thread count. vw2__fs_put and vw2__fs_get
+ * (il/wisdom/wisdom2_oop_il.h) write and read the tokens; the row of the complex four-step
+ * carries the same child.
+ *
+ * It returns 1 with *n1, *n2 and the rows of the child filled: the payload only, which the
+ * caller gives keys and frees; *cbwd is empty where the row plan has no backward companion.
+ * It returns 0 when the engine of the row is not zfsr, a token is malformed, or the row has
+ * no child: a zfsr row from before the child travelled on it is not usable, so the engines
+ * race again.
+ */
 static inline int vw2_real_il_lookup_zfsr(const vw2_store_t *s, int realN, int is_c2r,
                                           int is_inplace, int T, int *n1, int *n2,
                                           vw2_rec_t *c2d, vw2_rec_t *crow, vw2_rec_t *cbwd)
@@ -690,10 +734,9 @@ static inline int vw2_real_il_lookup_zfsr(const vw2_store_t *s, int realN, int i
     return 1;
 }
 
-/* Bank the real four-step verdict at the cell (replacing whatever engine held
- * it): the split and the child's rows (cbwd NULL where the row plan has no
- * backward twin) -- a four-step without its child is no recipe, and is not
- * banked. */
+/*! Records the real four-step at the key, in place of whatever engine held it: the split and
+ *  the rows of the child; cbwd is NULL where the row plan has no backward companion. A
+ *  four-step without its child cannot be replayed, and is not recorded. */
 static inline int vw2_real_il_bank_zfsr(vw2_store_t *s, int realN, int is_c2r, int is_inplace, int T,
                                         int n1, int n2, const vw2_rec_t *c2d, const vw2_rec_t *crow,
                                         const vw2_rec_t *cbwd, double ns)
@@ -723,9 +766,8 @@ static inline int vw2_real_il_bank_zfsr(vw2_store_t *s, int realN, int is_c2r, i
     return VW2_OK;
 }
 
-/* The banked ZTT-r plan input at the cell: 1 with chain[0..*nf-1], *tile,
- * *stk filled, 0 when the cell's engine is not zttr or the tokens are
- * malformed (a miss). */
+/*! Reads what ZTURN-T for real data recorded at the key. Returns 1 with chain[0..*nf-1],
+ *  *tile, *stk and *mt filled; 0 when the row has another engine or a malformed token. */
 static inline int vw2_real_il_lookup_zttr(const vw2_store_t *s, int realN, int is_c2r,
                                           int is_inplace, int T, int chain[8], int *nf,
                                           size_t *tile, int *stk, int *mt)
@@ -755,14 +797,15 @@ static inline int vw2_real_il_lookup_zttr(const vw2_store_t *s, int realN, int i
     *nf = n;
     if (tl) *tile = (size_t)strtoul(tl, NULL, 10);
     if (st) { int v = atoi(st); if (v >= 0 && v <= 3) *stk = v; }
-    {   /* the threaded arm of a threaded plan's row: 1 BLOCKS, 2 TILES; absent = serial */
+    //! The threaded form, on a row for several threads: 1 = blocks, 2 = tiles; absent = serial.
+    {
         const char *m = vw2_rec_get(r, "mt");
         if (m) { int v = atoi(m); if (v >= 1 && v <= 2) *mt = v; }
     }
     return 1;
 }
 
-/* Bank the ZTT-r verdict at the cell (replacing whatever engine held it). */
+//! Records ZTURN-T for real data at the key, in place of whatever engine held it.
 static inline int vw2_real_il_bank_zttr(vw2_store_t *s, int realN, int is_c2r, int is_inplace, int T,
                                         const int *chain, int nf, size_t tile, int stk, int mt, double ns)
 {
@@ -798,4 +841,4 @@ static inline int vw2_real_il_bank_zttr(vw2_store_t *s, int realN, int is_c2r, i
     return VW2_OK;
 }
 
-#endif /* VFFT_WISDOM2_REAL_IL_H */
+#endif // VFFT_WISDOM2_REAL_IL_H
