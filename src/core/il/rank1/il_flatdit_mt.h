@@ -1,63 +1,87 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il_flatdit_mt.h — the FLAT mixed-radix DIT's intra-transform threading
- * (docs/design/3D_mt_il_strategy.md declares the method).
+/*!
+ * @file il_flatdit_mt.h
+ * @brief The flat chain on several threads.
  *
- * Every stage of the bound executor (il_flatdit.h) is a set of independent
- * UNITS — the leaf's columns, a mid stage's blocks, a tail stage's groups —
- * and the tile axis already walks the suffix stages [tlo, thi) as
- * self-contained tiles. Two partition arms, both pure loop restrictions of
- * the serving call lists (same kernels, same tables, same per-element order;
- * threaded output is bitwise the serial output, gated):
- *   BLOCKS arm (mt=1): every stage split over the workers by units, one
- *              dispatch per stage in list order. No width needed.
- *   TILES arm  (mt=2): the wide prefix stages [0, tlo) split by units, then
- *              ONE dispatch in which workers take disjoint TILE ranges and
- *              walk the suffix depth-first per tile (exchange-free inside a
- *              worker's tiles), then the wide tail stages [thi, K) split by
- *              units. The scrambled backward tiles its first K-tcut
- *              transposed records the same way. Needs tw > 0, ntile >= 2.
- * The per-worker unit records are BOUND at plan time (vfft_ilfd_mt_bind):
- * one record per (list, stage, worker) with the counts of its unit range
- * and the base steps of one unit, executed by _ilfd_call with the range
- * start as the tile index — execute is pure dispatch. The plan's own
- * staging plane is shared (workers write disjoint units); the tables are
- * read-only; there is nothing to clone.
- * The verdict — serial, blocks, or tiles at a width — is RACED at the
- * plan's T with steady-state samples (REPS executes after warm passes;
- * every tile width the chain offers is an arm of the tiles family, because
- * the width raced at one thread need not be the threaded one) and banked
- * on the cell's kind-3 IL row at the plan's thread count (nthreads= in the
- * key, v1.3) as il_mt= (0|1|2), il_mt_tw= (the tiles arm's width); il_tw=
- * stays the one-thread verdict. A verdict serves only at its own T. Engagement counter:
- * vfft_ilfd_mt_passes() (vfft.c). VFFT_ILFD_MT=0|1|2 pins, never banks.
+ * Every stage of the lists of calls (il/rank1/il_flatdit.h) is a set of independent units:
+ * the columns of stage 0, the blocks of a stage with long runs, the groups of a stage with
+ * short runs. The tiled stages are, besides, independent from tile to tile. Two forms follow
+ * from that. Both only restrict the loops of the lists of calls: the same kernels, the same
+ * tables and the same sequence for each element, so the output equals that of the serial
+ * run bit for bit.
+ * @verbatim
+ *   1  blocks   every stage is shared among the workers by units, one hand-out for each
+ *               stage, in the sequence of the list. It needs no tile width.
+ *   2  tiles    the stages before the tiled ones are shared by units; then one hand-out in
+ *               which each worker takes a range of tiles, and runs all the tiled stages on
+ *               each of its tiles; then the stages after them are shared by units. The
+ *               backward transform of scrambled order tiles its first transposed records
+ *               in the same way. It needs a tile width, and at least two tiles.
+ * @endverbatim
+ * The records of the workers are built with the plan (vfft_ilfd_mt_bind): one record for
+ * each list, stage and worker, with the counts of the worker's range of units and the steps
+ * of one unit. _ilfd_call runs such a record with the start of the range in the place of
+ * the tile number, so an execute only hands out records. The workers share the work plane of
+ * the plan, where they write separate units, and the tables, which are only read: nothing
+ * is copied for a worker.
  *
- * Position: after il_flatdit.h and support/threads.h + support/race.h in
- * vfft.c; engine-only (no plan handle, no wisdom) — the front door's
- * replay-or-race lives in il/rank1/k1_commit.h. */
+ * Serial, blocks, or tiles at a width: the choice is measured at the thread count of the
+ * plan (vfft_ilfd_mt_race). Every tile width that the chain offers is a candidate, because
+ * the width that wins on one thread need not win on several. The choice is recorded on the
+ * row of that thread count, as il_mt (the form) and il_mt_tw (the tile width of the form
+ * with tiles), and it serves only at its own thread count. The environment variable
+ * VFFT_ILFD_MT=0|1|2 sets the form for an experiment, and records nothing.
+ *
+ * vfft.c includes this file after il/rank1/il_flatdit.h, common/support/threads.h and
+ * common/support/race.h. It knows no plan handle and no store: the replay and the race of a
+ * create are in il/rank1/k1_commit.h.
+ */
 #ifndef VFFT_IL_FLATDIT_MT_H
 #define VFFT_IL_FLATDIT_MT_H
 
-extern long _vfft_ilfd_mt_count; /* vfft.c: the engagement counter */
+extern long _vfft_ilfd_mt_count; //!< defined in vfft.c: counts the threaded runs
 
+//! The record of one worker for one stage.
 typedef struct {
-    vfft_ilfd_call_t c;   /* the unit-range record: counts = the range, steps = one unit */
-    size_t t;             /* the range start, passed as the tile index */
-    int on;               /* 0 = an empty range (more workers than units) */
+    vfft_ilfd_call_t c; //!< the call record: the counts of the range, the steps of one unit
+    size_t t;           //!< the start of the range, passed in the place of the tile number
+    int on;             //!< 0 for an empty range: more workers than units
 } _ilfd_mt_rec_t;
 
+//! The records of all the workers, for one thread count.
 typedef struct {
     int T, K;
-    _ilfd_mt_rec_t *f, *b, *tr;   /* K*T each: cf, cb, ct chunks (wide-form records) */
+    _ilfd_mt_rec_t *f, *b, *tr; //!< K x T records for each of the three lists
 } _ilfd_mt_bind_t;
 
-/* the unit view of one WIDE record: dst = src with the base steps of ONE
- * unit; *nunits = how many units the stage has; *cnt = which count field
- * the range goes into (0 count, 1 Gs, 2 OGs, 3 ngrp, 4 nb). The forms are
- * told apart exactly as _ilfd_tile_rec tells them: a leaf (columns), a
- * t2csgn (groups; with a group ORDER the order table itself is what steps),
- * msz (blocks), t2cp (blocks), the per-column tail (groups), the natural
- * BLK last stage (blocks with an absolute base table). */
+/*!
+ * @brief Turns the call record of a whole stage into the record of one unit.
+ *
+ * The result is the record with the steps of one unit, the number of units of the stage, and
+ * the count field that takes the length of a range. The kinds of record are told apart
+ * exactly as _ilfd_tile_rec tells them:
+ * @verbatim
+ *   a Rader stage              its windows of W columns: a range is whole windows, so the
+ *                              threaded run equals the serial one bit for bit
+ *   stage 0                    columns: the input and the output move on by one element
+ *   t2csgn                     groups; in the sequence of the natural positions, the table
+ *                              of that sequence is what moves on
+ *   msz                        blocks, in place on the work plane
+ *   t2cp                       blocks
+ *   t2csg, one call a column   groups, with absolute indices
+ *   t2cp, one call a block     blocks, with a table of absolute positions: the natural last
+ *                              stage
+ * @endverbatim
+ *
+ * @param p       the plan
+ * @param s       the stage
+ * @param leaf    1 for the record of stage 0
+ * @param src     the record of the whole stage
+ * @param dst     receives the record of one unit
+ * @param nunits  receives the number of units
+ * @param cnt     receives the count field of a range: 0 count, 1 Gs, 2 OGs, 3 ngrp, 4 nb
+ */
 static inline void _ilfd_unit_rec(const vfft_ilfd_plan_t *p, int s, int leaf,
                                   const vfft_ilfd_call_t *src, vfft_ilfd_call_t *dst,
                                   size_t *nunits, int *cnt)
@@ -66,47 +90,49 @@ static inline void _ilfd_unit_rec(const vfft_ilfd_plan_t *p, int s, int leaf,
     const size_t recs = s > 0 ? (size_t)(p->R[s] - 1) * VFFT_IL_TWREC : 0;
     *dst = *src;
     dst->in_tstep = dst->out_tstep = dst->tw_tstep = dst->t2_tstep = dst->a1_tstep = dst->g_tstep = 0;
-    if (src->op == _ILFD_RD) {           /* the Rader stage: its WINDOWS (W columns each), so a
-                                          * worker's range is whole windows and the threaded
-                                          * form is bitwise the serial one; the engine steps itself */
+    if (src->op == _ILFD_RD) { //! a Rader stage: its windows
         const size_t W = _ilfd_rd_width_hook ? _ilfd_rd_width_hook(src->rd) : 1;
         *nunits = (src->count + W - 1) / W; *cnt = 0;
         return;
     }
-    if (leaf) {                          /* columns: in/out advance one complex */
+    if (leaf) { //! stage 0: columns
         dst->in_tstep = dst->out_tstep = 2;
         *nunits = src->count; *cnt = 0;
         return;
     }
     if (src->op == _ILFD_ONE) {
-        if (src->a1) {                   /* t2csgn: groups of count blocks */
+        if (src->a1) {                                              //! t2csgn: groups
             *nunits = src->Gs; *cnt = 1;
-            if (!src->a3) {              /* block order: the bases step per group */
+            if (!src->a3) {                                         //! the sequence of the blocks
                 dst->in_tstep = 2 * src->count * L;
                 dst->a1_tstep = src->count;
-                dst->t2_tstep = (size_t)p->t2nb[s] * VFFT_IL_TWREC;   /* the group's T2 records */
-            }                            /* natural-base order: a3 is shifted per range (below) */
+                dst->t2_tstep = (size_t)p->t2nb[s] * VFFT_IL_TWREC; //! the T2 records of a group
+            }
             return;
         }
-        if (src->in_sel == _ILFD_NUL) {  /* msz: blocks, in place on the plane */
+        if (src->in_sel == _ILFD_NUL) {                             //! msz: blocks, in place
             dst->out_tstep = 2 * L; dst->tw_tstep = recs;
             *nunits = src->Gs; *cnt = 1;
             return;
         }
-        dst->in_tstep = dst->out_tstep = 2 * L;                         /* t2cp: blocks */
+        dst->in_tstep = dst->out_tstep = 2 * L; //! t2cp: blocks
         dst->tw_tstep = (size_t)(p->R[s] - 1) * VFFT_IL_T2CREC;
         *nunits = src->OGs; *cnt = 2;
         return;
     }
-    if (src->op == _ILFD_COL) {          /* the per-column tail: groups, absolute indices */
+    if (src->op == _ILFD_COL) { //! t2csg: groups, absolute indices
         dst->g_tstep = 1;
         *nunits = src->ngrp; *cnt = 3;
         return;
     }
-    dst->in_tstep = 2 * L; dst->tw_tstep = src->tw_step;                /* BLK: blocks */
+    dst->in_tstep = 2 * L; dst->tw_tstep = src->tw_step; //! t2cp, a call for each block
     *nunits = src->nb; *cnt = 4;
 }
 
+/*! Builds the records of all the workers for one list: for each stage, the record of one unit
+ *  with the range of each worker in its count field. `transposed` selects the list of the
+ *  backward transform of scrambled order; the last record of that list is the backward
+ *  kernel of stage 0. */
 static inline void _ilfd_mt_chunk_list(const vfft_ilfd_plan_t *p, int T, int transposed,
                                        int bwd, _ilfd_mt_rec_t *out)
 {
@@ -142,7 +168,7 @@ static inline void _ilfd_mt_chunk_list(const vfft_ilfd_plan_t *p, int T, int tra
             case 3: r->c.ngrp = hi - lo; break;
             default: r->c.nb = hi - lo; break;
             }
-            if (unit.op == _ILFD_RD) {                           /* the worker's scratch slot; its range in columns */
+            if (unit.op == _ILFD_RD) { //! a Rader stage: the worker's buffer and columns
                 const size_t W = _ilfd_rd_width_hook ? _ilfd_rd_width_hook(unit.rd) : 1;
                 const size_t c0 = lo * W, c1 = (hi * W < unit.count) ? hi * W : unit.count;
                 r->c.rdslot = w;
@@ -150,20 +176,20 @@ static inline void _ilfd_mt_chunk_list(const vfft_ilfd_plan_t *p, int T, int tra
                 r->c.count = c1 > c0 ? c1 - c0 : 0;
                 r->on = (c1 > c0);
             }
-            if (unit.op == _ILFD_ONE && unit.a1 && unit.a3) {   /* the group ORDER steps */
+            if (unit.op == _ILFD_ONE && unit.a1 && unit.a3) { //! the table of the sequence moves on
                 r->c.a3 = (double *)((const size_t *)unit.a3 + lo);
                 r->t = 0;
             }
-            if (unit.op == _ILFD_BLK) {                          /* the absolute base table */
+            if (unit.op == _ILFD_BLK) {                       //! its table of positions moves on
                 r->c.obase = unit.obase + lo;
             }
         }
     }
 }
 
-/* bind the per-worker unit records for T workers (T-1 helpers + the caller);
- * one allocation, freed by vfft_ilfd_destroy through p->mtb. Idempotent
- * for the same T. Returns 1, 0 = out of memory (MT declines). */
+/*! Builds the records of the workers for T threads: the calling thread and T - 1 workers.
+ *  They are one allocation, which vfft_ilfd_destroy frees through p->mtb. A second call for
+ *  the same T does nothing. Returns 1, or 0 when memory runs out. */
 static inline int vfft_ilfd_mt_bind(vfft_ilfd_plan_t *p, int T)
 {
     _ilfd_mt_bind_t *b;
@@ -174,7 +200,8 @@ static inline int vfft_ilfd_mt_bind(vfft_ilfd_plan_t *p, int T)
     b = (_ilfd_mt_bind_t *)malloc(sizeof *b + 3 * nrec * sizeof(_ilfd_mt_rec_t));
     if (!b) return 0;
     b->T = T; b->K = p->K;
-    if (p->has_rd && (!_ilfd_rd_mt_hook || !_ilfd_rd_mt_hook(p, T))) { free(b); return 0; }   /* the workers' scratch */
+    //! A Rader stage: the work buffers of the workers.
+    if (p->has_rd && (!_ilfd_rd_mt_hook || !_ilfd_rd_mt_hook(p, T))) { free(b); return 0; }
     b->f = (_ilfd_mt_rec_t *)(b + 1);
     b->b = b->f + nrec;
     b->tr = b->b + nrec;
@@ -186,17 +213,18 @@ static inline int vfft_ilfd_mt_bind(vfft_ilfd_plan_t *p, int T)
     return 1;
 }
 
-/* ── the dispatches ─────────────────────────────────────────────────── */
+//! The work of one worker in one hand-out.
 typedef struct {
     const vfft_ilfd_plan_t *p;
     const double *zin;
     double *zout;
-    const _ilfd_mt_rec_t *rec;        /* stage dispatch: this worker's record */
-    const vfft_ilfd_call_t *tiled;    /* tile dispatch: the tiled records */
+    const _ilfd_mt_rec_t *rec;     //!< one stage: the record of this worker
+    const vfft_ilfd_call_t *tiled; //!< tiles: the records of the tiled stages
     int ntiled;
     size_t t_lo, t_hi;
 } _ilfd_mt_arg;
 
+//! Runs the work of one worker: its record of a stage, or the tiled stages on each of its tiles.
 static void _ilfd_mt_tramp(void *v)
 {
     const _ilfd_mt_arg *a = (const _ilfd_mt_arg *)v;
@@ -213,7 +241,7 @@ static void _ilfd_mt_tramp(void *v)
     }
 }
 
-/* one stage over T workers: worker w runs record (i, w) */
+//! Hands out one stage: worker w runs the record (i, w).
 static inline void _ilfd_mt_stage(const vfft_ilfd_plan_t *p, const _ilfd_mt_rec_t *recs, int i,
                                   const double *zin, double *zout, int T)
 {
@@ -226,7 +254,7 @@ static inline void _ilfd_mt_stage(const vfft_ilfd_plan_t *p, const _ilfd_mt_rec_
     thread_pool_run(T, _ilfd_mt_tramp, a, sizeof a[0]);
 }
 
-/* the tiled records over T workers: worker w walks tiles [lo_w, hi_w) depth-first */
+//! Hands out the tiles: worker w runs all the tiled stages on each tile of its range.
 static inline void _ilfd_mt_tiles(const vfft_ilfd_plan_t *p, const vfft_ilfd_call_t *tiled, int n,
                                   size_t ntile, const double *zin, double *zout, int T)
 {
@@ -240,9 +268,19 @@ static inline void _ilfd_mt_tiles(const vfft_ilfd_plan_t *p, const vfft_ilfd_cal
     thread_pool_run(T, _ilfd_mt_tramp, a, sizeof a[0]);
 }
 
-/* Returns 1 when it ran threaded, 0 when the caller must run serial. The
- * binding is for the plan's own T; a live pool clamped below it declines
- * (the bound ranges would not cover the units). */
+/*!
+ * @brief Runs the transform on several threads.
+ *
+ * It declines, and the caller runs the serial transform, when the plan has no records or no
+ * form, or when the thread pool gives another number of threads than the records were built
+ * for: their ranges would not cover the units.
+ *
+ * @param p     the plan
+ * @param zin   the input
+ * @param zout  the output
+ * @param bwd   1 for the backward transform
+ * @return 1 when it ran, 0 when the caller must run the serial transform
+ */
 static inline int vfft_ilfd_execute_mt(const vfft_ilfd_plan_t *p, const double *zin, double *zout,
                                        int bwd)
 {
@@ -255,12 +293,12 @@ static inline int vfft_ilfd_execute_mt(const vfft_ilfd_plan_t *p, const double *
     if (bwd && p->scr) { recs = b->tr; list = p->ct; if (!p->scr_ok) return 0; }
     else if (bwd)      { recs = b->b;  list = p->cb; }
     else               { recs = b->f;  list = p->cf; }
-    if (p->mt == 1) {                                 /* BLOCKS: every stage by units */
+    if (p->mt == 1) {                      //! blocks: every stage by units
         for (i = 0; i < p->K; i++) _ilfd_mt_stage(p, recs, i, zin, zout, T);
-    } else {                                          /* TILES */
+    } else {                               //! tiles
         if (p->tw <= 0 || p->ntile < 2) return 0;
         if (bwd && p->scr) {
-            const int nt = p->K - p->tcut;            /* the tiled transposed records come first */
+            const int nt = p->K - p->tcut; //! the tiled transposed records come first
             _ilfd_mt_tiles(p, list, nt, (size_t)p->ntile, zin, zout, T);
             for (i = nt; i < p->K; i++) _ilfd_mt_stage(p, recs, i, zin, zout, T);
         } else {
@@ -273,19 +311,35 @@ static inline int vfft_ilfd_execute_mt(const vfft_ilfd_plan_t *p, const double *
     return 1;
 }
 
-/* ── the race at T: serial vs blocks vs tiles at every legal width ──── */
+//! One candidate of the race: the plan with one form and one tile width.
 typedef struct { vfft_ilfd_plan_t *p; const double *zin; double *zout; int mt, tw, ok; char name[24]; } _ilfd_mt_ctx_t;
+//! Runs one candidate: sets its tile width and its form, and runs it.
 static void _ilfd_mt_arm_run(void *v)
 {
     _ilfd_mt_ctx_t *c = (_ilfd_mt_ctx_t *)v;
     vfft_ilfd_plan_t *p = c->p;
-    if (p->tw != c->tw) vfft_ilfd_apply_tw(p, c->tw);   /* the arm's width (rebinds the lists) */
+    if (p->tw != c->tw) vfft_ilfd_apply_tw(p, c->tw); //! the width of this candidate
     p->mt = c->mt;
     if (c->mt == 0) { vfft_ilfd_execute_fwd(p, c->zin, c->zout); return; }
     if (c->ok && !vfft_ilfd_execute_mt(p, c->zin, c->zout, 0)) c->ok = 0;
 }
-/* Leaves the plan at the WINNING (mt, tw) and bound for T. tw0 = the
- * one-thread width to restore for the serial verdict. Returns mt. */
+/*!
+ * @brief Measures the threaded forms of a plan at T threads, and sets the fastest.
+ *
+ * The candidates are the serial run, blocks, and tiles at every legal width with at least
+ * two tiles. A sample repeats the transform for about 20 ms of serial work; the least of
+ * three samples counts, after two warm passes, with no pause between the candidates:
+ * threaded candidates are measured with their workers awake. The plan is left with the form
+ * and the tile width of the winner, and with its records for T.
+ *
+ * @param p      the plan
+ * @param T      the thread count
+ * @param tw0    the tile width of the one-thread plan, which the serial run and blocks keep
+ * @param zin    the input
+ * @param zout   the output
+ * @param mt_tw  receives the tile width of the winner where it is the form with tiles, else 0
+ * @return the form that was set
+ */
 static inline int vfft_ilfd_mt_race(vfft_ilfd_plan_t *p, int T, int tw0,
                                     const double *zin, double *zout, int *mt_tw)
 {
@@ -296,14 +350,16 @@ static inline int vfft_ilfd_mt_race(vfft_ilfd_plan_t *p, int T, int tw0,
     *mt_tw = 0;
     p->mt_t = T;
     if (!vfft_ilfd_mt_bind(p, T)) { p->mt = 0; return 0; }
-    {   /* reps from one serial timing: ~20 ms of serial-equivalent work per sample */
+    //! The number of repeats, from one timed serial run.
+    {
         double t0;
         vfft_ilfd_apply_tw(p, tw0);
         vfft_ilfd_execute_fwd(p, zin, zout);
         t0 = vfft_now_ns(); vfft_ilfd_execute_fwd(p, zin, zout); t0 = vfft_now_ns() - t0;
         reps = (int)(20e6 / (t0 > 1.0 ? t0 : 1.0));
         if (reps < 2) reps = 2;
-        if (reps > (1 << 19)) reps = 1 << 19;   /* 20 ms at N=128 is 285k executes */
+        //! A limit: a very short transform would repeat hundreds of thousands of times.
+        if (reps > (1 << 19)) reps = 1 << 19;
     }
 #define ILFD_ARM(MT, TW, NAME) do { \
         cx[na].p = p; cx[na].zin = zin; cx[na].zout = zout; cx[na].mt = (MT); cx[na].tw = (TW); cx[na].ok = 1; \
@@ -320,7 +376,8 @@ static inline int vfft_ilfd_mt_race(vfft_ilfd_plan_t *p, int T, int tw0,
     }
 #undef ILFD_ARM
     {
-        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, NULL, NULL, 0 }; /* THREADED arms: never paused (VFFT_RACE_PACE_MS) */
+        //! Threaded candidates: no pause between them (VFFT_RACE_PACE_MS).
+        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, NULL, NULL, 0 };
         vfft_race_run(&proto, arms, na, ns);
     }
     for (a = 1; a < na; a++)
@@ -336,4 +393,4 @@ static inline int vfft_ilfd_mt_race(vfft_ilfd_plan_t *p, int T, int tw0,
     return p->mt;
 }
 
-#endif /* VFFT_IL_FLATDIT_MT_H */
+#endif // VFFT_IL_FLATDIT_MT_H

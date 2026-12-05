@@ -194,11 +194,11 @@ typedef struct {
      *  all candidates are planned in one private store (S). The winner's child is written on
      *  the configuration's row, and a replay plans it in a private store filled from that row
      *  (row). */
-    const vw2_rec_t *row;       //!< kind 4: the stored row that carries the child, or NULL
-    struct vfft_wisdom_s *S;    //!< kind 4: the private store of the race, or NULL
-    struct vfft_wisdom_s *seed; //!< kind 4: a filled private store that the plan takes over; used once
-    int grew;                   //!< kind 4: 1 when the child was not rebuilt from row or seed and had to be measured
-    int T;                      //!< kind 4: the thread count that the four-step is built for; 0 or 1 means one
+    const vw2_rec_t *row;         //!< kind 4: the stored row that carries the child, or NULL
+    struct vfft_wisdom_s *S;      //!< kind 4: the private store of the race, or NULL
+    struct vfft_wisdom_s *seed;   //!< kind 4: a filled private store that the plan takes over; used once
+    int grew;                     //!< kind 4: 1 when the child was not rebuilt from row or seed and had to be measured
+    int T;                        //!< kind 4: the thread count that the four-step is built for; 0 or 1 means one
 } _ilprime_inner_desc_t;
 
 //! Writes a description as the two texts that a wisdom row stores: the kind and the factorization.

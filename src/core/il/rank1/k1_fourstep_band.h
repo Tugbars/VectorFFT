@@ -1,38 +1,40 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* k1_fourstep_band.h — the K=1 interleaved four-step's BAND (docs/design/
- * k1_fourstep_design.md): the sizes the engine serves and the
- * side ladders its splits draw from. Self-contained so the benches admit the
- * band without the engine (k1_fourstep.h needs the plan internals). */
+/*!
+ * @file k1_fourstep_band.h
+ * @brief Which lengths the four-step serves, and the sides that its splits may take.
+ *
+ * The engine is in il/rank1/k1_fourstep.h. These questions stand in a file of their own,
+ * which includes nothing, so that a benchmark can ask them without the plan types of the
+ * library.
+ */
 #ifndef VFFT_K1_FOURSTEP_BAND_H
 #define VFFT_K1_FOURSTEP_BAND_H
 
 #ifdef VFFT_FLOAT
-#define VFFT_K1FS_MIN_N 1048576  /* FP32: raced beside ZTURN-T at ITS ceiling (ztt.h) */
+#define VFFT_K1FS_MIN_N 1048576 //!< the float library: the last length of its ZTURN-T
 #else
-#define VFFT_K1FS_MIN_N 262144   /* raced beside ZTURN-T at its ceiling */
+#define VFFT_K1FS_MIN_N 262144 //!< the last length of ZTURN-T, where both are measured
 #endif
-#define VFFT_K1FS_MAX_N 16777216 /* 2^24 = 4096 x 4096: the pow2 side ladder's reach (both
-                                  * sides <= 4096); the non-pow2 ladder stops at the same
-                                  * N (its sides reach 16384, see below) */
+/*! The last length: 2^24 = 4096 x 4096, the largest split of a power of two. The lengths
+ *  that are not powers of two end there too, although their sides may be longer. */
+#define VFFT_K1FS_MAX_N 16777216
 
-/* the sides a POWER-OF-TWO split may take: every row length is a K=1 cell
- * the door serves natively (the pairs/solos to 1024, ZTURN-T at 2048 and
- * 4096) and every column length a chain the 2D tier builds */
+/*! The sides that a split of a power of two may take. The 1D create serves each of them as a
+ *  row length, and the 2D engine has a column chain for each. */
 static const int VFFT_K1FS_SIDES[] = { 256, 512, 1024, 2048, 4096 };
 #define VFFT_K1FS_NSIDES 5
 
-/* the NON-POWER-OF-TWO ladder (2026-10-12, field trial item 1): a split
- * (N1, N2) of N with both sides in [VFFT_K1FS_SIDE_MIN, VFFT_K1FS_SIDE_MAX],
- * the column side N1 a chain the 2D tier builds and the row side N2 a K=1
- * cell the door serves (vfft_k1fs_splits, k1_fourstep.h, asks both); the
- * VFFT_K1FS_MAX_SPLITS most balanced are the race's arms. The band asks
- * only the divisor question, so the benches admit it without the engine. */
+/* A length that is not a power of two: a split N1 x N2 with both sides from
+ * VFFT_K1FS_SIDE_MIN to VFFT_K1FS_SIDE_MAX, whose column side has a chain of the 2D engine
+ * and whose row side the 1D create serves (vfft_k1fs_splits in il/rank1/k1_fourstep.h asks
+ * both). The VFFT_K1FS_MAX_SPLITS most balanced are the candidates of the race. This file
+ * asks only whether such a pair of divisors exists. */
 #define VFFT_K1FS_SIDE_MIN 64
 #define VFFT_K1FS_SIDE_MAX 16384
 #define VFFT_K1FS_MAX_SPLITS 8
 
-/* does a non-pow2 N have a divisor pair in the side range at all */
+//! Tells whether a length has a pair of divisors that are both in the range of sides.
 static inline int vfft_k1fs_has_side_pair(int N)
 {
     int d;
@@ -42,11 +44,10 @@ static inline int vfft_k1fs_has_side_pair(int N)
     return 0;
 }
 
-/* THE BAND: every power of two in [262144, 2^24] (FP32: [1048576, 2^24]), and every other N in
- * (262144, 2^24] with a divisor pair in the side range (the engine's splits
- * may still all refuse -- a side with no chain or no row cell -- and then
- * the cell has no four-step arm; policy admits the family, the family
- * answers for itself) */
+/*! Tells whether the four-step serves N at any thread count: every power of two from
+ *  VFFT_K1FS_MIN_N to VFFT_K1FS_MAX_N, and every other length between them that has a pair
+ *  of divisors in the range of sides. The splits of such a length may still all be refused,
+ *  for a side with no chain or no row plan; the length then has no four-step candidate. */
 static inline int vfft_k1fs_band(int N)
 {
     if (N < VFFT_K1FS_MIN_N || N > VFFT_K1FS_MAX_N) return 0;
@@ -54,23 +55,28 @@ static inline int vfft_k1fs_band(int N)
     return vfft_k1fs_has_side_pair(N);
 }
 
-/* THE PRIME SIDES (owner, 2026-11-20; docs/design/k1_fourstep_prime_sides.md). A composite N with a prime
- * factor above the chain radices splits with one side holding that prime: the 2D child serves it as a
- * column chain led by a Rader stage or as a row the K=1 door serves (its prime cell, its flat chain's Rader
- * stage), and the split is a four-step like any other. Measured 2026-11-20 (14900KF): 2.0-2.3x the
- * whole-length Bluestein at one thread, 6-7x at eight, at 2097151, 4194303 and 4194305. Such an N takes the
- * wider side range: a column side down to VFFT_K1FS_PSIDE_MIN (vfft_k1fs_create's own floor; up to
- * VFFT_K1FS_SIDE_MAX as any column) and a row side up to VFFT_K1FS_PSIDE_ROW_MAX (a row past it would be a
- * four-step itself), so 1048577 = 17 x 61681 and 8388607 = 47 x 178481 have their one split. Above VFFT_K1FS_MIN_N at any thread count; from VFFT_K1FS_PRIME_MIN_N to
- * it for a threaded plan only (there the whole-length plan and the flat chain lose to MKL's split at T > 1
- * and win at one thread: the 2026-11-20 sweep). */
+/* A composite length with a prime factor above the chain radices. It splits with that prime
+ * in one side. The 2D child serves that side as a column chain that starts with a Rader
+ * stage, or as a row that the 1D create serves, and the split is a four-step like any
+ * other. The alternative, Bluestein's method over the whole length, runs two transforms of
+ * at least twice the length; the split keeps the prime inside one short side.
+ *
+ * Such a length takes a wider range of sides: a column side from VFFT_K1FS_PSIDE_MIN, the
+ * least that vfft_k1fs_create takes, to VFFT_K1FS_SIDE_MAX, and a row side up to
+ * VFFT_K1FS_PSIDE_ROW_MAX, since a longer row would be a four-step itself. So
+ * 1048577 = 17 x 61681 and 8388607 = 47 x 178481 each have their one split.
+ *
+ * Above VFFT_K1FS_MIN_N the split is offered at any thread count. From
+ * VFFT_K1FS_PRIME_MIN_N up to it, only to a plan on several threads: there the engines over
+ * the whole length serve one thread, and the split is what scales with the threads. */
 #define VFFT_K1FS_PSIDE_MIN 4
 #define VFFT_K1FS_PSIDE_ROW_MAX 262144
 #define VFFT_K1FS_PRIME_MIN_N 4096
-#define VFFT_K1FS_CHAIN_MAX_PRIME 47   /* the chain kernels' largest prime radix (policy_il.h
-                                        * VFFT_POLICY_CHAIN_MAX_PRIME), repeated: this header stands alone */
+/*! The largest prime radix of the chain kernels: VFFT_POLICY_CHAIN_MAX_PRIME of
+ *  il/planning/policy_il.h, repeated here because this file includes nothing. */
+#define VFFT_K1FS_CHAIN_MAX_PRIME 47
 
-/* N is composite and has a prime factor above VFFT_K1FS_CHAIN_MAX_PRIME */
+//! Tells whether N is composite and has a prime factor above VFFT_K1FS_CHAIN_MAX_PRIME.
 static inline int vfft_k1fs_prime_composite(int N)
 {
     int m = N, p, small = 0;
@@ -83,17 +89,19 @@ static inline int vfft_k1fs_prime_composite(int N)
             small = 1;
         }
     if (m == 1)
-        return 0;      /* every factor a chain radix */
+        return 0;     //! every factor is a chain radix
     if (small)
-        return 1;      /* a chain radix beside the factors past them */
+        return 1;     //! a chain radix times larger factors
     for (p = VFFT_K1FS_CHAIN_MAX_PRIME + 2; (long)p * p <= (long)m; p += 2)
         if (m % p == 0)
-            return 1;  /* two factors past the chain radices */
-    return 0;          /* N is prime */
+            return 1; //! two factors above the chain radices
+    return 0;         //! N is prime
 }
-/* the column sides of the prime side range at N: [lo, hi] -- at least VFFT_K1FS_PSIDE_MIN and so that the row
- * side N / d is at most VFFT_K1FS_PSIDE_ROW_MAX; at most VFFT_K1FS_SIDE_MAX (the 2D column chain's reach) and so
- * that the row side is at least VFFT_K1FS_PSIDE_MIN. The ladder (k1_fourstep.h) scans exactly these. */
+/*! Gives the column sides of such a length, from lo to hi. The low end is at least
+ *  VFFT_K1FS_PSIDE_MIN, and large enough that the row side N / d is at most
+ *  VFFT_K1FS_PSIDE_ROW_MAX. The high end is at most VFFT_K1FS_SIDE_MAX, the longest column
+ *  chain of the 2D engine, and small enough that the row side is at least
+ *  VFFT_K1FS_PSIDE_MIN. vfft_k1fs_splits scans exactly these. */
 static inline void vfft_k1fs_prime_col_range(int N, int *lo, int *hi)
 {
     const long l = ((long)N + VFFT_K1FS_PSIDE_ROW_MAX - 1) / VFFT_K1FS_PSIDE_ROW_MAX;
@@ -101,7 +109,7 @@ static inline void vfft_k1fs_prime_col_range(int N, int *lo, int *hi)
     *lo = (int)(l > VFFT_K1FS_PSIDE_MIN ? l : VFFT_K1FS_PSIDE_MIN);
     *hi = (int)(h < VFFT_K1FS_SIDE_MAX ? h : VFFT_K1FS_SIDE_MAX);
 }
-/* a split in the prime side range: a column side d in vfft_k1fs_prime_col_range that divides N */
+//! Tells whether such a length has a split: a column side in that range that divides N.
 static inline int vfft_k1fs_has_prime_pair(int N)
 {
     int d, lo, hi;
@@ -111,9 +119,9 @@ static inline int vfft_k1fs_has_prime_pair(int N)
             return 1;
     return 0;
 }
-/* THE BAND AT A THREAD COUNT: vfft_k1fs_band, and the prime sides -- a composite N with a prime factor past the
- * chain radices and a split in the prime side range, in (VFFT_K1FS_MIN_N, VFFT_K1FS_MAX_N] at any T and in
- * [VFFT_K1FS_PRIME_MIN_N, VFFT_K1FS_MIN_N] at T > 1 */
+/*! Tells whether the four-step serves N at T threads: the lengths of vfft_k1fs_band, and the
+ *  composite lengths with a prime factor above the chain radices that have a split, above
+ *  VFFT_K1FS_MIN_N at any thread count and from VFFT_K1FS_PRIME_MIN_N on several threads. */
 static inline int vfft_k1fs_band_t(int N, int T)
 {
     if (vfft_k1fs_band(N))
@@ -123,4 +131,4 @@ static inline int vfft_k1fs_band_t(int N, int T)
     return vfft_k1fs_prime_composite(N) && vfft_k1fs_has_prime_pair(N);
 }
 
-#endif /* VFFT_K1_FOURSTEP_BAND_H */
+#endif // VFFT_K1_FOURSTEP_BAND_H

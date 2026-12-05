@@ -1,56 +1,64 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il_solo_registry.h - the interleaved K=1 SOLO tier's kernels and resolvers.
+/*!
+ * @file il_solo_registry.h
+ * @brief The kernels of the one-kernel transform and of the row passes: the functions that
+ *        return the kernel for a length and a form.
  *
- * The mono-64 8x8 IL twins and the resolvers of the whole-transform solo
- * kernels (n1, the alias-tolerant n1c, the column-stride n1ccs) at the build's
- * ISA. Carved verbatim out of oop/oop_leaf_registry.h (layout separation
- * phase 5): they were the interleaved half of the split OOP leaf registry, so
- * every split OOP consumer pulled in the IL ISA surface through it. */
+ * A one-kernel transform is the whole 1D interleaved transform of N points in one kernel
+ * call. This file holds the lookups through which the engines and the planner get such a
+ * kernel, for the vector width of the build: the kernels for one transform (n1, and n1c for
+ * in place), the kernel for a batch of transforms that stand a pitch apart (n1ccs), and the
+ * row kernels of the 2D engine. The names of the kernels come from the generated lists of
+ * il/isa/il_isa.h.
+ */
 #ifndef VFFT_IL_SOLO_REGISTRY_H
 #define VFFT_IL_SOLO_REGISTRY_H
 
-#include "common/abi/codelet_abi.h"   /* vfft_oop11_fn */
-/* mono-64 IL twins: z->z; bwd = fwd DAG with (im,re)-swapped
- * boundary lattices (swap identity), unnormalized inverse, output (re,im).
- * ABI: (in_z, unused, out_z, unused, ...). Split bwd needs NO codelet —
- * call the split fwd with re/im pointer pairs swapped. */
-#include "il_isa.h"   /* the IL registry and kernel names at the build's ISA */
-#ifndef VFFT_FLOAT   /* the 64-point mono is FP64's: the FP32 corpus has no form 1 */
+#include "common/abi/codelet_abi.h" // vfft_oop11_fn: the type of a kernel
+/* The 64-point transform as 8 x 8, in one kernel, for the interleaved layout. The backward
+ * kernel is the forward computation with the real and the imaginary parts exchanged at the
+ * loads and at the stores; it is not normalized. Arguments: (zin, unused, zout, unused, ...). */
+#include "il_isa.h" // the lists and the names of the kernels, for the vector width of the build
+#ifndef VFFT_FLOAT  // the double library only: the float library has no form 1
 VFFT_IL_DECL(VFFT_IL_SYM(vfft_k1_mono64_8x8_il_fwd))
 VFFT_IL_DECL(VFFT_IL_SYM(vfft_k1_mono64_8x8_il_bwd))
 #endif
 
-/* ── MONO tier (sub-128, K=1 interleaved): the SOLO kernels ──
- * A solo kernel is the whole N-point transform in one call: natural order
- * in and out, twiddle-free, the pure-IL n1 kind on the 11-arg leg ABI
- * (one leg: Ls = OLs = 1, count = 1 -> the VEX-128 tail IS the transform).
- * Emitted at every radix the pure-IL family has (VFFT_IL_N1_PAIR_RADICES,
- * 2..64) by `gen_radix R --cil-n1 [--cil-bwd]`; the corpus lists them.
+/* The one-kernel transform, for the short lengths.
  *
- * FORMS (the planner's mono axis, banked as il_kv on the MONO row):
- *   form 0 = radixN_z_n1      the solo kind (every N in the set)
- *   form 1 = mono64_8x8_il    the fused 8x8 four-step (N = 64 only; FP64)
- *   FP32: forms 1.. = the FUSED kernels radixN_z_mono<A>x<M>, the whole
- *             transform in one call (N = 2 .. 1024; below)
- * Out-of-place serves the __restrict__ n1 kernels; IN-PLACE serves the
- * alias-tolerant n1c twins (vfft_k1_mono_ilc_fn), same math, no restrict,
- * so z -> z is legal by construction (n1c exists at every N in the set). */
+ * Its kernel is the whole transform of N points in one call: natural order in and out, no
+ * twiddle table. It is the kind n1, called for one column: Ls = OLs = 1, count = 1. There is
+ * one at every radix of VFFT_IL_N1_PAIR_RADICES, 2 to 64.
+ *
+ * The forms, which the planner measures and a row records as il_kv:
+ *   form 0     radixN_z_n1: every N of the list
+ *   form 1     the double library: mono64_8x8_il, the 64-point transform as 8 x 8 in one
+ *              kernel (N = 64 only)
+ *   form 1 on  the float library: the fused kernels radixN_z_mono<A>x<M> (N = 2 to 1024;
+ *              see below)
+ *
+ * Out of place takes the n1 kernels, which are declared with restrict. In place takes the
+ * n1c kernels (vfft_k1_mono_ilc_fn): the same arithmetic without restrict, so that one
+ * buffer for input and output is legal. There is an n1c at every N of the list. */
 
 #ifdef VFFT_FLOAT
-/* ── THE FUSED FORMS (FP32) ── radixN_z_mono<A>x<M>: the whole transform in
- * one call, natural order in and out, no table to build (generator:
- * c2c_il.ml emit_k1_f32, emit_k1_f32_small). Two generated lists per ISA,
- * X(N, form, tag), the form number = the corpus's order and what the wisdom
- * banks:
- *   VFFT_IL_MONO_FUSED     the kernel of the form (out of place);
- *   VFFT_IL_MONO_FUSED_IP  the kernel the form runs IN PLACE: the same one
- *                          where it loads everything before it stores (the
- *                          small kernels, and those that hold the transform
- *                          in registers), else its twin with the work plane
- *                          on its own stack (the tag's i) -- the plain
- *                          kernel of that size uses zout as its plane and is
- *                          out of place only. */
+/*!
+ * @brief Returns the fused kernel of a form, for out of place; the float library only.
+ *
+ * A fused kernel, radixN_z_mono<A>x<M>, is the whole transform in one call: natural order in
+ * and out, with no table to build. Two generated lists name them, as X(N, form, tag). The
+ * form number is the position in the list, and it is what a row records.
+ * @verbatim
+ *   VFFT_IL_MONO_FUSED      the kernel of the form, out of place
+ *   VFFT_IL_MONO_FUSED_IP   the kernel that runs the form in place. It is the same kernel
+ *                           where that one loads everything before it stores: the small
+ *                           kernels, and those that hold the transform in registers.
+ *                           Otherwise it is a second kernel, with the work plane on its
+ *                           own stack (the i in the tag): the first kernel of such a size
+ *                           uses zout as its work plane, and so runs out of place only.
+ * @endverbatim
+ */
 static inline vfft_oop11_fn vfft_k1_mono_il_fused_fn(int N, int form, int bwd)
 {
 #define C(R, F, tag) \
@@ -60,6 +68,7 @@ static inline vfft_oop11_fn vfft_k1_mono_il_fused_fn(int N, int form, int bwd)
     (void)N; (void)form; (void)bwd;
     return 0;
 }
+//! Returns the kernel that runs a fused form in place; the float library only.
 static inline vfft_oop11_fn vfft_k1_mono_il_fused_ip_fn(int N, int form, int bwd)
 {
 #define C(R, F, tag) \
@@ -69,7 +78,7 @@ static inline vfft_oop11_fn vfft_k1_mono_il_fused_ip_fn(int N, int form, int bwd
     (void)N; (void)form; (void)bwd;
     return 0;
 }
-/* the highest fused form at N (0 = none) */
+//! Returns the highest fused form at N; 0 when there is none.
 static inline int vfft_k1_mono_il_nfused(int N)
 {
     int n = 0;
@@ -81,11 +90,12 @@ static inline int vfft_k1_mono_il_nfused(int N)
 }
 #endif
 
+//! Returns the number of forms of the one-kernel transform at N; 0 when N has no kernel.
 static inline int vfft_k1_mono_il_nforms(int N)
 {
 #ifdef VFFT_FLOAT
     if (vfft_k1_mono_il_nfused(N))
-        return 1 + vfft_k1_mono_il_nfused(N);   /* form 0 (the solo n1, where N has one) + the fused forms */
+        return 1 + vfft_k1_mono_il_nfused(N); //! form 0 (n1, where N has one) and the fused forms
 #endif
     switch (N)
     {
@@ -101,6 +111,7 @@ static inline int vfft_k1_mono_il_nforms(int N)
     }
 }
 
+//! Returns the kernel of a form at N, for out of place; 0 when there is none.
 static inline vfft_oop11_fn vfft_k1_mono_il_form_fn(int N, int form, int bwd)
 {
 #ifndef VFFT_FLOAT
@@ -122,18 +133,18 @@ static inline vfft_oop11_fn vfft_k1_mono_il_form_fn(int N, int form, int bwd)
     }
 }
 
-/* form 0 — the existence probe every route table and the planner use */
+//! Returns the kernel of form 0. It also tells whether N has a one-kernel transform at all.
 static inline vfft_oop11_fn vfft_k1_mono_il_fn(int N, int bwd)
 {
     return vfft_k1_mono_il_form_fn(N, 0, bwd);
 }
 
-/* the IN-PLACE solo: alias-tolerant n1c, both directions */
+//! Returns the in-place kernel of form 0: n1c, which allows one buffer for input and output.
 static inline vfft_oop11_fn vfft_k1_mono_ilc_fn(int N, int bwd)
 {
 #ifdef VFFT_IL_N1CCONJ_PAIR_RADICES
-    /* the cosine and sine parts form where the corpus emits it (n1cconj, radix 16 at both FP64
-     * ISAs, 2026-11-11): it replaced the eager kernel, here as in vfft_il2p_n1c_fn */
+    /* A radix that exists in the form that keeps the cosine and the sine parts apart (n1cconj)
+     * is served by that form, here as in vfft_il2p_n1c_fn. */
     switch (N)
     {
 #define C(R) case R: return bwd ? VFFT_IL_SYM(radix##R##_z_n1cconj_bwd) : VFFT_IL_SYM(radix##R##_z_n1cconj_fwd);
@@ -143,8 +154,8 @@ static inline vfft_oop11_fn vfft_k1_mono_ilc_fn(int N, int bwd)
     }
 #endif
 #ifdef VFFT_IL_N1C_CT_PAIR_RADICES
-    /* the factored odd composite leaf where the corpus emits it (n1c_ct: 15, 21, 25, 27; 2026-11-24): it
-     * replaced the direct conjugate-pair kernel, here as in vfft_il2p_n1c_fn */
+    /* The odd composites 15, 21, 25 and 27 have the factored kernel (n1c_ct: 15 as 3 x 5,
+     * and so on), here as in vfft_il2p_n1c_fn. */
     switch (N)
     {
 #define C(R) case R: return bwd ? VFFT_IL_SYM(radix##R##_z_n1c_ct_bwd) : VFFT_IL_SYM(radix##R##_z_n1c_ct_fwd);
@@ -162,9 +173,9 @@ static inline vfft_oop11_fn vfft_k1_mono_ilc_fn(int N, int bwd)
     }
 }
 
-/* a form's OWN in-place kernel (the planner's in-place candidates): form 0 =
- * the alias-tolerant n1c; an FP32 fused form, the kernel its
- * VFFT_IL_MONO_FUSED_IP entry names; 0 = the form has none */
+/*! Returns the in-place kernel of a form itself, which the planner measures as an in-place
+ *  candidate: for form 0, n1c; for a fused form of the float library, the kernel that
+ *  VFFT_IL_MONO_FUSED_IP names. 0 when the form has none. */
 static inline vfft_oop11_fn vfft_k1_mono_il_ip_own_fn(int N, int form, int bwd)
 {
     if (form == 0) return vfft_k1_mono_ilc_fn(N, bwd);
@@ -175,19 +186,18 @@ static inline vfft_oop11_fn vfft_k1_mono_il_ip_own_fn(int N, int form, int bwd)
 #endif
 }
 
-/* the in-place kernel a banked MONO row resolves to: its form's own, else the
- * one alias-safe solo n1c(N) (where every form resolved before the fused ones) */
+/*! Returns the in-place kernel for the form of a stored row: that of the form itself, or
+ *  else the n1c of the length. */
 static inline vfft_oop11_fn vfft_k1_mono_il_ip_fn(int N, int form, int bwd)
 {
     vfft_oop11_fn f = vfft_k1_mono_il_ip_own_fn(N, form, bwd);
     return f ? f : vfft_k1_mono_ilc_fn(N, bwd);
 }
 
-/* the kernel that serves a call with ONE buffer on an OUT-OF-PLACE plan bound
- * to bound_fwd (its forward kernel): the in-place kernel of the bound form --
- * an FP32 fused form's own (which may be bound_fwd's pair itself: the caller
- * then needs no second executor), else the alias-tolerant n1c twin of the
- * restrict solo kinds. 0 = none at this length. */
+/*! Returns the kernel for a call with one buffer on an out-of-place plan whose forward kernel
+ *  is bound_fwd: the in-place kernel of that form. For a fused form of the float library it
+ *  is the form's own, which may be the bound kernel itself, and the caller then needs no
+ *  second kernel. Otherwise it is the n1c of the length. 0 when the length has none. */
 static inline vfft_oop11_fn vfft_k1_mono_il_alias_fn(int N, vfft_oop11_fn bound_fwd, int bwd)
 {
 #ifdef VFFT_FLOAT
@@ -200,15 +210,20 @@ static inline vfft_oop11_fn vfft_k1_mono_il_alias_fn(int N, vfft_oop11_fn bound_
     return vfft_k1_mono_ilc_fn(N, bwd);
 }
 
-/* the BATCHED solo: n1ccs = the n1c leaf with column-stride
- * addressing -- lane k is ONE WHOLE R-point transform at pitch Gs (a row of
- * a plane, a transform of a batch), two per vector through loadu2/storeu2
- * pairs, in place, natural order, both directions. Call:
+/*!
+ * @brief Returns the kernel for a batch of whole transforms: n1ccs.
+ *
+ * It is n1c with its columns a stride apart: each lane is one whole transform of R points,
+ * and the transforms stand Gs apart (the rows of a plane, or the transforms of a batch).
+ * The lanes of a vector hold different transforms, through loads and stores of halves. In
+ * place, natural order, both directions. The call:
+ * @verbatim
  *   fn(z, NULL, z, NULL, NULL, NULL, 1, pitch, 1, pitch, count)
- * (Ls = OLs = 1: the legs of one transform are contiguous). NULL where the
- * corpus has no pair at R -- the registry's PAIR list is the resolver. At the
- * odd composites 15, 21, 25, 27 the kernel is the factored one (n1ccs_ct, the
- * generator's --cil-oddct; 2026-11-24), as the column leaf's (vfft_il2p_n1c_fn). */
+ * @endverbatim
+ * Ls = OLs = 1, because the legs of one transform are adjacent. At the odd composites 15,
+ * 21, 25 and 27 the kernel is the factored one, n1ccs_ct, as for vfft_il2p_n1c_fn. Returns
+ * NULL where the generated lists have no pair of kernels for R.
+ */
 static inline vfft_oop11_fn vfft_il_n1ccs_fn(int R, int bwd)
 {
 #ifdef VFFT_IL_N1CCS_CT_PAIR_RADICES
@@ -229,21 +244,27 @@ static inline vfft_oop11_fn vfft_il_n1ccs_fn(int R, int bwd)
     }
 }
 
-/* ── THE ROW FAMILY (2026-11-08): the batched row kernel of the 2D tier's PLAIN
- * row passes (the batched rows route and the skewed pass's rows). Per radix the
- * corpus holds the winner of the 2026-11-08 pinned race at 256 bits:
- *   row       one row per iteration, a lane is a POINT of the row (stage 1 across
- *             the registers, one register transpose per block, stage 2 across the
- *             block; MKL's row form), rowb<m1><p1> = stage 1 split through S[];
- *   rowswap   lanes = rows like n1ccs, but whole-vector loads and 128-bit-lane
- *             swaps instead of the lane gather;
- *   n1ccs     the lane-load construction, where it won.
- * The folders rows/row, rows/rowswap, rows/n1ccs; the generated
- * VFFT_IL_ROW_CHOICE lists the pair per radix. Same call as n1ccs:
+/*!
+ * @brief Returns the row kernel of the 2D engine for a row pass with ordinary stores.
+ *
+ * For each radix the generated list VFFT_IL_ROW_CHOICE names one kernel: the fastest of
+ * these kinds for that radix.
+ * @verbatim
+ *   row       one row for each iteration; a lane is a point of the row. Stage 1 runs
+ *             across the registers, then one transpose of the registers for each block,
+ *             then stage 2 across the block. rowb<m1><p1> is this kind with stage 1 in
+ *             parts, through an array S[].
+ *   rowswap   a lane is a row, as in n1ccs, with loads of whole vectors and swaps of
+ *             128-bit halves in the place of loads of halves
+ *   n1ccs     loads of halves
+ * @endverbatim
+ * The call is that of n1ccs:
+ * @verbatim
  *   fn(z, NULL, z, NULL, NULL, NULL, 1, pitch, 1, pitch, rows)
- * with PLAIN row stores: row and rowswap take OLs = 1 (rowswap: Ls = OLs = 1),
- * so the TURN route keeps vfft_il_n1ccs_fn for its turned stores (OLs = the
- * scratch pitch, OGs = 1). NULL where the radix has no row kernel. */
+ * @endverbatim
+ * row and rowswap take OLs = 1 only (rowswap: Ls = OLs = 1). A pass with turned stores
+ * takes vfft_il_rowt_fn. Returns NULL where the radix has no row kernel.
+ */
 static inline vfft_oop11_fn vfft_il_row_fn(int R, int bwd)
 {
     switch (R)
@@ -255,12 +276,12 @@ static inline vfft_oop11_fn vfft_il_row_fn(int R, int bwd)
     }
 }
 
-/* 1 = the radix's row kernel is a SPLIT form (the tag rowb<m1><p1>: stage 1
- * through S[], the kernel holding a fraction of the row at a time), 0 = a
- * whole-row form (row, rowswap, n1ccs) or no kernel. The 2D tier's row-engine
- * admission (vfft_policy_il2d_row_fixed) reads it: a whole-row form past half
- * the register file (16 on AVX2, 64 on AVX-512) keeps its race. The tag grammar is the
- * generator's (c2c_il.ml emit_row: "swap"? ^ "row" ^ "b<m1><p1>"? ^ "t"?). */
+/*! Tells whether the row kernel of a radix works on a part of the row at a time: the tag
+ *  rowb<m1><p1>, whose stage 1 goes through the array S[]. 0 for a kernel that holds the
+ *  whole row (row, rowswap, n1ccs), and for no kernel. vfft_policy_il2d_row_fixed reads it:
+ *  a kernel that holds a whole row of more points than half of the registers hold (16 at
+ *  256 bits, 64 at 512 bits) is measured, not taken by rule. The generator writes the tags
+ *  (emit_row in c2c_il.ml): "swap"? "row" "b<m1><p1>"? "t"?. */
 static inline int vfft_il_row_split(int R)
 {
     switch (R)
@@ -272,12 +293,18 @@ static inline int vfft_il_row_split(int R)
     }
 }
 
-/* The TURN route's row kernel (2026-11-08): the same families with TURNED
- * stores -- point l of row k at zout[2*(l*OLs + k*OGs)], OLs = the point pitch
- * of the turn's scratch, OGs = 1 (the symbols end in t: rowswapt, rowb44t,
- * rowb48t). Per radix the corpus holds the winner of the turn-role race, else
- * n1ccs, whose store honours those pitches as it is. Call:
- *   fn(z, NULL, scratch, NULL, NULL, NULL, 1, pitch, P, 1, rows) */
+/*!
+ * @brief Returns the row kernel for a row pass with turned stores.
+ *
+ * The same kinds of kernel, storing point l of row k at zout[2 (l OLs + k OGs)]: OLs is the
+ * distance between the points in the buffer of the turn, and OGs = 1. Their names end in t:
+ * rowswapt, rowb44t, rowb48t. For each radix the generated list VFFT_IL_ROWT_CHOICE names
+ * the fastest of them, or else n1ccs, whose stores take those distances as they are. The
+ * call:
+ * @verbatim
+ *   fn(z, NULL, buffer, NULL, NULL, NULL, 1, pitch, P, 1, rows)
+ * @endverbatim
+ */
 static inline vfft_oop11_fn vfft_il_rowt_fn(int R, int bwd)
 {
     switch (R)
@@ -289,4 +316,4 @@ static inline vfft_oop11_fn vfft_il_rowt_fn(int R, int bwd)
     }
 }
 
-#endif /* VFFT_IL_SOLO_REGISTRY_H */
+#endif // VFFT_IL_SOLO_REGISTRY_H

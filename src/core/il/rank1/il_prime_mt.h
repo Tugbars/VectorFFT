@@ -1,30 +1,33 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il_prime_mt.h - the prime cell's THREADED form (Rader / Bluestein,
- * il_prime.h; owner, 2026-10-03: the convolutions take c2c's threading).
+/*!
+ * @file il_prime_mt.h
+ * @brief The prime engine on several threads.
  *
- * A convolution is two FFTs at the inner length M and O(N) / O(M) passes
- * around them. The threaded form runs the inner ZTURN-T's own threaded walk
- * (ztt_mt.h: mt=1 BLOCKS, mt=2 TILES -- the arm is the plan's), or a
- * four-step inner built at the plan's T (its 2D walk and transposes thread
- * themselves, k1_fourstep.h: mt=1), and cuts the
- * convolution's passes into ranges on the same pool, one fork-join each:
- *   Bluestein   the modulate with its zero pad (over M), the pointwise
- *               multiply (over M), the demodulate (over N);
- *   Rader       the gather (over N-1), the pointwise multiply (over N-1),
- *               the scatter (over N-1). The DC sum stays on the caller,
- *               serial, before the gather: a split sum would round apart.
- * Every pass is elementwise, cut at even boundaries (the packed multiply
- * pairs complex from its range's start), so every element takes the code
- * path the serial run gives it: the threaded output is BITWISE the serial
- * plan's. A plan whose inner is neither has no threaded form.
+ * A convolution is two transforms of the inner length, and a few passes over the data
+ * around them. On several threads the inner plan runs in its own threaded form, and each
+ * pass is cut into ranges that the workers of the same thread pool take, one hand-out for
+ * each pass.
+ * @verbatim
+ *   the inner plan   ZTURN-T in its threaded form (il/rank1/ztt_mt.h): 1 blocks, 2 tiles. Or
+ *                    a four-step that was built for the thread count of the plan, whose 2D
+ *                    child and transposes run on the threads by themselves: form 1.
+ *   Bluestein        the chirp on the way in, with its zero fill (over M); the multiply by
+ *                    the kernel (over M); the chirp on the way out (over N)
+ *   Rader            the gather, the multiply by the kernel and the scatter, each over
+ *                    N - 1. The sum for X[0] stays serial, on the calling thread, before
+ *                    the gather: a sum in parts would round differently.
+ * @endverbatim
+ * Every pass handles each element by itself, and the ranges are cut at even indices, because
+ * the multiply takes the complex elements in pairs from the start of its range. So every
+ * element goes through the code that the serial run gives it, and the output equals that of
+ * the serial plan bit for bit. A plan with any other inner plan has no threaded form.
  *
- * Banked per thread count by the planners (k1_commit.h for the c2c cell,
- * zr2c_build.h / zrp_build.h for the zr2c child), raced at T by
- * vfft_ilprime_mt_race; this header is the execution and the race only.
- * Included by vfft.c ONLY, after ztt_mt.h (the pool's state is per
- * translation unit). Nesting is forbidden by the pool's law: this runs on
- * the caller thread of a plan whose own nthreads > 1, never from a worker.
+ * The form is measured for each thread count (vfft_ilprime_mt_race), and the planners record
+ * it. This file holds the execute and that race. Only vfft.c includes it, after
+ * il/rank1/ztt_mt.h: the state of the thread pool belongs to one translation unit. It runs
+ * on the calling thread of a plan with more than one thread, never from a worker: the
+ * thread pool does not nest.
  */
 #ifndef VFFT_IL_PRIME_MT_H
 #define VFFT_IL_PRIME_MT_H
@@ -32,17 +35,28 @@
 #include "il_prime.h"
 #include "il/rank1/ztt_mt.h"
 
-extern long _vfft_ilpr_mt_count;   /* vfft.c: the engagement counter */
+extern long _vfft_ilpr_mt_count; //!< defined in vfft.c: counts the threaded runs
 
-/* bind the arm for T: the inner ZTURN-T's walk (1 BLOCKS, 2 TILES), a four-step
- * inner built at T (1: its own walk); 0 = declined or unbound (T < 2, arm 0, no
- * such inner, or an arm the inner cannot run) -- the plan then runs serial */
+/*!
+ * @brief Sets the threaded form of a plan for T threads.
+ *
+ * A ZTURN-T inner plan takes form 1 (blocks) or 2 (tiles). A four-step inner plan that was
+ * built for T takes form 1. With T below 2, with form 0, with any other inner plan, or with
+ * a form that the inner plan cannot run, nothing is set and the plan runs serially.
+ *
+ * @param p    the plan
+ * @param T    the thread count
+ * @param arm  the form: 0, 1 or 2
+ * @return 1 when the form was set
+ */
 static inline int vfft_ilprime_mt_bind(vfft_ilprime_plan_t *p, int T, int arm)
 {
     p->mt = 0;
     p->mt_t = 0;
+    /* A four-step runs on the threads by itself, at the thread count that it was built for.
+     * Its one form is the passes cut over that count. */
     if (p->inner.fs)
-    {   /* the four-step threads itself at the T it was built at: the one arm is the passes cut over that T */
+    {
         if (arm < 1 || T < 2 || p->inner.fs_t != T)
             return 0;
         p->mt = 1;
@@ -58,10 +72,10 @@ static inline int vfft_ilprime_mt_bind(vfft_ilprime_plan_t *p, int T, int arm)
     return 1;
 }
 
-/* one thread's range of one pass */
+//! The range of one worker in one pass.
 typedef struct
 {
-    int pass;                 /* 0 bs_in, 1 multiply, 2 bs_out, 3 rd_in, 4 rd_out */
+    int pass; //!< the pass: 0 chirp in, 1 kernel, 2 chirp out, 3 gather, 4 scatter
     const vfft_ilprime_plan_t *p;
     const double *zin, *c, *k;
     double *zout;
@@ -69,6 +83,7 @@ typedef struct
     double x0r, x0i;
     size_t lo, hi;
 } _ilpr_mt_arg;
+//! Runs the range of one worker.
 static void _ilpr_mt_tramp(void *v)
 {
     const _ilpr_mt_arg *a = (const _ilpr_mt_arg *)v;
@@ -84,7 +99,7 @@ static void _ilpr_mt_tramp(void *v)
     default: _ilprime_rd_out(p->za, a->perm, a->zout, a->x0r, a->x0i, a->lo, a->hi); break;
     }
 }
-/* one pass over [0, n) cut into T ranges at even boundaries */
+//! Runs one pass over the indices below n, cut into T ranges at even indices.
 static void _ilpr_mt_pass(int T, const _ilpr_mt_arg *proto, size_t n)
 {
     _ilpr_mt_arg a[THREAD_POOL_MAX_DISPATCH];
@@ -97,9 +112,9 @@ static void _ilpr_mt_pass(int T, const _ilpr_mt_arg *proto, size_t n)
     }
     thread_pool_run(T, _ilpr_mt_tramp, a, sizeof a[0]);
 }
-/* the inner FFT through its threaded walk (it declines only on a clamped
- * pool, and then the serial walk runs: the same bits); a four-step inner built
- * at T runs its own threaded walk */
+/*! Runs the inner transform in its threaded form. ZTURN-T declines only when the thread pool
+ *  gives fewer threads than the form was set for; the serial transform then runs, with the
+ *  same bits. A four-step built for T runs on the threads by itself. */
 static inline void _ilpr_mt_inner(const vfft_ilprime_plan_t *p, const double *zi, double *zo, int bwd)
 {
     if (p->inner.pt && vfft_ztt_execute_mt(p->inner.pt, zi, zo, bwd))
@@ -108,10 +123,21 @@ static inline void _ilpr_mt_inner(const vfft_ilprime_plan_t *p, const double *zi
     else     _ilprime_inner_fwd(&p->inner, zi, zo);
 }
 
-/* Returns 1 when it ran threaded, 0 when the caller must run serial: no arm
- * bound, no threaded inner, T < 2, or a live pool clamped below the bound T
- * (the inner's cut is for exactly mt_t threads). zin == zout is safe, as in
- * the serial run: every read of zin completes before the first zout write. */
+/*!
+ * @brief Runs the transform on several threads.
+ *
+ * It declines, and the caller runs the serial transform, when no form is set, when the
+ * inner plan has no threaded form, or when the thread pool gives another number of threads
+ * than the form was set for: the ranges of the inner plan are cut for exactly that number.
+ * zin equal to zout is safe, as in the serial run: every read of zin is done before the
+ * first write of zout.
+ *
+ * @param p     the plan
+ * @param zin   the input
+ * @param zout  the output
+ * @param bwd   1 for the backward transform
+ * @return 1 when it ran, 0 when the caller must run the serial transform
+ */
 static inline int vfft_ilprime_execute_mt(const vfft_ilprime_plan_t *p, const double *zin, double *zout, int bwd)
 {
     const int T = thread_pool_workers_for(p->mt_t);
@@ -123,7 +149,7 @@ static inline int vfft_ilprime_execute_mt(const vfft_ilprime_plan_t *p, const do
     a.zin = zin;
     a.zout = zout;
     if (!p->method)
-    {   /* Bluestein */
+    { //! Bluestein
         a.c = bwd ? p->chb : p->chf;
         a.k = bwd ? p->kb : p->kf;
         a.pass = 0; _ilpr_mt_pass(T, &a, (size_t)p->M);
@@ -133,7 +159,7 @@ static inline int vfft_ilprime_execute_mt(const vfft_ilprime_plan_t *p, const do
         a.pass = 2; _ilpr_mt_pass(T, &a, (size_t)p->N);
     }
     else
-    {   /* Rader */
+    { //! Rader
         const int N = p->N, nm1 = p->M;
         const int *gat = bwd ? p->ginvpow : p->gpow, *sct = bwd ? p->gpow : p->ginvpow;
         double dcr = 0.0, dci = 0.0;
@@ -158,13 +184,9 @@ static inline int vfft_ilprime_execute_mt(const vfft_ilprime_plan_t *p, const do
     return 1;
 }
 
-/* ── the race at T: serial vs BLOCKS vs TILES on the whole convolution ───
- * (ZTURN-T's protocol, ztt_mt.h: reps to ~20 ms of serial work per sample,
- * min of 3, 2 warm passes, unpaced -- threaded arms are measured hot). Out of
- * place on scratch; the convolution is alias-safe, so one verdict serves both
- * placements. Leaves the plan bound to the winner for T; returns mt (0 when
- * the plan has no threaded form). The caller arms the pool. */
+//! One candidate of the race: the plan with one form.
 typedef struct { vfft_ilprime_plan_t *p; const double *zi; double *zo; int mt; } _ilpr_mt_ctx_t;
+//! Runs one candidate: sets its form, and runs it threaded, or serially for form 0.
 static void _ilpr_mt_arm_run(void *v)
 {
     _ilpr_mt_ctx_t *c = (_ilpr_mt_ctx_t *)v;
@@ -174,6 +196,21 @@ static void _ilpr_mt_arm_run(void *v)
     if (c->mt == 0 || !vfft_ilprime_execute_mt(c->p, c->zi, c->zo, 0))
         vfft_ilprime_execute_fwd(c->p, c->zi, c->zo);
 }
+/*!
+ * @brief Measures the threaded forms of a plan at T threads, and sets the fastest.
+ *
+ * The candidates are the serial run, blocks, and, for a ZTURN-T inner plan with at least two
+ * tiles, tiles. A sample repeats the transform for about 20 ms of serial work; the least of
+ * three samples counts, after two warm passes, with no pause between the candidates:
+ * threaded candidates are measured with their workers awake. The race runs out of place, on
+ * buffers of its own. The convolution runs in place with the same code, so one result
+ * serves both placements. The caller starts the thread pool.
+ *
+ * @param p       the plan
+ * @param T       the thread count
+ * @param ns_out  receives the time of the winner, in nanoseconds; may be NULL
+ * @return the form that was set; 0 when the plan has no threaded form
+ */
 static inline int vfft_ilprime_mt_race(vfft_ilprime_plan_t *p, int T, double *ns_out)
 {
     static const char *names[3] = { "serial", "blocks", "tiles" };
@@ -213,13 +250,14 @@ static inline int vfft_ilprime_mt_race(vfft_ilprime_plan_t *p, int T, double *ns
     for (a = 0; a < 3; a++)
     {
         if (a == 2 && (!p->inner.pt || p->inner.pt->tile == 0 || (size_t)p->inner.pt->N / p->inner.pt->tile < 2))
-            break;   /* the tiles: a ZTURN-T inner's arm only */
+            break; //! tiles: only for a ZTURN-T inner plan with at least two tiles
         cx[na].p = p; cx[na].zi = zi; cx[na].zo = zo; cx[na].mt = a;
         arms[na].name = names[a]; arms[na].run = _ilpr_mt_arm_run; arms[na].ctx = &cx[na];
         na++;
     }
     {
-        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, NULL, NULL, 0 }; /* THREADED arms: never paused (VFFT_RACE_PACE_MS) */
+        //! Threaded candidates: no pause between them (VFFT_RACE_PACE_MS).
+        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, NULL, NULL, 0 };
         vfft_race_run(&proto, arms, na, ns);
     }
     for (a = 1; a < na; a++)
@@ -237,4 +275,4 @@ static inline int vfft_ilprime_mt_race(vfft_ilprime_plan_t *p, int T, double *ns
     return p->mt;
 }
 
-#endif /* VFFT_IL_PRIME_MT_H */
+#endif // VFFT_IL_PRIME_MT_H

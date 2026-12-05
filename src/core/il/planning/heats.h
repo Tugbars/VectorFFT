@@ -1,21 +1,25 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* heats.h - the measured TOURNAMENT IN HEATS (owner, 2026-10-04): many
- * candidates ranked by same-run races, never by numbers taken one after
- * another.
+/*!
+ * @file heats.h
+ * @brief A tournament in heats: many candidates ranked by races that they run together, and
+ *        never by times that were taken one after another.
  *
- * A candidate timed on its own carries the machine's state at its own moment
- * (a burst, a boost-clock step, a background wake-up lands on it and on none
- * of its rivals); a pause before it evens out the heat it starts from, not
- * what happens while it runs. In ONE race whose arms alternate round by
- * round, whatever happens lands on every arm, and an arm's aggregate (the
- * fastest of its rounds) drops a round a burst hit. So candidates are ranked
- * in HEATS: balanced groups of at most `cap`, each raced by the caller's heat
- * function; each heat's best `carry` go on to the next round, until one heat
- * stands, and that heat's ranking is the result.
+ * Why candidates are ranked in one race. A candidate that is timed alone carries the state
+ * of the machine at its own moment: a burst of other work, a step of the clock frequency or
+ * a wake-up in the background lands on it and on none of its rivals. A pause before it evens
+ * out the heat that it starts from, not what happens while it runs. In one race whose
+ * candidates alternate round by round, whatever happens lands on all of them, and the number
+ * that stands for a candidate, the fastest of its rounds, drops a round that a burst hit.
  *
- * Users: the flat DITs' chain search (chain_search.h) and the IL planner's
- * screening (dp_planner_il.h).
+ * Why in heats. One race cannot hold hundreds of candidates: their plans would not fit in
+ * memory together, and a round would last too long. So the candidates are cut into balanced
+ * groups of at most `cap`. The caller's function races each group. The best `carry` of each
+ * heat go on to the next round of heats, until one heat is left, and the order of that heat
+ * is the result.
+ *
+ * The search for a flat chain (il/planning/chain_search.h) and the planner
+ * (il/planning/dp_planner_il.h) use it.
  */
 #ifndef VFFT_IL_HEATS_H
 #define VFFT_IL_HEATS_H
@@ -23,15 +27,27 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VFFT_HEATS_MAX 32 /* candidates per heat, at most */
+#define VFFT_HEATS_MAX 32 //!< the most candidates in one heat
 
-/* the caller's heat: race candidates idx[0..n) (n <= VFFT_HEATS_MAX) in one
- * same-run race; ns[k] = idx[k]'s aggregate, 1e18 = refused or wrong */
+/*! The caller's heat: it races the n candidates idx[0..n) in one race and writes the time of
+ *  each to ns; 1e18 for a candidate that was refused or wrong. n is at most VFFT_HEATS_MAX. */
 typedef void (*vfft_heat_fn)(void *hctx, const int *idx, int n, double *ns);
 
-/* THE TOURNAMENT over idx[0..n): the last heat's ranking (fastest first)
- * fills top[0..keep) and, when topns is not NULL, their times in that heat.
- * Returns how many it filled. *heats counts the heats run. */
+/*!
+ * @brief Runs the tournament over the candidates idx[0..n).
+ *
+ * @param heat   the caller's heat
+ * @param hctx   passed to it
+ * @param idx    the candidates
+ * @param n      how many
+ * @param cap    the most candidates in one heat; kept between 2 and VFFT_HEATS_MAX
+ * @param keep   how many of the last heat to return
+ * @param carry  how many of each earlier heat go on; at least 1
+ * @param top    receives the best of the last heat, the fastest first
+ * @param topns  receives their times in that heat; may be NULL
+ * @param heats  counts the heats that run; the caller sets it to 0
+ * @return how many candidates were written to top; 0 when out of memory, or when none is left
+ */
 static int vfft_heats_run(vfft_heat_fn heat, void *hctx, const int *idx, int n, int cap, int keep, int carry,
                           int *top, double *topns, int *heats)
 {
@@ -54,6 +70,7 @@ static int vfft_heats_run(vfft_heat_fn heat, void *hctx, const int *idx, int n, 
     memcpy(surv, idx, (size_t)n * sizeof(int));
     while (ns > 0)
     {
+        //! One round: nh heats of nearly equal size.
         const int nh = (ns + cap - 1) / cap;
         int nn = 0;
         for (h = 0; h < nh; h++)
@@ -61,8 +78,9 @@ static int vfft_heats_run(vfft_heat_fn heat, void *hctx, const int *idx, int n, 
             const int lo = (int)((long)ns * h / nh), hi = (int)((long)ns * (h + 1) / nh);
             heat(hctx, surv + lo, hi - lo, hns);
             (*heats)++;
+            //! The last heat: its order is the result.
             if (nh == 1)
-            { /* the last heat: its ranking */
+            {
                 for (got = 0; got < keep; got++)
                 {
                     int b = -1;
@@ -80,6 +98,7 @@ static int vfft_heats_run(vfft_heat_fn heat, void *hctx, const int *idx, int n, 
                 free(next);
                 return got;
             }
+            //! The best of this heat go on to the next round.
             for (int c = 0; c < carry; c++)
             {
                 int b = -1;
@@ -100,4 +119,4 @@ static int vfft_heats_run(vfft_heat_fn heat, void *hctx, const int *idx, int n, 
     return 0;
 }
 
-#endif /* VFFT_IL_HEATS_H */
+#endif // VFFT_IL_HEATS_H

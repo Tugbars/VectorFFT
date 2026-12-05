@@ -1,67 +1,74 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* ztt_mt.h — ZTURN-T's THREADED arm: the staged walk, sectioned
- * (docs/design/ztt_mt_design.md).
+/*!
+ * @file ztt_mt.h
+ * @brief ZTURN-T on several threads: the stage-by-stage run, with each stage cut into ranges.
  *
- * Every stage of the staged walk (ztt.h _ztt_staged_run) is a loop over
- * units — columns (the ingest, the terminator, the plain stage 0), groups
- * (a mid), tiles (the natural tiled prefix) or blocks (the plain suffix) —
- * whose iterations touch disjoint spans and share only read-only tables.
- * A thread takes a RANGE of units: the same kernel call with shifted
- * pointers and a shorter count. Nothing is recomputed and no order inside a
- * unit changes, so the threaded output is BITWISE the serial walk's, which
- * is what benches/ztt_mt_gate.c holds. One fork-join per stage
- * (thread_pool_run: the caller is slot 0, the workers spin).
+ * Every stage of the stage-by-stage run (_ztt_staged_run in il/rank1/ztt.h) is a loop over
+ * units: columns (the first stage, the last stage, and stage 0 of the plain schedule),
+ * groups (a middle stage), tiles (the tiled stages of natural order) or blocks (the last
+ * stages of the plain schedule). The iterations of such a loop write separate parts of the
+ * plane, and share only tables that are read. A worker takes a range of units: the same
+ * kernel call, with moved pointers and a smaller count. Nothing is computed again, and the
+ * sequence inside a unit does not change, so the output equals that of the serial run bit
+ * for bit. Each stage is one hand-out to the thread pool (thread_pool_run): the calling
+ * thread takes the first range, and the workers the others.
  *
- * Two arms, the flat DIT's (il_flatdit_mt.h): mt=1 BLOCKS — every stage cut
- * by units, the tile ignored (tiling changes group order only); mt=2 TILES —
- * the tiled prefix (natural) / the per-block suffix (plain) cut by tiles or
- * blocks, each tile's whole prefix on one thread, the sweeps cut by units.
- * The arm is a RACED plan parameter, banked per T (k1_commit.h
- * _ztt_mt_replay_or_race); this header is the execution only.
+ * Two forms, the same two that the flat chain has (il/rank1/il_flatdit_mt.h):
+ * @verbatim
+ *   1  blocks   every stage is cut by its units, and the tile is ignored: tiling changes
+ *               only the sequence of the groups
+ *   2  tiles    the tiled stages are cut by tiles (natural order) or by blocks (the plain
+ *               schedule), so that one worker runs all the tiled stages of a tile; the
+ *               stages that sweep the plane are cut by their units
+ * @endverbatim
+ * The form is measured for each thread count and recorded (_ztt_mt_replay_or_race in
+ * il/rank1/k1_commit.h). This file is the execute, and the race itself.
  *
- * At T > 1 a pow2 cell runs this walk, not its fused codelet: the fusion is
- * worth 0-3% above 2048, the threads are worth multiples.
+ * On several threads a power of two runs this way, and not through its one generated
+ * function: that function gains a few percent over the stage-by-stage run, and the threads
+ * gain a multiple.
  *
- * Column ranges are cut at multiples of VFFT_ZTT_VW, the column kinds' step
- * (4 at avx2, 8 at avx512: a kernel runs whole VFFT_ZTT_VW-column iterations
- * and does nothing with a shorter rest), so every range is whole iterations;
- * every column count is a multiple of VFFT_ZTT_VW (ztt.h _ztt_create's laws),
- * so the ranges cover it. An empty range does nothing. The plane offset is
- * computed once by the caller and shared: the threads write disjoint spans
- * of the plan's one plane. Nesting is forbidden by the pool's law: this runs
- * on the caller thread of a plan whose own nthreads > 1, never from a worker.
+ * The ranges of columns are cut at multiples of VFFT_ZTT_VW, the number of columns that a
+ * kernel takes in one iteration: a kernel runs whole iterations, and does nothing with a
+ * shorter rest. Every column count is a multiple of VFFT_ZTT_VW (the conditions of
+ * _ztt_create), so the ranges cover it. An empty range does nothing. The workers write
+ * separate parts of the one work plane of the plan, whose address the caller works out once.
  *
- * Included by vfft.c ONLY (it pulls support/threads.h, whose pool state is
- * per translation unit — a bench that included it would own a second pool). */
+ * It runs on the calling thread of a plan with more than one thread, never from a worker:
+ * the thread pool does not nest. Only vfft.c includes this file. It includes
+ * common/support/threads.h, whose state belongs to one translation unit, so a second
+ * includer would have a thread pool of its own.
+ */
 #ifndef VFFT_OOP_ZTT_MT_H
 #define VFFT_OOP_ZTT_MT_H
-#include "vfft_prec.h" /* vfft_real: the element type of this unit (FP32: vfftf.c) */
+#include "vfft_prec.h" // vfft_real: double, or float in the float library
 
 #include "ztt.h"
 #include "common/support/threads.h"
-#include "common/support/race.h"      /* the race body and vfft_now_ns, for vfft_ztt_mt_race */
+#include "common/support/race.h" // the race, and vfft_now_ns, for vfft_ztt_mt_race
 
-extern long _vfft_ztt_mt_count;   /* vfft.c: the engagement counter */
+extern long _vfft_ztt_mt_count; //!< defined in vfft.c: counts the threaded runs
 
-/* one thread's work item */
+//! The work of one worker in one hand-out.
 typedef struct
 {
-    int kind;                         /* 0 = one kernel call, 1 = natural tile range,
-                                       * 2 = plain block range fwd, 3 = plain block range bwd */
+    /*! The kind: 0 one kernel call; 1 a range of tiles of natural order; 2 and 3 a range of blocks
+     *  of the plain schedule, forward and backward. */
+    int kind;
     vfft_ztt_kfn fn;
     const vfft_real *zin, *tw, *tw_im;
     vfft_real *zout;
     size_t Ls, Gs, OLs, count;
-    const vfft_ztt_plan_t *p;         /* kinds 1-3 */
+    const vfft_ztt_plan_t *p; //!< kinds 1 to 3
     vfft_real *W;
-    const vfft_real *tws;                /* the stream base for the direction */
-    const vfft_real *zin_b;              /* plain bwd: the block source (zin) */
+    const vfft_real *tws;     //!< the twiddle streams of the direction
+    const vfft_real *zin_b;   //!< plain schedule, backward: the input that the blocks read
     int bwd;
     size_t t_lo, t_hi;
 } _ztt_mt_arg;
 
-/* the natural tile's prefix / the plain block's suffix, as _ztt_staged_run runs them */
+//! Runs the tiled stages on tile t of natural order, as _ztt_staged_run does.
 static inline void _ztt_mt_tile_natural(const vfft_ztt_plan_t *p, const vfft_ztt_kfn *st,
                                         const vfft_real *tw, vfft_real *W, size_t t)
 {
@@ -75,6 +82,9 @@ static inline void _ztt_mt_tile_natural(const vfft_ztt_plan_t *p, const vfft_ztt
             st[s](B, 0, B, 0, tw + p->twoff[s], 0, (size_t)p->L[s], tile / RL, 0, 0, (size_t)p->L[s]);
     }
 }
+/*! Runs the tiled stages on block t of the plain schedule, as _ztt_staged_run does. Forward:
+ *  the middle stages whose blocks fit the tile, then the last stage. Backward: the last
+ *  stage first, from the input, then those middle stages in reverse. */
 static inline void _ztt_mt_block_plain(const vfft_ztt_plan_t *p, const vfft_ztt_kfn *st,
                                        const vfft_real *tw, const vfft_real *zin, vfft_real *zout,
                                        size_t t, int bwd)
@@ -101,6 +111,7 @@ static inline void _ztt_mt_block_plain(const vfft_ztt_plan_t *p, const vfft_ztt_
     }
 }
 
+//! Runs the work of one worker.
 static void _ztt_mt_tramp(void *v)
 {
     const _ztt_mt_arg *a = (const _ztt_mt_arg *)v;
@@ -121,27 +132,47 @@ static void _ztt_mt_tramp(void *v)
     }
 }
 
-/* ── the three dispatch shapes ──────────────────────────────────────────── */
 
-/* a COLUMN stage: count columns from base pointers, both edges advancing one
- * complex per column, the stream twrec doubles per column quad (a record
- * group covers VFFT_ZTT_VW columns: a cut at a multiple of VFFT_ZTT_VW starts
- * on one) */
+/*!
+ * @brief Hands out a stage whose units are columns.
+ *
+ * Each range is the same kernel call from moved pointers: the input moves on by one complex
+ * element for each column, and so does the output where oshift is set. The twiddle stream
+ * holds twrec values for each group of four columns, and a cut at a multiple of
+ * VFFT_ZTT_VW starts on such a group.
+ *
+ * @param T       the number of ranges
+ * @param fn      the kernel
+ * @param zin     the input of the first column
+ * @param zout    the output
+ * @param oshift  1 when the output moves on with the column; 0 for the first stage of
+ *                natural order, which stores at the positions rb[c] itself
+ * @param tw      the twiddle stream, or NULL
+ * @param tw_im   the second table argument of the kernel, where rb is NULL
+ * @param twrec   the values of the stream for each group of four columns
+ * @param Ls      the distance between the legs of the input
+ * @param OLs     the distance between the legs of the output, where the kernel takes one
+ * @param count   the number of columns
+ * @param rb      the positions of the columns in the plane, for the first stage of natural
+ *                order; NULL elsewhere
+ */
 static inline void _ztt_mt_columns(int T, vfft_ztt_kfn fn, const vfft_real *zin, vfft_real *zout, int oshift,
                                    const vfft_real *tw, const vfft_real *tw_im, int twrec,
                                    size_t Ls, size_t OLs, size_t count, const size_t *rb)
 {
     _ztt_mt_arg a[THREAD_POOL_MAX_DISPATCH];
-    const size_t ni = count / VFFT_ZTT_VW;   /* kernel iterations */
+    const size_t ni = count / VFFT_ZTT_VW; //! the iterations of the kernel
     int w;
     for (w = 0; w < T; w++)
     {
+        /* The last range also takes the columns past the last whole iteration. There are some
+         * only in the first stage of natural order at 8 lanes (VFFT_ZTT_NAT_ANY_COLS). */
         const size_t lo = VFFT_ZTT_VW * (ni * (size_t)w / (size_t)T),
-                     hi = w == T - 1 ? count : VFFT_ZTT_VW * (ni * (size_t)(w + 1) / (size_t)T);   /* the last range takes
-                                         * the 8-lane natural ingest's column tail (VFFT_ZTT_NAT_ANY_COLS), 0 elsewhere */
+                     hi = w == T - 1 ? count : VFFT_ZTT_VW * (ni * (size_t)(w + 1) / (size_t)T);
         memset(&a[w], 0, sizeof a[w]);
         a[w].kind = 0; a[w].fn = fn;
-        a[w].zin = zin + 2 * lo; a[w].zout = oshift ? zout + 2 * lo : zout;   /* the ingest stores at rb[c]*R0, absolute */
+        //! The first stage of natural order stores at rb[c] itself.
+        a[w].zin = zin + 2 * lo; a[w].zout = oshift ? zout + 2 * lo : zout;
         a[w].tw = tw ? tw + (lo / 4) * (size_t)twrec : 0;
         a[w].tw_im = rb ? (const vfft_real *)(rb + lo) : tw_im;
         a[w].Ls = Ls; a[w].Gs = 1; a[w].OLs = OLs; a[w].count = hi - lo;
@@ -149,7 +180,8 @@ static inline void _ztt_mt_columns(int T, vfft_ztt_kfn fn, const vfft_real *zin,
     thread_pool_run(T, _ztt_mt_tramp, a, sizeof a[0]);
 }
 
-/* a GROUP stage: Gs groups at pitch doubles apart, one group-invariant stream */
+/*! Hands out a stage whose units are groups: Gs groups, `pitch` values apart, in place, with
+ *  one twiddle stream that every group shares. */
 static inline void _ztt_mt_groups(int T, vfft_ztt_kfn fn, vfft_real *base, size_t pitch,
                                   const vfft_real *tw, size_t Ls, size_t Gs, size_t count)
 {
@@ -167,12 +199,13 @@ static inline void _ztt_mt_groups(int T, vfft_ztt_kfn fn, vfft_real *base, size_
     thread_pool_run(T, _ztt_mt_tramp, a, sizeof a[0]);
 }
 
-/* the plain untiled last stage: N/R groups of R, VFFT_ZTT_VW per kernel iteration */
+/*! Hands out the last stage of the plain schedule where it is not tiled: N / R groups of R,
+ *  VFFT_ZTT_VW of them for each iteration of the kernel. */
 static inline void _ztt_mt_tld(int T, vfft_ztt_kfn fn, const vfft_real *zin, vfft_real *zout,
                                const vfft_real *tw, size_t R, size_t ngroups)
 {
     _ztt_mt_arg a[THREAD_POOL_MAX_DISPATCH];
-    const size_t ni = ngroups / VFFT_ZTT_VW;   /* kernel iterations */
+    const size_t ni = ngroups / VFFT_ZTT_VW; //! the iterations of the kernel
     int w;
     for (w = 0; w < T; w++)
     {
@@ -185,7 +218,8 @@ static inline void _ztt_mt_tld(int T, vfft_ztt_kfn fn, const vfft_real *zin, vff
     thread_pool_run(T, _ztt_mt_tramp, a, sizeof a[0]);
 }
 
-/* the TILE / BLOCK range dispatch */
+/*! Hands out ranges of tiles (natural order) or of blocks (the plain schedule). Each worker
+ *  runs the tiled stages on its tiles, one tile after another. */
 static inline void _ztt_mt_tiles(int T, const vfft_ztt_plan_t *p, int kind, const vfft_real *tws,
                                  vfft_real *W, const vfft_real *zin_b, vfft_real *zout, int bwd, size_t ntile)
 {
@@ -201,12 +235,12 @@ static inline void _ztt_mt_tiles(int T, const vfft_ztt_plan_t *p, int kind, cons
     thread_pool_run(T, _ztt_mt_tramp, a, sizeof a[0]);
 }
 
-/* bind the arm for the plan's T; 0 = declined (T < 2 or an arm the plan
- * cannot run: TILES needs a tile and at least two of them) */
+/*! Sets the threaded form of a plan for T threads. Returns 0, with no form set, when T is
+ *  below 2 or the plan cannot run the form: tiles need a tile width and at least two tiles. */
 static inline int vfft_ztt_mt_bind(vfft_ztt_plan_t *p, int T, int arm)
 {
 #ifdef VFFT_FLOAT
-    if (!p->st_fwd[0]) { p->mt = 0; p->mt_t = 0; return 0; }   /* no stage kernels: serial only */
+    if (!p->st_fwd[0]) { p->mt = 0; p->mt_t = 0; return 0; } //! no stage kernels: serial only
 #endif
     if (T < 2 || arm < 1 || arm > 2) { p->mt = 0; p->mt_t = 0; return 0; }
     if (arm == 2 && (p->tile == 0 || (size_t)p->N / p->tile < 2)) { p->mt = 0; p->mt_t = 0; return 0; }
@@ -215,10 +249,19 @@ static inline int vfft_ztt_mt_bind(vfft_ztt_plan_t *p, int T, int arm)
     return 1;
 }
 
-/* Returns 1 when it ran threaded, 0 when the caller must run serial: no arm
- * bound, T < 2, or a live pool clamped below the bound T (the cut is for
- * exactly mt_t threads: fewer would not cover the units the same way, and
- * the verdict was raced at that T). */
+/*!
+ * @brief Runs the transform on several threads.
+ *
+ * It declines, and the caller runs the serial transform, when no form is set, or when the
+ * thread pool gives another number of threads than the form was set for. The ranges are cut
+ * for exactly that number, and the form was measured at it.
+ *
+ * @param p     the plan
+ * @param zin   the input
+ * @param zout  the output
+ * @param bwd   1 for the backward transform
+ * @return 1 when it ran, 0 when the caller must run the serial transform
+ */
 static inline int vfft_ztt_execute_mt(const vfft_ztt_plan_t *p, const vfft_real *zin, vfft_real *zout, int bwd)
 {
     const int T = thread_pool_workers_for(p->mt_t);
@@ -229,6 +272,7 @@ static inline int vfft_ztt_execute_mt(const vfft_ztt_plan_t *p, const vfft_real 
     int s;
     if (p->mt <= 0 || T < 2 || T != p->mt_t || !st[0]) return 0;
     if (p->mt == 2 && (tile == 0 || N / tile < 2)) return 0;
+    //! The plain schedule, which writes scrambled order.
     if (p->scr)
     {
         const size_t Rl = (size_t)p->chain[nf - 1], len1 = (size_t)p->len[1];
@@ -260,6 +304,7 @@ static inline int vfft_ztt_execute_mt(const vfft_ztt_plan_t *p, const vfft_real 
     }
     else
     {
+        //! Natural order. In place, the stages run in the work plane, and the last one writes zout.
         const int ip = (zin == zout || p->inplace);
         vfft_real *W = ip ? _ztt_plane_for(p, zout) : zout;
         const vfft_ztt_kfn last = ip ? (bwd ? p->tl_bwd_plane : p->tl_fwd_plane) : st[nf - 1];
@@ -280,20 +325,25 @@ static inline int vfft_ztt_execute_mt(const vfft_ztt_plan_t *p, const vfft_real 
     return 1;
 }
 
-/* ── the race at T: serial vs BLOCKS vs TILES on the plan as bound ──────
- * (the flat DIT's protocol: reps to ~20 ms of serial-equivalent work per
- * sample, min-of-3, 2 warm passes, unpaced — the threaded arm is measured
- * hot). An in-place plan races ALIASED arms (z -> z through the plane) with
- * the buffer re-seeded before every sample; an out-of-place plan races
- * zin -> zout. Leaves the plan at the winner, bound for T. Returns mt. */
+//! One candidate of the race: the plan with one form and one tile width.
 typedef struct { vfft_ztt_plan_t *p; const vfft_real *zin; vfft_real *zout; int mt, ok; size_t tile; } _ztt_mt_ctx_t;
+//! What restores the buffer of an in-place race before each sample.
 typedef struct { vfft_real *dst; const vfft_real *src; size_t nb; } _ztt_mt_rst_t;
-/* THE TILE WIDTHS AT T (2026-11-18, the threading census; the owner's "can we give zturn-t tiling?"): the widths the
- * race at T offers the TILES arm -- the chain's stage spans the tile law admits (natural: the products of the leading
- * radices, the first mid's group R0 R1 and up; plain: of the trailing radices), at least two tiles each. The
- * one-thread width is the planner's ladder (policy_il.h VFFT_ZTT_TILE_LADDER, powers of two), which never divides a
- * 2^a x odd N: such a plan was untiled and its threaded walk had no tiles arm at all (10000, 120000: blocks only),
- * where the flat DIT races every legal width at T (il_flatdit_mt.h). Returns the count. */
+/*!
+ * @brief Lists the tile widths that the race at T threads offers to the form with tiles.
+ *
+ * They are the spans of the stages that a tile may hold, with at least two tiles each: in
+ * natural order the products of the first radices, in the plain schedule those of the last
+ * ones. The width of a one-thread plan comes from a list of powers of two
+ * (VFFT_ZTT_TILE_LADDER in il/planning/policy_il.h), and no power of two is a legal width
+ * for a length with an odd factor. Such a plan has no tile, and without this list it would
+ * have no form with tiles on several threads.
+ *
+ * @param p    the plan
+ * @param out  receives the widths
+ * @param cap  the room in out
+ * @return how many widths were written
+ */
 static inline int vfft_ztt_mt_tile_cands(const vfft_ztt_plan_t *p, size_t *out, int cap)
 {
     size_t span = 1;
@@ -308,18 +358,39 @@ static inline int vfft_ztt_mt_tile_cands(const vfft_ztt_plan_t *p, size_t *out, 
     }
     return n;
 }
+//! Runs one candidate: sets its tile width and its form, and runs it.
 static void _ztt_mt_arm_run(void *v)
 {
     _ztt_mt_ctx_t *c = (_ztt_mt_ctx_t *)v;
-    c->p->tile = c->tile;   /* the arm's width: a tile changes group order only, every width bitwise the untiled walk */
+    c->p->tile = c->tile; //! the width of this candidate; any width gives the same bits
     if (c->mt == 0) { c->p->mt = 0; vfft_ztt_execute_fwd(c->p, c->zin, c->zout); return; }
     c->p->mt = c->mt;
     if (c->ok && !vfft_ztt_execute_mt(c->p, c->zin, c->zout, 0)) c->ok = 0;
 }
+//! Restores the buffer of an in-place race.
 static void _ztt_mt_reseed(void *v) { _ztt_mt_rst_t *r = (_ztt_mt_rst_t *)v; memcpy(r->dst, r->src, r->nb); }
-/* tws[0..ntw) (ntw > 0): the TILES arm at each of these widths (vfft_ztt_mt_tile_cands), the winner's width left on
- * the plan and in *tw_out (0 = not the tiles arm); ntw = 0: the tiles arm at the plan's own width, as bound (the
- * probe's form). ns_out[2] = the fastest tiles arm. */
+/*!
+ * @brief Measures the threaded forms of a plan at T threads, and sets the fastest.
+ *
+ * The candidates are the serial run, blocks, and tiles: with ntw > 0, tiles at each of the
+ * widths in tws that is legal; with ntw = 0, tiles at the width that the plan has. A sample
+ * repeats the transform for about 20 ms of serial work; the least of three samples counts,
+ * after two warm passes, with no pause between the candidates: threaded candidates are
+ * measured with their workers awake. With zin equal to zout the race runs in place, and the
+ * buffer is restored from a copy before every sample.
+ *
+ * @param p       the plan
+ * @param T       the thread count
+ * @param zin     the input
+ * @param zout    the output; equal to zin for an in-place race
+ * @param ns_out  receives three times in nanoseconds: serial, blocks, and the fastest of the
+ *                tiles (-1 for one that did not run); may be NULL
+ * @param tws     the tile widths to measure
+ * @param ntw     how many
+ * @param tw_out  receives the width of the winner where it is the form with tiles, else 0;
+ *                may be NULL
+ * @return the form that was set
+ */
 static inline int vfft_ztt_mt_race(vfft_ztt_plan_t *p, int T, const vfft_real *zin, vfft_real *zout, double *ns_out,
                                    const size_t *tws, int ntw, size_t *tw_out)
 {
@@ -338,7 +409,8 @@ static inline int vfft_ztt_mt_race(vfft_ztt_plan_t *p, int T, const vfft_real *z
     if (!p->st_fwd[0]) { p->mt = 0; p->mt_t = 0; if (ns_out) ns_out[0] = ns_out[1] = ns_out[2] = -1.0; return 0; }
 #endif
     p->mt_t = T;
-    {   /* reps from one serial timing */
+    //! The number of repeats, from one timed serial run.
+    {
         double t0;
         p->mt = 0;
         vfft_ztt_execute_fwd(p, zin, zout);
@@ -355,8 +427,9 @@ static inline int vfft_ztt_mt_race(vfft_ztt_plan_t *p, int T, const vfft_real *z
     } while (0)
     ZTT_MT_ARM(0, tile0);
     ZTT_MT_ARM(1, tile0);
+    //! Tiles, at every width that was offered.
     if (ntw > 0)
-    {   /* the tiles arm at every offered width */
+    {
         for (a = 0; a < ntw && na < (int)(sizeof cx / sizeof cx[0]); a++)
             if (tws[a] > 0 && (size_t)p->N / tws[a] >= 2 &&
                 vfft_ztt_tile_legal_ord(p->N, p->chain, p->nf, tws[a], p->scr))
@@ -365,22 +438,25 @@ static inline int vfft_ztt_mt_race(vfft_ztt_plan_t *p, int T, const vfft_real *z
     else if (tile0 && (size_t)p->N / tile0 >= 2)
         ZTT_MT_ARM(2, tile0);
 #undef ZTT_MT_ARM
-    rs.dst = zout; rs.src = ip ? p->plane : zin; rs.nb = 0;   /* placeholder, set below */
+    rs.dst = zout; rs.src = ip ? p->plane : zin; rs.nb = 0; //! set below, for an in-place race
+    //! In place: the buffer is restored from a copy before every sample.
     if (ip)
-    {   /* aliased arms: re-seed the buffer from a copy before every sample */
+    {
         vfft_real *seed = (vfft_real *)vfft_aligned_alloc((size_t)2 * p->N * sizeof(vfft_real));
         if (!seed) { p->mt = 0; p->tile = tile0; return 0; }
         memcpy(seed, zout, (size_t)2 * p->N * sizeof(vfft_real));
         rs.src = seed; rs.nb = (size_t)2 * p->N * sizeof(vfft_real);
         {
-            const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, _ztt_mt_reseed, &rs, 0 }; /* THREADED arms: never paused (VFFT_RACE_PACE_MS) */
+            //! Threaded candidates: no pause between them (VFFT_RACE_PACE_MS).
+            const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, _ztt_mt_reseed, &rs, 0 };
             vfft_race_run(&proto, arms, na, ns);
         }
         vfft_aligned_free(seed);
     }
     else
     {
-        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, NULL, NULL, 0 }; /* THREADED arms: never paused (VFFT_RACE_PACE_MS) */
+        //! Threaded candidates: no pause between them (VFFT_RACE_PACE_MS).
+        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 2, NULL, NULL, 0 };
         vfft_race_run(&proto, arms, na, ns);
     }
     for (a = 1; a < na; a++)
@@ -391,8 +467,9 @@ static inline int vfft_ztt_mt_race(vfft_ztt_plan_t *p, int T, const vfft_real *z
         for (a = 0; a < na; a++) fprintf(stderr, " %s=%.0f%s", nm[a], ns[a], cx[a].ok ? "" : "(no engage)");
         fprintf(stderr, " -> %s\n", nm[best]);
     }
+    //! Serial, blocks, and the fastest of the tiles; -1 where there is none.
     if (ns_out)
-    {   /* serial, blocks, the fastest tiles arm (-1 = none) */
+    {
         ns_out[0] = ns[0];
         ns_out[1] = na > 1 ? ns[1] : -1.0;
         ns_out[2] = -1.0;
@@ -400,10 +477,11 @@ static inline int vfft_ztt_mt_race(vfft_ztt_plan_t *p, int T, const vfft_real *z
             if (cx[a].ok && (ns_out[2] < 0 || ns[a] < ns_out[2])) ns_out[2] = ns[a];
     }
     p->mt = cx[best].mt;
-    p->tile = p->mt == 2 ? cx[best].tile : tile0;   /* the winner's width; the one-thread width otherwise */
+    //! The width of the winner; otherwise the width of the one-thread plan.
+    p->tile = p->mt == 2 ? cx[best].tile : tile0;
     if (tw_out && p->mt == 2) *tw_out = cx[best].tile;
     if (p->mt && !vfft_ztt_mt_bind(p, T, p->mt)) p->mt = 0;
     return p->mt;
 }
 
-#endif /* VFFT_OOP_ZTT_MT_H */
+#endif // VFFT_OOP_ZTT_MT_H

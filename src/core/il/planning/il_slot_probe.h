@@ -1,49 +1,51 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il_slot_probe.h — the INTERLEAVED PAIR tier's half of the slot invariant:
- * which slots exist, and how to build and check one.
+/*!
+ * @file il_slot_probe.h
+ * @brief For a test: lists every place of a kernel form that the pair engine can reach, and
+ *        checks one.
  *
- * support/slot_check.h owns the walk (announce, classify, tally, report) and
- * knows no FFT. This header owns the two things that are FFT knowledge and
- * therefore belong beside the planner they probe:
+ * Why the list is of what can be reached, and not of what the stored plans use. A kernel is
+ * looked up by its radix, its form and its place in the pair: the kernel with twiddles
+ * (mid) or the one without (leaf). The pairs that a store happens to hold put only a few
+ * radices in each place, so a test over stored plans would never run the other entries, and
+ * a wrong kernel there would pass. Listing every legal R1 x R2 at each length puts every
+ * radix in both places, which is also what the planner does for a length without a row.
  *
- *   vfft_il_slot_list  — every (arrangement, form) slot the pair tier can
- *                        REACH, which is not the same as the slots today's
- *                        banked plans use. A resolver is keyed by (radix,
- *                        variant, role), and the shipped pairs at 32..512
- *                        put only radix 4 and 16 in the MID role, so a gate
- *                        over banked plans exercises no radix-8 mid entry at
- *                        all (it passes a known-bad kernel). Enumerating
- *                        every legal (R1, R2) at
- *                        each N puts every pair radix in BOTH roles, which
- *                        is also what the planner itself does on a cold cell.
- *   vfft_il_slot_probe — builds the candidate with that form installed and
- *                        checks it the way the planner checks its own: the
- *                        forward against the independent reference
- *                        (_il_dp_gate_err), the backward against its
- *                        roundtrip (_il_dp_bench_dir's own gate).
+ * The walk over the list, with its counts and its report, is in common/support/slot_check.h
+ * and knows nothing of transforms. This file holds what is knowledge of the transform, and
+ * stands beside the planner whose functions it calls: vfft_il_slot_list makes the list, and
+ * vfft_il_slot_probe builds one candidate with the form in its place and checks it as the
+ * planner checks its own, the forward transform against the reference and the backward
+ * transform by forward-then-backward.
  *
- * REQUIRES dp_planner_il.h (the internals it probes) to be included first.
- * Not part of the shipped create path: it is the checking half of the
- * contract, consumed by src/tools/gates/form_slot_gate.c.
+ * It needs il/planning/dp_planner_il.h included before it. It is not part of a create:
+ * src/tools/gates/form_slot_gate.c uses it.
  */
 #ifndef VFFT_IL_SLOT_PROBE_H
 #define VFFT_IL_SLOT_PROBE_H
 
 #include "common/support/slot_check.h"
 
-/* the backward sweep's variant range, per slot — the same 0..5 the backward
- * race walks (_il_dp_race_bwd), so the gate covers exactly what can be raced */
+/*! The backward form codes that are checked for each kernel: 0 to 5, the same as the backward
+ *  pass of the planner tries (_il_dp_race_bwd). */
 #define VFFT_IL_SLOT_MAXV 6
 
-/* Fill `out` with every reachable slot at the given cells. Returns the count,
- * or -1 if `cap` is too small (a silent truncation would be a gate that
- * quietly stops covering). */
+/*!
+ * @brief Lists every place of a kernel form that can be reached at the given lengths.
+ *
+ * @param NS     the lengths
+ * @param ncell  how many
+ * @param out    receives the places
+ * @param cap    the room in out
+ * @return how many were written; -1 when out is too small: a list cut in silence would be a
+ *         test that quietly covers less
+ */
 static int vfft_il_slot_list(const int *NS, int ncell,
                              vfft_slot_t *out, int cap)
 {
-    /* the pair enumerator's own radix set, from the same X-macro it uses, so
-     * "reachable" here means exactly what the planner can offer */
+    /* The radices of the planner's own list of pairs, from the same generated table, so that
+     * "can be reached" means exactly what the planner can offer. */
     static const int RAD[] = {
 #define C(R) R,
         VFFT_IL_N1T_PAIR_RADICES(C)
@@ -60,13 +62,11 @@ static int vfft_il_slot_list(const int *NS, int ncell,
             int R1, msv[8], lsv[8], dm, dl, nm, nl;
             if (N % R2) continue;
             R1 = N / R2;
-            /* the enumerator's own legality: the pair loop's bounds and the
-             * registry existence check (dp_planner_il.h) */
+            //! The same limits and the same test for kernels as the planner's list of pairs.
             if (R1 < 3 || R1 > 64) continue;
             if (!vfft_il2p_leaf_fn(R2, 0) || !vfft_il2p_mid_fn(R1, 0)) continue;
 
-            /* FORWARD: the arm pools' cross product — what the enumerator
-             * would push as candidates for this arrangement */
+            //! Forward: every combination of the forms of the two kernels, as in the planner.
             nm = vfft_il2p_mid_arm_pool(R1, msv, &dm);
             nl = vfft_il2p_leaf_arm_pool(R2, lsv, &dl);
             for (int mi = 0; mi < nm; mi++)
@@ -79,7 +79,7 @@ static int vfft_il_slot_list(const int *NS, int ncell,
                     n++;
                 }
 
-            /* BACKWARD: every variant each slot's resolver could answer */
+            //! Backward: every form code that a lookup could answer, for each of the two kernels.
             for (int m = 0; m < VFFT_IL_SLOT_MAXV; m++)
                 for (int l = 0; l < VFFT_IL_SLOT_MAXV; l++)
                 {
@@ -94,10 +94,20 @@ static int vfft_il_slot_list(const int *NS, int ncell,
     return n;
 }
 
+//! The text of the last reason.
 static char _il_slot_why_buf[128];
 
-/* ctx = a vfft_il_dp_context_t *. The planner's own checks are the law here:
- * this probe adds no correctness criterion of its own. */
+/*!
+ * @brief Builds the candidate of one place and checks it.
+ *
+ * The planner's own checks decide: this function adds no test of its own.
+ *
+ * @param vctx  the planner's work area, a vfft_il_dp_context_t
+ * @param s     the place: a length, a pair and a form, forward or backward
+ * @param why   receives the reason when the answer is not VFFT_SLOT_OK; may be NULL
+ * @return VFFT_SLOT_OK; VFFT_SLOT_ABSENT when no such kernel exists; VFFT_SLOT_WRONG when a
+ *         kernel exists and fails
+ */
 static int vfft_il_slot_probe(void *vctx, const vfft_slot_t *s, const char **why)
 {
     vfft_il_dp_context_t *ctx = (vfft_il_dp_context_t *)vctx;
@@ -108,9 +118,10 @@ static int vfft_il_slot_probe(void *vctx, const vfft_slot_t *s, const char **why
     c.R1 = s->R1;
     c.R2 = s->R2;
 
+    /* Backward: _il_dp_bench_dir runs the backward transform, checks it by
+     * forward-then-backward, and names the reason of a refusal. */
     if (s->bwd)
-    {   /* _il_dp_bench_dir runs the backward AND gates its roundtrip, and
-         * names the refusal — that reason IS the verdict */
+    {
         const char *w = NULL;
         double ns;
         c.il_bkv = s->form;
@@ -122,9 +133,10 @@ static int vfft_il_slot_probe(void *vctx, const vfft_slot_t *s, const char **why
     }
 
     c.il_kv = s->form;
+    /* Without a reference that can be trusted, this length cannot be judged. Saying so is
+     * better than passing it; the planner refuses the length for the same reason. */
     if (_il_dp_ref_build(ctx, s->N) != 0)
-    {   /* no trusted reference = the walk cannot judge this cell; refusing
-         * loudly beats passing it (the planner refuses the cell for this) */
+    {
         if (why) *why = "no trusted reference at this N";
         return VFFT_SLOT_WRONG;
     }
@@ -150,4 +162,4 @@ static int vfft_il_slot_probe(void *vctx, const vfft_slot_t *s, const char **why
     return VFFT_SLOT_OK;
 }
 
-#endif /* VFFT_IL_SLOT_PROBE_H */
+#endif // VFFT_IL_SLOT_PROBE_H

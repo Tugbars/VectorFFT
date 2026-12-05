@@ -90,9 +90,9 @@ static inline void _il_dp_sleep_ms(int ms)
  *  together; the number doubles until the fastest trial lasts VFFT_IL_DP_TIME_MIN_NS. The
  *  time of the candidate is its fastest trial of VFFT_IL_DP_TIME_REPEAT, divided by the runs.
  *  A timing ends after VFFT_IL_DP_TIME_LIMIT_NS, whatever its state. */
-#define VFFT_IL_DP_TIME_REPEAT   6       //!< the trials of one timing; the fastest counts
-#define VFFT_IL_DP_TIME_MIN_NS   2.0e6   //!< the least time of a trial: 2 ms
-#define VFFT_IL_DP_TIME_LIMIT_NS 5.0e8   //!< the most time of one timing: about 0.5 s
+#define VFFT_IL_DP_TIME_REPEAT   6     //!< the trials of one timing; the fastest counts
+#define VFFT_IL_DP_TIME_MIN_NS   2.0e6 //!< the least time of a trial: 2 ms
+#define VFFT_IL_DP_TIME_LIMIT_NS 5.0e8 //!< the most time of one timing: about 0.5 s
 //! The pause after every timing, in ms: the one constant of common/support/race.h.
 #define VFFT_IL_DP_PACE_MS       VFFT_RACE_PACE_MS
 #define VFFT_IL_DP_PACE_N_THRESHOLD 8192 //!< no code reads it: the pause follows every timing, at every length

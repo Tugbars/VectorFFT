@@ -1,97 +1,108 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il_prime.h — PRIME-N K=1 route on the PURE-IL machinery (OOP, NATURAL,
- * interleaved z->z, both directions).
+/*!
+ * @file il_prime.h
+ * @brief The prime engine: the 1D interleaved complex transform of a prime length, by a
+ *        convolution.
  *
- * The IL counterpart of the split engine's src/core/primes/ (Rader when
- * N-1 is radix-smooth, else Bluestein), built natively on the IL machinery,
- * not as a wrapper around the split one:
+ * Why a convolution. A prime length has no factors, so no chain of stages serves it. Both
+ * methods here turn the transform into a cyclic convolution of another length, one that has
+ * factors, and compute it with two transforms of that length (the inner plan) and one
+ * multiply of the two spectra, element by element.
+ * @verbatim
+ *   Rader       the convolution has length N - 1. For a prime N only.
+ *   Bluestein   the convolution has any even length M >= 2N - 1: the next power of two, or
+ *               one of the smallest lengths with small factors. For any N.
+ * @endverbatim
+ * Which method, and which inner plan, is measured at create and recorded
+ * (_ilprime_create_banked in il/rank1/k1_commit.h). The lengths that the engine serves are
+ * those for which an inner plan builds.
  *
- *   - the inner M-point / (N-1)-point FFTs are PURE-IL plans (see
- *     _ilprime_inner_t) — packed complex end to end;
- *   - chirp / pointwise multiplies are complex multiplies on packed z,
- *     the layout's native operation;
- *   - both directions ride the same tables (conjugated twins), because
- *     every inner serves both directions.
+ * The data is interleaved from end to end: the inner plans are interleaved plans, and the
+ * multiplies by the chirp and by the kernel are complex multiplies on interleaved data. Both
+ * directions use the same inner plan, with conjugated tables.
  *
- * METHOD: Rader (convolution length N-1) and Bluestein (M >= 2N-1: the
- * next pow2 and the smallest smooth sizes), each with every inner of its
- * pool, are RACED at create and the
- * verdict banks (k1_commit.h: _ilprime_create_banked). The band is whatever
- * the inner can build.
- *
- * MATH (from the gated split implementations — rader.h / bluestein.h —
- * with layout translated, not re-derived):
- *
- * Bluestein: W^{nk} = c[n]·c[k]·b[k-n], c[n] = e^{-i·pi·n^2/N},
- *   b[j] = conj(c[j]) => X[k] = c[k] · (x·c ⊛ b)[k]. Convolution at
- *   M >= 2N-1 via FFT: kern = FFT_M(b_wrapped)/M (the 1/M of the
- *   unnormalized inverse is BAKED into the kernel). Backward = the same
- *   pipeline on conjugated tables (unnormalized inverse, N·x semantics,
- *   matching every other IL bwd in the tree).
- *
- * Rader (prime N, generator g): X[0] = Σ x[n];
- *   X[g^{-q}] = x[0] + (a ⊛ b)[q], a[p] = x[g^p],
- *   kern_fwd = FFT_{N-1}(e^{-2πi·g^{-m}/N})/(N-1).
- *   Backward: gather by g^{-p}, kernel sign +1 on g^m, scatter by g^p.
- *   Chirp-squared angles use n^2 mod 2N in INTEGER arithmetic before the
- *   sin/cos (large-angle accuracy).
+ * The math, with * for the convolution.
+ * @verbatim
+ *   Bluestein   W^(nk) = c[n] c[k] b[k - n], with c[n] = e^(-i pi n^2 / N) and
+ *               b[j] = conj(c[j]). So X[k] = c[k] (x c * b)[k].
+ *               The kernel is FFT_M(b) / M, with b wrapped around M. The factor 1 / M
+ *               belongs to the backward inner transform, which is not normalized.
+ *               The angle of the chirp is taken from n^2 mod 2N, reduced in integers, so
+ *               that a large n loses no accuracy.
+ *   Rader       with a generator g of the numbers 1 to N - 1 modulo N:
+ *               X[0] is the sum of x[n], and X[g^(-q)] = x[0] + (a * b)[q], a[p] = x[g^p].
+ *               The kernel is FFT_(N-1)(e^(-2 pi i g^(-m) / N)) / (N - 1).
+ *               Backward: the gather by g^(-p), the kernel with the sign +1 on g^m, the
+ *               scatter by g^p.
+ * @endverbatim
+ * The backward transform is the same sequence with the conjugated tables. It is not
+ * normalized: forward and then backward gives N times the input.
  */
 #ifndef VFFT_IL_PRIME_H
 #define VFFT_IL_PRIME_H
-#include "common/math/numtheory.h"  /* vfft_is_prime, vfft_powmod, vfft_primitive_root */
+#include "common/math/numtheory.h" // vfft_is_prime, vfft_powmod, vfft_primitive_root
 
-#include "tw_exact.h"   /* once-rounded cos/sin(2*pi*p/n) for the create-time tables */
-#include "dft_ld.h"     /* the Rader kernel in extended precision */
+#include "tw_exact.h" // cos and sin of 2 pi p / n, rounded once, for the tables of a create
+#include "dft_ld.h"   // the Rader kernel in extended precision
 #include "il2p.h"
-#include "common/support/race_timing.h" /* vfft_now_ns: the one monotonic clock */
+#include "common/support/race_timing.h" // vfft_now_ns: the monotonic clock
 
 #if defined(__AVX2__) || defined(__AVX512F__)
 #include <immintrin.h>
 #endif
 
 
-/* ── inner IL plan: an il2p pair, an il3p chain, or ZTURN-T. Any matched
- * fwd/bwd pair serves a convolution: the kernel is FFT'd once at create
- * through the SAME forward, so the pointwise multiply happens in that
- * forward's output order and the bwd consumes it back (the
- * matched-roundtrip law). ZTURN-T is guarded on VFFT_ZTT_H: a TU without
- * ztt.h keeps the il2p/il3p rule and its 4096 ceiling. ─────────────────── */
-/* the K=1 FOUR-STEP (il/rank1/k1_fourstep.h, included after this header in
- * the one-TU build): the inner past ZTURN-T's ceiling (2026-10-12, field
- * trial items 1/13) -- its SCRAMBLED class out of place at one thread is a
- * matched fwd/bwd pair like ZTURN-T's */
+/* The inner plan: a pair, a three-stage chain, ZTURN-T, the four-step or the flat chain. Any
+ * forward and backward that undo each other serve a convolution, whatever the order of the
+ * forward's output: the kernel is transformed once at create through the same forward, so
+ * the multiply of the spectra happens in that order, and the backward takes it back.
+ * ZTURN-T is present only where il/rank1/ztt.h was included before this file. */
+/* The four-step (il/rank1/k1_fourstep.h, which vfft.c includes after this file) is the inner
+ * plan above the lengths of ZTURN-T. In scrambled order and out of place, its forward and
+ * backward undo each other, which is all that a convolution needs. */
 struct vfft_k1fs_s;
 static void vfft_k1fs_destroy(struct vfft_k1fs_s *p);
 static inline void vfft_k1fs_execute_fwd(const struct vfft_k1fs_s *p, const vfft_real *zin, vfft_real *zout);
 static inline void vfft_k1fs_execute_bwd(const struct vfft_k1fs_s *p, const vfft_real *zin, vfft_real *zout);
+/*!
+ * @brief The inner plan of a convolution: exactly one of the pointers is set.
+ * @verbatim
+ *   p2     a pair
+ *   p3     a three-stage chain
+ *   pt     ZTURN-T, where the row of length M names it. It runs in natural order, so the
+ *          multiply of the spectra is in natural order.
+ *   fs     the four-step, in scrambled order and out of place: the lengths above ZTURN-T
+ *   fs_t   the thread count that fs was built for (0 or 1: one thread). Built for more, its
+ *          2D child runs on the threads by itself (il/rank1/il_prime_mt.h).
+ *   fd     the flat chain, in natural order: a Rader convolution whose length N - 1 has a
+ *          prime factor above the chain radices, which is a Rader stage of that chain
+ *          (il/rank1/il_rader_stage.h)
+ * @endverbatim
+ */
 typedef struct {
     vfft_il2p_plan_t *p2;
     vfft_il3p_plan_t *p3;
 #ifdef VFFT_ZTT_H
-    vfft_ztt_plan_t *pt;    /* ZTURN-T: the banked ord=scr K=1 verdict at M when it
-                             * names ZTURN-T — natural fwd/bwd is a matched roundtrip
-                             * too, so the convolution's pointwise multiply runs in
-                             * natural order */
+    vfft_ztt_plan_t *pt;
 #endif
-    struct vfft_k1fs_s *fs; /* the four-step at M (scrambled, out of place): the lengths
-                             * past ZTURN-T's ceiling, 2026-10-12 */
-    int fs_t;               /* the thread count fs was built at (0 or 1: one thread); built at a
-                             * plan's T > 1 its 2D walk threads itself (il_prime_mt.h) */
-    vfft_ilfd_plan_t *fd;   /* the flat DIT at M, natural class, both directions (2026-10-13):
-                             * a Rader inner at N-1 whose factor above the pool is a Rader
-                             * stage of its own (il_rader_stage.h) */
+    struct vfft_k1fs_s *fs;
+    int fs_t;
+    vfft_ilfd_plan_t *fd;
 } _ilprime_inner_t;
 
-/* INNER PROVIDER: the banked wrapper installs a function that
- * fills the inner from wisdom (the K=1 IL pair verdict at length M, kernel
- * forms applied, raced and banked on a miss) for the duration of ONE
- * create; NULL = the structural rule below. Planning side, single-threaded
- * by the same contract as every create-time race. */
+/*! The source of the inner plan, for the length of one create. The create of a recorded plan
+ *  (il/rank1/k1_commit.h) installs a function that builds the inner plan from the stored row
+ *  of length M, and measures and records it where the row is missing. NULL means the rule of
+ *  _ilprime_inner_make. Planning runs on one thread, as every race of a create does, so a
+ *  static variable is enough. */
 typedef int (*_ilprime_inner_provider_fn)(int M, _ilprime_inner_t *in, void *ctx);
 static _ilprime_inner_provider_fn _ilprime_inner_provider = 0;
 static void *_ilprime_inner_provider_ctx = 0;
 
+/*! Builds the inner plan of length M. The installed source is asked first. Without one, or
+ *  when it builds nothing, a rule serves the lengths up to 4096: the most balanced pair that
+ *  has kernels, or else the default three-stage chain. Returns 1 when a plan was built. */
 static inline int _ilprime_inner_make(int M, _ilprime_inner_t *in)
 {
     in->p2 = 0; in->p3 = 0; in->fs = 0; in->fs_t = 0;
@@ -107,16 +118,15 @@ static inline int _ilprime_inner_make(int M, _ilprime_inner_t *in)
         memset(&w, 0, sizeof w);
         if (_ilprime_inner_provider(M, &w, _ilprime_inner_provider_ctx))
         {
-            *in = w;              /* the provider filled exactly one plan */
+            *in = w; //! the source set exactly one pointer
             return 1;
         }
     }
     if (M > 4096)
-        return 0; /* il2p/il3p ceiling */
-    /* balanced il2p pair first (any pair the registries cover — no parity
-     * constraint since the odd-count tail; matches the front door), chain
-     * second. Rader inners at N-1 = 2·odd (30 = 5x6, 28 = 7x4) resolve
-     * here now, upgrading those primes from Bluestein. */
+        return 0; //! the longest pair or three-stage chain
+    /* The most balanced pair that has kernels, of any parity, first; then the three-stage
+     * chain. A Rader length N - 1 that is twice an odd number (30 = 5 x 6, 28 = 7 x 4) has
+     * a pair here, so those primes can take Rader's method. */
     {
         int bR1 = 0, bR2 = 0;
         for (int R2 = (M < 64 ? M : 64); R2 >= 3; R2--) {
@@ -136,6 +146,7 @@ static inline int _ilprime_inner_make(int M, _ilprime_inner_t *in)
         return in->p3 != 0;
     }
 }
+//! Destroys whichever inner plan is set.
 static inline void _ilprime_inner_free(_ilprime_inner_t *in)
 {
     vfft_il2p_destroy(in->p2);
@@ -151,24 +162,27 @@ static inline void _ilprime_inner_free(_ilprime_inner_t *in)
     in->pt = 0;
 #endif
 }
-/* 1 when the inner THREADS BY ITSELF: a four-step built at T > 1, whose 2D walk runs on the pool whatever the plan's
- * arm (no serial form to fall to). Such a plan is never a batch's slab copy, as the c2c four-step at T (vfft.c
- * _tc_inner_mt_safe): a copy run inside a pool worker would dispatch on the pool from that worker. */
+/*! Tells whether the inner plan runs on the threads by itself: a four-step built for more
+ *  than one thread, whose 2D child uses the thread pool whatever the threaded form of this
+ *  plan. Such a plan is never copied for the workers of a batch (_tc_inner_mt_safe in
+ *  vfft.c): a copy that runs inside a worker would hand out work on the pool from there. */
 static inline int _ilprime_inner_threads(const _ilprime_inner_t *in)
 {
     return in && in->fs && in->fs_t > 1;
 }
+//! Runs the inner plan forward, from zi to zo; the two are different buffers.
 static inline void _ilprime_inner_fwd(const _ilprime_inner_t *in,
                                       const vfft_real *zi, vfft_real *zo)
 {
-    if (in->fs) { vfft_k1fs_execute_fwd(in->fs, zi, zo); return; }   /* za -> zb, distinct */
-    if (in->fd) { vfft_ilfd_execute_fwd(in->fd, zi, zo); return; }   /* za -> zb, distinct */
+    if (in->fs) { vfft_k1fs_execute_fwd(in->fs, zi, zo); return; }
+    if (in->fd) { vfft_ilfd_execute_fwd(in->fd, zi, zo); return; }
 #ifdef VFFT_ZTT_H
-    if (in->pt) { vfft_ztt_execute_fwd(in->pt, zi, zo); return; }   /* za -> zb, distinct */
+    if (in->pt) { vfft_ztt_execute_fwd(in->pt, zi, zo); return; }
 #endif
     if (in->p2) vfft_il2p_execute_fwd(in->p2, zi, zo);
     else        vfft_il3p_execute_fwd(in->p3, zi, zo);
 }
+//! Runs the inner plan backward.
 static inline void _ilprime_inner_bwd(const _ilprime_inner_t *in,
                                       const vfft_real *zi, vfft_real *zo)
 {
@@ -181,20 +195,23 @@ static inline void _ilprime_inner_bwd(const _ilprime_inner_t *in,
     else        vfft_il3p_execute_bwd(in->p3, zi, zo);
 }
 
-/* packed complex a[i] *= b[i], i in [0, cnt) — cnt EVEN (Bluestein's M even by construction / N-1 even) */
+/*! Multiplies a[i] by b[i] in place, as complex numbers, for i below cnt. cnt is even: the
+ *  length M of Bluestein's method is even by construction, and so is N - 1. */
 static inline void _ilprime_cmul_vec(vfft_real *a, const vfft_real *b, size_t cnt)
 {
 #if defined(__AVX2__)
-    /* (a·b: real = ar·br − ai·bi, imag = ai·br + ar·bi. The mask negates
-     * the EVEN lanes of [ai, ar] so t = [−ai·bi, +ar·bi]; negating the odd
-     * lanes instead computes a·conj(b), which leaves both prime methods
-     * O(1) wrong with EXACT roundtrips (chirp autocorrelation forgives a
-     * consistent conjugation). Roundtrip alone cannot gate Bluestein/Rader:
-     * gate the forward.) */
+    /* a b: the real part is ar br - ai bi, and the imaginary part is ai br + ar bi. The mask
+     * negates the even lanes of [ai, ar], so that t = [-ai bi, +ar bi]. With the odd lanes
+     * negated the result would be a conj(b). Both methods then give a wrong forward
+     * transform, yet forward followed by backward still returns the input exactly, because
+     * a consistent conjugation cancels. So a check of this function must compare the
+     * forward transform with a reference, not the round trip. */
     static const __m256d RMSK = { -0.0, 0.0, -0.0, 0.0 };
     size_t i = 0;
 #if defined(__AVX512F__)
-    {   /* four points a step, the 256-bit step's operations: the same values, bit for bit */
+        /* Four elements for each step, with the operations of the 256-bit step: the same
+         * values, bit for bit. */
+    {
         static const __m512d RMSK8 = { -0.0, 0.0, -0.0, 0.0, -0.0, 0.0, -0.0, 0.0 };
         for (; i + 4 <= cnt; i += 4) {
             const __m512d x = _mm512_loadu_pd(a + 2 * i);
@@ -210,9 +227,9 @@ static inline void _ilprime_cmul_vec(vfft_real *a, const vfft_real *b, size_t cn
     for (; i + 2 <= cnt; i += 2) {
         __m256d x = _mm256_loadu_pd(a + 2 * i);
         __m256d w = _mm256_loadu_pd(b + 2 * i);
-        __m256d wr = _mm256_movedup_pd(w);              /* [br br] lanes  */
-        __m256d wi = _mm256_permute_pd(w, 0xF);         /* [bi bi]        */
-        __m256d xs = _mm256_permute_pd(x, 0x5);         /* [ai ar]        */
+        __m256d wr = _mm256_movedup_pd(w);      //! [br, br]
+        __m256d wi = _mm256_permute_pd(w, 0xF); //! [bi, bi]
+        __m256d xs = _mm256_permute_pd(x, 0x5); //! [ai, ar]
         __m256d t  = _mm256_mul_pd(_mm256_xor_pd(xs, RMSK), wi);
         _mm256_storeu_pd(a + 2 * i, _mm256_fmadd_pd(x, wr, t));
     }
@@ -226,27 +243,28 @@ static inline void _ilprime_cmul_vec(vfft_real *a, const vfft_real *b, size_t cn
 #endif
 }
 
+//! The plan of the prime engine.
 typedef struct {
     int N;
-    int method;        /* 0 = Bluestein, 1 = Rader */
-    int M;             /* Bluestein conv size; Rader: N-1 */
+    int method;           //!< 0 Bluestein, 1 Rader
+    int M;                //!< the length of the convolution; Rader: N - 1
     _ilprime_inner_t inner;
-    /* Bluestein: chirp c (2N doubles, packed) per direction — used for BOTH
-     * modulate and demodulate (X[k] = c[k]·conv[k]); kernels (2M) carry the
-     * unnormalized-inverse 1/M. */
-    vfft_real *chf, *chb;         /* e^{∓i·pi·n^2/N} */
-    vfft_real *kf, *kb;           /* FFT_M(b)/M, fwd/bwd */
-    /* Rader */
-    int *gpow, *ginvpow;       /* N-1 each */
-    vfft_real *omf, *omb;         /* 2(N-1): FFT kernels, 1/(N-1) baked */
-    /* scratch: two packed planes of the inner size */
+    /*! Bluestein: the chirp of each direction, N complex values, which multiplies both the
+     *  input and the output; and the kernel of each direction, M complex values, with the
+     *  factor 1 / M in it. */
+    vfft_real *chf, *chb; //!< e^(-i pi n^2 / N), and its conjugate
+    vfft_real *kf, *kb;   //!< FFT_M(b) / M, forward and backward
+    int *gpow, *ginvpow;  //!< Rader: the powers of g and of its inverse, N - 1 each
+    vfft_real *omf, *omb; //!< Rader: the kernels, N - 1 complex values, with 1 / (N - 1) in them
+    //! Two work planes, each of the length of the inner plan.
     vfft_real *za, *zb;
-    /* the threaded form (il_prime_mt.h): 0 = serial, 1 = BLOCKS, 2 = TILES
-     * -- the inner ZTURN-T's walk -- bound for mt_t threads; plan input,
-     * raced per thread count */
+    /*! The threaded form (il/rank1/il_prime_mt.h): 0 serial, 1 blocks, 2 tiles, as the inner
+     *  ZTURN-T runs them; set for mt_t threads. It is given to the plan, and it is measured
+     *  for each thread count. */
     int mt, mt_t;
 } vfft_ilprime_plan_t;
 
+//! Destroys a plan of the prime engine.
 static inline void vfft_ilprime_destroy(vfft_ilprime_plan_t *p)
 {
     if (!p) return;
@@ -259,25 +277,34 @@ static inline void vfft_ilprime_destroy(vfft_ilprime_plan_t *p)
     free(p);
 }
 
+//! Allocates a table of the plan.
 static inline vfft_real *_ilprime_alloc(size_t doubles)
 {
     return (vfft_real *)vfft_aligned_alloc(doubles * sizeof(vfft_real));
 }
-/* the plan's two work planes: every transform walks them several times, and a threaded 2D plan runs one copy of
- * this plan on each worker -- apart from the next copy's (common/support/zalloc.h, vfft_apart_alloc: the
- * measurements). Released with vfft_apart_free. */
+/*! Allocates a work plane of the plan. Every transform sweeps the two work planes several
+ *  times, and a 2D plan on several threads runs one copy of this plan on each worker. The
+ *  planes of one copy must then lie apart from those of the next: workers that sweep
+ *  neighbouring buffers slow each other down (vfft_apart_alloc in
+ *  common/support/zalloc.h). Released with vfft_apart_free. */
 static inline vfft_real *_ilprime_work_alloc(size_t doubles)
 {
     return (vfft_real *)vfft_apart_alloc(doubles * sizeof(vfft_real));
 }
 
-/* Bluestein plan at convolution size M: any EVEN M >= 2N-1 (the packed
- * pointwise multiply runs in pairs). VALID FOR ANY N (the chirp uses n^2
- * mod 2N in integer arithmetic — nothing here assumes primality); the band
- * is whatever the inner can construct (no cap of our own). M is a FREE
- * parameter: the prime cell races the power of two and the smallest smooth
- * sizes (vfft_policy_ilprime_blue_m); _ilprime_create_bluestein takes the
- * next pow2 >= max(16, 2N-1) (16 = il2p's floor pair 4x4). */
+/*!
+ * @brief Creates a Bluestein plan with the convolution length M.
+ *
+ * M is any even length of at least 2N - 1: even, because the multiply of the spectra takes
+ * the elements in pairs. Nothing here needs N to be prime: the angle of the chirp is taken
+ * from n^2 mod 2N, in integers. Above that bound M is free, and the race of a prime length
+ * measures the power of two and the smallest lengths with small factors
+ * (vfft_policy_ilprime_blue_m). The lengths served are those whose inner plan builds.
+ *
+ * @param N  the length of the transform
+ * @param M  the length of the convolution
+ * @return the plan, or NULL
+ */
 static inline vfft_ilprime_plan_t *_ilprime_create_bluestein_m(int N, int M)
 {
     if (M < 2 * N - 1 || (M & 1))
@@ -298,13 +325,13 @@ static inline vfft_ilprime_plan_t *_ilprime_create_bluestein_m(int N, int M)
         return 0;
     }
     for (int n = 0; n < N; n++) {
-        long long m2 = ((long long)n * n) % (2LL * N); /* accuracy: mod first */
-        double c, s;   /* a = -pi*m2/N = -2*pi*m2/(2N): sin(a) = -s */
+        long long m2 = ((long long)n * n) % (2LL * N); //! reduced first, in integers, for accuracy
+        double c, s;                                   //! angle -2 pi m2 / (2N): its sine is -s
         vfft_cs2pi_exact(m2, 2LL * N, &c, &s);
         p->chf[2 * n] = c;  p->chf[2 * n + 1] = -s;
         p->chb[2 * n] = c;  p->chb[2 * n + 1] = s;
     }
-    /* kernels: b_f = conj(c_f) wrapped symmetric; kern = FFT_M(b)/M */
+    //! The kernels: b = conj(c), wrapped around M on both sides, and then FFT_M(b) / M.
     for (int d = 0; d < 2; d++) {
         const vfft_real *c = d ? p->chb : p->chf;
         vfft_real *kern = d ? p->kb : p->kf;
@@ -321,6 +348,8 @@ static inline vfft_ilprime_plan_t *_ilprime_create_bluestein_m(int N, int M)
     }
     return p;
 }
+/*! Creates a Bluestein plan with the first power of two that is at least 2N - 1 and at least
+ *  16: the shortest pair is 4 x 4. */
 static inline vfft_ilprime_plan_t *_ilprime_create_bluestein(int N)
 {
     int M = 16;
@@ -328,24 +357,20 @@ static inline vfft_ilprime_plan_t *_ilprime_create_bluestein(int N)
     return _ilprime_create_bluestein_m(N, M);
 }
 
-/* Rader plan: inner size N-1. NULL when the inner cannot be built — the
- * caller falls to Bluestein. */
+/*! Creates a Rader plan, whose inner plan has the length N - 1. Returns NULL when N is not
+ *  prime or the inner plan does not build; the caller then takes Bluestein's method. */
 static inline vfft_ilprime_plan_t *_ilprime_create_rader(int N)
 {
     const int nm1 = N - 1;
-    /* RADER IS PRIME-ONLY, and this is the guard that makes it so. The
-     * reduction to a cyclic convolution needs a primitive root mod N, which
-     * exists only for a prime modulus here. vfft_primitive_root tests
-     * candidates with `powmod(g, (N-1)/f, N) != 1` for each prime factor f of
-     * N - 1 -- a test that characterises a primitive root ONLY modulo a
-     * prime. Handed a composite it can return a value that passes every
-     * check and generates nothing, and the plan would then build cleanly and
-     * compute the WRONG transform: a silent wrong answer. The guard lives
-     * here so every caller is covered by construction. */
+    /* Rader's method is for primes only, and this check enforces it. The reduction to a
+     * cyclic convolution needs a primitive root modulo N. vfft_primitive_root tests a
+     * candidate g with g^((N-1)/f) != 1 modulo N for each prime factor f of N - 1, and that
+     * test identifies a primitive root only when N is prime. Given a composite N it can
+     * return a number that passes every test and generates nothing; the plan would build,
+     * and compute a wrong transform with no error. The check stands here, in the create,
+     * so that it covers every caller. */
     if (!vfft_is_prime(N)) return 0;
-    /* No size ceiling: the inner either builds (from the raced pool: at a
-     * prime whose N - 1 is a power of two, the whole ZTURN-T registry up to
-     * 262144) or the arm drops out of the race. */
+    //! No limit on N here: either the inner plan builds, or this candidate leaves the race.
 
     vfft_ilprime_plan_t *p = (vfft_ilprime_plan_t *)calloc(1, sizeof(*p));
     if (!p) return 0;
@@ -372,12 +397,14 @@ static inline vfft_ilprime_plan_t *_ilprime_create_rader(int N)
             gip = gip * ginv % N;
         }
     }
-    /* kernels (rader.h convention): fwd perm = ginvpow, sign -1;
-     * bwd perm = gpow, sign +1; FFT_{N-1}, 1/(N-1) baked. Up to N - 1 =
-     * 2^22 (the long-double tables' memory) both from one DFT in extended
-     * precision (dft_ld.h), each entry rounded once, in the inner's own
-     * order (read back from the labelled sequence whose DFT is the ramp);
-     * above it by the inner's double transform. */
+    /* The kernels. Forward: the sequence ginvpow, with the sign -1. Backward: gpow, with the
+     * sign +1. Each is FFT_(N-1) of its sequence, with the factor 1 / (N - 1) in it. Up to
+     * N - 1 = 2^22, a limit set by the memory of the extended-precision tables, both come
+     * from one DFT in extended precision (dft_ld.h): each entry is rounded once and put in
+     * the order of the inner plan's output. That order is read back from the inner
+     * transform of a sequence whose spectrum is a ramp, so that each output value names
+     * its frequency. Above that length, the kernels come from the inner transform of the
+     * sequences, in working precision. */
     int exact = 0;
     if (nm1 <= (1 << 22))
     {
@@ -395,7 +422,7 @@ static inline vfft_ilprime_plan_t *_ilprime_create_rader(int N)
         double sign = d ? 1.0 : -1.0;
         vfft_real *om = d ? p->omb : p->omf;
         for (int m = 0; m < nm1; m++) {
-            double c, s;   /* a = sign*2*pi*perm/N: sin(a) = sign*s */
+            double c, s; //! the angle is sign x 2 pi perm / N: its sine is sign x s
             vfft_cs2pi_exact((long long)perm[m], (long long)N, &c, &s);
             p->za[2 * m] = c;
             p->za[2 * m + 1] = sign * s;
@@ -407,10 +434,10 @@ static inline vfft_ilprime_plan_t *_ilprime_create_rader(int N)
     return p;
 }
 
-/* the convolution's own passes over a RANGE of the plane: the serial run
- * takes the whole range, the threaded form (il_prime_mt.h) cuts it -- the
- * same code for every element either way */
-/* Bluestein's modulate: za[n] = zin[n] c[n] below N, 0 above, n in [lo, hi) */
+/* The passes of the convolution, each over a range of the plane. The serial run takes the
+ * whole range, and the threaded form (il/rank1/il_prime_mt.h) cuts it into parts: the code
+ * for an element is the same either way. */
+//! Bluestein, the chirp on the way in: za[n] = zin[n] c[n] below N, 0 above; n from lo to hi.
 static inline void _ilprime_bs_in(const vfft_real *zin, const vfft_real *c, vfft_real *za, size_t N,
                                   size_t lo, size_t hi)
 {
@@ -427,7 +454,7 @@ static inline void _ilprime_bs_in(const vfft_real *zin, const vfft_real *c, vfft
         memset(za + 2 * z0, 0, 2 * (hi - z0) * sizeof(vfft_real));
     }
 }
-/* Bluestein's demodulate: zout[k] = za[k] c[k], k in [lo, hi) */
+//! Bluestein, the chirp on the way out: zout[k] = za[k] c[k]; k from lo to hi.
 static inline void _ilprime_bs_out(const vfft_real *za, const vfft_real *c, vfft_real *zout, size_t lo, size_t hi)
 {
     for (size_t k = lo; k < hi; k++) {
@@ -437,7 +464,7 @@ static inline void _ilprime_bs_out(const vfft_real *za, const vfft_real *c, vfft
         zout[2 * k + 1] = vr * ci + vi * cr;
     }
 }
-/* Rader's gather: za[q] = zin[gat[q]], q in [lo, hi) */
+//! Rader, the gather: za[q] = zin[gat[q]]; q from lo to hi.
 static inline void _ilprime_rd_in(const vfft_real *zin, const int *gat, vfft_real *za, size_t lo, size_t hi)
 {
     for (size_t q = lo; q < hi; q++) {
@@ -446,7 +473,7 @@ static inline void _ilprime_rd_in(const vfft_real *zin, const int *gat, vfft_rea
         za[2 * q + 1] = zin[2 * s + 1];
     }
 }
-/* Rader's scatter: zout[sct[q]] = x0 + za[q], q in [lo, hi) */
+//! Rader, the scatter: zout[sct[q]] = x0 + za[q]; q from lo to hi.
 static inline void _ilprime_rd_out(const vfft_real *za, const int *sct, vfft_real *zout, double x0r, double x0i,
                                    size_t lo, size_t hi)
 {
@@ -457,6 +484,8 @@ static inline void _ilprime_rd_out(const vfft_real *za, const int *sct, vfft_rea
     }
 }
 
+/*! Runs Bluestein's method: the chirp, the inner plan forward, the kernel, the inner plan
+ *  backward, the chirp. */
 static inline void _ilprime_exec_bluestein(const vfft_ilprime_plan_t *p,
                                            const vfft_real *zin, vfft_real *zout,
                                            int bwd)
@@ -471,13 +500,15 @@ static inline void _ilprime_exec_bluestein(const vfft_ilprime_plan_t *p,
     _ilprime_bs_out(p->za, c, zout, 0, (size_t)N);
 }
 
+/*! Runs Rader's method: the sum for X[0], the gather, the inner plan forward, the kernel, the
+ *  inner plan backward, the scatter. */
 static inline void _ilprime_exec_rader(const vfft_ilprime_plan_t *p,
                                        const vfft_real *zin, vfft_real *zout,
                                        int bwd)
 {
     const int N = p->N, nm1 = p->M;
-    const int *gat = bwd ? p->ginvpow : p->gpow;      /* gather perm  */
-    const int *sct = bwd ? p->gpow : p->ginvpow;      /* scatter perm */
+    const int *gat = bwd ? p->ginvpow : p->gpow; //! the sequence of the gather
+    const int *sct = bwd ? p->gpow : p->ginvpow; //! the sequence of the scatter
     const vfft_real *om = bwd ? p->omb : p->omf;
     double dcr = 0.0, dci = 0.0;
     const double x0r = zin[0], x0i = zin[1];
@@ -494,16 +525,16 @@ static inline void _ilprime_exec_rader(const vfft_ilprime_plan_t *p,
     zout[1] = dci;
 }
 
-/* zin == zout IS safe in both methods: every read of zin (Bluestein's
- * modulate; Rader's x0 capture + DC sum + gather) completes before the
- * first zout write. */
+/*! Runs the forward transform. zin equal to zout is safe in both methods: every read of zin
+ *  (the chirp of Bluestein; the first element, the sum and the gather of Rader) is done
+ *  before the first write of zout. */
 static inline void vfft_ilprime_execute_fwd(const vfft_ilprime_plan_t *p,
                                             const vfft_real *zin, vfft_real *zout)
 {
     if (p->method) _ilprime_exec_rader(p, zin, zout, 0);
     else           _ilprime_exec_bluestein(p, zin, zout, 0);
 }
-/* unnormalized inverse (N·x), matching every IL bwd in the tree */
+//! Runs the backward transform; not normalized: forward and then backward gives N times the input.
 static inline void vfft_ilprime_execute_bwd(const vfft_ilprime_plan_t *p,
                                             const vfft_real *zin, vfft_real *zout)
 {
@@ -511,4 +542,4 @@ static inline void vfft_ilprime_execute_bwd(const vfft_ilprime_plan_t *p,
     else           _ilprime_exec_bluestein(p, zin, zout, 1);
 }
 
-#endif /* VFFT_IL_PRIME_H */
+#endif // VFFT_IL_PRIME_H

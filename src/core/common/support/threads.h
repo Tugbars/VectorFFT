@@ -1,41 +1,50 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/**
- * threads.h -- the thread pool, the one owner of every fork-join.
+/*!
+ * @file threads.h
+ * @brief The thread pool: every piece of threaded work in the library runs through it.
  *
- *   - Persistent workers in static slots (a worker's struct never moves):
- *     started by thread_pool_ensure(n) (n-1 workers alive), kept alive while
- *     any plan created at that count lives (thread_pool_plan_retain /
- *     thread_pool_plan_release), parked when nothing needs them.
- *   - Each worker is pinned (see _thread_pool_pin_stride) and SPINS on its
- *     `done` flag for the block time, then PARKS on its own event: posting
- *     work is clearing `done` (and waking a parked worker), completion is
- *     setting it. A worker nothing needs parks at once.
- *   - Thread 0 is the caller, which runs its own slot inline.
- *   - ONE lock: thread_pool_run holds it from the first dispatch to the last
- *     wait, so two threaded executes on two application threads take turns
- *     on the workers; growth and the setting take the same lock, so nothing
- *     changes under an execute. Recursive: a slot-0 body may dispatch again,
- *     and creates nest.
- *   - The serial scope: a race that times its arms serially enters it on
- *     its own thread; thread_pool_workers_for answers 1 inside it.
- *   - Engines fork-join through thread_pool_workers_for + thread_pool_run.
- *   - THE SIBLING GUARDS: each core the pool uses -- every worker's, and
- *     the one it leaves to its caller -- has its hyperthread sibling held by
- *     a waiting thread while that core's worker is awake (worker 0 for the
- *     caller's core), so no other program's thread shares a core with ours
- *     (sibling_guard.h). A worker that parks parks its guard; its wake wakes
- *     it. A measurement scope that uses the pool holds every guard to the
- *     scope's end (_thread_pool_scope_hold; race_scope.h).
+ * Why the library has a pool of its own. A transform of a few microseconds can be shared
+ * among threads only if handing out the work costs far less than the work. A worker that
+ * sleeps takes microseconds to wake; a worker that spins on a flag takes about ten
+ * nanoseconds. So the workers are kept alive, each pinned to a core of its own, and they
+ * spin for a while before they sleep. There is no OpenMP, no TBB, and no other dependency.
  *
- * No OpenMP, no TBB, no external dependencies.
+ * How it works:
+ * @verbatim
+ *   the workers     Persistent threads in fixed slots; the struct of a worker never moves.
+ *                   thread_pool_ensure(n) starts them, so that n - 1 are alive. They stay
+ *                   alive while any plan that was created for that count lives
+ *                   (thread_pool_plan_retain, thread_pool_plan_release), and sleep when
+ *                   nothing needs them.
+ *   spin, then      Each worker spins on its `done` flag for the block time and then sleeps
+ *   sleep           on an event of its own. Handing it work is clearing `done`, and waking
+ *                   it if it sleeps; finishing is setting `done`.
+ *   thread 0        The caller, which runs its own share of the work itself.
+ *   one lock        thread_pool_run holds it from the first hand-out to the last wait, so
+ *                   two threaded executes on two threads of the application take turns on
+ *                   the workers. Growing the pool and changing the setting take the same
+ *                   lock, so nothing changes under an execute. It is recursive: the
+ *                   caller's share may hand out work again, and creates nest.
+ *   the serial      A race that times its serial candidates enters it on its own thread;
+ *   scope           inside it thread_pool_workers_for answers 1.
+ *   the sibling     Each core that the pool uses, those of the workers and the one it
+ *   guards          leaves to its caller, has its other logical CPU held by a waiting
+ *                   thread while the worker of that core is awake, so that no thread of
+ *                   another program shares a core with the library's
+ *                   (common/support/sibling_guard.h). A worker that sleeps lets its guard
+ *                   sleep, and wakes it when it wakes. A measurement scope that uses the
+ *                   pool holds every guard to its end (_thread_pool_scope_hold;
+ *                   common/support/race_scope.h).
+ * @endverbatim
+ * The engines share their work through thread_pool_workers_for and thread_pool_run.
  */
 #ifndef VFFT_COMMON_THREADS_H
 #define VFFT_COMMON_THREADS_H
 
 #include <stdlib.h>
-#include <immintrin.h>  /* _mm_pause */
-#include "cpu_cache.h"  /* vfft_cpu_smt() — the pin stride is DETECTED */
+#include <immintrin.h> // _mm_pause
+#include "cpu_cache.h" // vfft_cpu_smt: the stride between the cores is read from the CPU
 
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
@@ -45,39 +54,45 @@
 #  include <unistd.h>
 #  include <time.h>
 #endif
-#include "sibling_guard.h"  /* the guards on the siblings of the pool's cores */
+#include "sibling_guard.h" // the guards on the sibling CPUs of the pool's cores
 
-#define THREAD_POOL_MAX_DISPATCH 64   /* the arg-array bound and the slot count */
+#define THREAD_POOL_MAX_DISPATCH 64 //!< the most threads in one hand-out, and the number of worker slots
 
-/* =====================================================================
- * THE SETTING (the count for future creates)
- * ===================================================================== */
+/*!
+ * @name The setting: the thread count of future creates
+ * @{
+ */
 
 static int _thread_pool_nthreads = 1;
-static int _thread_pool_nworkers = 0;                          /* alive (started) workers */
+static int _thread_pool_nworkers = 0; //!< the workers that are alive
 
-static inline void thread_pool_size_init(void) {} /* no-op, avoids empty TU */
+//! Does nothing: it keeps a file that includes only this header from being empty.
+static inline void thread_pool_size_init(void) {}
 
-/** The SETTING: the thread count a create snapshots when config.nthreads is
- * 0, and what vfft_get_num_threads reports. Changing it never touches a
- * live plan's workers (thread_pool_resize). */
+/*! The setting: the thread count that a create takes when its request names 0, and what
+ *  vfft_get_num_threads reports. Changing it never touches the workers of a plan that lives
+ *  (thread_pool_resize). */
 static inline int thread_pool_setting(void) {
     return _thread_pool_nthreads;
 }
-/** The LIVE count: the setting or the alive workers plus the caller,
- * whichever is larger. What an engine sizes its per-thread scratch for at
- * create and tests for a threaded path: the pool only grows while plans
- * live, so this is never below any live plan's count. */
+/*! The live count: the setting, or the workers that are alive plus the caller, whichever is
+ *  larger. An engine sizes its buffers for each thread by it at create, and tests it to see
+ *  whether a threaded form can run. The pool only grows while plans live, so this is never
+ *  below the count of any plan that lives. */
 static inline int thread_pool_size(void) {
     const int live = _thread_pool_nworkers + 1;
     return live > _thread_pool_nthreads ? live : _thread_pool_nthreads;
 }
 
-/* =====================================================================
- * THE LOCK (recursive), THE CLOCK, THE BLOCK TIME, THE SERIAL SCOPE
- * ===================================================================== */
+//! @}
+
+/*!
+ * @name The lock, the clock, the block time and the serial scope
+ * @{
+ */
 
 #ifdef _WIN32
+//! The lock of the pool. On Windows it is set up on first use, once, whichever thread comes first.
 static CRITICAL_SECTION _thread_pool_cs;
 static volatile LONG _thread_pool_cs_init = 0;
 static inline void _thread_pool_lock_init(void) {
@@ -96,8 +111,8 @@ static inline double _thread_pool_now_ms(void) {
     QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t);
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
 }
-/* a sequentially consistent store (XCHG is a full fence on x86): the
- * park/wake handshake needs the store ordered before the load that follows */
+/*! A store that is ordered before every later load (XCHG is a full fence on x86). The
+ *  handshake between a worker that goes to sleep and a thread that wakes it needs that. */
 static inline void _thread_pool_store(volatile int *p, int v) { InterlockedExchange((volatile LONG *)p, (LONG)v); }
 #elif defined(__linux__)
 static pthread_mutex_t _thread_pool_cs = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
@@ -115,11 +130,13 @@ static inline double _thread_pool_now_ms(void) { return 0.0; }
 static inline void _thread_pool_store(volatile int *p, int v) { *p = v; }
 #endif
 
-/* the block time: how long an idle worker spins before it parks (ms). The
- * process setting; VFFT_THREAD_BLOCK_MS, read once when it is first needed,
- * seeds it. A worker nothing needs ignores it and parks at once. */
+/*! The block time: how long an idle worker spins before it sleeps, in milliseconds. It is a
+ *  setting of the process; the environment variable VFFT_THREAD_BLOCK_MS, read once when it
+ *  is first needed, gives its first value. A worker that nothing needs ignores it and sleeps
+ *  at once. */
 #define THREAD_POOL_BLOCK_MS_DEFAULT 200.0
-static double _thread_pool_block_ms = -1.0;   /* < 0: not read yet */
+static double _thread_pool_block_ms = -1.0; //!< below 0: not read yet
+//! Reads the block time.
 static inline double thread_pool_block_ms(void) {
     if (_thread_pool_block_ms < 0.0) {
         const char *e = getenv("VFFT_THREAD_BLOCK_MS");
@@ -128,17 +145,16 @@ static inline double thread_pool_block_ms(void) {
     }
     return _thread_pool_block_ms;
 }
+//! Sets the block time.
 static inline void thread_pool_set_block_ms(double ms) {
     _thread_pool_block_ms = ms < 0.0 ? 0.0 : ms;
 }
 
-/* the serial scope, per thread: inside it this thread's dispatches run on
- * the caller alone (a race timing its serial arms), no worker touched */
-/* __thread on GCC and clang, Windows included: GCC on Windows IGNORES
- * __declspec(thread) (a -Wattributes warning, the variable a plain static
- * shared by every thread), which is what the serial depth was until
- * 2026-10-14 -- found when the Rader column stage indexed its scratch by the
- * slot and the caller read a worker's. __declspec(thread) is MSVC's only. */
+/*! The serial scope, by thread. Inside it, the work that this thread hands out runs on the
+ *  caller alone and touches no worker: a race uses it to time its serial candidates. The
+ *  variables are thread-local by __thread on GCC and clang, on Windows too: GCC on Windows
+ *  ignores __declspec(thread) with only a warning, and the variable is then one plain static
+ *  that every thread shares. __declspec(thread) is for MSVC alone. */
 #if defined(_MSC_VER)
 static __declspec(thread) int _thread_pool_serial_depth = 0;
 static __declspec(thread) int _thread_pool_self_slot = 0;
@@ -146,21 +162,24 @@ static __declspec(thread) int _thread_pool_self_slot = 0;
 static __thread int _thread_pool_serial_depth = 0;
 static __thread int _thread_pool_self_slot = 0;
 #endif
-/* the calling thread's pin for one execute (thread_pool_caller_arm, below): state 0 = not inside an
- * execute of a plan created with more than one thread, 1 = inside one and not yet placed, 2 = its first
- * fork-join placed it; old = the affinity mask to put back (0 = the thread was not moved; on Linux 1 =
- * moved, the mask in oldm). scope = the measurement scope on this thread (race_scope.h): 0 = none, 1 =
- * entered, 2 = it used the pool and holds every pool guard to the scope's end. One
- * record: MinGW's GCC reaches a thread-local through a call (__emutls_get_address), so an execute that
- * never forks makes one such call, not one per field. */
+/*! The pin of the calling thread for one execute (thread_pool_caller_arm), and its measurement
+ *  scope. It is one record, because MinGW's GCC reaches a thread-local through a function
+ *  call: an execute that never hands out work then makes one such call, and not one for each
+ *  field. */
 typedef struct
 {
+    /*! 0 outside an execute of a threaded plan; 1 inside one, not yet placed; 2 placed by its
+     *  first hand-out. */
     int state;
+    /*! The measurement scope of this thread (common/support/race_scope.h): 0 none, 1 entered,
+     *  2 it used the pool and holds every guard of the pool. */
     int scope;
+    /*! The affinity mask to put back; 0 when the thread was not moved. On Linux, 1 when it was
+     *  moved: the mask is then in oldm. */
     unsigned long long old;
 #if defined(__linux__)
-    long nbytes;              /* the mask's bytes as sched_getaffinity returned them */
-    unsigned long oldm[16];   /* the mask to put back */
+    long nbytes;            //!< the bytes of the mask, as sched_getaffinity returned them
+    unsigned long oldm[16]; //!< the mask to put back
 #endif
 } thread_pool_pin_t;
 #if defined(_MSC_VER)
@@ -168,13 +187,14 @@ static __declspec(thread) thread_pool_pin_t _thread_pool_pin = { 0 };
 #else
 static __thread thread_pool_pin_t _thread_pool_pin = { 0 };
 #endif
-/* the calling thread's slot in a fork-join: 0 = the caller (and any thread that is not a
- * pool worker), i + 1 = pool worker i. What an engine with per-thread scratch indexes by,
- * so no walker carries a worker index (il_rader_stage.h's column stage). */
+/*! The slot of the calling thread in a hand-out: 0 for the caller and for any thread that is
+ *  not a worker of the pool, i + 1 for worker i. An engine that keeps a buffer for each thread
+ *  indexes by it, so no function has to carry a worker number. */
 static inline int thread_pool_self_slot(void) { return _thread_pool_self_slot; }
-/* inside a measurement scope that holds no pool guard yet: hold every one to the scope's end
- * (sibling_guard.h). Called where the scope starts using the pool: its first fork-join, a growth of the
- * pool inside it, and a caller's own scope begun while the pool lives (vfft_measure_begin). */
+/*! Inside a measurement scope that holds no guard of the pool yet: holds every one to the end
+ *  of the scope (common/support/sibling_guard.h). It is called where the scope starts to use
+ *  the pool: at its first hand-out, when the pool grows inside it, and when a caller begins a
+ *  scope of its own while the pool is alive (vfft_measure_begin). */
 static inline void _thread_pool_scope_hold(thread_pool_pin_t *pin)
 {
     if (pin->scope == 1)
@@ -183,48 +203,51 @@ static inline void _thread_pool_scope_hold(thread_pool_pin_t *pin)
         pin->scope = 2;
     }
 }
+//! Enters, and leaves, the serial scope on this thread.
 static inline void thread_pool_serial_enter(void) { _thread_pool_serial_depth++; }
 static inline void thread_pool_serial_leave(void) { if (_thread_pool_serial_depth > 0) _thread_pool_serial_depth--; }
 
-/* =====================================================================
- * WORKER STRUCTURE
- * ===================================================================== */
+//! @}
 
-/* Padded so neighbouring workers' `done` flags never share a cache line:
- * a shared line adds a coherence miss to every dispatch and to every spin
- * iteration of an idle neighbour. */
+/*!
+ * @name The workers
+ * @{
+ */
+
+/*! One worker. It is padded so that the `done` flags of two workers never share a cache line:
+ *  a shared line would add a cache miss to every hand-out, and to every turn of the spin of
+ *  an idle neighbour. */
 typedef struct {
     void (*func)(void *);
     void *arg;
-    volatile int done;      /* 1 = idle/complete, 0 = work posted */
-    volatile int shutdown;  /* 1 = time to exit */
-    volatile int parked;    /* 1 = waiting on its event (the worker sets it, the dispatcher reads it) */
-    int core_id;            /* logical core to pin to (-1 = no pin) */
-    int index;              /* its slot: worker i serves dispatch slot i+1 */
-    int guard[2];           /* the guards that follow it (their CPUs, -1 = none): its core's sibling's
-                               and, for worker 0, the caller core's sibling's (sibling_guard.h) */
+    volatile int done;     //!< 1: idle or finished; 0: work was handed out
+    volatile int shutdown; //!< 1: the thread is to end
+    volatile int parked;   //!< 1: asleep on its event; the worker sets it, and the thread that hands out reads it
+    int core_id;           //!< the logical CPU that it is pinned to; -1 for no pin
+    int index;             //!< its number: worker i runs share i + 1 of a hand-out
+    /*! The CPUs of the guards that follow it (-1 for none): the sibling of its own core and, for
+     *  worker 0, the sibling of the caller's core. */
+    int guard[2];
 #ifdef _WIN32
     HANDLE thread;
-    HANDLE ev;              /* auto-reset: a wake posted before the wait is kept */
+    HANDLE ev;             //!< resets itself: a wake that comes before the wait is kept
 #elif defined(__linux__)
     pthread_t thread;
     pthread_mutex_t mu;
     pthread_cond_t cv;
-    volatile int wake;      /* a wake posted before the wait is kept */
+    volatile int wake;     //!< a wake that comes before the wait is kept
 #endif
-    char _pad[64];          /* separation only — never read */
+    char _pad[64];         //!< padding only: never read
 } _thread_pool_worker_t;
 
-/* the slots never move: a worker thread keeps a pointer to its slot for life */
+//! The slots never move: a worker thread keeps a pointer to its slot for its whole life.
 static _thread_pool_worker_t _thread_pool_slots[THREAD_POOL_MAX_DISPATCH];
 static _thread_pool_worker_t *_thread_pool_workers = _thread_pool_slots;
-static volatile int _thread_pool_needed = 0;                   /* workers something needs: the rest park */
-static int _thread_pool_live[THREAD_POOL_MAX_DISPATCH + 1];    /* live plans per thread count */
+static volatile int _thread_pool_needed = 0;                //!< how many workers are needed: the rest sleep
+static int _thread_pool_live[THREAD_POOL_MAX_DISPATCH + 1]; //!< the plans that live, by thread count
 
-/* =====================================================================
- * PINNING, PARKING, THE WORKER LOOP
- * ===================================================================== */
 
+//! Pins the calling thread to one logical CPU; a negative number leaves it where it is.
 static inline void _thread_pool_pin_to_core(int core_id) {
     if (core_id < 0) return;
 #ifdef _WIN32
@@ -237,14 +260,18 @@ static inline void _thread_pool_pin_to_core(int core_id) {
 #endif
 }
 
-/* park until a dispatch or the shutdown. The handshake with the dispatcher
- * is Dekker's: the worker stores parked = 1 then re-reads done, the
- * dispatcher stores done = 0 then reads parked; both stores are full fences,
- * so one of the two always sees the other, and the wake is never lost (the
- * event keeps a wake posted before the wait). Its guards park when they see
- * it parked; awake again, it wakes them (the same handshake, guard side:
- * sibling_guard.h, _vfft_guard_poke) -- on its own thread, so a dispatch
- * pays nothing for them. */
+/*!
+ * @brief Puts a worker to sleep until work is handed to it or it is told to end.
+ *
+ * The handshake with the thread that hands out work must not lose a wake. The worker stores
+ * parked = 1 and then reads `done` again; the other thread stores done = 0 and then reads
+ * `parked`. Both stores are full fences, so at least one of the two sees the store of the
+ * other, and the event keeps a wake that comes before the wait. The guards of the worker
+ * sleep when they see it asleep; when it wakes, it wakes them, on its own thread, so that a
+ * hand-out pays nothing for them (_vfft_guard_poke, common/support/sibling_guard.h).
+ *
+ * @param w  the worker
+ */
 static inline void _thread_pool_park(_thread_pool_worker_t *w) {
 #ifdef _WIN32
     _thread_pool_store(&w->parked, 1);
@@ -265,6 +292,7 @@ static inline void _thread_pool_park(_thread_pool_worker_t *w) {
     if (w->guard[0] >= 0) _vfft_guard_poke(&_vfft_guards[w->guard[0]]);
     if (w->guard[1] >= 0) _vfft_guard_poke(&_vfft_guards[w->guard[1]]);
 }
+//! Wakes a worker that sleeps.
 static inline void _thread_pool_wake(_thread_pool_worker_t *w) {
 #ifdef _WIN32
     if (w->parked)
@@ -281,27 +309,27 @@ static inline void _thread_pool_wake(_thread_pool_worker_t *w) {
 #endif
 }
 
-/* Worker loop: spin-wait for work for the block time (~10 ns wake against
- * ~5 us for an event), park when the block time is up or when nothing needs
- * this worker, execute, mark done. */
+/*! The loop of a worker: it spins for work for the block time, sleeps when the block time is
+ *  over or when nothing needs it, runs the work, and marks it done. A worker that spins takes
+ *  the work within about ten nanoseconds; one that sleeps needs microseconds to wake. */
 static void _thread_pool_worker_body(_thread_pool_worker_t *w) {
     _thread_pool_pin_to_core(w->core_id);
     _thread_pool_self_slot = w->index + 1;
-    /* MXCSR is per-thread: set FTZ (bit 15) | DAZ (bit 6) here, as
-     * vfft_env_init() does for the caller. Inlined to keep threads.h
-     * independent of env.h. */
+    /* The floating-point control word belongs to the thread: flush-to-zero and
+     * denormals-are-zero are set here, as vfft_env_init sets them for the caller. It is
+     * written out here so that this file does not need env.h. */
     _mm_setcsr(_mm_getcsr() | 0x8040);
     for (;;) {
         double t0 = -1.0;
         unsigned spins = 0;
         while (w->done && !w->shutdown) {
-            if (w->index >= _thread_pool_needed) {       /* nothing needs this worker: park at once */
+            if (w->index >= _thread_pool_needed) { //! nothing needs this worker: it sleeps at once
                 _thread_pool_park(w);
                 t0 = -1.0; spins = 0;
                 continue;
             }
             _mm_pause();
-            if ((++spins & 1023u) == 0) {                /* the clock every 1024 pauses */
+            if ((++spins & 1023u) == 0) { //! the clock is read once in 1024 pauses
                 const double now = _thread_pool_now_ms();
                 if (t0 < 0.0)
                     t0 = now;
@@ -316,6 +344,7 @@ static void _thread_pool_worker_body(_thread_pool_worker_t *w) {
         w->done = 1;
     }
 }
+// The entry of a worker thread, in the form that the system asks for.
 #ifdef _WIN32
 static DWORD WINAPI _thread_pool_worker_func(LPVOID param) {
     _thread_pool_worker_body((_thread_pool_worker_t *)param);
@@ -328,11 +357,14 @@ static void *_thread_pool_worker_func(void *param) {
 }
 #endif
 
-/* =====================================================================
- * POOL LIFECYCLE
- * ===================================================================== */
+//! @}
 
-/* Logical-core count (for clamping pin targets so we never pin past the last CPU). */
+/*!
+ * @name Starting, growing and ending the pool
+ * @{
+ */
+
+//! The number of logical CPUs, so that no worker is pinned past the last one.
 static int _thread_pool_ncpu(void) {
 #ifdef _WIN32
     SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors;
@@ -342,42 +374,37 @@ static int _thread_pool_ncpu(void) {
     return 1;
 #endif
 }
-/* Pin stride: the physical-core slots are the logical cores 0, stride,
- * 2*stride, ...; one slot is the CALLER's and worker i takes the i-th of
- * the others. The caller's slot is fixed when the pool first starts and
- * never moves: the core a calling thread pinned to ONE logical CPU holds
- * (a bench's or an application's own pin: the thread stays there), else
- * slot 0 (an unpinned caller runs where the OS puts it; the measurement
- * scope pins it to this core for the races, race_scope.h, and every
- * execute runs the caller's slot inline wherever it is). The common case,
- * the caller on core 0: worker i -> (i+1)*stride, as before; a caller
- * pinned to logical 2: workers on 0, 4, 6, ... Before 2026-10-14 the
- * caller was assumed on core 0, and a caller pinned to another even core
- * shared it with a worker: threaded plans ran 2-3x slower than serial
- * there and the create races banked serial verdicts.
- * The stride is the detected SMT width (CPUID leaf 0xB level 0), so on an
- * SMT part (14900KF: logical 0-15 = 8 P-cores x 2 HT) the workers land on
- * distinct physical cores; packing HT siblings runs MT ~2x slower. A worker
- * whose target is past the last logical core runs unpinned (core_id = -1).
- * Unknown SMT width (0) assumes 2; VFFT_PIN_STRIDE overrides. */
-static int _thread_pool_reserved_slot = -1;   /* the caller's slot, fixed at the first growth */
-static int _thread_pool_reserved_cpu = -1;    /* its first logical CPU; -1 while no worker runs */
+/*! Where the threads are pinned. The places are the logical CPUs 0, stride, 2 x stride and so
+ *  on: one for each physical core. One place is the caller's, and worker i takes the i-th of
+ *  the others. The place of the caller is fixed when the pool first starts and never moves. It
+ *  is the core that the calling thread is pinned to, when its affinity is one logical CPU (a
+ *  program that pins its own thread keeps it there); else it is place 0. A caller that shared
+ *  its core with a worker would run threaded plans several times slower than serial ones.
+ *
+ *  The stride is the number of logical CPUs of a physical core, as the CPU reports it, so
+ *  that the workers land on different physical cores: two threads on the two logical CPUs of
+ *  one core run about half as fast. A width that is not known counts as 2, and the
+ *  environment variable VFFT_PIN_STRIDE overrides it. A worker whose place is past the last
+ *  logical CPU runs without a pin. */
+static int _thread_pool_reserved_slot = -1; //!< the place of the caller, fixed when the pool first grows
+static int _thread_pool_reserved_cpu = -1;  //!< its first logical CPU; -1 while no worker runs
 
-/* the calling thread's logical CPU when its affinity is ONE CPU, else -1 */
+//! The logical CPU of the calling thread when its affinity is one CPU; else -1.
 static int _thread_pool_caller_pinned_cpu(void) {
 #ifdef _WIN32
-    /* no getter: set the process's mask, which returns the thread's, and put it back (race_scope.h's idiom) */
+    //! Windows cannot read an affinity: setting it returns the old mask, which is then put back.
     DWORD_PTR pm = 0, sm = 0, old;
     int c = 0;
     if (!GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm) || !pm) return -1;
     old = SetThreadAffinityMask(GetCurrentThread(), pm);
     if (!old) return -1;
     SetThreadAffinityMask(GetCurrentThread(), old);
-    if (old & (old - 1)) return -1;   /* more than one CPU */
+    if (old & (old - 1)) return -1; //! more than one CPU
     while (!((old >> c) & 1)) c++;
     return c;
 #elif defined(__linux__)
-    {   /* by number, as cpu_cache.h makes its affinity calls: no _GNU_SOURCE ordering to get wrong */
+    //! The system call by number, as in cpu_cache.h: no dependence on _GNU_SOURCE.
+    {
         unsigned long m[16];
         const int bits = (int)(8 * sizeof(unsigned long));
         const long nb = syscall(SYS_sched_getaffinity, 0, sizeof m, m);
@@ -385,7 +412,7 @@ static int _thread_pool_caller_pinned_cpu(void) {
         if (nb <= 0) return -1;
         for (c = 0; c < (int)(8 * nb) && c < (int)(8 * sizeof m); c++)
             if ((m[c / bits] >> (c % bits)) & 1ul) {
-                if (one >= 0) return -1;   /* a second CPU: not pinned to one */
+                if (one >= 0) return -1; //! a second CPU: not pinned to one
                 one = c;
             }
         return one;
@@ -394,43 +421,49 @@ static int _thread_pool_caller_pinned_cpu(void) {
     return -1;
 #endif
 }
-/* the caller's slot: a thread pinned to one CPU keeps its core; else slot 0 */
+//! The place of the caller: a thread that is pinned to one CPU keeps its core; else place 0.
 static int _thread_pool_caller_slot(int stride) {
     const int cpu = _thread_pool_caller_pinned_cpu();
     if (cpu < 0) return 0;
     return stride > 0 ? cpu / stride : cpu;
 }
-/** The first logical CPU of the core the pool left to its caller, -1 while
- * no worker has started: where the measurement scope pins the racing thread
- * once the pool exists (race_scope.h), so the races never share a core with
- * a worker. */
+/*! The first logical CPU of the core that the pool left to its caller; -1 while no worker has
+ *  started. The measurement scope pins the measuring thread there once the pool exists
+ *  (common/support/race_scope.h), so that a race never shares a core with a worker. */
 static inline int thread_pool_caller_cpu(void) { return _thread_pool_reserved_cpu; }
 
-/* THE CALLER'S PIN. The pool pins its workers, one per P-core, and leaves one P-core to its caller,
- * but the calling thread is the application's and runs where the OS puts it, while it runs a full
- * 1/T share of every phase (slot 0 of thread_pool_run): every fork-join ends at its pace (64x64x64
- * c2r T=8: 47 us pinned, 65 on a worker's hyperthread sibling, 111 on an E-core, 240-590 for a bursty
- * caller; measured 2026-10-19, caller_probe). So the front door's execute of a plan created with more
- * than one thread ARMS its calling thread (thread_pool_caller_arm), the first fork-join of that execute
- * pins the thread to that core (_thread_pool_caller_place, from thread_pool_run), and the door puts the
- * thread's affinity mask back when the execute returns (thread_pool_caller_release): ~1 us the pair, the
- * move immediate, once per execute and only in an execute that forks. A plan whose raced verdict at its
- * thread count is serial never forks and pays nothing (2 ns at N = 2, as at one thread; pinning at the
- * door cost it ~115 ns a call, measured 2026-10-20). A thread whose own mask does not hold that core (an
- * application's narrower pin, a pool worker) is left where it is; one already running on that core (the
- * race scope, a bench, a thread the OS put there) is not touched, without a system call. No lock is
- * taken here: the fork-join takes the pool's own after it, so a
- * second thread executing a threaded plan waits there, placed on the same core for its own execute.
- * Windows and Linux (the affinity calls by number, as cpu_cache.h makes them); elsewhere the caller
- * runs where it is. */
+/*!
+ * @brief Marks the calling thread at the start of an execute of a threaded plan, so that its
+ *        first hand-out pins it.
+ *
+ * The pool pins its workers, one to a performance core, and leaves one such core to its
+ * caller. But the calling thread is the application's, and runs wherever the system puts it,
+ * while it runs a full share of every hand-out: each one ends at the pace of its slowest
+ * thread, and a caller on an efficiency core, or on the sibling CPU of a worker, slows them
+ * all. So the execute of a plan created for more than one thread marks its thread here; the
+ * first hand-out of that execute pins the thread to the caller's core
+ * (_thread_pool_caller_place, from thread_pool_run); and the execute puts the affinity back
+ * when it returns (thread_pool_caller_release).
+ *
+ * The pin is taken at the first hand-out and not at the start of the execute, because a plan
+ * whose measured form at its thread count is serial never hands out work, and must pay
+ * nothing: a pin on every call would cost a short transform many times its own run time. A
+ * thread whose own mask does not hold that core is left where it is. One that already runs
+ * on that core is not touched, and no system call is made. No lock is taken here: the
+ * hand-out takes the lock of the pool after it.
+ *
+ * @return the record that this call marked, which the caller must release; NULL when an
+ *         outer execute on this thread holds it already
+ */
 static inline thread_pool_pin_t *thread_pool_caller_arm(void)
-{   /* the record this call armed and must release; NULL = an outer execute holds it */
+{
     thread_pool_pin_t *p = &_thread_pool_pin;
     if (p->state)
         return NULL;
     p->state = 1;
     return p;
 }
+//! Pins the marked thread to the caller's core, at the first hand-out of its execute.
 static inline void _thread_pool_caller_place(thread_pool_pin_t *p)
 {
     p->state = 2;
@@ -439,34 +472,36 @@ static inline void _thread_pool_caller_place(thread_pool_pin_t *p)
         const int cpu = _thread_pool_reserved_cpu;
         GROUP_AFFINITY ga;
         if (cpu < 0 || cpu >= (int)(8 * sizeof(DWORD_PTR)))
-            return;   /* no worker runs: no core is reserved */
+            return; //! no worker runs: no core is reserved
+        /* On that core already: no system call, because even reading the mask costs a threaded
+         * execute about a microsecond. */
         if ((int)GetCurrentProcessorNumber() == cpu)
-            return;   /* on the reserved core already: no system call (reading the mask cost a forking
-                         execute ~1 us, 8192 T=8 4.9 -> 5.9 us, measured 2026-10-21) */
+            return;
         if (!GetThreadGroupAffinity(GetCurrentThread(), &ga))
             return;
         if (!((ga.Mask >> cpu) & 1) || ga.Mask == ((KAFFINITY)1 << cpu))
-            return;   /* the core is not this thread's to take, or the thread is there alone already */
+            return; //! this thread may not take the core, or is alone there already
         p->old = (unsigned long long)SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << cpu);
     }
 #elif defined(__linux__)
-    {   /* by number, as cpu_cache.h makes its affinity calls */
+    //! The system calls by number, as in cpu_cache.h.
+    {
         const int cpu = _thread_pool_reserved_cpu, bits = (int)(8 * sizeof(unsigned long));
         unsigned long one[16];
         unsigned int now = 0;
         long c;
         int other = 0;
         if (cpu < 0 || cpu >= (int)(8 * sizeof one))
-            return;   /* no worker runs: no core is reserved */
+            return; //! no worker runs: no core is reserved
         if (syscall(SYS_getcpu, &now, NULL, NULL) == 0 && (int)now == cpu)
-            return;   /* on the reserved core already */
+            return; //! on that core already
         p->nbytes = syscall(SYS_sched_getaffinity, 0, sizeof p->oldm, p->oldm);
         if (p->nbytes <= 0 || !((p->oldm[cpu / bits] >> (cpu % bits)) & 1ul))
-            return;   /* the core is not this thread's to take */
+            return; //! this thread may not take the core
         for (c = 0; c < 8 * p->nbytes && !other; c++)
             other = c != cpu && ((p->oldm[c / bits] >> (c % bits)) & 1ul);
         if (!other)
-            return;   /* the thread is there alone already */
+            return; //! the thread is alone there already
         memset(one, 0, sizeof one);
         one[cpu / bits] = 1ul << (cpu % bits);
         if (syscall(SYS_sched_setaffinity, 0, sizeof one, one) == 0)
@@ -474,6 +509,7 @@ static inline void _thread_pool_caller_place(thread_pool_pin_t *p)
     }
 #endif
 }
+//! Puts the affinity of the thread back at the end of its execute.
 static inline void thread_pool_caller_release(thread_pool_pin_t *p)
 {
     if (p->old)
@@ -487,6 +523,7 @@ static inline void thread_pool_caller_release(thread_pool_pin_t *p)
     }
     p->state = 0;
 }
+//! The stride between the places: VFFT_PIN_STRIDE, else what the CPU reports, else 2.
 static int _thread_pool_pin_stride(void) {
     const char *e = getenv("VFFT_PIN_STRIDE");
     int s;
@@ -495,20 +532,21 @@ static int _thread_pool_pin_stride(void) {
     return s >= 1 ? s : 2;
 }
 
-/* start the worker of slot i (under the lock) */
+//! Starts worker i. The caller holds the lock.
 static void _thread_pool_start(int i, int stride, int ncpu, int reserved) {
     _thread_pool_worker_t *w = &_thread_pool_slots[i];
-    const int slot = (i < reserved) ? i : i + 1;  /* the i-th slot that is not the caller's */
-    const int cid = slot * stride;                /* P-core-aware: skip HT siblings on hybrid Intel */
-    w->done = 1;        /* no work pending initially */
+    const int slot = (i < reserved) ? i : i + 1; //! the i-th place that is not the caller's
+    const int cid = slot * stride;               //! one physical core for each worker: the sibling CPUs are skipped
+    w->done = 1;                                 //! no work yet
     w->shutdown = 0;
     w->parked = 0;
     w->func = NULL;
     w->arg = NULL;
     w->index = i;
-    w->core_id = (cid < ncpu) ? cid : -1;  /* beyond the last logical core -> no pin (runs anywhere) */
-    w->guard[0] = w->guard[1] = -1;        /* its guards: thread_pool_ensure, once its slot's peers are placed */
-    _vfft_guard_bar(w->core_id);           /* no guard shares a worker's CPU (a stride override's layout) */
+    w->core_id = (cid < ncpu) ? cid : -1; //! past the last logical CPU: no pin
+    //! Its guards are set by thread_pool_ensure, once all the new workers have their places.
+    w->guard[0] = w->guard[1] = -1;
+    _vfft_guard_bar(w->core_id);          //! no guard may share the CPU of a worker
 #ifdef _WIN32
     if (!w->ev) w->ev = CreateEvent(NULL, FALSE, FALSE, NULL);
     w->thread = CreateThread(NULL, 0, _thread_pool_worker_func, w, 0, NULL);
@@ -520,11 +558,11 @@ static void _thread_pool_start(int i, int stride, int ncpu, int reserved) {
 #endif
 }
 
-/* stop and join every worker (under the lock; only when nothing needs them) */
+//! Stops and joins every worker. The caller holds the lock, and nothing needs the workers.
 static void _thread_pool_destroy(void) {
     for (int i = 0; i < _thread_pool_nworkers; i++) {
         _thread_pool_worker_t *w = &_thread_pool_slots[i];
-        _thread_pool_store(&w->shutdown, 1);  /* a spinning worker sees it; a parked one is woken */
+        _thread_pool_store(&w->shutdown, 1); //! a worker that spins sees it; one that sleeps is woken
         _thread_pool_wake(w);
 #ifdef _WIN32
         WaitForSingleObject(w->thread, INFINITE);
@@ -537,12 +575,14 @@ static void _thread_pool_destroy(void) {
 #endif
         w->guard[0] = w->guard[1] = -1;
     }
-    _vfft_guard_pool_drop();   /* their guards end with them (one a measurement scope holds stays to its end) */
+    /* Their guards end with them; one that a measurement scope holds stays to the end of the
+     * scope. */
+    _vfft_guard_pool_drop();
     _thread_pool_nworkers = 0;
-    _thread_pool_reserved_slot = _thread_pool_reserved_cpu = -1;   /* a fresh pool reads its caller again */
+    _thread_pool_reserved_slot = _thread_pool_reserved_cpu = -1; //! a new pool reads the place of its caller again
 }
 
-/* the workers something needs: the largest live count's workers; spares park */
+//! Sets how many workers are needed: those of the largest count with a live plan.
 static void _thread_pool_recount(void) {
     int need = 0;
     for (int T = THREAD_POOL_MAX_DISPATCH; T >= 2; T--)
@@ -550,26 +590,27 @@ static void _thread_pool_recount(void) {
     _thread_pool_store(&_thread_pool_needed, need);
 }
 
-/** n-1 workers alive and counted as needed (until the next release recounts
- * them): a create's races at T, the front door's arm. Never pins the caller;
- * never destroys or moves a worker. Grow-only. */
+/*! Makes n - 1 workers alive and counted as needed, until the next release counts again. A
+ *  create calls it for its races at T, and so does the execute path. It never pins the
+ *  caller, and never ends or moves a worker: the pool only grows here. */
 static void thread_pool_ensure(int n) {
     if (n > THREAD_POOL_MAX_DISPATCH) n = THREAD_POOL_MAX_DISPATCH;
     if (n - 1 <= _thread_pool_nworkers && n - 1 <= _thread_pool_needed)
-        return;                                   /* the common case: no lock */
+        return; //! the common case: no lock
     _thread_pool_lock();
     if (n - 1 > _thread_pool_nworkers) {
         const int stride = _thread_pool_pin_stride(), ncpu = _thread_pool_ncpu();
         const int first = (_thread_pool_reserved_slot < 0);
-        unsigned long long busy = 0;           /* the CPUs the pool's threads use: no guard goes there */
-        if (first) {   /* the first growth fixes the layout for the pool's life */
+        unsigned long long busy = 0; //! the CPUs that the threads of the pool use: no guard goes there
+        if (first) {                 //! the first growth fixes the places for the life of the pool
             _thread_pool_reserved_slot = _thread_pool_caller_slot(stride);
             _thread_pool_reserved_cpu = _thread_pool_reserved_slot * stride;
         }
         for (int i = _thread_pool_nworkers; i < n - 1; i++)
             _thread_pool_start(i, stride, ncpu, _thread_pool_reserved_slot);
-        /* THE GUARDS (sibling_guard.h): each new worker's core's sibling, held while that worker is
-         * awake; at the first growth also the caller core's sibling, held while worker 0 is awake */
+        /* The guards (common/support/sibling_guard.h): the sibling CPU of the core of each new
+         * worker, held while that worker is awake; and at the first growth the sibling CPU of
+         * the caller's core, held while worker 0 is awake. */
         if (_thread_pool_reserved_cpu >= 0 && _thread_pool_reserved_cpu < 64)
             busy |= 1ull << _thread_pool_reserved_cpu;
         for (int i = 0; i < n - 1; i++)
@@ -587,13 +628,14 @@ static void thread_pool_ensure(int n) {
     if (n - 1 > _thread_pool_needed)
         _thread_pool_store(&_thread_pool_needed, n - 1);
     _thread_pool_unlock();
-    _thread_pool_scope_hold(&_thread_pool_pin);   /* a measurement scope arming the pool holds its guards (it waits
-                                                     for them to come up: outside the lock) */
+    /* A measurement scope that starts the pool holds its guards; it waits for them outside the
+     * lock. */
+    _thread_pool_scope_hold(&_thread_pool_pin);
 }
 
-/** A plan created at thread count T is alive: its workers stay alive and
- * ready until its release. Paired with thread_pool_plan_release(T) at the
- * plan's destroy. T <= 1 holds nothing. */
+/*! Records that a plan created for T threads lives: its workers stay alive and ready until
+ *  thread_pool_plan_release(T), which the destroy of the plan calls. T of 1 or less holds
+ *  nothing. */
 static void thread_pool_plan_retain(int T) {
     if (T <= 1) return;
     if (T > THREAD_POOL_MAX_DISPATCH) T = THREAD_POOL_MAX_DISPATCH;
@@ -603,23 +645,19 @@ static void thread_pool_plan_retain(int T) {
     _thread_pool_recount();
     _thread_pool_unlock();
 }
+//! Records that such a plan has ended. The workers that nothing needs any more go to sleep.
 static void thread_pool_plan_release(int T) {
     if (T <= 1) return;
     if (T > THREAD_POOL_MAX_DISPATCH) T = THREAD_POOL_MAX_DISPATCH;
     _thread_pool_lock();
     if (_thread_pool_live[T] > 0) _thread_pool_live[T]--;
-    _thread_pool_recount();                       /* spares park themselves */
+    _thread_pool_recount(); //! the workers that are no longer needed go to sleep
     _thread_pool_unlock();
 }
 
-/* =====================================================================
- * PUBLIC API: thread_pool_resize
- *
- * The SETTING for future creates: n <= 1 serial, n > 1 threaded at n. It
- * never takes a worker from a live plan: the workers live plans need stay
- * (parked when idle); only when no plan needs any worker and the setting
- * drops to 1 are the workers stopped.
- * ===================================================================== */
+/*! Sets the thread count of future creates: 1 or less for serial, more for threaded at n. It
+ *  never takes a worker from a plan that lives: the workers that live plans need stay, asleep
+ *  when idle. The workers are ended only when no plan needs any and the setting drops to 1. */
 
 static inline void thread_pool_resize(int n) {
     n = (n < 1) ? 1 : n;
@@ -632,38 +670,37 @@ static inline void thread_pool_resize(int n) {
     _thread_pool_unlock();
 }
 
-/* =====================================================================
- * THE POOL'S OWNER API — the one clamp and the one fork-join
- *
- * The pool owns the dispatch idiom (worker count, indexing, arg-array
- * bound, honouring the plan's thread count). Engines own the slicing policy
- * (K-split rounded to 8, proportional, count-balanced, plane-queue pull) and
- * the per-worker argument struct.
- *
- *   THREAD_POOL_MAX_DISPATCH   the arg-array bound. Size every per-worker
- *                              arg array with it, never with a literal 64.
- *   thread_pool_workers_for(n) the ONE clamp: min(the plan's snapshot n when
- *                              n>=1 else the setting, workers that exist,
- *                              MAX_DISPATCH), never below 1; 1 inside the
- *                              serial scope. Pass the plan's h->nthreads;
- *                              passing 0 means "no snapshot", which is only
- *                              correct at plan-CREATE time.
- *   thread_pool_run(T,fn,a,sz) the ONE fork-join: workers 1..T-1 each run
- *                              fn(&a[t]) (a is an array of T elements of sz
- *                              bytes), the CALLER runs fn(&a[0]) itself,
- *                              then waits. T <= 1 runs fn(&a[0]) inline.
- *                              a[0] is the caller's slot by convention —
- *                              an engine that wants the caller to take the
- *                              remainder puts the remainder in a[0]. Holds
- *                              the pool lock for its duration.
- *
- * `_thread_pool_dispatch` / `_thread_pool_wait_all` are primitives for the
- * benches outside src/core; engines go through thread_pool_run.
- * ===================================================================== */
+//! @}
 
-/** The one clamp. `plan_nthreads` is the count the PLAN recorded at create
- * (h->nthreads); the result never exceeds it, the workers that actually
- * exist, or the arg-array bound, and is never below 1. */
+/*!
+ * @name Handing out work
+ *
+ * The pool owns how work is handed out: how many threads take part, how they are numbered,
+ * how large the array of their shares may be, and that the thread count of the plan is
+ * honoured. An engine owns how it cuts its work into shares, and the struct that describes
+ * one share.
+ * @verbatim
+ *   THREAD_POOL_MAX_DISPATCH    The bound of an array of shares. Every such array is sized
+ *                               by it, never by a literal number.
+ *   thread_pool_workers_for(n)  The one place where a thread count is limited.
+ *   thread_pool_run(T, fn, a, sz)
+ *                               The one hand-out: threads 1 to T - 1 each run fn on their
+ *                               share, the caller runs fn on share 0 itself, and then waits.
+ * @endverbatim
+ * _thread_pool_dispatch and _thread_pool_wait_all are the parts of a hand-out, for benches
+ * outside src/core. Engines go through thread_pool_run.
+ * @{
+ */
+
+/*!
+ * @brief Gives the number of threads that a hand-out may use.
+ *
+ * @param plan_nthreads  the thread count that the plan recorded at create. 0 means that
+ *                       there is no plan yet, and takes the live count: correct only while a
+ *                       plan is created.
+ * @return that count, limited to the workers that exist plus the caller and to
+ *         THREAD_POOL_MAX_DISPATCH; never below 1; 1 inside the serial scope
+ */
 static inline int thread_pool_workers_for(int plan_nthreads) {
     int T = plan_nthreads >= 1 ? plan_nthreads : thread_pool_size();
     if (_thread_pool_serial_depth > 0)
@@ -675,17 +712,18 @@ static inline int thread_pool_workers_for(int plan_nthreads) {
     return T < 1 ? 1 : T;
 }
 
-/** Post work to a single worker (non-blocking). The worker spins on
- * done == 0, or is parked and woken. */
+/*! Hands work to one worker and does not wait. A worker that spins sees `done` go to 0; one
+ *  that sleeps is woken. */
 static inline void _thread_pool_dispatch(_thread_pool_worker_t *w,
                                           void (*func)(void *), void *arg) {
     w->func = func;
     w->arg = arg;
-    _thread_pool_store(&w->done, 0);  /* the wake signal for a spinning worker; a full fence before the parked read */
+    //! This wakes a worker that spins; the store is a full fence before `parked` is read.
+    _thread_pool_store(&w->done, 0);
     _thread_pool_wake(w);
 }
 
-/** Spin-wait for the first n workers to complete (lowest latency). */
+//! Spins until the first n workers have finished: the shortest wait there is.
 static inline void _thread_pool_wait_n(int n) {
     for (int i = 0; i < n; i++) {
         while (!_thread_pool_slots[i].done) {
@@ -697,13 +735,23 @@ static inline void _thread_pool_wait_n(int n) {
         }
     }
 }
+//! Spins until every worker has finished.
 static inline void _thread_pool_wait_all(void) { _thread_pool_wait_n(_thread_pool_nworkers); }
 
-/** The one fork-join. `args` is an array of at least T elements, each
- * `elem` bytes; slot t goes to worker t-1 for t in 1..T-1, slot 0 runs on
- * the caller. Waits for every dispatched worker before returning. T must
- * come from thread_pool_workers_for, which is what guarantees the workers
- * exist and the array is large enough. */
+/*!
+ * @brief Hands out work to T threads and waits for all of it.
+ *
+ * Share t goes to worker t - 1, for t from 1 to T - 1, and the caller runs share 0 itself.
+ * By that convention, an engine that wants the caller to take what is left over puts it in
+ * share 0. With T of 1 or less, the caller runs share 0 and nothing else happens. The lock
+ * of the pool is held from the first hand-out to the end of the wait.
+ *
+ * @param T     the thread count, from thread_pool_workers_for: that is what guarantees that
+ *              the workers exist and that the array is large enough
+ * @param fn    the function that runs one share
+ * @param args  an array of at least T shares
+ * @param elem  the bytes of one share
+ */
 static inline void thread_pool_run(int T, void (*fn)(void *),
                                    void *args, size_t elem) {
     char *base = (char *)args;
@@ -715,9 +763,10 @@ static inline void thread_pool_run(int T, void (*fn)(void *),
     {
         thread_pool_pin_t *pin = &_thread_pool_pin;
         if (pin->state == 1)
-            _thread_pool_caller_place(pin);   /* the first fork-join of an armed execute: the caller's pin */
-        _thread_pool_scope_hold(pin);   /* a race's first fork-join in a measurement scope: every pool guard
-                                           stays awake to the scope's end, none parks between two arms */
+            _thread_pool_caller_place(pin); //! the first hand-out of a marked execute pins the caller
+        /* In a measurement scope: every guard of the pool stays awake to the end of the scope, so
+         * that none sleeps between two candidates. */
+        _thread_pool_scope_hold(pin);
     }
     _thread_pool_lock();
     for (int t = 1; t < T && t <= _thread_pool_nworkers; t++) {
@@ -730,27 +779,28 @@ static inline void thread_pool_run(int T, void (*fn)(void *),
     _thread_pool_unlock();
 }
 
-/* =====================================================================
- * SPIN BARRIER (for group-parallel execution)
- *
- * Sense-reversing barrier: threads spin on a shared counter.
- * Low-latency (~100ns) vs pthread_barrier (~1us).
- * ===================================================================== */
+//! @}
+
+/*! A barrier on which threads spin: every thread waits at it until all have arrived. It turns
+ *  its sense over at each use, so it can be used again at once. Spinning makes it far quicker
+ *  than a barrier of the system, at the cost of busy cores while it waits. */
 
 typedef struct {
-    volatile int count;     /* threads arrived so far */
-    volatile int sense;     /* flips 0→1→0 each generation */
-    int n_threads;          /* total threads including caller */
+    volatile int count; //!< the threads that have arrived
+    volatile int sense; //!< turns over, 0 to 1 to 0, at each use
+    int n_threads;      //!< all threads, the caller included
 } _thread_pool_barrier_t;
 
+//! Sets up a barrier for n threads.
 static inline void _thread_pool_barrier_init(_thread_pool_barrier_t *b, int n) {
     b->count = 0;
     b->sense = 0;
     b->n_threads = n;
 }
 
+//! Waits at the barrier. my_sense is the sense before this use; it alternates from use to use.
 static inline void _thread_pool_barrier_wait(_thread_pool_barrier_t *b, int my_sense) {
-    /* Atomically increment count. Last thread flips sense. */
+    // The count goes up atomically. The last thread to arrive turns the sense over.
 #ifdef _WIN32
     int arrived = InterlockedIncrement((volatile LONG *)&b->count);
 #elif defined(__linux__)
@@ -760,7 +810,7 @@ static inline void _thread_pool_barrier_wait(_thread_pool_barrier_t *b, int my_s
 #endif
     if (arrived == b->n_threads) {
         b->count = 0;
-        b->sense = 1 - my_sense;  /* release all waiters */
+        b->sense = 1 - my_sense; //! every waiting thread goes on
     } else {
         while (b->sense == my_sense) {
 #ifdef _WIN32
@@ -772,4 +822,4 @@ static inline void _thread_pool_barrier_wait(_thread_pool_barrier_t *b, int my_s
     }
 }
 
-#endif /* VFFT_COMMON_THREADS_H */
+#endif // VFFT_COMMON_THREADS_H

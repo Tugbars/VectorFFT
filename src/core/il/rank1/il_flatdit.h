@@ -1,173 +1,183 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* il_flatdit.h — the FLAT mixed-radix DIT chain, un-turned: the generic-N
- * engine on the pure-IL kinds.
+/*!
+ * @file il_flatdit.h
+ * @brief The flat chain: the engine of the 1D interleaved complex transform for lengths with
+ *        odd factors.
  *
- *   N = R[0]*...*R[K-1]. Natural input, same-slot stages, natural output.
- *   stage 0: the plain leaf (n1c) — R[0] legs at stride D0 = N/R[0],
- *            count D0 (full lanes), UN-turned store: output digit p keeps
- *            the leg slot p*D0.
- *   stage s: legs at stride D_s = N/(R[0]..R[s]), span L_s = R[s]*D_s,
- *            count = D_s — the run SHRINKS (long early, short late). The
- *            PRE-twiddle w_{L_s}^(l*Q_s) depends only on the SLOW digits
- *            already produced, Q_s = p + R0*(q1 + R1*(...)): constant
- *            across the run. Forms: t2cp (per-block broadcast records),
- *            msz (split body), and for runs D <= VFFT_ILFD_TAIL_D the tail
- *            kinds (t2cs, t2csg with its generated stream, t2csgn's
- *            in-kernel group loop).
- *   last stage (D = 1): its stores are REDIRECTED to natural order:
- *            OLs = N/R[K-1], out base = the block's natural index
- *            (block-affine) — from the staging plane into zout, so the
- *            output is natural with no ordering pass.
- *   Both directions, both order classes (natural / scrambled), in place
- *   legal, single thread (il_flatdit_mt.h threads it); execution = the bound
- *   call lists (see below). */
+ * How it works. N = R[0] x ... x R[K-1], with any radices that have kernels, odd ones
+ * included. Every stage works in place on one work plane, and no stage moves an element to
+ * another position: the stride between the legs shrinks from stage to stage.
+ * @verbatim
+ *   stage 0      the kernel without twiddles (n1c): R[0] legs, D0 = N / R[0] apart, on D0
+ *                columns. The result of leg p stays in the place of leg p.
+ *   stage s      legs D_s = N / (R[0] x ... x R[s]) apart; one block spans R[s] x D_s
+ *                elements and holds D_s columns. The runs are long in the early stages and
+ *                short in the late ones. The twiddle of a block depends only on the digits
+ *                that the earlier stages produced, so it is the same along the whole run of
+ *                a block: one twiddle record for each block and leg.
+ *   last stage   D = 1. Its stores go to the output in natural order: each block writes
+ *                from the work plane to its natural position in zout. So the output is in
+ *                natural order with no pass that reorders.
+ * @endverbatim
+ * The kernel of a stage has several forms. A stage with long runs takes t2cp (one broadcast
+ * twiddle for each block) or msz (separate real and imaginary values in the registers). A
+ * stage whose run is at most VFFT_ILFD_TAIL_D columns cannot fill a vector from one block,
+ * so it takes a kernel whose lanes come from several blocks: t2cs; or t2csg, which generates
+ * its twiddles; or t2csgn, which also loops over the groups itself.
+ *
+ * Both directions; natural and scrambled order; in place and out of place. This file is the
+ * serial engine; il/rank1/il_flatdit_mt.h runs it on several threads.
+ *
+ * How an execute runs. A create turns the forms of the stages into lists of calls
+ * (vfft_ilfd_bind): for each stage the kernel, its buffers, its tables, its strides and its
+ * counts. An execute walks a list and calls. It divides nothing, looks nothing up, and
+ * branches on no form.
+ */
 #ifndef VFFT_IL_FLATDIT_H
 #define VFFT_IL_FLATDIT_H
 
-#include "tw_exact.h"   /* once-rounded cos/sin(2*pi*p/n) for the create-time tables */
+#include "tw_exact.h" // cos and sin of 2 pi p / n, rounded once, for the twiddle tables
 #include "il2p.h"
 
+//! The most stages of a flat chain.
 #define VFFT_ILFD_MAX_K 10
-/* stages whose run D is at most this many columns run on the column-stride
- * kind: a "column" becomes one block, so the lanes fill from blocks. */
+/*! A stage whose run is at most this many columns takes a kernel for columns that stand a
+ *  stride apart: a column is then one block, and the lanes of a vector fill from blocks. */
 #ifndef VFFT_ILFD_TAIL_D
 #define VFFT_ILFD_TAIL_D 4
 #endif
 
-/* ONE BOUND CALL of a stage — the executor's whole vocabulary:
- * the kernel, the buffers, the tables, the strides and the counts, resolved
- * from the plan's form fields at bind time (vfft_ilfd_bind). The served
- * path walks a list of these and calls: no division, no digit-weight loop,
- * no form or direction branch, no resolver, per call. */
-enum { _ILFD_ONE = 0,   /* one kernel call: the leaf, msz, t2csgn, t2cp (its in-kernel
-                         * block loop: OGs = blocks, Gs = the block pitch R*D) */
-       _ILFD_COL = 1,   /* the t2csg per-column tail form 't': ngrp x D calls */
-       _ILFD_BLK = 2,   /* t2cp per block, redirected (a natural last stage without a
-                         * tail form — no POOL radix lacks one) */
-       _ILFD_RD = 3 };  /* a RADER STAGE (il_rader_stage.h): a prime radix above the pool,
-                         * the engine over the column range [t, t + count) */
-enum { _ILFD_STG = 0, _ILFD_ZIN = 1, _ILFD_ZOUT = 2, _ILFD_NUL = 3 };  /* in_sel / out_sel */
+/*!
+ * @brief How a call record is run.
+ * @verbatim
+ *   _ILFD_ONE   one kernel call: stage 0, msz, t2csgn, and t2cp with its loop over blocks
+ *               inside (OGs is the number of blocks, Gs the pitch of a block)
+ *   _ILFD_COL   t2csg: one call for each group and column
+ *   _ILFD_BLK   t2cp, one call for each block, with redirected stores: a natural last stage
+ *               whose radix has no kernel for short runs
+ *   _ILFD_RD    a Rader stage (il/rank1/il_rader_stage.h): a prime radix above the kernels,
+ *               over the columns t to t + count
+ * @endverbatim
+ */
+enum { _ILFD_ONE = 0,
+       _ILFD_COL = 1,
+       _ILFD_BLK = 2,
+       _ILFD_RD = 3 };
+//! Which buffer a record reads and writes: the work plane, the input, the output, none.
+enum { _ILFD_STG = 0, _ILFD_ZIN = 1, _ILFD_ZOUT = 2, _ILFD_NUL = 3 };
+/*! One call of a stage, ready to make: the kernel, the buffers, the tables, the strides and
+ *  the counts, all worked out from the forms of the plan when the lists are built
+ *  (vfft_ilfd_bind). An execute walks a list of these and calls: for each call it divides
+ *  nothing, looks nothing up, and branches on no form and no direction. */
 typedef struct {
     vfft_il2p_fn fn;
     int op, in_sel, out_sel;
-    const vfft_real *a1;             /* zin_unused: the base table (t2csgn) */
-    vfft_real *a3;                   /* zout_unused: the group order (t2csgn, natural last stage) */
+    const vfft_real *a1;                        //!< the second argument of the kernel: the table of positions of t2csgn
+    //! The fourth argument: the sequence of the groups (t2csgn, the natural last stage).
+    vfft_real *a3;
     const vfft_real *tw, *t2;
     size_t Ls, Gs, OLs, OGs, count;
-    size_t D, L, G, ngrp, nb, tw_step, t2_step;   /* _ILFD_COL / _ILFD_BLK loops */
-    const size_t *obase;          /* COL: the group's first block's natural base; BLK: per
-                                   * block; NULL = in place (block order) */
-    /* THE TILE AXIS (tcut in flat form): a record
-     * inside the tiled suffix holds PER-TILE counts above and advances its
-     * bases by these per tile t (doubles; a1 is a size_t table cast to
-     * double*, both 8 bytes, so its step is in entries). COL: g_tstep = the
-     * tile's first group. All zero = the record runs once, whole plane. */
+    size_t D, L, G, ngrp, nb, tw_step, t2_step; //!< the loop bounds of a record that makes many calls
+    //! The natural position of the first block of each group, or of each block; NULL for in place.
+    const size_t *obase;
+    /*! Tiles. A record inside the tiled stages holds the counts of one tile above, and moves
+     *  its buffers and tables on by these steps from tile to tile. All zero: the record runs
+     *  once, over the whole plane. */
     size_t in_tstep, out_tstep, tw_tstep, t2_tstep, a1_tstep, g_tstep;
-    void *rd;                     /* _ILFD_RD: the stage's engine (vfft_ilrd_t) */
-    int rdir, rdslot;             /* _ILFD_RD: 0 fwd / 1 bwd; the scratch slot (the MT worker) */
+    void *rd;                                   //!< a Rader stage: its engine
+    //! A Rader stage: 0 forward, 1 backward; and the work buffer of the thread.
+    int rdir, rdslot;
 } vfft_ilfd_call_t;
 
+//! The plan of a flat chain.
 typedef struct {
     int N, K;
     int R[VFFT_ILFD_MAX_K];
-    size_t D[VFFT_ILFD_MAX_K];        /* leg stride / run at stage s */
-    size_t nblk[VFFT_ILFD_MAX_K];     /* blocks at stage s */
-    vfft_il2p_fn lf;                  /* n1c fwd: the plain leaf */
-    vfft_il2p_fn f[VFFT_ILFD_MAX_K];  /* t2cp fwd (pre-twiddle, per-digit records) */
-    vfft_il2p_fn fcs[VFFT_ILFD_MAX_K];/* t2cs / t2csg fwd for the TAIL stages (D <= VFFT_ILFD_TAIL_D) */
-    int tail[VFFT_ILFD_MAX_K];        /* 1 = t2cs (per-pair stream), 2 = t2csg (generated) */
-    vfft_real *t2g[VFFT_ILFD_MAX_K];     /* gen2: per-group broadcast records (T2), t2nb[s] per group */
-    vfft_il2p_fn fgl[VFFT_ILFD_MAX_K];/* t2csgn fwd: the LAST stage's group loop in-kernel (non-null = available) */
-    int gl[VFFT_ILFD_MAX_K];          /* 1 = run the last stage on t2csgn (default when available;
-                                       * VFFT_ILFD_NO_GL=1 at create turns it off; A/B flips it) */
-    int t2nb[VFFT_ILFD_MAX_K];        /* gen2: BASE records per pair (T1) and per group (T2) at a
-                                       * tail stage = vfft_il2p_gen2_bases(R[s]) (il2p.h, the
-                                       * radix's twiddle policy); the T2 strides scale by it */
-    size_t *ipb[VFFT_ILFD_MAX_K];     /* in-place tail stages (s < K-1) on t2csgn: the group base
-                                       * table (entry g*G = g*G*L, complex units), block order */
-    size_t *gorder;                   /* last stage: the groups in ascending natural-base order
-                                       * (t2csgn walks them so consecutive groups fill adjacent
-                                       * output lines); NULL = block order */
-    int gord;                         /* 1 = pass gorder to t2csgn (default; VFFT_ILFD_NO_GORD=1
-                                       * turns it off; A/B flips it) */
-    int scr;                          /* 1 = the SCRAMBLED class: the forward's last stage writes
-                                       * zout in the plane's own block order (position b*R + l
-                                       * holds bin natbase[b] + l*N/R = the mixed-radix digit
-                                       * reversal — no scatter, no order table) and the backward
-                                       * CONSUMES that comb: the TRANSPOSED pipeline (stages in
-                                       * reverse, each IDFT + conj POST-twiddle, the leaf's
-                                       * transpose last). Requires scr_ok. */
-    /* the transposed kernel set (the scrambled class's backward): t2cp's
-     * transpose, msz's transpose, the transposed tails; conj tables shared
-     * with the conjugate pipeline (post-multiplying by conj(w) reads the
-     * same records). scr_ok = every stage has its transposed twin. */
+    size_t D[VFFT_ILFD_MAX_K];         //!< the stride between the legs at stage s, which is also its run length
+    size_t nblk[VFFT_ILFD_MAX_K];      //!< the number of blocks at stage s
+    vfft_il2p_fn lf;                   //!< the forward kernel of stage 0 (n1c)
+    vfft_il2p_fn f[VFFT_ILFD_MAX_K];   //!< t2cp forward: one twiddle for each block
+    vfft_il2p_fn fcs[VFFT_ILFD_MAX_K]; //!< t2cs or t2csg forward, for a stage of short runs
+    int tail[VFFT_ILFD_MAX_K];         //!< which of the two: 1 t2cs, 2 t2csg
+    vfft_real *t2g[VFFT_ILFD_MAX_K];   //!< t2csg: the table T2, t2nb[s] records for each group
+    vfft_il2p_fn fgl[VFFT_ILFD_MAX_K]; //!< t2csgn forward, where it exists
+    //! 1: the stage runs on t2csgn. The default where it exists; VFFT_ILFD_NO_GL turns it off.
+    int gl[VFFT_ILFD_MAX_K];
+    //! t2csg: the number of base twiddles of the radix (vfft_il2p_gen2_bases, il/rank1/il2p.h).
+    int t2nb[VFFT_ILFD_MAX_K];
+    size_t *ipb[VFFT_ILFD_MAX_K];      //!< t2csgn in place: where each group starts, in complex elements
+    /*! Last stage: the groups in the sequence of their natural positions, so that consecutive
+     *  groups fill adjacent lines of the output; NULL for the sequence of the blocks. */
+    size_t *gorder;
+    int gord;                          //!< 1: t2csgn gets gorder. The default; VFFT_ILFD_NO_GORD turns it off
+    /*! 1 for scrambled order: the last forward stage writes its blocks in their own sequence, which
+     *  is the digit-reversed order, with no table; the backward transform undoes that with the
+     *  stages in reverse, each transposed. It needs scr_ok. */
+    int scr;
+    /*! The transposed kernels, for the backward transform of scrambled order. They read the
+     *  conjugated tables of the backward transform of natural order. scr_ok: every stage has
+     *  its transposed kernel. */
     vfft_il2p_fn fbt[VFFT_ILFD_MAX_K], fcsbt[VFFT_ILFD_MAX_K], fglbt[VFFT_ILFD_MAX_K], fzbt[VFFT_ILFD_MAX_K];
     int scr_ok;
-    vfft_il2p_fn fz[VFFT_ILFD_MAX_K]; /* msz fwd (split body, IL edges, unordered lanes) */
-    vfft_real *tz[VFFT_ILFD_MAX_K];      /* msz: per block (R-1) [c x4][s x4] records (plain sin);
-                                       * non-null = the stage is msz-ELIGIBLE (s < K-1; any run:
-                                       * the kernel has odd-count arms) */
-    int msz[VFFT_ILFD_MAX_K];         /* 1 = run the stage on msz (default where eligible;
-                                       * VFFT_ILFD_NO_MSZ=1 at create turns it off; A/B flips it) */
-    vfft_real *tf[VFFT_ILFD_MAX_K];      /* t2cp: per block (R-1) t2c records (il_isa.h);
-                                       * t2cs: per GROUP, per block-pair, (R-1) VTW2 records */
-    /* BACKWARD: the CONJUGATE pipeline — same stage order and
-     * forms (msz / gl / gord are shared), backward kernels (n1c, t2c, msz,
-     * t2csg, t2csgn _bwd: IDFT blocks, PRE-twiddle) and conjugated tables.
-     * bwd_ok = 0 when a stage has no backward form (a t2cs tail): such a
-     * plan serves the forward direction only — the front door refuses it. */
+    vfft_il2p_fn fz[VFFT_ILFD_MAX_K];  //!< msz forward
+    /*! Msz: the twiddles, R - 1 records for each block; not NULL where the stage can run on msz
+     *  (every stage before the last). */
+    vfft_real *tz[VFFT_ILFD_MAX_K];
+    //! 1: the stage runs on msz. The default where it can; VFFT_ILFD_NO_MSZ turns it off.
+    int msz[VFFT_ILFD_MAX_K];
+    /*! The forward twiddles: for t2cp, R - 1 records for each block; for t2cs, R - 1 records for
+     *  each pair of blocks of each group. */
+    vfft_real *tf[VFFT_ILFD_MAX_K];
+    /*! The backward transform of natural order: the same stages in the same sequence and the
+     *  same forms, with the backward kernels and conjugated tables. bwd_ok is 0 when a stage
+     *  has no backward kernel (a stage on t2cs): such a plan serves forward only, and a create
+     *  refuses it. */
     vfft_il2p_fn lb;
     vfft_il2p_fn fb[VFFT_ILFD_MAX_K], fcsb[VFFT_ILFD_MAX_K], fglb[VFFT_ILFD_MAX_K], fzb[VFFT_ILFD_MAX_K];
     vfft_real *tfb[VFFT_ILFD_MAX_K], *t2gb[VFFT_ILFD_MAX_K], *tzb[VFFT_ILFD_MAX_K];
     int bwd_ok;
-    size_t *natbase;                  /* last stage: block -> natural index */
-    vfft_real *stg;                      /* 2N staging plane */
-    /* THE BOUND CALL LISTS: what execute walks. cf = the
-     * forward, cb = the conjugate backward (natural class), ct = the
-     * transposed backward (scrambled class), each in execution order, one
-     * record per stage. The form fields above (msz / gl / gord / scr / tail)
-     * are the SOURCE; vfft_ilfd_bind derives the lists from them, and every
-     * writer of those fields rebinds (create_chain, apply_forms, the races,
-     * create_scr_of, the planner's scr flip, the probes). */
+    size_t *natbase;                   //!< last stage: the natural position of each block
+    vfft_real *stg;                    //!< the work plane: N complex elements
+    /*! The lists of calls that an execute walks: cf forward, cb backward in natural order, ct
+     *  backward in scrambled order; one record for each stage, in the sequence in which they
+     *  run. The forms above are their source: vfft_ilfd_bind builds the lists from them, and
+     *  everything that changes a form must call it again. */
     vfft_ilfd_call_t cf[VFFT_ILFD_MAX_K], cb[VFFT_ILFD_MAX_K], ct[VFFT_ILFD_MAX_K];
-    /* THE TILE AXIS: tw = the tile width in complex = one block
-     * of stage tcut (a non-tail stage in [1, K-2]; the width is the INPUT,
-     * the cut is DERIVED — the tcut law), 0 = untiled. The stages
-     * tcut.. run depth-first per tile: the natural class to K-2 (its last
-     * stage stays global — the scatter's natural-base order fills output
-     * lines contiguously only across the whole plane), the scrambled class
-     * to K-1 (tile-local); both backward pipelines mirror it. Raced by the
-     * planner (il_flatdit_race.h), banked as il_tw= on the kind-3 row,
-     * validated by vfft_ilfd_apply_tw. tlo/thi = the tiled range of cf/cb;
-     * ct tiles its first K-tcut records; ntile = N / tw. */
+    /*! Tiles. tw is the tile width in complex elements, which is one block of stage tcut; 0
+     *  for none. The width is the input, and the stage follows from it. The stages from tcut
+     *  on run one tile after another: in natural order up to the stage before the last, whose
+     *  stores fill the output line by line only across the whole plane; in scrambled order
+     *  up to the last. The width is measured (il/rank1/il_flatdit_race.h), stored on the row,
+     *  and checked by vfft_ilfd_apply_tw. tlo and thi are the tiled records of cf and cb;
+     *  ntile = N / tw. */
     int tw, tcut, ntile, tlo, thi;
-    /* THE THREADING VERDICT (il_flatdit_mt.h): mt = 0 serial |
-     * 1 blocks | 2 tiles, raced at the plan's T (mt_t) and banked as il_mt=
-     * il_mt_tw= on the kind-3 row at that T (v1.3); mtb = the per-worker unit
-     * records bound for mt_t workers (one allocation), NULL = unbound. */
+    /*! The threaded form (il/rank1/il_flatdit_mt.h): mt is 0 serial, 1 blocks, 2 tiles,
+     *  measured at the thread count mt_t; mt_tw is its tile width. mtb holds the units of
+     *  work for mt_t threads; NULL until they are built. */
     int mt, mt_t, mt_tw;
     void *mtb;
-    /* RADER STAGES (il_rader_stage.h): rd[s] non-NULL = stage s is a prime radix
-     * above the pool served by the Rader engine; has_rd = any. Such a chain has
-     * no transposed pipeline (scr_ok = 0) and no tile axis. */
+    /*! Rader stages (il/rank1/il_rader_stage.h): rd[s] is not NULL where stage s is a prime
+     *  radix above the kernels. has_rd: the chain has one. Such a chain has no scrambled
+     *  order and no tiles. */
     void *rd[VFFT_ILFD_MAX_K];
     int has_rd;
 } vfft_ilfd_plan_t;
 
-/* the engine's hooks: tentative here, defined by il_rader_stage.h when it is
- * included after this header; a translation unit without it builds no Rader
- * stage (the create fails as before where a kernel is missing) */
+/* The Rader stage plugs in through these pointers. il/rank1/il_rader_stage.h sets them when
+ * it is included after this file; without it no Rader stage is built, and a create fails
+ * where a kernel is missing. */
 static int (*_ilfd_rd_build_hook)(vfft_ilfd_plan_t *, int);
 static void (*_ilfd_rd_last_hook)(vfft_ilfd_plan_t *, int);
 static void (*_ilfd_rd_free_hook)(void *);
 static void (*_ilfd_rd_run_hook)(const vfft_ilfd_plan_t *, const vfft_ilfd_call_t *, size_t, size_t,
                                  const vfft_real *, vfft_real *);
 static int (*_ilfd_rd_mt_hook)(vfft_ilfd_plan_t *, int);
-static size_t (*_ilfd_rd_width_hook)(const void *);   /* the stage's window width: the threaded unit */
+static size_t (*_ilfd_rd_width_hook)(const void *); //!< the width of the window of the stage: the unit of threaded work
 
 static inline void vfft_ilfd_bind(vfft_ilfd_plan_t *p);
 
+//! Destroys the plan of a flat chain.
 static inline void vfft_ilfd_destroy(vfft_ilfd_plan_t *p)
 {
     int s;
@@ -185,8 +195,8 @@ static inline void vfft_ilfd_destroy(vfft_ilfd_plan_t *p)
     free(p);
 }
 
-/* block b at stage s enumerates the slow slots (p, q1, .., q_{s-1}) with p
- * most significant; Q = p + R0*(q1 + R1*(q2 + ...)) is its natural index */
+/*! Gives the natural index of block b at stage s. A block stands for one value of the digits
+ *  that the earlier stages produced, the digit of stage 0 the most significant in b. */
 static inline size_t _ilfd_block_Q(const vfft_ilfd_plan_t *p, int s, size_t b)
 {
     size_t dig[VFFT_ILFD_MAX_K], Q = 0, W = 1, rem = b;
@@ -195,15 +205,29 @@ static inline size_t _ilfd_block_Q(const vfft_ilfd_plan_t *p, int s, size_t b)
     for (j = 0; j < s; j++) { Q += dig[j] * W; W *= (size_t)p->R[j]; }
     return Q;
 }
-/* the table builders' view of a stage: set b -> the natural index of
- * block b*G (G = 1: per block; G = R[s-1]: per group base) */
+//! What a table builder needs to ask for the natural index of block b x G at stage s.
 typedef struct { const vfft_ilfd_plan_t *p; int s; size_t G; } _ilfd_q_t;
+//! The callback of the table builders: the natural index of block b x G.
 static inline size_t _ilfd_q(const void *ctx, size_t b)
 {
     const _ilfd_q_t *c = (const _ilfd_q_t *)ctx;
     return _ilfd_block_Q(c->p, c->s, b * c->G);
 }
 
+/*!
+ * @brief Creates the plan of a flat chain.
+ *
+ * It looks up, for every stage, each kernel form that exists, and builds the tables of all
+ * of them. Which form a stage runs is a field of the plan with a default; a measurement may
+ * change it afterwards (il/rank1/il_flatdit_race.h) without building a table again. A stage
+ * whose radix has no kernel becomes a Rader stage when the radix is prime. The create
+ * returns NULL when the chain cannot be built.
+ *
+ * @param N  the length
+ * @param R  the radices, the first stage first
+ * @param K  the number of stages
+ * @return the plan, or NULL
+ */
 static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int K)
 {
     vfft_ilfd_plan_t *p;
@@ -224,8 +248,9 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
         D /= (size_t)R[s];
         p->D[s] = D;
         p->nblk[s] = (size_t)N / ((size_t)R[s] * D);
-        if (s == 0) {   /* the plain leaf: n1c (natural in/out, alias-tolerant), both directions —
-                         * or, for a prime radix above the pool, the Rader stage */
+        /* Stage 0: the kernel without twiddles, in both directions; or a Rader stage, for a
+         * prime radix above the kernels. */
+        if (s == 0) {
             p->lf = vfft_il2p_n1c_fn(R[0], 0);
             p->lb = vfft_il2p_n1c_fn(R[0], 1);
             if (!p->lf || !p->lb) {
@@ -235,18 +260,16 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
         }
         if (s >= 1) {
             const size_t nb = p->nblk[s];
-            /* the twiddle modulus is the product of the radices processed so
-             * far INCLUDING this stage = N / D_s (il3p's stage-B convention:
-             * B*R2), not the block span R_s*D_s. */
+            /* The modulus of the twiddles is the product of the radices up to and with this
+             * stage, N / D_s, and not the span of a block. */
             const size_t L = (size_t)N / D;
             const size_t recs_blk = (size_t)(R[s] - 1);
             vfft_real *tf;
             size_t bi;
             int l, lane;
-            /* msz: every non-last stage can run on the split-body
-             * kernel (its odd-count arms take any run); the records
-             * are built alongside the t2cp/tail ones so a probe can A/B the
-             * two forms on ONE plan by flipping p->msz[s]. */
+            /* msz: every stage before the last can run on it, whatever its run. Its tables are
+             * built beside those of the other forms, so that the form of a stage can be
+             * switched on one plan. */
             p->msz[s] = 0;
             if (s < K - 1 && vfft_il2p_msz_fn(R[s]) && vfft_il2p_msz_bwd_fn(R[s]) &&
                 vfft_il2p_mszt_bwd_fn(R[s])) {
@@ -256,7 +279,7 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                 vfft_real *tzb = (vfft_real *)vfft_aligned_alloc(vfft_vtw512_blocks_doubles(nb, R[s]) * sizeof(vfft_real));
                 if (!tz || !tzb) { vfft_aligned_free(tz); vfft_aligned_free(tzb); vfft_ilfd_destroy(p); return 0; }
                 vfft_vtw512_blocks_splat(tz, nb, R[s], L, _ilfd_q, &q512, 0);
-                vfft_vtw512_blocks_splat(tzb, nb, R[s], L, _ilfd_q, &q512, 1);   /* bwd: conj */
+                vfft_vtw512_blocks_splat(tzb, nb, R[s], L, _ilfd_q, &q512, 1); //! backward: conjugated
 #else
                 vfft_real *tz = (vfft_real *)vfft_aligned_alloc(nb * recs_blk * 8 * sizeof(vfft_real));
                 vfft_real *tzb = (vfft_real *)vfft_aligned_alloc(nb * recs_blk * 8 * sizeof(vfft_real));
@@ -264,14 +287,14 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                 for (bi = 0; bi < nb; bi++) {
                     const size_t Q = _ilfd_block_Q(p, s, bi);
                     for (l = 1; l < R[s]; l++) {
-                        double c, sn;   /* a = -2*pi*p/L: sin(a) = -sn */
+                        double c, sn; //! the angle is -2 pi p / L, so its sine is -sn
                         vfft_cs2pi_exact((long long)((size_t)l * Q % L), (long long)L, &c, &sn);
                         sn = -sn;
                         vfft_real *rf = tz + (bi * recs_blk + (size_t)(l - 1)) * 8;
                         vfft_real *rb = tzb + (bi * recs_blk + (size_t)(l - 1)) * 8;
                         for (lane = 0; lane < 4; lane++) {
                             rf[lane] = c; rf[4 + lane] = sn;
-                            rb[lane] = c; rb[4 + lane] = -sn;   /* bwd: conj */
+                            rb[lane] = c; rb[4 + lane] = -sn; //! backward: conjugated
                         }
                     }
                 }
@@ -288,14 +311,12 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                 else if (vfft_il2p_t2cs_fn(R[s])) p->tail[s] = 1;
             }
             if (p->tail[s] == 2) {
-                /* t2csg: the stream is GENERATED. T1 (tw_re, per stage): per
-                 * block pair of a group, nbase VTW2 pair records — record t,
-                 * lane j = w_L^(b[t]*W*(2pp+j)), the group-internal step (Q
-                 * steps by W from block to block) raised to the base power.
-                 * T2 (tw_im, per group): the group's base w_L^(b[t]*Q(g*G)),
-                 * nbase broadcast records. The kernel forms W^(b[t]) =
-                 * T1_t x T2_t and derives the other legs from the bases
-                 * (vfft_il2p_gen2_bases: the radix's twiddle policy). */
+                /* t2csg generates its twiddles from two tables. T1 (tw_re, for the stage): for
+                 * each pair of blocks of a group, one record for each base, with the step of
+                 * the twiddle from block to block inside a group, raised to the base. T2
+                 * (tw_im, for each group): the twiddle of the first block of the group, raised
+                 * to each base. The kernel forms each base twiddle as the product of the two,
+                 * and the twiddles of the other legs from the bases (vfft_il2p_gen2_bases). */
                 const size_t G = (size_t)R[s - 1], ngrp = nb / G, npair = (G + 1) / 2;
                 size_t g, pp, W = 1;
                 int j, t, b[VFFT_IL_GEN2_MAX_BASES];
@@ -312,13 +333,13 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                 p->fglbt[s] = p->fgl[s] ? vfft_il2p_t2csgnt_bwd_fn(R[s]) : 0;
                 if (!p->fcsbt[s] || (p->fgl[s] && !p->fglbt[s])) p->scr_ok = 0;
                 if (p->fgl[s]) {
-                    /* the identity base table in complex units (group g starts
-                     * at block g*G = g*G*L): in place on the tail stages, and
-                     * the SCRAMBLED last stage's block-order output */
+                    /* Where each group starts, in complex elements: for t2csgn in place, and
+                     * for the last stage of scrambled order, which writes its blocks in their
+                     * own sequence. */
                     size_t gg;
                     p->ipb[s] = (size_t *)malloc(nb * sizeof(size_t));
                     if (!p->ipb[s]) { vfft_ilfd_destroy(p); return 0; }
-                    /* block span = R*D here (create's L is the twiddle modulus N/D) */
+                    //! The span of a block is R x D; L above is the modulus of the twiddles.
                     for (gg = 0; gg < ngrp; gg++) p->ipb[s][gg * G] = gg * G * (size_t)R[s] * D;
                 }
 #if VFFT_IL_VW == 8
@@ -331,7 +352,7 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                     p->t2gb[s] = (vfft_real *)vfft_aligned_alloc(vfft_vtw512_group_bases_doubles(ngrp, nbase) * sizeof(vfft_real));
                     if (!tf || !p->tfb[s] || !p->t2g[s] || !p->t2gb[s]) { vfft_aligned_free(tf); vfft_ilfd_destroy(p); return 0; }
                     vfft_vtw512_step_fill_bases(tf, G, W, L, b, nbase, 0);
-                    vfft_vtw512_step_fill_bases(p->tfb[s], G, W, L, b, nbase, 1);          /* bwd: conj */
+                    vfft_vtw512_step_fill_bases(p->tfb[s], G, W, L, b, nbase, 1); //! backward: conjugated
                     vfft_vtw512_group_bases_bcast(p->t2g[s], ngrp, L, _ilfd_q, &q512, b, nbase, 0);
                     vfft_vtw512_group_bases_bcast(p->t2gb[s], ngrp, L, _ilfd_q, &q512, b, nbase, 1);
                 }
@@ -348,40 +369,41 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                         for (j = 0; j < 2; j++) {
                             const size_t jj = 2 * pp + (size_t)j;
                             const unsigned long long idx = ((unsigned long long)b[t] * (unsigned long long)((W * jj) % L)) % L;
-                            double c, sn;   /* a = -2*pi*p/L: sin(a) = -sn */
+                            double c, sn; //! the angle is -2 pi p / L, so its sine is -sn
                             vfft_cs2pi_exact((long long)idx, (long long)L, &c, &sn);
                             sn = -sn;
                             rf[2 * j] = c; rf[2 * j + 1] = c;
                             rf[4 + 2 * j] = -sn; rf[4 + 2 * j + 1] = sn;
                             rb[2 * j] = c; rb[2 * j + 1] = c;
-                            rb[4 + 2 * j] = sn; rb[4 + 2 * j + 1] = -sn;     /* bwd: conj */
+                            rb[4 + 2 * j] = sn; rb[4 + 2 * j + 1] = -sn; //! backward: conjugated
                         }
                     }
                 for (g = 0; g < ngrp; g++) {
                     const size_t Q = _ilfd_block_Q(p, s, g * G);
                     for (t = 0; t < nbase; t++) {
                         const unsigned long long idx = ((unsigned long long)b[t] * (unsigned long long)(Q % L)) % L;
-                        double c, sn;   /* a = -2*pi*p/L: sin(a) = -sn */
+                        double c, sn; //! the angle is -2 pi p / L, so its sine is -sn
                         vfft_real *rg = p->t2g[s] + (g * (size_t)nbase + (size_t)t) * 8;
                         vfft_real *rgb = p->t2gb[s] + (g * (size_t)nbase + (size_t)t) * 8;
                         vfft_cs2pi_exact((long long)idx, (long long)L, &c, &sn);
                         sn = -sn;
                         for (lane = 0; lane < 4; lane++) {
                             rg[lane] = c; rg[4 + lane] = (lane & 1) ? sn : -sn;
-                            rgb[lane] = c; rgb[4 + lane] = (lane & 1) ? -sn : sn;   /* bwd: conj */
+                            rgb[lane] = c; rgb[4 + lane] = (lane & 1) ? -sn : sn; //! backward: conjugated
                         }
                     }
                 }
 #endif
                 p->tf[s] = tf;
             } else if (!p->tail[s]) {
-                /* t2cp: ONE digit per call => (R-1) t2c records per block
-                 * (the 2D per-digit record, il_isa.h: [Re w, Im w]) */
+                //! t2cp: one digit for each call, so R - 1 twiddle records for each block.
                 p->f[s] = vfft_il2p_t2cp_fn(R[s]);
-                p->fb[s] = vfft_il2p_t2c_fn(R[s], 1);   /* t2c bwd = PRE-twiddle conj + IDFT */
-                p->fbt[s] = vfft_il2p_t2cp_bwd_fn(R[s]); /* t2cp's transpose: IDFT + POST conj */
+                //! The backward kernel t2c: the conjugated twiddle, then the inverse butterflies.
+                p->fb[s] = vfft_il2p_t2c_fn(R[s], 1);
+                //! The transpose of t2cp: the inverse butterflies, then the conjugated twiddle.
+                p->fbt[s] = vfft_il2p_t2cp_bwd_fn(R[s]);
                 if (!p->f[s] || !p->fb[s]) {
-                    /* no kernel pair: a prime radix above the pool is the Rader stage */
+                    //! No kernel for this radix: a prime above the kernels becomes a Rader stage.
                     p->f[s] = p->fb[s] = p->fbt[s] = 0;
                     if (!_ilfd_rd_build_hook || !_ilfd_rd_build_hook(p, s)) { vfft_ilfd_destroy(p); return 0; }
                     continue;
@@ -393,17 +415,17 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                     p->tfb[s] = (vfft_real *)vfft_aligned_alloc(vfft_il_t2c_doubles(nb, R[s]) * sizeof(vfft_real));
                     if (!tf || !p->tfb[s]) { vfft_aligned_free(tf); vfft_ilfd_destroy(p); return 0; }
                     vfft_il_t2c_fill(tf, nb, R[s], L, _ilfd_q, &qb, 0);
-                    vfft_il_t2c_fill(p->tfb[s], nb, R[s], L, _ilfd_q, &qb, 1);   /* bwd: conj */
+                    vfft_il_t2c_fill(p->tfb[s], nb, R[s], L, _ilfd_q, &qb, 1); //! backward: conjugated
                 }
                 p->tf[s] = tf;
             } else {
-                p->bwd_ok = 0;   /* t2cs has no backward twin: forward-only plan */
+                //! t2cs has no backward kernel: the plan serves forward only.
+                p->bwd_ok = 0;
                 p->scr_ok = 0;
-                /* t2cs: columns = blocks. A GROUP = the R[s-1] consecutive
-                 * blocks sharing every slow digit but q_{s-1} (so a group's
-                 * natural bases step by a constant W). Per group: ceil(G/2)
-                 * block PAIRS x (R-1) VTW2 pair records [c0,c0,c1,c1]
-                 * [-s0,+s0,-s1,+s1] (lane j = block 2pp+j of the group). */
+                /* t2cs: a column is one block. A group is the R[s-1] consecutive blocks that
+                 * differ in the digit of stage s - 1 only, so that their natural indices step
+                 * by a constant. For each group: R - 1 twiddle records for each pair of
+                 * blocks, the pairs rounded up. */
                 const size_t G = (size_t)R[s - 1], ngrp = nb / G, npair = (G + 1) / 2;
                 const size_t recs_grp = npair * recs_blk;
                 size_t g, pp;
@@ -427,7 +449,7 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                             for (j = 0; j < 2; j++) {
                                 const size_t b2 = g * G + 2 * pp + (size_t)j;
                                 const size_t Q = (b2 < nb) ? _ilfd_block_Q(p, s, b2) : 0;
-                                double c, sn;   /* a = -2*pi*p/L: sin(a) = -sn */
+                                double c, sn; //! the angle is -2 pi p / L, so its sine is -sn
                                 vfft_cs2pi_exact((long long)((size_t)l * Q % L), (long long)L, &c, &sn);
                                 sn = -sn;
                                 rf[2 * j] = c; rf[2 * j + 1] = c;
@@ -439,14 +461,15 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
             }
         }
     }
-    {   /* the last stage's natural redirection */
+    //! The last stage: where each block goes in natural order.
+    {
         const int s = K - 1;
         size_t bi;
         p->natbase = (size_t *)malloc(p->nblk[s] * sizeof(size_t));
         if (!p->natbase) { vfft_ilfd_destroy(p); return 0; }
         for (bi = 0; bi < p->nblk[s]; bi++) p->natbase[bi] = _ilfd_block_Q(p, s, bi);
-        /* t2csgn group order = groups sorted by their natural base (a counting
-         * sort over the base values: they are distinct and bounded by N). */
+        /* The groups of t2csgn in the sequence of their natural positions: a counting sort,
+         * since the positions are distinct and below N. */
         if (s == K - 1 && s >= 1 && p->fgl[s]) {
             const size_t G = (size_t)p->R[s - 1], ngrp = p->nblk[s] / G;
             size_t *pos = (size_t *)calloc((size_t)N + 1, sizeof(size_t));
@@ -460,9 +483,9 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
             p->gord = !getenv("VFFT_ILFD_NO_GORD");
         }
     }
-    /* the staging plane: every execute walks it stage after stage, and a row plan's clones each walk their own on
-     * another thread -- kept apart from the next plan's (zalloc.h vfft_apart_alloc: back to back, eight workers ran
-     * the transform 1.12-1.23 times slower) */
+    /* The work plane: every execute walks it stage after stage, and the copies of a row plan
+     * each walk their own on another thread. So it is allocated apart from the buffers of the
+     * next plan (vfft_apart_alloc, common/support/zalloc.h). */
     p->stg = (vfft_real *)vfft_apart_alloc(2u * (size_t)N * sizeof(vfft_real));
     if (!p->stg) { vfft_ilfd_destroy(p); return 0; }
     if (p->has_rd && _ilfd_rd_last_hook)
@@ -471,7 +494,9 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
     return p;
 }
 
-/* SEED: small radices, 9 first (the raced winners' shape) — a seed. */
+/*! Gives a default chain for N: the small radices first, 9 before the others. It is a default
+ *  by rule, for a length that was not measured; the measured choice is the planner's. Returns
+ *  0 when N has no chain over these radices. */
 static inline int vfft_ilfd_default_chain(int N, int *R, int *K)
 {
     static const int POOL[] = { 9, 7, 5, 3, 25, 27, 21, 23, 19, 17, 15, 13, 11, 8, 4, 16, 29, 31, 37, 41, 43, 47 };
@@ -486,6 +511,7 @@ static inline int vfft_ilfd_default_chain(int N, int *R, int *K)
     *K = k;
     return 1;
 }
+//! Creates the plan of a flat chain on the default chain.
 static inline vfft_ilfd_plan_t *vfft_ilfd_create(int N)
 {
     int R[VFFT_ILFD_MAX_K], K = 0;
@@ -493,10 +519,18 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create(int N)
     return vfft_ilfd_create_chain(N, R, K);
 }
 
-/* ═══ BINDING: the form fields -> one call record per stage ══════════════
- * _ilfd_bind_stage_dir mirrors the stage geometry for the forward (bwd = 0)
- * and the conjugate backward (bwd = 1: backward kernels, conjugated tables,
- * same shapes); _ilfd_bind_stage_T for the transposed backward. */
+/*!
+ * @brief Builds the call record of stage s for the forward transform, or for the backward
+ *        transform of natural order.
+ *
+ * The backward record has the shape of the forward one, with the backward kernels and the
+ * conjugated tables.
+ *
+ * @param p    the plan
+ * @param s    the stage
+ * @param bwd  1 for the backward record
+ * @param c    receives the record
+ */
 static inline void _ilfd_bind_stage_dir(const vfft_ilfd_plan_t *p, int s, int bwd,
                                         vfft_ilfd_call_t *c)
 {
@@ -511,36 +545,36 @@ static inline void _ilfd_bind_stage_dir(const vfft_ilfd_plan_t *p, int s, int bw
     const vfft_real *tz = bwd ? p->tzb[s] : p->tz[s];
     const int last = (s == p->K - 1);
     memset(c, 0, sizeof *c);
-    if (p->rd[s]) {   /* the Rader stage: the engine over its column space */
+    if (p->rd[s]) { //! a Rader stage: its engine, over all of its columns
         c->op = _ILFD_RD; c->rd = p->rd[s]; c->rdir = bwd;
         c->in_sel = s ? _ILFD_STG : _ILFD_ZIN; c->out_sel = last ? _ILFD_ZOUT : _ILFD_STG;
         c->count = (size_t)p->N / (size_t)p->R[s]; c->D = p->D[s]; c->L = (size_t)p->R[s] * p->D[s]; c->nb = p->nblk[s];
         return;
     }
-    if (s == 0) {   /* the leaf: zin -> the plane, one call */
+    if (s == 0) { //! stage 0: one call, from the input to the work plane
         c->op = _ILFD_ONE; c->fn = lf; c->in_sel = _ILFD_ZIN; c->out_sel = _ILFD_STG;
         c->Ls = c->OLs = c->count = p->D[0];
         return;
     }
     {
-        const size_t D = p->D[s], L = (size_t)p->R[s] * D, nb = p->nblk[s]; /* L = block span */
+        const size_t D = p->D[s], L = (size_t)p->R[s] * D, nb = p->nblk[s]; //! L is the span of a block
         const size_t recs_blk = (size_t)(p->R[s] - 1);
         const size_t nstride = N / (size_t)p->R[s];
         c->in_sel = _ILFD_STG; c->out_sel = last ? _ILFD_ZOUT : _ILFD_STG;
         c->D = D; c->L = L; c->nb = nb;
         if (p->msz[s]) {
-            /* msz: ONE call, Gs = blocks (in-kernel group loop: bp += 2*R*Ls,
-             * twg += (R-1)*8 per block), Ls = count = D, in place on the plane;
-             * never the last stage. zin unused (NULL, as ever). */
+            /* msz: one call for the stage, with the loop over blocks inside the kernel (Gs is
+             * the number of blocks), Ls = count = D, in place on the work plane. Never the last
+             * stage. */
             c->op = _ILFD_ONE; c->fn = fz; c->tw = tz; c->in_sel = _ILFD_NUL; c->out_sel = _ILFD_STG;
             c->Ls = D; c->Gs = nb; c->count = D;
             return;
         }
         if (p->tail[s]) {
-            /* the tail kinds: per group of G = R[s-1] blocks, columns = the G
-             * blocks (in stride Gs = L; out stride OGs = L in place, or the
-             * natural weight W of q_{s-1} on the natural last stage), legs at
-             * Ls = D, count = G. */
+            /* The kernels for short runs: for each group of G = R[s-1] blocks, the columns are
+             * the G blocks. They stand L apart in the input, and L apart in the output in
+             * place, or the weight of the digit of stage s - 1 apart on the natural last
+             * stage. The legs are D apart, and the count is G. */
             const size_t G = (size_t)p->R[s - 1], ngrp = nb / G;
             const size_t recs_grp = ((G + VFFT_IL_TWPER - 1) / VFFT_IL_TWPER) * recs_blk;
             const int gen2 = (p->tail[s] == 2);
@@ -549,11 +583,12 @@ static inline void _ilfd_bind_stage_dir(const vfft_ilfd_plan_t *p, int s, int bw
             for (j = 0; j < s - 1; j++) W *= (size_t)p->R[j];
             c->Ls = D; c->count = G; c->G = G; c->ngrp = ngrp;
             if (gen2 && p->gl[s]) {
-                /* t2csgn: the whole stage in ONE call — the group loop runs
-                 * in-kernel over the base table (stride G); Gs = the groups.
-                 * Natural last stage: natbase -> zout, optionally in
-                 * natural-base order; scrambled last stage: zout in block
-                 * order; earlier tail stages: in place, block order. */
+                /* t2csgn: the whole stage in one call, with the loop over groups inside the
+                 * kernel, driven by the table of positions; Gs is the number of groups. On the
+                 * natural last stage it writes to the natural positions in zout, in the
+                 * sequence of those positions when gord is set. On the last stage of scrambled
+                 * order it writes zout in the sequence of the blocks. On an earlier stage it
+                 * works in place. */
                 c->op = _ILFD_ONE; c->fn = fgl; c->tw = tf; c->t2 = t2g; c->Gs = ngrp;
                 if (last && !p->scr) {
                     c->a1 = (const vfft_real *)p->natbase;
@@ -565,19 +600,19 @@ static inline void _ilfd_bind_stage_dir(const vfft_ilfd_plan_t *p, int s, int bw
                 }
                 return;
             }
-            /* t2cs / t2csg per column (the tail form 't'): ngrp x D calls; the
-             * gen1 table advances per group, the gen2 T2 record does */
+            /* t2cs or t2csg, one call for each group and column. The table of t2cs moves on by
+             * a group; so does the T2 record of t2csg. */
             c->op = _ILFD_COL; c->fn = fcs; c->Gs = L;
             c->tw = tf; c->tw_step = gen2 ? 0 : recs_grp * VFFT_IL_TWREC;
             c->t2 = gen2 ? t2g : 0; c->t2_step = gen2 ? (size_t)p->t2nb[s] * VFFT_IL_TWREC : 0;
             if (last && !p->scr) { c->obase = p->natbase; c->OLs = nstride; c->OGs = W; }
-            else { c->OLs = D; c->OGs = L; }      /* in place / the scrambled comb */
+            else { c->OLs = D; c->OGs = L; } //! in place, or the last stage of scrambled order
             return;
         }
-        /* t2cp: Ls = D (legs), count = D. In place, and on the scrambled last
-         * stage (block order into zout): ONE call — the kernel's own block loop
-         * (OGs = blocks, Gs = the block pitch L, the records advance R-1 per
-         * block). The natural last stage: per block, redirected to natbase. */
+        /* t2cp: the legs are D apart, and the count is D. In place, and on the last stage of
+         * scrambled order, it is one call, with the loop over blocks inside the kernel (OGs
+         * is the number of blocks, Gs the pitch of a block). On the natural last stage it is
+         * one call for each block, with stores to the natural position of the block. */
         c->fn = f; c->tw = tf; c->Ls = D; c->count = D;
         if (!last || p->scr) { c->op = _ILFD_ONE; c->Gs = L; c->OLs = D; c->OGs = nb; return; }
         c->op = _ILFD_BLK; c->tw_step = recs_blk * VFFT_IL_T2CREC; c->obase = p->natbase;
@@ -585,23 +620,23 @@ static inline void _ilfd_bind_stage_dir(const vfft_ilfd_plan_t *p, int s, int bw
     }
 }
 
-/* the scrambled class's backward, stage s transposed: the IDFT block then
- * conj(w) on the output legs, same geometry; the last stage's transpose
- * reads the comb (zin, block order) into the plane, every other stage runs
- * in place on the plane. */
+/*! Builds the call record of stage s, transposed, for the backward transform of scrambled
+ *  order: the inverse butterflies, then the conjugated twiddle on the outputs, with the same
+ *  strides. The transposed last stage reads the input, in the sequence of the blocks, into
+ *  the work plane; every other stage works in place on the plane. */
 static inline void _ilfd_bind_stage_T(const vfft_ilfd_plan_t *p, int s, vfft_ilfd_call_t *c)
 {
     const size_t D = p->D[s], L = (size_t)p->R[s] * D, nb = p->nblk[s];
     const int last = (s == p->K - 1);
     memset(c, 0, sizeof *c);
-    if (p->rd[s]) {   /* no transposed pipeline for a Rader chain (scr_ok = 0): a dead record */
+    if (p->rd[s]) { //! a chain with a Rader stage has no scrambled order: a record that is never run
         c->op = _ILFD_RD; c->rd = p->rd[s]; c->rdir = 1; c->in_sel = _ILFD_STG; c->out_sel = _ILFD_STG;
         c->count = 0;
         return;
     }
     c->in_sel = last ? _ILFD_ZIN : _ILFD_STG; c->out_sel = _ILFD_STG;
     c->D = D; c->L = L; c->nb = nb;
-    if (p->msz[s]) {            /* never the last stage; in place */
+    if (p->msz[s]) { //! never the last stage; in place
         c->op = _ILFD_ONE; c->fn = p->fzbt[s]; c->tw = p->tzb[s]; c->in_sel = _ILFD_NUL;
         c->Ls = D; c->Gs = nb; c->count = D;
         return;
@@ -621,8 +656,8 @@ static inline void _ilfd_bind_stage_T(const vfft_ilfd_plan_t *p, int s, vfft_ilf
     c->Ls = D; c->Gs = L; c->OLs = D; c->OGs = nb; c->count = D;
 }
 
-/* THE EXECUTOR: one record on tile t (t = 0 and zero steps = the whole
- * plane); the buffers are picked by index, the rest is the record. */
+/*! Runs one call record on tile t. With t = 0 and steps of zero it runs over the whole plane.
+ *  The buffers are picked by the numbers in the record; everything else is the record. */
 static inline void _ilfd_call(const vfft_ilfd_plan_t *p, const vfft_ilfd_call_t *c, size_t t,
                               const vfft_real *zin, vfft_real *zout)
 {
@@ -635,7 +670,7 @@ static inline void _ilfd_call(const vfft_ilfd_plan_t *p, const vfft_ilfd_call_t 
     tw = c->tw ? c->tw + t * c->tw_tstep : 0;
     t2 = c->t2 ? c->t2 + t * c->t2_tstep : 0;
     a1 = c->a1 ? c->a1 + t * c->a1_tstep : 0;
-    if (c->op == _ILFD_RD) {                        /* the Rader engine: columns [t, t + count) */
+    if (c->op == _ILFD_RD) { //! a Rader stage: the columns t to t + count
         if (c->count) _ilfd_rd_run_hook(p, c, t, t + c->count, zin, zout);
         return;
     }
@@ -652,21 +687,21 @@ static inline void _ilfd_call(const vfft_ilfd_plan_t *p, const vfft_ilfd_call_t 
                 c->fn(in + 2 * (ib + k), 0, out + 2 * (ob + k), 0, twg, t2g,
                       c->Ls, c->Gs, c->OLs, c->OGs, c->count);
         }
-    } else {                                        /* _ILFD_BLK: never tiled */
+    } else { //! one call for each block; never inside a tile
         size_t b;
         for (b = 0; b < c->nb; b++)
             c->fn(in + 2 * b * c->L, 0, out + 2 * c->obase[b], 0, c->tw + b * c->tw_step, 0,
                   c->Ls, 0, c->OLs, c->OGs, c->count);
     }
 }
-/* n records, whole plane, in order */
+//! Runs n records over the whole plane, one after another.
 static inline void _ilfd_run(const vfft_ilfd_plan_t *p, const vfft_ilfd_call_t *c, int n,
                              const vfft_real *zin, vfft_real *zout)
 {
     int i;
     for (i = 0; i < n; i++) _ilfd_call(p, c + i, 0, zin, zout);
 }
-/* n records depth-first per tile: every record on tile 0, then on tile 1, ... */
+//! Runs n records tile by tile: all of them on tile 0, then all of them on tile 1, and so on.
 static inline void _ilfd_run_tiled(const vfft_ilfd_plan_t *p, const vfft_ilfd_call_t *c, int n,
                                    size_t ntile, const vfft_real *zin, vfft_real *zout)
 {
@@ -676,8 +711,8 @@ static inline void _ilfd_run_tiled(const vfft_ilfd_plan_t *p, const vfft_ilfd_ca
         for (i = 0; i < n; i++) _ilfd_call(p, c + i, t, zin, zout);
 }
 
-/* the tile view of one stage record: per-tile counts and steps. bpt =
- * blocks of stage s per tile (tw / L_s, exact by construction). */
+/*! Turns the record of stage s into the record of one tile: the counts of a tile, and the
+ *  steps from tile to tile. A tile holds tw / L_s blocks of the stage, exactly. */
 static inline void _ilfd_tile_rec(const vfft_ilfd_plan_t *p, int s, vfft_ilfd_call_t *c)
 {
     const size_t Ls = (size_t)p->R[s] * p->D[s];
@@ -685,16 +720,16 @@ static inline void _ilfd_tile_rec(const vfft_ilfd_plan_t *p, int s, vfft_ilfd_ca
     const size_t recs = (size_t)(p->R[s] - 1) * VFFT_IL_TWREC;
     c->in_tstep = c->out_tstep = c->tw_tstep = c->t2_tstep = c->a1_tstep = c->g_tstep = 0;
     if (c->op == _ILFD_ONE) {
-        if (c->a1) {                  /* t2csgn: the wrapper reads zin by the RELATIVE group
-                                       * index (g*count*R*Ls) and writes by the ABSOLUTE base
-                                       * table (obase[g*count]): the input base steps per
-                                       * tile, the table pointer and the T2 records shift */
-            const size_t gpt = bpt / c->count;          /* count = G blocks per group */
+        /* t2csgn reads its input by the number of the group within the call, and writes by
+         * the table of positions. So from tile to tile the input moves on, and the pointer
+         * into the table and the T2 records move on too. */
+        if (c->a1) {
+            const size_t gpt = bpt / c->count; //! count is the G blocks of a group
             c->Gs = gpt; c->in_tstep = 2 * (size_t)p->tw;
             c->a1_tstep = gpt * c->count; c->t2_tstep = gpt * (size_t)p->t2nb[s] * VFFT_IL_TWREC;
-        } else if (c->in_sel == _ILFD_NUL) {            /* msz: Gs = blocks, in place */
+        } else if (c->in_sel == _ILFD_NUL) {   //! msz: Gs is the number of blocks; in place
             c->Gs = bpt; c->out_tstep = 2 * (size_t)p->tw; c->tw_tstep = bpt * recs;
-        } else {                                        /* t2cp: OGs = blocks, Gs = the pitch */
+        } else {                               //! t2cp: OGs is the number of blocks, Gs the pitch
             c->OGs = bpt; c->in_tstep = c->out_tstep = 2 * (size_t)p->tw;
             c->tw_tstep = bpt * (size_t)(p->R[s] - 1) * VFFT_IL_T2CREC;
         }
@@ -702,12 +737,12 @@ static inline void _ilfd_tile_rec(const vfft_ilfd_plan_t *p, int s, vfft_ilfd_ca
         const size_t gpt = bpt / c->G;
         c->ngrp = gpt; c->g_tstep = gpt;
     }
-    /* _ILFD_BLK (a natural last stage without a tail form) is never inside a tile */
+    //! A record of one call for each block (a natural last stage) is never inside a tile.
 }
 
-/* derive the tiled range from tw (the validator: a non-tail stage in
- * [1, K-2] whose block span is tw; anything else = untiled) and stamp the
- * records of the three lists */
+/*! Works out the tiled stages from the tile width, and turns their records in all three lists
+ *  into records of one tile. A width that is not the span of a block of a stage from 1 to
+ *  K - 2 with long runs means no tiles. */
 static inline void _ilfd_bind_tiles(vfft_ilfd_plan_t *p)
 {
     int s, cut = -1;
@@ -727,7 +762,7 @@ static inline void _ilfd_bind_tiles(vfft_ilfd_plan_t *p)
     }
 }
 
-/* bind all three lists from the form fields (see the plan struct) */
+//! Builds all three lists of calls from the forms of the plan.
 static inline void vfft_ilfd_bind(vfft_ilfd_plan_t *p)
 {
     int s;
@@ -736,7 +771,8 @@ static inline void vfft_ilfd_bind(vfft_ilfd_plan_t *p)
         _ilfd_bind_stage_dir(p, s, 1, &p->cb[s]);
     }
     for (s = p->K - 1; s >= 1; s--) _ilfd_bind_stage_T(p, s, &p->ct[p->K - 1 - s]);
-    {   /* the leaf's transpose last: the plane -> natural zout */
+    //! Last in the transposed list: the backward kernel of stage 0, from the work plane to zout.
+    {
         vfft_ilfd_call_t *c = &p->ct[p->K - 1];
         memset(c, 0, sizeof *c);
         c->op = _ILFD_ONE; c->fn = p->lb; c->in_sel = _ILFD_STG; c->out_sel = _ILFD_ZOUT;
@@ -745,11 +781,10 @@ static inline void vfft_ilfd_bind(vfft_ilfd_plan_t *p)
     _ilfd_bind_tiles(p);
 }
 
-/* ONE stage through the exact serving record — bound from the CURRENT form
- * fields on the spot, so a probe or the form race can flip a field and time
- * the stage without rebinding the plan (the served lists stay as bound;
- * flip sites rebind when done). s == 0 is the leaf (zin -> plane), the
- * last stage writes zout. */
+/*! Runs one stage through the record that an execute would use, built on the spot from the
+ *  forms as they are now. A race of forms can so change a form and time the stage without
+ *  building the lists again; whoever changes a form builds them again when done. Stage 0
+ *  reads the input, and the last stage writes the output. */
 static inline void _ilfd_stage_dir(const vfft_ilfd_plan_t *p, int s,
                                    const vfft_real *zin, vfft_real *zout, int bwd)
 {
@@ -758,20 +793,22 @@ static inline void _ilfd_stage_dir(const vfft_ilfd_plan_t *p, int s,
     _ilfd_run(p, &c, 1, zin, zout);
 }
 
+//! Runs one forward stage.
 static inline void vfft_ilfd_stage(const vfft_ilfd_plan_t *p, int s,
                                    const vfft_real *zin, vfft_real *zout)
 {
     _ilfd_stage_dir(p, s, zin, zout, 0);
 }
+//! Runs one backward stage.
 static inline void vfft_ilfd_stage_bwd(const vfft_ilfd_plan_t *p, int s,
                                        const vfft_real *zin, vfft_real *zout)
 {
     _ilfd_stage_dir(p, s, zin, zout, 1);
 }
 
-/* the forward: the bound list — K calls for a plan whose stages are all
- * one-call forms; with a tile width, the wide prefix, the suffix
- * depth-first per tile, then (natural) the global last stage */
+/*! Runs the flat chain forward: the list of calls. With tiles: the stages before the tiled
+ *  ones over the whole plane, the tiled stages tile by tile, and then, in natural order, the
+ *  last stage over the whole plane. */
 static inline void vfft_ilfd_execute_fwd(const vfft_ilfd_plan_t *p,
                                          const vfft_real *zin, vfft_real *zout)
 {
@@ -784,17 +821,16 @@ static inline void vfft_ilfd_execute_fwd(const vfft_ilfd_plan_t *p,
     _ilfd_run(p, p->cf, p->K, zin, zout);
 }
 
-/* the inverse (unnormalized, N * x on a roundtrip).
- * NATURAL class: the conjugate pipeline in the SAME stage order (bwd_ok).
- * SCRAMBLED class (p->scr): the TRANSPOSED pipeline — the last stage's
- * transpose consumes the comb first, the mids and tails follow in reverse
- * order in place, the leaf's transpose writes natural zout last (scr_ok).
- * In place is legal in both: zin is fully consumed before zout is written. */
+/*! Runs the flat chain backward; not normalized. In natural order: the same stages in the same
+ *  sequence, with backward kernels and conjugated tables. In scrambled order: the stages in
+ *  reverse, each transposed, so that the transposed last stage reads the scrambled input
+ *  first and the backward kernel of stage 0 writes natural order last. In place is legal in
+ *  both: the input is read whole before the output is written. */
 static inline void vfft_ilfd_execute_bwd(const vfft_ilfd_plan_t *p,
                                          const vfft_real *zin, vfft_real *zout)
 {
     if (p->tw > 0) {
-        if (p->scr) {   /* transposed: the tiled stages K-1..tcut first, then the wide rest */
+        if (p->scr) { //! scrambled order: the tiled stages first, tile by tile, then the rest
             const int nt = p->K - p->tcut;
             _ilfd_run_tiled(p, p->ct, nt, (size_t)p->ntile, zin, zout);
             _ilfd_run(p, p->ct + nt, p->K - nt, zin, zout);
@@ -808,10 +844,10 @@ static inline void vfft_ilfd_execute_bwd(const vfft_ilfd_plan_t *p,
     _ilfd_run(p, p->scr ? p->ct : p->cb, p->K, zin, zout);
 }
 
-/* The per-stage FORM verdict as text — the wisdom token il_forms= (one letter
- * per stage s >= 1, '.'-joined): t = the default column form (t2cp, or the
- * t2csg tail), m = msz, n = t2csgn in block order, o = t2csgn in natural-base
- * order (last stage only). */
+/*! Writes the forms of the stages as text, for the row: one letter for each stage from 1,
+ *  joined by dots. t is the default kernel (t2cp, or t2csg on a stage of short runs), m is
+ *  msz, n is t2csgn in the sequence of the blocks, o is t2csgn in the sequence of the natural
+ *  positions (last stage only). Returns 0 when the buffer is too small. */
 static inline int vfft_ilfd_forms_str(const vfft_ilfd_plan_t *p, char *buf, size_t n)
 {
     size_t off = 0;
@@ -828,11 +864,10 @@ static inline int vfft_ilfd_forms_str(const vfft_ilfd_plan_t *p, char *buf, size
 }
 
 static inline int vfft_ilfd_apply_forms(vfft_ilfd_plan_t *p, const char *forms);
-/* Build the SCRAMBLED class from a banked verdict (chain + forms token):
- * scr = 1 before the forms, a natural-base-order letter ('o') on the last
- * stage becoming the plain group loop ('n'). NULL when the chain has no
- * transposed backward or the token refuses. */
 static inline int vfft_ilfd_apply_tw(vfft_ilfd_plan_t *p, int w);
+/*! Creates the plan of a flat chain in scrambled order from a stored chain and its forms. The
+ *  letter o on the last stage, which asks for the natural positions, becomes n. Returns NULL
+ *  when the chain has no backward transform of scrambled order, or the forms are refused. */
 static inline vfft_ilfd_plan_t *vfft_ilfd_create_scr_of(int N, const int *R, int K,
                                                         const char *forms, int tw)
 {
@@ -853,9 +888,9 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_scr_of(int N, const int *R, int
     return p;
 }
 
-/* Apply a forms token — the validator is the law: a letter the stage cannot
- * serve, a wrong length or an unknown letter refuses the WHOLE token (0) and
- * leaves the plan's defaults untouched. */
+/*! Puts stored forms on a plan. A letter that a stage cannot serve, a wrong number of letters
+ *  or an unknown letter refuses the whole text: the function returns 0 and leaves the plan
+ *  as it was. */
 static inline int vfft_ilfd_apply_forms(vfft_ilfd_plan_t *p, const char *forms)
 {
     int msz[VFFT_ILFD_MAX_K], gl[VFFT_ILFD_MAX_K], gord = 0, s;
@@ -880,14 +915,14 @@ static inline int vfft_ilfd_apply_forms(vfft_ilfd_plan_t *p, const char *forms)
     return 1;
 }
 
-/* THE TILE AXIS. Apply a width — the validator is the law: 0 = untiled;
- * otherwise the block span of a non-tail stage in [1, K-2], anything else
- * refuses (0) and leaves the plan untouched. */
+/*! Sets the tile width of a plan. 0 means no tiles. Any other width must be the span of a
+ *  block of a stage from 1 to K - 2 with long runs; anything else returns 0 and leaves the
+ *  plan as it was. */
 static inline int vfft_ilfd_apply_tw(vfft_ilfd_plan_t *p, int w)
 {
     int s;
     if (w <= 0) { p->tw = 0; vfft_ilfd_bind(p); return 1; }
-    if (p->has_rd) return 0;   /* a Rader chain has no tile axis */
+    if (p->has_rd) return 0; //! a chain with a Rader stage has no tiles
     for (s = 1; s <= p->K - 2; s++)
         if (!p->tail[s] && (long)p->R[s] * (long)p->D[s] == (long)w) {
             p->tw = w;
@@ -897,9 +932,9 @@ static inline int vfft_ilfd_apply_tw(vfft_ilfd_plan_t *p, int w)
     return 0;
 }
 
-/* the width candidates: 0 (untiled) and every legal stage span whose tile
- * (16 bytes per complex) fits the given cache budget (<= 0 = no gate).
- * Returns the count. The race decides; these are candidates, never a rule. */
+/*! Lists the tile widths to measure: 0, and the span of every legal stage whose tile, at 16
+ *  bytes for each complex element, fits the given cache size (0 or less: no limit). Returns
+ *  how many. They are candidates; the race decides. */
 static inline int vfft_ilfd_tw_candidates(const vfft_ilfd_plan_t *p, long cache_bytes,
                                           int *out, int max)
 {
@@ -915,9 +950,8 @@ static inline int vfft_ilfd_tw_candidates(const vfft_ilfd_plan_t *p, long cache_
     return n;
 }
 
-/* The FORM race (il_forms=) and the TILE race (il_tw=) live in
- * il_flatdit_race.h on the shared race body: whole-forward arms, batched
- * samples. This header stays engine-pure — the plan, the bind, the
- * executor, the form validators. */
+/* The races of the forms and of the tile width are in il/rank1/il_flatdit_race.h. This file
+ * holds the engine only: the plan, the lists of calls, the execute, and the checks of stored
+ * forms. */
 
-#endif /* VFFT_IL_FLATDIT_H */
+#endif // VFFT_IL_FLATDIT_H
