@@ -1781,15 +1781,18 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
         thread_pool_plan_retain(hp->nthreads); //! its workers stay alive until vfft_destroy
         /* The copy buffer of an out-of-place interleaved real plan, for a call with one buffer
          * (vfft_execute.h). It has the size of the input: the real data for R2C, the half
-         * spectrum for C2R, times the batch count. */
+         * spectrum for C2R, times the batch count. The size is taken over every extent of the
+         * plan, up to rank 7: `last` is the last extent, and `lead` the product of the others. */
         if (hp->layout == (int)VFI_LAYOUT_IL && hp->placement != VFFT_INPLACE &&
             (hp->transform == VFFT_R2C || hp->transform == VFFT_C2R) && !hp->alias_scr)
         {
-            const size_t n1 = (size_t)hp->N, n2 = hp->N2 > 0 ? (size_t)hp->N2 : 1, n3 = hp->N3 > 0 ? (size_t)hp->N3 : 1;
-            const size_t last = hp->N3 > 0 ? n3 : hp->N2 > 0 ? n2
-                                                             : n1;
-            const size_t lead = (hp->N3 > 0 ? n1 * n2 : hp->N2 > 0 ? n1
-                                                                   : 1);
+            const int ext[7] = { hp->N, hp->N2, hp->N3, hp->N4, hp->N5, hp->N6, hp->N7 };
+            size_t lead = 1, last = (size_t)hp->N;
+            for (int r = 1; r < 7 && ext[r] > 0; r++)
+            {
+                lead *= last;
+                last = (size_t)ext[r];
+            }
             const size_t per = hp->transform == VFFT_R2C ? lead * last : lead * 2 * (last / 2 + 1);
             const size_t K = hp->K > 0 ? hp->K : 1;
             hp->alias_doubles = per * K;
