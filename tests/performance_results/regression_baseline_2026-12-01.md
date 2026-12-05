@@ -1,8 +1,11 @@
-# Regression baseline: real transforms in place, 14900KF (2026-11-29 to 12-01)
+# Regression baseline: real transforms in place, 14900KF (2026-11-29 to 12-05)
 
 Every result in hand from the in-place real-transform work of 2026-11-29 to 2026-12-01, kept as the baseline that
 later runs are compared against. Each table names the library it measured. Most of the tables are A/B runs: the
 library before a change (`base`) against the library with it, on the same cells, in the same session.
+
+In sections 1 and 2, the 2D rows at 8 threads and the 3D C2R and R2C class rows at 8 threads hold the current
+library (`main 12-04`), timed on 2026-12-04 and 12-05.
 
 - **Machine:** Intel Core i9-14900KF. L1d 48 KiB and L2 2 MiB per P-core, L3 36 MiB. AVX2 build, FP64.
 - **Competitor:** Intel oneMKL 2025.3, at the same thread count.
@@ -22,7 +25,7 @@ Contents:
 7. [The large 2D grid, 12-01](#5-the-large-2d-grid-2026-12-01)
 8. [The rows kernel against the per-row route, 12-01](#6-the-rows-kernel-against-the-per-row-route-2026-12-01)
 9. [Saved rows raced again, 11-30](#7-saved-rows-raced-again-2026-11-30)
-10. [Checks of the current library, 12-01](#8-checks-of-the-current-library-2026-12-01)
+10. [Checks of `main 19:05`, 12-01](#8-checks-of-main-1905-2026-12-01)
 11. [Not yet measured](#9-not-yet-measured)
 
 ## The libraries
@@ -30,10 +33,11 @@ Contents:
 | Name | What it is |
 |---|---|
 | `base` | Commit 2919dc79. Its library is that of 8137767f; 2919dc79 changed only a bench. |
-| `s1b` | `base` plus the 3D in-place C2R natural landing (step 1b). Worktree only, not in main. |
-| `s2a` | `s1b` plus the 2D rows kernel in in-place C2R, plus the in-place 2D plane child of the 3D tier. Worktree only. |
+| `s1b` | `base` plus the 3D in-place C2R natural landing (step 1b). A worktree build; the step is in main since `main 12-04`. |
+| `s2a` | `s1b` plus the 2D rows kernel in in-place C2R, plus the in-place 2D plane child of the 3D tier (step 2a). A worktree build; the step is in main since `main 12-04`. |
 | `s2d`, `main 00:08` | `base` plus the 2D rows kernel in in-place C2R and the estimate's rule for it at one thread. In main, uncommitted, from 2026-12-01 00:08. |
-| `main 19:05` | `main 00:08` plus three changes, uncommitted. **The current library.** |
+| `main 19:05` | `main 00:08` plus three changes. The library of commit a4f52b28. |
+| `main 12-04` | Commit eb8bdc2f: `main 19:05` plus the changes of 2026-12-02 to 12-04. **The current library.** |
 
 The three changes in `main 19:05`:
 
@@ -43,6 +47,21 @@ The three changes in `main 19:05`:
   columns with the rows on one thread.
 - **The turned pass on real Rader columns:** where a real column's race crowns a Rader chain, the turned pass is
   timed against it.
+
+The changes in `main 12-04` that reach the tables of sections 1 and 2:
+
+- **2D C2R on several threads:** the column pass works in the spectrum's own buffer, in place and out of place,
+  where it used a second plane. An out-of-place C2R overwrites its input by default.
+- **2D C2R in place on one thread, and on large prime columns:** the column pass works in the spectrum's own
+  buffer there too.
+- **3D C2R in place:** the first axis leaves the planes in their order (step 1b), and each plane is transformed
+  where it lies in the volume (step 2a).
+- **R2C in place with rows of 4 to 32:** the rows kernel serves the rows, in 2D on one thread and in 3D on one
+  thread or several.
+- **Small 2D real planes on several threads:** a plan that never forks runs through the one-thread executor. On
+  planes within half the L1d the estimate runs the rows kernel on one thread.
+- **2D C2C in place on several threads:** where a thread's columns are a strip and a remainder, its column pass
+  takes the strips last to first.
 
 All builds used CMake: Release, `VFFT_ISA=avx2`, `VFFT_NATIVE=ON`, GCC 16.2, the gauntlet target.
 
@@ -62,72 +81,79 @@ All builds used CMake: Release, `VFFT_ISA=avx2`, `VFFT_NATIVE=ON`, GCC 16.2, the
 
 ## 1. The in-place regression (2026-11-29)
 
-> **Library:** `base`. **Plans:** the estimate's. **Threads:** 4 and 8.
+> **Library:** named in each row. **Plans:** the estimate's. **Threads:** 4 and 8.
 > **Cells:** the regression test's files (`tests/regression/`): 180 lengths, 145 planes, 85 volumes. In 1D,
 > 8,388,609 was not created.
+> **`base` rows:** the run named, 2026-11-29.
+> **`main 12-04` rows:** the cells of the run named, timed again on 2026-12-04 and 12-05 in one round. A second
+> round the same night gave geomeans within 0.02x of these.
 
-| Run | Transform | Threads | Cells | Geomean | Median | Below MKL | Worst cells |
-|---|---|---|---|---|---|---|---|
-| `regression_1d_inplace_avx2_2026-11-29` | C2C | 4 | 179 | 1.80x | 1.64x | 11 | 2058 0.74x, 1014 0.74x, 15 0.79x, 2187 0.87x |
-| `regression_1d_inplace_avx2_2026-11-29` | C2C | 8 | 179 | 1.75x | 1.55x | 22 | 18000 0.46x, 1029 0.67x, 2058 0.73x, 15 0.79x |
-| `regression_2d_inplace_avx2_2026-11-29` | C2R | 4 | 145 | 1.61x | 1.57x | 22 | 16x16 0.48x, 70x64 0.57x, 65x64 0.60x, 64x64 0.68x |
-| `regression_2d_inplace_avx2_2026-11-29` | C2R | 8 | 145 | 1.58x | 1.57x | 25 | 16x16 0.44x, 8400x1014 0.61x, 8192x1024 0.61x, 2048x4096 0.73x |
-| `regression_2d_inplace_avx2_2026-11-29` | C2C | 4 | 145 | 1.67x | 1.63x | 18 | 70x64 0.69x, 16x256 0.75x, 130x30 0.78x, 130x8190 0.81x |
-| `regression_2d_inplace_avx2_2026-11-29` | C2C | 8 | 145 | 1.62x | 1.52x | 21 | 2187x507 0.76x, 8400x1014 0.79x, 9x507 0.79x, 32x126 0.79x |
-| `regression_2d_inplace_avx2_2026-11-29` | R2C | 4 | 145 | 1.79x | 1.74x | 11 | 130x30 0.55x, 16x16 0.59x, 70x64 0.70x, 65x64 0.84x |
-| `regression_2d_inplace_avx2_2026-11-29` | R2C | 8 | 145 | 1.71x | 1.64x | 15 | 16x16 0.60x, 514x122 0.71x, 8192x1024 0.83x, 130x30 0.84x |
-| `regression_3d_inplace_avx2_2026-11-29` | C2R | 4 | 85 | 1.54x | 1.37x | 21 | 70x18x30 0.60x, 70x130x250 0.66x, 70x64x64 0.74x, 128x128x128 0.80x |
-| `regression_3d_inplace_avx2_2026-11-29` | C2R | 8 | 85 | 1.50x | 1.33x | 29 | 70x130x250 0.66x, 70x64x64 0.66x, 128x128x128 0.71x, 10x18x30 0.71x |
-| `regression_3d_inplace_avx2_2026-11-29` | C2C | 4 | 85 | 1.78x | 1.59x | 8 | 70x18x30 0.81x, 128x16x16 0.81x, 32x32x32 0.84x, 35x32x32 0.87x |
-| `regression_3d_inplace_avx2_2026-11-29` | C2C | 8 | 85 | 1.83x | 1.58x | 10 | 130x128x128 0.69x, 32x256x256 0.70x, 18x16x16 0.85x, 70x18x30 0.86x |
-| `regression_3d_inplace_avx2_2026-11-29` | R2C | 4 | 85 | 1.65x | 1.54x | 15 | 8x8x8 0.60x, 18x16x16 0.61x, 35x9x15 0.68x, 70x18x30 0.76x |
-| `regression_3d_inplace_avx2_2026-11-29` | R2C | 8 | 85 | 1.66x | 1.39x | 18 | 8x8x8 0.59x, 18x16x16 0.62x, 35x9x15 0.68x, 70x18x30 0.68x |
+| Run | Transform | Threads | Library | Cells | Geomean | Median | Below MKL | Worst cells |
+|---|---|---|---|---|---|---|---|---|
+| `regression_1d_inplace_avx2_2026-11-29` | C2C | 4 | `base` | 179 | 1.80x | 1.64x | 11 | 2058 0.74x, 1014 0.74x, 15 0.79x, 2187 0.87x |
+| `regression_1d_inplace_avx2_2026-11-29` | C2C | 8 | `base` | 179 | 1.75x | 1.55x | 22 | 18000 0.46x, 1029 0.67x, 2058 0.73x, 15 0.79x |
+| `regression_2d_inplace_avx2_2026-11-29` | C2R | 4 | `base` | 145 | 1.61x | 1.57x | 22 | 16x16 0.48x, 70x64 0.57x, 65x64 0.60x, 64x64 0.68x |
+| `regression_2d_inplace_avx2_2026-11-29` | C2R | 8 | `main 12-04` | 145 | 1.87x | 1.83x | 9 | 270x256 0.86x, 525x125 0.91x, 8192x1024 0.91x, 70x64 0.93x |
+| `regression_2d_inplace_avx2_2026-11-29` | C2C | 4 | `base` | 145 | 1.67x | 1.63x | 18 | 70x64 0.69x, 16x256 0.75x, 130x30 0.78x, 130x8190 0.81x |
+| `regression_2d_inplace_avx2_2026-11-29` | C2C | 8 | `main 12-04` | 145 | 1.61x | 1.51x | 16 | 2187x507 0.73x, 8400x1014 0.76x, 35x125 0.79x, 32x125 0.83x |
+| `regression_2d_inplace_avx2_2026-11-29` | R2C | 4 | `base` | 145 | 1.79x | 1.74x | 11 | 130x30 0.55x, 16x16 0.59x, 70x64 0.70x, 65x64 0.84x |
+| `regression_2d_inplace_avx2_2026-11-29` | R2C | 8 | `main 12-04` | 145 | 1.76x | 1.66x | 10 | 514x122 0.73x, 2049x511 0.87x, 35x126 0.88x, 8192x1024 0.89x |
+| `regression_3d_inplace_avx2_2026-11-29` | C2R | 4 | `base` | 85 | 1.54x | 1.37x | 21 | 70x18x30 0.60x, 70x130x250 0.66x, 70x64x64 0.74x, 128x128x128 0.80x |
+| `regression_3d_inplace_avx2_2026-11-29` | C2R | 8 | `base` | 85 | 1.50x | 1.33x | 29 | 70x130x250 0.66x, 70x64x64 0.66x, 128x128x128 0.71x, 10x18x30 0.71x |
+| `regression_3d_inplace_avx2_2026-11-29` | C2C | 4 | `base` | 85 | 1.78x | 1.59x | 8 | 70x18x30 0.81x, 128x16x16 0.81x, 32x32x32 0.84x, 35x32x32 0.87x |
+| `regression_3d_inplace_avx2_2026-11-29` | C2C | 8 | `base` | 85 | 1.83x | 1.58x | 10 | 130x128x128 0.69x, 32x256x256 0.70x, 18x16x16 0.85x, 70x18x30 0.86x |
+| `regression_3d_inplace_avx2_2026-11-29` | R2C | 4 | `base` | 85 | 1.65x | 1.54x | 15 | 8x8x8 0.60x, 18x16x16 0.61x, 35x9x15 0.68x, 70x18x30 0.76x |
+| `regression_3d_inplace_avx2_2026-11-29` | R2C | 8 | `base` | 85 | 1.66x | 1.39x | 18 | 8x8x8 0.59x, 18x16x16 0.62x, 35x9x15 0.68x, 70x18x30 0.68x |
 
 ## 2. In-place class grids (2026-11-29)
 
-> **Library:** `base`. **Plans:** the estimate's. **Threads:** 4 and 8.
+> **Library:** named in each row. **Plans:** the estimate's. **Threads:** 4 and 8.
 > **Cells:** the class files of 2026-11-29: 1D mid octaves, 2D composites, odds, primes and smooth primes, and the
 > 3D regions by class.
+> **`base` rows:** the run named, 2026-11-29.
+> **`main 12-04` rows:** the cells of the run named, timed again on 2026-12-04 and 12-05 in one round. A second
+> round the same night gave geomeans within 0.05x of these.
 
-| Run | Transform | Threads | Cells | Geomean | Median | Below MKL | Worst cells |
-|---|---|---|---|---|---|---|---|
-| `1d_mid_octaves_inplace_est_avx2_2026-11-29` | C2C | 4 | 225 | 1.89x | 1.74x | 4 | 12 0.86x, 13 0.89x, 655360 0.90x, 28671 0.96x |
-| `1d_mid_octaves_inplace_est_avx2_2026-11-29` | C2C | 8 | 225 | 1.86x | 1.68x | 19 | 57319 0.56x, 28675 0.72x, 40959 0.72x, 14319 0.76x |
-| `2d_composites_inplace_est_avx2_2026-11-29` | C2R | 4 | 134 | 1.07x | 0.96x | 75 | 10x10 0.42x, 150x70 0.50x, 70x70 0.54x, 270x70 0.57x |
-| `2d_composites_inplace_est_avx2_2026-11-29` | C2R | 8 | 134 | 1.10x | 1.00x | 67 | 10x10 0.35x, 4374x1050 0.49x, 150x42 0.49x, 270x70 0.51x |
-| `2d_composites_inplace_est_avx2_2026-11-29` | C2C | 4 | 134 | 1.33x | 1.17x | 41 | 150x42 0.62x, 42x18 0.64x, 150x70 0.64x, 70x70 0.67x |
-| `2d_composites_inplace_est_avx2_2026-11-29` | C2C | 8 | 134 | 1.36x | 1.12x | 44 | 4374x1050 0.52x, 70x42 0.55x, 70x70 0.59x, 4374x588 0.60x |
-| `2d_composites_inplace_est_avx2_2026-11-29` | R2C | 4 | 134 | 1.22x | 1.14x | 30 | 6x6 0.42x, 150x42 0.51x, 10x10 0.51x, 70x70 0.55x |
-| `2d_composites_inplace_est_avx2_2026-11-29` | R2C | 8 | 134 | 1.20x | 1.14x | 43 | 6x6 0.43x, 70x70 0.47x, 270x70 0.49x, 10x10 0.52x |
-| `2d_odds_inplace_est_avx2_2026-11-29` | C2R | 4 | 111 | 1.32x | 1.35x | 25 | 9x9 0.48x, 9x21 0.58x, 9x315 0.63x, 35x315 0.68x |
-| `2d_odds_inplace_est_avx2_2026-11-29` | C2R | 8 | 111 | 1.32x | 1.34x | 27 | 9x9 0.48x, 9x21 0.57x, 9x315 0.59x, 135x75 0.62x |
-| `2d_odds_inplace_est_avx2_2026-11-29` | C2C | 4 | 111 | 1.35x | 1.24x | 18 | 21x315 0.47x, 135x35 0.62x, 21x1029 0.68x, 35x75 0.69x |
-| `2d_odds_inplace_est_avx2_2026-11-29` | C2C | 8 | 111 | 1.38x | 1.22x | 24 | 21x315 0.36x, 21x135 0.42x, 21x1029 0.51x, 21x8505 0.56x |
-| `2d_odds_inplace_est_avx2_2026-11-29` | R2C | 4 | 111 | 1.39x | 1.43x | 16 | 9x9 0.56x, 135x135 0.75x, 9x21 0.83x, 75x75 0.86x |
-| `2d_odds_inplace_est_avx2_2026-11-29` | R2C | 8 | 111 | 1.33x | 1.37x | 22 | 9x9 0.56x, 9x21 0.71x, 21x135 0.72x, 1029x135 0.76x |
-| `2d_primes_inplace_est_avx2_2026-11-29` | C2R | 4 | 54 | 1.77x | 1.79x | 0 | - |
-| `2d_primes_inplace_est_avx2_2026-11-29` | C2R | 8 | 54 | 1.74x | 1.77x | 0 | - |
-| `2d_primes_inplace_est_avx2_2026-11-29` | C2C | 4 | 54 | 1.36x | 1.44x | 1 | 167x263 0.97x |
-| `2d_primes_inplace_est_avx2_2026-11-29` | C2C | 8 | 54 | 1.30x | 1.44x | 7 | 167x107 0.19x, 167x167 0.33x, 167x263 0.64x, 167x8219 0.86x |
-| `2d_primes_inplace_est_avx2_2026-11-29` | R2C | 4 | 54 | 1.79x | 1.81x | 0 | - |
-| `2d_primes_inplace_est_avx2_2026-11-29` | R2C | 8 | 54 | 1.84x | 1.85x | 0 | - |
-| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | C2R | 4 | 159 | 1.92x | 2.15x | 12 | 5x5 0.25x, 3x3 0.39x, 11x11 0.43x, 3x17 0.49x |
-| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | C2R | 8 | 159 | 1.90x | 2.13x | 11 | 5x5 0.25x, 3x3 0.39x, 11x11 0.43x, 3x17 0.47x |
-| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | C2C | 4 | 159 | 2.41x | 2.32x | 3 | 3x3 0.63x, 37x37 0.77x, 5x5 0.80x |
-| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | C2C | 8 | 159 | 2.53x | 2.40x | 3 | 5x5 0.80x, 3x3 0.86x, 37x37 0.99x |
-| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | R2C | 4 | 159 | 2.04x | 2.26x | 5 | 5x5 0.31x, 3x3 0.39x, 11x11 0.68x, 3x17 0.71x |
-| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | R2C | 8 | 159 | 2.05x | 2.22x | 6 | 5x5 0.31x, 3x3 0.38x, 11x11 0.61x, 5x17 0.76x |
-| `3d_regions_classes_inplace_est_avx2_2026-11-29` | C2R | 4 | 160 | 1.06x | 1.03x | 65 | 9x9x9 0.46x, 15x420x630 0.68x, 15x630x420 0.72x, 54x54x54 0.74x |
-| `3d_regions_classes_inplace_est_avx2_2026-11-29` | C2R | 8 | 160 | 0.97x | 0.95x | 93 | 15x630x420 0.37x, 15x420x630 0.37x, 9x9x9 0.46x, 45x135x630 0.62x |
-| `3d_regions_classes_inplace_est_avx2_2026-11-29` | C2C | 4 | 158 | 1.29x | 1.25x | 18 | 210x75x10 0.82x, 150x35x10 0.84x, 135x15x18 0.87x, 42x150x630 0.88x |
-| `3d_regions_classes_inplace_est_avx2_2026-11-29` | C2C | 8 | 158 | 1.28x | 1.23x | 28 | 42x150x630 0.64x, 15x315x525 0.65x, 45x135x630 0.69x, 10x420x525 0.71x |
-| `3d_regions_classes_inplace_est_avx2_2026-11-29` | R2C | 4 | 160 | 1.15x | 1.11x | 31 | 10x10x10 0.55x, 9x9x9 0.62x, 18x18x18 0.64x, 18x18x21 0.68x |
-| `3d_regions_classes_inplace_est_avx2_2026-11-29` | R2C | 8 | 160 | 1.12x | 1.05x | 61 | 10x10x10 0.56x, 9x9x9 0.63x, 21x18x18 0.66x, 18x18x18 0.68x |
+| Run | Transform | Threads | Library | Cells | Geomean | Median | Below MKL | Worst cells |
+|---|---|---|---|---|---|---|---|---|
+| `1d_mid_octaves_inplace_est_avx2_2026-11-29` | C2C | 4 | `base` | 225 | 1.89x | 1.74x | 4 | 12 0.86x, 13 0.89x, 655360 0.90x, 28671 0.96x |
+| `1d_mid_octaves_inplace_est_avx2_2026-11-29` | C2C | 8 | `base` | 225 | 1.86x | 1.68x | 19 | 57319 0.56x, 28675 0.72x, 40959 0.72x, 14319 0.76x |
+| `2d_composites_inplace_est_avx2_2026-11-29` | C2R | 4 | `base` | 134 | 1.07x | 0.96x | 75 | 10x10 0.42x, 150x70 0.50x, 70x70 0.54x, 270x70 0.57x |
+| `2d_composites_inplace_est_avx2_2026-11-29` | C2R | 8 | `main 12-04` | 134 | 1.41x | 1.19x | 29 | 270x70 0.49x, 150x42 0.58x, 70x70 0.61x, 150x70 0.63x |
+| `2d_composites_inplace_est_avx2_2026-11-29` | C2C | 4 | `base` | 134 | 1.33x | 1.17x | 41 | 150x42 0.62x, 42x18 0.64x, 150x70 0.64x, 70x70 0.67x |
+| `2d_composites_inplace_est_avx2_2026-11-29` | C2C | 8 | `main 12-04` | 134 | 1.36x | 1.11x | 46 | 4374x1050 0.52x, 70x42 0.58x, 150x70 0.58x, 70x70 0.60x |
+| `2d_composites_inplace_est_avx2_2026-11-29` | R2C | 4 | `base` | 134 | 1.22x | 1.14x | 30 | 6x6 0.42x, 150x42 0.51x, 10x10 0.51x, 70x70 0.55x |
+| `2d_composites_inplace_est_avx2_2026-11-29` | R2C | 8 | `main 12-04` | 134 | 1.32x | 1.16x | 35 | 70x70 0.49x, 270x70 0.53x, 150x70 0.59x, 4374x70 0.60x |
+| `2d_odds_inplace_est_avx2_2026-11-29` | C2R | 4 | `base` | 111 | 1.32x | 1.35x | 25 | 9x9 0.48x, 9x21 0.58x, 9x315 0.63x, 35x315 0.68x |
+| `2d_odds_inplace_est_avx2_2026-11-29` | C2R | 8 | `main 12-04` | 111 | 1.62x | 1.62x | 6 | 9x9 0.53x, 9x21 0.55x, 9x35 0.74x, 1029x135 0.90x |
+| `2d_odds_inplace_est_avx2_2026-11-29` | C2C | 4 | `base` | 111 | 1.35x | 1.24x | 18 | 21x315 0.47x, 135x35 0.62x, 21x1029 0.68x, 35x75 0.69x |
+| `2d_odds_inplace_est_avx2_2026-11-29` | C2C | 8 | `main 12-04` | 111 | 1.35x | 1.20x | 27 | 21x315 0.36x, 21x135 0.40x, 21x1029 0.54x, 21x4375 0.60x |
+| `2d_odds_inplace_est_avx2_2026-11-29` | R2C | 4 | `base` | 111 | 1.39x | 1.43x | 16 | 9x9 0.56x, 135x135 0.75x, 9x21 0.83x, 75x75 0.86x |
+| `2d_odds_inplace_est_avx2_2026-11-29` | R2C | 8 | `main 12-04` | 111 | 1.38x | 1.44x | 18 | 9x9 0.59x, 9x21 0.70x, 35x135 0.74x, 21x135 0.75x |
+| `2d_primes_inplace_est_avx2_2026-11-29` | C2R | 4 | `base` | 54 | 1.77x | 1.79x | 0 | - |
+| `2d_primes_inplace_est_avx2_2026-11-29` | C2R | 8 | `main 12-04` | 54 | 1.86x | 1.83x | 0 | - |
+| `2d_primes_inplace_est_avx2_2026-11-29` | C2C | 4 | `base` | 54 | 1.36x | 1.44x | 1 | 167x263 0.97x |
+| `2d_primes_inplace_est_avx2_2026-11-29` | C2C | 8 | `main 12-04` | 54 | 1.40x | 1.43x | 1 | 2063x2063 0.95x |
+| `2d_primes_inplace_est_avx2_2026-11-29` | R2C | 4 | `base` | 54 | 1.79x | 1.81x | 0 | - |
+| `2d_primes_inplace_est_avx2_2026-11-29` | R2C | 8 | `main 12-04` | 54 | 1.84x | 1.84x | 0 | - |
+| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | C2R | 4 | `base` | 159 | 1.92x | 2.15x | 12 | 5x5 0.25x, 3x3 0.39x, 11x11 0.43x, 3x17 0.49x |
+| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | C2R | 8 | `main 12-04` | 159 | 2.07x | 2.33x | 11 | 5x5 0.25x, 11x11 0.44x, 3x3 0.44x, 5x17 0.59x |
+| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | C2C | 4 | `base` | 159 | 2.41x | 2.32x | 3 | 3x3 0.63x, 37x37 0.77x, 5x5 0.80x |
+| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | C2C | 8 | `main 12-04` | 159 | 2.53x | 2.40x | 2 | 5x5 0.81x, 3x3 0.90x |
+| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | R2C | 4 | `base` | 159 | 2.04x | 2.26x | 5 | 5x5 0.31x, 3x3 0.39x, 11x11 0.68x, 3x17 0.71x |
+| `2d_smooth_primes_inplace_est_avx2_2026-11-29` | R2C | 8 | `main 12-04` | 159 | 2.08x | 2.26x | 6 | 5x5 0.34x, 3x3 0.42x, 11x11 0.64x, 3x17 0.74x |
+| `3d_regions_classes_inplace_est_avx2_2026-11-29` | C2R | 4 | `base` | 160 | 1.06x | 1.03x | 65 | 9x9x9 0.46x, 15x420x630 0.68x, 15x630x420 0.72x, 54x54x54 0.74x |
+| `3d_regions_classes_inplace_est_avx2_2026-11-29` | C2R | 8 | `main 12-04` | 160 | 1.22x | 1.16x | 32 | 9x9x9 0.56x, 15x225x54 0.81x, 15x420x630 0.81x, 15x630x420 0.84x |
+| `3d_regions_classes_inplace_est_avx2_2026-11-29` | C2C | 4 | `base` | 158 | 1.29x | 1.25x | 18 | 210x75x10 0.82x, 150x35x10 0.84x, 135x15x18 0.87x, 42x150x630 0.88x |
+| `3d_regions_classes_inplace_est_avx2_2026-11-29` | C2C | 8 | `base` | 158 | 1.28x | 1.23x | 28 | 42x150x630 0.64x, 15x315x525 0.65x, 45x135x630 0.69x, 10x420x525 0.71x |
+| `3d_regions_classes_inplace_est_avx2_2026-11-29` | R2C | 4 | `base` | 160 | 1.15x | 1.11x | 31 | 10x10x10 0.55x, 9x9x9 0.62x, 18x18x18 0.64x, 18x18x21 0.68x |
+| `3d_regions_classes_inplace_est_avx2_2026-11-29` | R2C | 8 | `main 12-04` | 160 | 1.14x | 1.06x | 49 | 9x9x9 0.63x, 18x18x18 0.70x, 18x21x18 0.71x, 18x18x21 0.74x |
 
 ## 3. 3D C2R in place (2026-11-30)
 
-The 3D tier's in-place C2R before and after the natural landing (`s1b`), and `s1b` against `s2a`. Main's 3D
-in-place C2R is `base`'s, except where the C2R walk rule of `main 19:05` reaches the plane child (section 9).
+The 3D tier's in-place C2R before and after the natural landing (`s1b`), and `s1b` against `s2a`. The 3D
+in-place C2R of `main 19:05` is `base`'s, except where its C2R walk rule reaches the plane child (section 9).
+`main 12-04` has both steps.
 
 ### 3.1 The estimate's plans, 187 volumes: `base` against `s1b`
 
@@ -892,7 +918,7 @@ How to read the tables:
 | 32x53x32 | 8 | 31100 | 33700 | 1.084 |
 | 256x256x16 | 8 | 310300 | 357400 | 1.152 |
 
-## 8. Checks of the current library (2026-12-01)
+## 8. Checks of `main 19:05` (2026-12-01)
 
 > **Library:** `main 19:05`. The machine was loaded at the time (42% average load), so these are checks, not
 > timing verdicts.
