@@ -106,7 +106,7 @@ strategy; a variant is a record field.**
 
 `of_argv` / `to_argv` round-trip the recorded command lines **verbatim, flag
 order included** — checked against 1,410 recorded argv lines. That identity is
-what lets provenance headers, the corpus, and the regeneration recipes all be
+what lets the command line in a kernel's header, the corpus, and the regeneration recipes all be
 the same fact rather than three that can drift.
 
 ⚠ Flag order is discovered from the corpus, not chosen. `--isa` sits
@@ -280,7 +280,7 @@ resolver can reach it" cannot drift apart.
 > ⚠ **filename ≠ symbol.** `radixR_z_KIND_avx2.c` defines
 > `radixR_z_KIND_**fwd**_avx2` — forward is *implicit* in the filename and
 > *explicit* in the symbol. `_bwd` files keep `_bwd` in both. And the family a
-> file belongs to is decided by its **provenance header**, not its name.
+> file belongs to is decided by the **command line in its header**, not its name.
 
 ---
 

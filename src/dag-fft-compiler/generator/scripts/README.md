@@ -354,11 +354,12 @@ Layout: three family axes x two ISAs, six leaf directories:
                        ---
                        753 files, every one provenance-stamped
 
-PROVENANCE: each generated file opens with a header recording the
-literal command line, active env overrides, and every auto-rule
-decision (construction blocked/monolithic with the ISA-aware threshold,
-scheduler, GH, regalloc, fences) with reasons and doc citations. Built
-from the actual computed booleans, so it cannot drift from behavior.
+HEADER: each generated file opens with a header that says what the
+kernel computes, gives its figures (operation counts, values alive at
+once, the compiler's stack traffic) and records the literal command
+line and the active env overrides (lib/kernel/kernel_header.ml). The
+text is built from the values that the emitter computed, and the
+figures from the emitted C, so the header cannot drift from the code.
 
 REGENERATION — one script, six targets plus all:
 

@@ -1527,6 +1527,28 @@ let provenance_env_overrides () : string =
     ; "VFFT_FORCE_FMA_LIFT"
     ; "VFFT_DISABLE_FMA_LIFT"
     ; "VFFT_BUTTERFLY_SHARE"
+    ; (* The settings below change the emitted C as well. The recipes of the tangent
+         kernels set the first four, so a header that left them out did not name the
+         command that makes its own file. *)
+      "VFFT_CX_LAZYLOAD"
+    ; "VFFT_CX_LAZYSTORE"
+    ; "VFFT_CX_STORE128"
+    ; "VFFT_CX_TURN128"
+    ; "VFFT_CX_TURNQ"
+    ; "VFFT_CX_ODDBLK"
+    ; "VFFT_CX_ODDBLK_MIN"
+    ; "VFFT_CX_ODDCT"
+    ; "VFFT_CX_WINOGRAD"
+    ; "VFFT_CX_NO_SUBDEDUP"
+    ; "VFFT_CX_K1DAG"
+    ; "VFFT_CX_K1LOADS"
+    ; "VFFT_CNUM_W5"
+    ; "VFFT_WINOGRAD25"
+    ; "VFFT_NEWSPLIT"
+    ; "VFFT_DUP_ONLY"
+    ; "VFFT_FORCE_FENCE"
+    ; "VFFT_DISABLE_SELECTIVE_PIN"
+    ; "VFFT_NO_REGALLOC_M5"
     ]
   in
   let act =
