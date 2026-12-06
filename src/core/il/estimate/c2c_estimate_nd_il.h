@@ -1,47 +1,66 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* c2c_estimate_nd_il.h — the ESTIMATE create at rank 2 to 7 (VFFT_FLAG_ESTIMATE): a 2D or 3D
- * interleaved c2c plan built from the formulas' recipe (il/estimate/estimate_nd_il.h) through the
- * doors' own replay, with nothing measured (docs/design/estimate_2d3d_sketch.md §11); and, since
- * 2026-11-22, one transform of rank 4 to 7 the same way (est_plan_rn, est_build_rn): the 3D recipe's
- * formulas with the block behind one index of axis 0 in the plane's place, the block child the recipe
- * one rank down.
+/*!
+ * @file c2c_estimate_nd_il.h
+ * @brief The estimate create at rank 2 to 7 (VFFT_FLAG_ESTIMATE): an interleaved complex plan
+ *        built from the recipe of the formulas, through the ordinary creates, with nothing
+ *        measured.
  *
- * The 1D build's steps one rank up (c2c_estimate_il.h), on its pieces:
- *   1. THE PRE-FLIGHT. What the door would refuse, or race behind, checked before the door sees the
- *      row: each column chain with the door's resolver, its forms, its natural permutation, its Rader
- *      stage and Bluestein M chain; the row route's kernels (the n1ccs pair at N2 for ro=2, the row
- *      plan's four row-loop twins for ro=3, the turn's and the skew's); the band width's legality;
- *      the 3D strip width in the door's pool (one-thread and threaded); the threaded verdict at T; every
- *      1D child by the 1D pre-flight (est__preflight).
- *      A child the door builds is a nested create, so it is checked without one.
- *   2. THE ROWS. The 2D row, or the 3D row with the 2D row nested under plane_, written with the
- *      store's own writers into a store held in memory (est_put_rows_2d / est_put_rows_3d).
- *   3. THE DOOR. The library's own create runs against it (est__replay: nested, wisdom_write = 0).
- *   4. NOTHING MEASURED. est__replay's detectors, unchanged: races, race scopes, the store's rows,
- *      the library's store, the directory stores; a row re-banked with another payload.
- *   5. THE RECIPE'S PLAN. The handle must carry what the row says -- a door that declined a form
- *      serves another in silence (an illegal band unbanded, a missing kernel's route re-raced, a
- *      clone set dropped): the column chain, Bluestein, the turned pass, the Rader engine, the
- *      natural leaf, the band, the tile, the row route, the turn, the skew, each child's engine;
- *      at rank 3 the structure, the threaded verdict and its team, the natural form and its strip width,
- *      and the plane plan as a 2D plan (s=1) or axis 1 and the row plan (s=2). A contiguous batch is the
- *      plane or the volume queue over the plan of one transform: on one thread with no copy, run once per
- *      transform; on T threads the way the row at T says (pq=, est_batch_whole), its copies on the
- *      one-thread recipe's rows. The checks read the plan it wraps, and with whole transforms per thread
- *      the first copy against the one-thread recipe (est__batch_one).
- * An estimate create never hands back a plan that measured.
+ * The recipes are those of il/estimate/estimate_nd_il.h. At rank 4 to 7 (est_plan_rn,
+ * est_build_rn) they are the formulas of rank 3, with the block behind one index of the
+ * first axis in the place of the plane, and the recipe one rank down as the child of the
+ * blocks.
  *
- * POSITION IN vfft.c: included by c2c_estimate_il.h after the 1D build, whose pre-flight, plan check
- * and replay it reuses. */
+ * The steps are those of the 1D build (il/estimate/c2c_estimate_il.h), on its pieces.
+ *
+ * 1. The trial build. What the create would refuse, or would race for, is checked before
+ * the create sees the row: each column chain with the resolver of the create, its kernel
+ * forms, its permutation of natural order, its Rader stage, and the chain of the M of a
+ * Bluestein column; the kernels of how the rows run (the row kernel at N2 for ro=2, the
+ * four kernels of the row plan that loop over rows for ro=3, those of the turned walk and
+ * of the skewed pass); whether the band width is allowed; the strip width of rank 3
+ * against the widths of the create, on one thread and threaded; the threaded choices at T;
+ * and every 1D child plan, by the 1D trial build (est__preflight). A child plan that the
+ * create builds is a nested create, so it is checked without one.
+ *
+ * 2. The rows. The 2D row, or the row of rank 3 with the 2D row inside it under plane_, is
+ * written through the writers of the store into a store that is held in memory
+ * (est_put_rows_2d, est_put_rows_3d).
+ *
+ * 3. The create. The ordinary create of the library runs on that store (est__replay: as a
+ * nested create, with wisdom_write = 0).
+ *
+ * 4. Nothing measured. The checks of est__replay, unchanged: the races, the measurement
+ * scopes, the rows of the store, the store of the library and the directory stores; and a
+ * row that was recorded again with another content.
+ *
+ * 5. The plan of the recipe. The plan has to hold what the row says. A create that cannot
+ * set a form runs another one without a message: no bands for a band width that is not
+ * allowed, a race where a kernel is missing, no copies where a set of them cannot be made.
+ * So these are checked: the column chain, the Bluestein, the turned prime pass, the Rader
+ * stage, the last stage of natural order, the band, the tile, how the rows run, the turned
+ * walk, the skewed pass, and the engine of each child plan. At rank 3 also: the structure,
+ * the threaded choices and their team, the form of natural order and its strip width, and
+ * the plane plan as a 2D plan (s = 1), or axis 1 and the row plan (s = 2). A contiguous
+ * batch is the queue of planes or of volumes over the plan of one transform: on one thread
+ * with no copy, run once for each transform; on T threads in the way that the row of T
+ * says (pq=, est_batch_whole), with copies that are built from the rows of the recipe of
+ * one thread. The checks read the plan that the queue holds and, with whole transforms for
+ * each thread, the first copy against the recipe of one thread (est__batch_one).
+ *
+ * An estimate create never returns a plan for which something was measured.
+ *
+ * il/estimate/c2c_estimate_il.h includes this file after the 1D build, whose trial build,
+ * check of the plan and create it uses.
+ */
 #ifndef VFFT_IL_C2C_ESTIMATE_ND_IL_H
 #define VFFT_IL_C2C_ESTIMATE_ND_IL_H
 
 #include "il/estimate/estimate_nd_il.h"
 
-/* ── the pre-flight ─────────────────────────────────────────────────────── */
+//! The trial build.
 
-/* the 1D child's request: natural, one thread */
+//! Fills the request of a 1D child plan: natural order, one thread.
 static inline void est__rq1(est_request_t *rq, int N, int placement)
 {
     memset(rq, 0, sizeof *rq);
@@ -51,7 +70,7 @@ static inline void est__rq1(est_request_t *rq, int N, int placement)
     rq->placement = placement;
     rq->nthreads = 1;
 }
-/* a 1D child through the 1D pre-flight */
+//! The 1D trial build of a 1D child plan.
 static inline int est__preflight_child(const est_recipe_t *rc, int N, int placement, const char *what, char *why,
                                        size_t whylen)
 {
@@ -62,14 +81,16 @@ static inline int est__preflight_child(const est_recipe_t *rc, int N, int placem
         return est_refuse(why, whylen, "%s at N = %d does not build: %s", what, N, w2);
     return 0;
 }
-/* The column pass as _il2d_col_build replays it (il2d_tier.h:3425-3912), without a create: the chain
- * multiplies to N (Bluestein: to the M the door computes, il2d_cols.h:937-938, here in 64 bits) -- else the lookup
- * drops the row and the door races its pool (il2d_tier.h:3450-3457); it resolves and takes its forms
- * (else the forms race, :3238-3250); the natural pass has its leaf permutation (else the create
- * refuses, :3573-3588); a Rader stage builds with the written inner and window and keeps them (else
- * the door takes its default and races, :3047-3052, 3591-3606); a band width is legal (else the door
- * serves unbanded, fft2d_create_il.h:664-675, fftnd_il.h:1516-1519). Returns 0, or -1 with the
- * reason. */
+/*! The trial build of a column pass, as _il2d_col_build builds it from a row
+ *  (il/rank2/il2d_tier.h), without a create. Each test names what the create would do
+ *  otherwise. The chain multiplies to N (for a Bluestein column, to the M that the create
+ *  computes, il/rank2/il2d_cols.h; here in 64 bits): else the lookup drops the row, and the
+ *  create races its chains. It resolves, and takes its kernel forms: else the forms are
+ *  raced. The natural pass has the permutation of its last stage: else the create refuses.
+ *  A Rader stage builds with the inner chain and the window that are written, and keeps
+ *  them: else the create takes its default, and races. A band width is allowed: else the
+ *  create runs without bands (il/rank2/fft2d_create_il.h, il/rank3/fftnd_il.h). Returns 0,
+ *  or -1 with the reason. */
 static inline int est__preflight_col(const est_col_t *c, char *why, size_t whylen)
 {
     vfft_il2p_fn ff[8], fb[8];
@@ -86,16 +107,20 @@ static inline int est__preflight_col(const est_col_t *c, char *why, size_t whyle
     if (!_il2d_resolve(c->R, c->nst, ff, fb))
         return est_refuse(why, whylen, "the column chain at %d does not resolve (il2d_cols.h:93-113)",
                           c->blu > 0 ? c->blu : c->N);
-    {   /* a stage with rival forms needs the token, and the token must fit */
+    //! A stage with several forms needs the token, and the token has to fit the chain.
+    {
         char f[64];
         est__col_forms(c->R, c->nst, f, sizeof f);
         if (strcmp(f, c->forms) || (c->forms[0] && !_il2d_apply_forms(c->R, c->nst, c->forms, ff, fb)))
             return est_refuse(why, whylen, "the column forms \"%s\" do not fit the chain at %d", c->forms,
                               c->blu > 0 ? c->blu : c->N);
     }
+    /* A Bluestein column: the turned prime pass is set (tpc = 1); or the Bluestein is kept by
+     * the rule of a real column (tpc = 0, est__real_tpc); or nothing is written (tpc = -1: an
+     * axis for which the builder does not offer the
+     * pass, _il2d_tpc_admits in il/rank2/il2d_tier.h). */
     if (c->blu > 0)
-    {   /* the turned prime pass marked (tpc = 1), Bluestein kept by a real column's rule (tpc = 0, est__real_tpc), or no
-         * verdict written (tpc = -1: an axis the builder does not offer the pass, il2d_tier.h _il2d_tpc_admits) */
+    {
         if (c->tpc < -1 || c->tpc > 1 || c->rd_n || c->wl)
             return est_refuse(why, whylen, "the column Bluestein at N = %d with a Rader stage, a band or tpc = %d", c->N,
                               c->tpc);
@@ -139,9 +164,10 @@ static inline int est__preflight_col(const est_col_t *c, char *why, size_t whyle
         return est_refuse(why, whylen, "the band width %d is illegal for the column chain at N = %d", c->wl, c->N);
     return 0;
 }
-/* the batched two-pass rows bind: the row plan a pair whose four stage kernels have row-loop twins,
- * built as the door builds it (vfft_il2p_create and the forms, k1_commit.h:100-156) and asked as
- * fft2d_create_il.h:510-525 asks it */
+/*! Tells whether the two passes of the rows can be set: the row plan is a pair whose four
+ *  kernels have the forms that loop over rows. The pair is built as the create builds it
+ *  (vfft_il2p_create and the kernel forms, il/rank1/k1_commit.h), and asked
+ *  as il/rank2/fft2d_create_il.h asks it. */
 static inline int est__rowb2_twins(const est_recipe_t *rp, int N2)
 {
     vfft_il2p_plan_t *pp;
@@ -156,15 +182,18 @@ static inline int est__rowb2_twins(const est_recipe_t *rp, int N2)
     vfft_il2p_destroy(pp);
     return ok;
 }
-/* The 2D row as the 2D door replays it (fft2d_create_il.h:327-1318) at one thread: the column pass,
- * the children it builds and their recipes, the row route's kernels -- a banked ro=2 without the
- * n1ccs pair at N2 or ro=3 without the twins is re-raced (:494-500, 526-532) -- the turn's and the
- * skew's. Returns 0, or -1 with the reason. */
+/*! The trial build of a 2D row, as the 2D create builds from it
+ *  (il/rank2/fft2d_create_il.h), on one thread: the column pass; the child plans that it
+ *  builds, and their recipes; the kernels of how the rows run (a row with ro=2 without the
+ *  row kernel at N2, or with ro=3 without the forms that loop over rows, would be raced
+ *  again); and those of the turned walk and of the skewed pass. Returns 0, or
+ *  -1 with the reason. */
 static inline int est__preflight_2d(const est_plan2d_t *p, char *why, size_t whylen)
 {
+    //! mono: N1 as one kernel. n1ccs: the kernel of the turned walk. rowk: the row kernel (ro=2).
     const int mono = vfft_k1_mono_ilc_fn(p->N1, 0) && vfft_k1_mono_ilc_fn(p->N1, 1);
-    const int n1ccs = vfft_il_rowt_fn(p->N2, 0) && vfft_il_rowt_fn(p->N2, 1);  /* the turn's kernel (the turned twin, else n1ccs) */
-    const int rowk = vfft_il_row_fn(p->N2, 0) && vfft_il_row_fn(p->N2, 1);     /* the plain rows' kernel (ro=2) */
+    const int n1ccs = vfft_il_rowt_fn(p->N2, 0) && vfft_il_rowt_fn(p->N2, 1);
+    const int rowk = vfft_il_row_fn(p->N2, 0) && vfft_il_row_fn(p->N2, 1);
     char w2[400];
     if (p->N1 < 2 || p->N2 < 2 || vfft_policy_c2c_row_refused(p->N2))
         return est_refuse(why, whylen, "%dx%d is not a 2D cell the door serves", p->N1, p->N2);
@@ -176,9 +205,10 @@ static inline int est__preflight_2d(const est_plan2d_t *p, char *why, size_t why
         p->has_csk != (p->col.blu <= 0 && mono))
         return est_refuse(why, whylen, "%dx%d: the children the recipe carries are not the ones the door builds", p->N1,
                           p->N2);
+    //! The walk with the rows first, as the create accepts it (_il2d_rfw_ok, il/rank2/il2d_tier.h).
     if (p->rfw < 0 || (p->rfw_row && (!p->rfw || p->has_csk)) ||
         (p->rfw > 0 && (p->T > 1 || !(p->col.nat && p->col.blu <= 0 && p->col.nst > 1) || p->col.tpc == 1 || p->turn ||
-                        p->csk || p->rfw >= p->N2)))   /* the door's admission of the walk (il2d_tier.h, _il2d_rfw_ok) */
+                        p->csk || p->rfw >= p->N2)))
         return est_refuse(why, whylen, "%dx%d: rfw=%d is no walk the door serves here (one thread, a natural chain of two "
                           "stages or more, no turn, no skew, a strip narrower than the row)", p->N1, p->N2, p->rfw);
     if (est__preflight_child(&p->rp, p->N2, VFFT_PLACEMENT_IN, "the row plan", why, whylen) ||
@@ -195,12 +225,14 @@ static inline int est__preflight_2d(const est_plan2d_t *p, char *why, size_t why
                           p->N2, p->turn, p->csk, p->ro, p->col.wl);
     if (p->sw || p->rbk < 1)
         return est_refuse(why, whylen, "%dx%d: sw=%d rbk=%d", p->N1, p->N2, p->sw, p->rbk);
+    /* The threaded choices, as the create runs them (il/rank2/fft2d_create_il.h; _il2d_c2c_mt
+     * in il/rank2/il2d_tier.h): the skewed pass and the turned walk have one threaded walk;
+     * the chain walk runs as strips (no bands) at a width of the create, as blocks (no
+     * width), or as the tile (no bands, no width, a natural chain of two stages or more);
+     * the turned prime pass threads by lanes (mtarm 0, no width). nls is written only beside
+     * a last stage of natural order. */
     if (p->T > 1)
-    {   /* the threaded verdict as the door serves it (fft2d_create_il.h:1144-1152, _il2d_c2c_mt il2d_tier.h:1492):
-         * the skew and the turn one walk, the chain walk the strips (unbanded) at a width on the door's ladder,
-         * the blocks (no width) or the tile (unbanded, no width, a natural chain of two stages or more:
-         * il2d_tier.h:1545), the turned prime pass by lanes (mtarm 0, no width: the door's turned branch,
-         * _il2d_c2c_mt); nls beside a natural leaf only */
+    {
         const int want_nat = p->col.nat && p->col.blu <= 0 && p->col.nst > 1;
         int lad[6], n, i, in = (p->msw == 0);
         n = _il2d_sw_ladder(p->N1, p->N2, p->T, lad, 6);
@@ -226,15 +258,16 @@ static inline int est__preflight_2d(const est_plan2d_t *p, char *why, size_t why
                           "two stages or more, no turn, no skew)", p->N1, p->N2, p->nls);
     return 0;
 }
-/* The 3D row as the 3D door replays it (fftnd_il.h:1410-1940): axis 0, the structure
- * written alone (the other arm is not built), the natural form -- the strips take the written width
- * only where the door's strip pool is not empty (fftnd_il.h:1566-1575; else it drops the form and
- * races the band), and serve axis 0 unbanded -- then s=1: the plane plan as a 2D plan; s=2: axis 1 as
- * the natural pass at (N2, w = N3) unbanded and the row plan at N3; the turned pass's child; at T > 1 the
- * threaded verdict (fftnd_il.h:1778-1802): serial, or the plane arm with the one-thread structure (the row
- * carries that structure's children alone) and a form -- the strips with a width of the door's strip pool
- * beside them (else the door serves the cycle walk, :1785-1788), the cycle walk with none. Returns 0, or
- * -1 with the reason. */
+/*! The trial build of a row of rank 3, as its create builds from it (il/rank3/fftnd_il.h).
+ *  The first axis. The structure that is written, alone: the other one is not built. The
+ *  form of natural order: the strips take the width that is written only where the create
+ *  has strip widths (else it drops the form, and races the band), and run the first axis
+ *  without bands. Then, with s = 1, the plane plan as a 2D plan; with s = 2, axis 1 as the
+ *  natural pass at (N2, w = N3) without bands, and the row plan at N3. The child of the
+ *  turned prime pass. At T > 1 the threaded choices: serial; or the partition by planes
+ *  with the structure of one thread (the row holds the child plans of that structure only)
+ *  and a form: the strips, with a width that the create has (else the create runs the walk
+ *  by cycles), or the walk by cycles, with none. Returns 0, or -1 with the reason. */
 static inline int est__preflight_3d(const est_plan3d_t *p, char *why, size_t whylen)
 {
     char w2[400];
@@ -250,7 +283,7 @@ static inline int est__preflight_3d(const est_plan3d_t *p, char *why, size_t why
         in |= sp[i] == p->nsw;
         inmt |= sp[i] == p->mtnsw;
     }
-    if (p->nf == 2 && !in)   /* the width one of the door's strip pool at this axis 0 */
+    if (p->nf == 2 && !in) //! the width has to be a strip width of the create for this axis
         return est_refuse(why, whylen, "%dx%dx%d: the strip width %d is not in the door's strip pool", p->N1, p->N2,
                           p->N3, p->nsw);
     if (p->T > 1)
@@ -285,11 +318,13 @@ static inline int est__preflight_3d(const est_plan3d_t *p, char *why, size_t why
     return 0;
 }
 
-/* The rank-4 to 7 row as its door replays it (fftnd_il.h, RANK 4 TO 7): est__preflight_3d's tests with the block in
- * the plane's place and the structure the child alone -- axis 0, the natural form (the strips at a width of the door's
- * strip pool, serving axis 0 unbanded), at T > 1 the threaded verdict (serial, or the plane arm with a form), the
- * block child one rank down on one thread (the 3D row at rank 4), the turned pass's child. Returns 0, or -1 with
- * the reason. */
+/*! The trial build of a row of rank 4 to 7, as its create builds from it
+ *  (il/rank3/fftnd_il.h): the tests of est__preflight_3d, with the block in the place of
+ *  the plane, and the child structure only. The first axis; the form of natural order (the
+ *  strips at a width that the create has, with the first axis without bands); at T > 1 the
+ *  threaded choices (serial, or the partition by planes with a form); the child of the
+ *  blocks, one rank down, on one thread (the row of rank 3 at rank 4); and the child of
+ *  the turned prime pass. Returns 0, or -1 with the reason. */
 static inline int est__preflight_rn(const est_planrn_t *p, char *why, size_t whylen)
 {
     char w2[400], sh[96];
@@ -309,7 +344,7 @@ static inline int est__preflight_rn(const est_planrn_t *p, char *why, size_t why
         in |= sp[i] == p->nsw;
         inmt |= sp[i] == p->mtnsw;
     }
-    if (p->nf == 2 && !in)   /* the width one of the door's strip pool at this axis 0 */
+    if (p->nf == 2 && !in) //! the width has to be a strip width of the create for this axis
         return est_refuse(why, whylen, "%s: the strip width %d is not in the door's strip pool", sh, p->nsw);
     if (p->T > 1)
     {
@@ -341,14 +376,16 @@ static inline int est__preflight_rn(const est_planrn_t *p, char *why, size_t why
         if (est__preflight_rn(c, w2, sizeof w2))
             return est_refuse(why, whylen, "%s, the block child: %s", sh, w2);
     }
+    //! The block phase by the plane team: no batch plan.
     if (p->T > 1 && p->cmt > 0 && p->bpq)
-    {   /* the block phase on the plane team: no batch plan */
+    {
         if (p->bpq != 1 || p->c3t || p->cnt || p->cng)
             return est_refuse(why, whylen, "%s T=%d: the plane team's block phase with a block batch (way %d)", sh, p->T,
                               p->bpq);
     }
     else if (p->T > 1 && p->cmt > 0)
-    {   /* the block phase's batch plan: the plan of one block at T */
+    {
+        //! The batch plan of the block phase: the plan of one block at T.
         if (p->rank == 4)
         {
             const est_plan3d_t *c = p->c3t;
@@ -366,8 +403,9 @@ static inline int est__preflight_rn(const est_planrn_t *p, char *why, size_t why
             if (est__preflight_rn(c, w2, sizeof w2))
                 return est_refuse(why, whylen, "%s, one block at T=%d: %s", sh, p->T, w2);
         }
+        //! The queue builds copies of one block for groups: their row is at T / n[0] threads.
         if (est__rn_block_groups(p, p->T))
-        {   /* the queue builds groups copies of one block: their row at T / n[0] threads */
+        {
             const est_planrn_t *g = p->cng;
             const int G = p->T / p->n[0];
             if (!g || g->rank != p->rank - 1 || memcmp(g->n, p->n + 1, sizeof(int) * (size_t)g->rank) ||
@@ -388,11 +426,12 @@ static inline int est__preflight_rn(const est_planrn_t *p, char *why, size_t why
     return 0;
 }
 
-/* ── the plan the door built ────────────────────────────────────────────── */
+//! The plan that the create built.
 
-/* the checks below return 0 when the handle is the recipe's plan, -1 with the reason */
+//! The checks below return 0 when the plan is that of the recipe, and -1 with the reason.
 
-/* a built child against its recipe: the 1D plan check (est__check_plan), one thread */
+/*! Checks a child plan that was built against its recipe: the 1D check of the plan
+ *  (est__check_plan), on one thread. */
 static inline int est__check_child(const struct vfft_plan_s *c, const est_recipe_t *rc, int N, int placement,
                                    const char *what, char *why, size_t whylen)
 {
@@ -406,8 +445,9 @@ static inline int est__check_child(const struct vfft_plan_s *c, const est_recipe
         return est_refuse(why, whylen, "%s at N = %d: %s", what, N, w2);
     return 0;
 }
-/* the column descriptor the door built against the recipe: the chain, Bluestein, the turned pass,
- * the natural leaf, the band, the Rader engine with its inner and window */
+/*! Checks the column pass that the create built against the recipe: the chain, the Bluestein,
+ *  the turned prime pass, the last stage of natural order, the band, and the Rader stage
+ *  with its inner chain and its window. */
 static inline int est__check_col(const vfft_ilcol_t *d, const est_col_t *c, char *why, size_t whylen)
 {
     const int want_nat = c->nat && c->blu <= 0 && c->nst > 1;
@@ -434,8 +474,9 @@ static inline int est__check_col(const vfft_ilcol_t *d, const est_col_t *c, char
     }
     return 0;
 }
-/* the 2D plan against its recipe: the column pass, the tile, the row route and its tile, the turn,
- * the skew, at T > 1 the threaded verdict, every child's engine */
+/*! Checks the 2D plan against its recipe: the column pass, the strip width, how the rows run
+ *  and their chunk, the turned walk, the skewed pass, at T > 1 the threaded choices, and
+ *  the engine of every child plan. */
 static inline int est__check_2d(const struct vfft_plan_s *h, const est_plan2d_t *p, char *why, size_t whylen)
 {
     if (!h || h->N != p->N1 || h->N2 != p->N2 || h->ilnd)
@@ -447,7 +488,7 @@ static inline int est__check_2d(const struct vfft_plan_s *h, const est_plan2d_t 
         return est_refuse(why, whylen, "%dx%d: the door serves T=%d cmt=%d mtarm=%d msw=%d nls=%d, the recipe T=%d cmt=%d "
                           "mtarm=%d msw=%d nls=%d", p->N1, p->N2, h->nthreads, h->il2d_col.colmt, h->il2d_col.natarm,
                           h->il2d_col.msw, h->il2d_col.natst, p->T, p->cmt, p->mtarm, p->msw, p->nls);
-    if (p->T <= 1 && h->il2d_col.natst != (p->nls >= 0 ? p->nls : 1))   /* LEAF */
+    if (p->T <= 1 && h->il2d_col.natst != (p->nls >= 0 ? p->nls : 1)) //! the rule LEAF
         return est_refuse(why, whylen, "%dx%d: the door serves the one-thread leaf natst=%d, the recipe nls=%d", p->N1,
                           p->N2, h->il2d_col.natst, p->nls);
     if (h->il2d_col.wc != p->sw || h->il2d_rowb != (p->ro == 2) || h->il2d_rowb2 != (p->ro == 3) ||
@@ -456,7 +497,7 @@ static inline int est__check_2d(const struct vfft_plan_s *h, const est_plan2d_t 
         return est_refuse(why, whylen, "%dx%d: the door serves sw=%d rowb=%d rowb2=%d turn=%d csk=%d, the recipe sw=%d ro=%d "
                           "turn=%d csk=%d", p->N1, p->N2, h->il2d_col.wc, h->il2d_rowb, h->il2d_rowb2, h->il2d_turn,
                           h->il2d_csk, p->sw, p->ro, p->turn, p->csk);
-    if (h->il2d_rfw != p->rfw)   /* ROWS FIRST */
+    if (h->il2d_rfw != p->rfw) //! the walk with the rows first
         return est_refuse(why, whylen, "%dx%d: the door serves the rows-first walk at rfw=%d, the recipe rfw=%d", p->N1,
                           p->N2, h->il2d_rfw, p->rfw);
     if ((!p->has_turn && h->il2d_turn_plan) || (!p->has_csk && !p->rfw_row && h->il2d_csk_row))
@@ -471,9 +512,11 @@ static inline int est__check_2d(const struct vfft_plan_s *h, const est_plan2d_t 
         return -1;
     return 0;
 }
-/* the 3D plan against its recipe: the thread count, the structure, the threaded verdict and its team (the
- * full one), the natural form (the strips at the recipe's width, or the cycle walk), axis 0, then s=1: the
- * plane plan as a 2D plan; s=2: axis 1 and the row plan; the turned pass's plan */
+/*! Checks the plan of rank 3 against its recipe: the thread count, the structure, the
+ *  threaded choices and their team (the full one), the form of natural order (the strips at
+ *  the width of the recipe, or the walk by cycles), and the first axis. Then, with s = 1,
+ *  the plane plan as a 2D plan; with s = 2, axis 1 and the row plan. And the plan of
+ *  the turned prime pass. */
 static inline int est__check_3d(const struct vfft_plan_s *h, const est_plan3d_t *p, char *why, size_t whylen)
 {
     const vfft_ilnd_t *d = h ? h->ilnd : NULL;
@@ -498,9 +541,10 @@ static inline int est__check_3d(const struct vfft_plan_s *h, const est_plan3d_t 
     return 0;
 }
 
-/* the rank-4 to 7 plan against its recipe (est__check_3d with the structure the child alone): the thread count, the
- * threaded verdict and its team (the full one), the natural form, axis 0, the block child one rank down, the turned
- * pass's plan */
+/*! Checks the plan of rank 4 to 7 against its recipe, as est__check_3d with the child
+ *  structure only: the thread count, the threaded choices and their team (the full one),
+ *  the form of natural order, the first axis, the child of the blocks one rank down, and
+ *  the plan of the turned prime pass. */
 static inline int est__check_rn(const struct vfft_plan_s *h, const est_planrn_t *p, char *why, size_t whylen)
 {
     const vfft_ilnd_t *d = h ? h->ilnd : NULL;
@@ -519,8 +563,9 @@ static inline int est__check_rn(const struct vfft_plan_s *h, const est_planrn_t 
         return -1;
     if (p->rank == 4 ? est__check_3d(d->child, p->c3, why, whylen) : est__check_rn(d->child, p->cn, why, whylen))
         return -1;
+    //! The batch plan of the block phase: all threads on each block, on the plan of one block at T.
     if (mt && !p->bpq)
-    {   /* the block phase's batch plan: all threads on each block in turn, over the plan of one block at T */
+    {
         const struct vfft_plan_s *b = d->bq;
         if (!b || !b->pq_inner || b->pq_n != (size_t)p->n[0] || (b->pq_gn && !p->cng) || b->pq_mt != 0)
             return est_refuse(why, whylen, "%s T=%d: the door did not serve the block phase as the batch of %d blocks "
@@ -537,17 +582,19 @@ static inline int est__check_rn(const struct vfft_plan_s *h, const est_planrn_t 
     return 0;
 }
 
-/* ── the build ──────────────────────────────────────────────────────────── */
+//! The build.
 
-/* est_build_nd: the recipe of a 2D (p2) or 3D (p3; the other NULL) request -> a plan built with
- * nothing measured, or NULL with the reason in why and the outcome in rep (may be NULL). cfg is the
- * request as the front door translated it: interleaved c2c, rank 2 or 3, natural, at the recipe's
- * thread count (est_mt_2d, est_mt_3d), one transform or a contiguous batch of them; its store and save
- * flag are not used. A batch on T threads also takes the one-thread recipe its queue's copies replay
- * (q2 or q3: est_mt_2d / est_mt_3d at one thread) and the recipe's way (pq), both on the rows as the
- * queue reads them: the copies' one-thread row, and pq= on the batch's own row (q = K, the request's
- * placement, nthreads = T; vw2_pq_bank, wisdom2_2d_il_reader.h).
- * Holds the create lock from the pre-flight to the end. The caller owns the plan (vfft_destroy). */
+/*! Builds the plan of the recipe of a request of rank 2 (p2) or 3 (p3; the other is NULL),
+ *  with nothing measured. Returns the plan, or NULL with the reason in why and the outcome
+ *  in rep (which may be NULL). cfg is the request as vfft_create translated it: interleaved,
+ *  complex, rank 2 or 3, natural order, at the thread count of the recipe (est_mt_2d,
+ *  est_mt_3d); one transform, or a contiguous batch of them. Its store and its flag for
+ *  saving are not used. A batch on T threads also takes the recipe of one thread from which
+ *  the copies of its queue are built (q2 or q3: est_mt_2d or est_mt_3d at one thread), and
+ *  the way of the recipe (pq). Both go on the rows as the queue reads them: the row of one
+ *  thread of the copies, and pq= on the row of the batch itself (q = K, the placement of
+ *  the request, nthreads = T; vw2_pq_bank in il/wisdom/wisdom2_2d_il_reader.h). The create
+ *  lock is held from the trial build to the end. The caller owns the plan (vfft_destroy). */
 static inline struct vfft_plan_s *est_build_nd(const est_plan2d_t *p2, const est_plan3d_t *p3, const est_plan2d_t *q2,
                                                const est_plan3d_t *q3, const vfft_cfg_t *cfg, est_build_report_t *rep,
                                                char *why, size_t whylen)
@@ -571,7 +618,7 @@ static inline struct vfft_plan_s *est_build_nd(const est_plan2d_t *p2, const est
         return NULL;
     }
     T = cfg->nthreads > 1 ? cfg->nthreads : 1;
-    batch = cfg->howmany > 1 && T > 1;   /* the queue's copies, on the one-thread plan */
+    batch = cfg->howmany > 1 && T > 1; //! the copies of the queue: the plan of one thread
     whole = batch ? (p2 ? p2->pq : p3->pq) : 0;
     if (cfg->transform != VFFT_C2C || cfg->layout != VFI_LAYOUT_IL || cfg->dims != rank || !est__batch_ok(cfg) ||
         cfg->order == VFI_ORDER_SCRAMBLED ||
@@ -585,9 +632,9 @@ static inline struct vfft_plan_s *est_build_nd(const est_plan2d_t *p2, const est
                    "recipe)", rank);
         return NULL;
     }
-    vfft_env_init();          /* env.h:96: the pre-flight's tables in the create's FP mode */
-    _vfft_create_lock();      /* vfft.c:2485, recursive: the pre-flight touches the create's process statics */
-    _vfft_create_depth++;     /* the whole build inside a create: a clock read enters a scope */
+    vfft_env_init();      //! the floating-point mode of a create, for the trial build
+    _vfft_create_lock();  //! recursive; the trial build uses the statics of a create
+    _vfft_create_depth++; //! inside a create, a read of the clock enters a scope
     est__meter_read(&m0);
     if (p2 ? est__preflight_2d(p2, why, whylen) : est__preflight_3d(p3, why, whylen))
         goto out;
@@ -600,8 +647,9 @@ static inline struct vfft_plan_s *est_build_nd(const est_plan2d_t *p2, const est
     }
     if (p2 ? est_put_rows_2d(&S->vw2, p2, why, whylen) : est_put_rows_3d(&S->vw2, p3, why, whylen))
         goto out;
+    //! The row of one thread of the copies; and the way, on the row of the batch itself.
     if (batch)
-    {   /* the copies' one-thread row; the way on the batch's own row, as _pq_mt_replay_or_race reads it */
+    {
         vw2_key_t key;
         if (p2 ? est_put_rows_2d(&S->vw2, q2, why, whylen) : est_put_rows_3d(&S->vw2, q3, why, whylen))
             goto out;
@@ -615,10 +663,11 @@ static inline struct vfft_plan_s *est_build_nd(const est_plan2d_t *p2, const est
         }
     }
     h = est__replay(S, cfg, &m0, rep, why, whylen);
+    //! With whole transforms for each thread, the first copy is checked against its recipe too.
     if (h && (est__batch_one(h, cfg, whole, &h1, why, whylen) ||
               (p2 ? est__check_2d(h1, p2, why, whylen) : est__check_3d(h1, p3, why, whylen)) ||
               (whole && (p2 ? est__check_2d(h->pq_w[0], q2, why, whylen) : est__check_3d(h->pq_w[0], q3, why, whylen)))))
-    {   /* with whole transforms per thread the first copy is the one-thread recipe's plan too */
+    {
         rep->status = EST_NOPLAN;
         vfft_destroy((vfft_plan)h);
         h = NULL;
@@ -628,48 +677,49 @@ static inline struct vfft_plan_s *est_build_nd(const est_plan2d_t *p2, const est
 out:
     vfft_child_store_free(S);
     if (--_vfft_create_depth == 0)
-        _vfft_scope_create_done();   /* race_scope.h:621: leave a scope a clock read entered */
+        _vfft_scope_create_done(); //! leaves a scope that a read of the clock entered
     _vfft_create_unlock();
     return h;
 }
 
-/* the recipe g, threaded at G, runs as one group of the queue's groups arm, as the door decides it (fftnd_il.h
- * _ilnd_group_ok): the plane arm at G with the plane team's block phase, on a plain axis-0 chain (no Bluestein,
- * no turned prime pass, no Rader stage) */
+/*! Tells whether the recipe g, threaded at G, can run as one group of the queue, as the create
+ *  decides it (_ilnd_group_ok in il/rank3/fftnd_il.h): the partition by planes at G, with
+ *  the block phase by the plane team, on a plain chain of the first axis (no Bluestein, no
+ *  turned prime pass, no Rader stage). */
 static inline int est__rn_group_ok(const est_planrn_t *g, int G)
 {
     return g && G >= 2 && (g->T > 1 ? g->T : 1) == G && g->cmt == 2 && g->bpq != 0 && g->col.blu <= 0 &&
            g->col.tpc != 1 && g->col.rd_n == 0;
 }
-/* THE GROUPS WAY (2026-11-22): K transforms at once, each on G = T / K threads, where the queue admits the arm
- * (K <= T / 2), the plan at G can run as a group (est__rn_group_ok) and one transform holds at most
- * EST_RN_GROUPS_L2 times the L2. Every thread works all the time and each transform is threaded over fewer cores
- * than in turn.
- * MEASURED (2026-11-22, i9-14900KF, the library's own race of the three ways at a measuring create, 35 shapes of
- * rank 4 to 7, K = 2 and 4 at 8 threads: 57 cases with a groups arm). Up to 8 MiB a transform the groups are the
- * fastest way in 42 of 46 cases, 1.03 to 2.08 times the better of the other two (16^4 x 4: in turn 73.7 us, whole
- * transforms per thread 108, groups 53.1; 25^4 x 4: 875, 1295, 691); the four others 1.00 (40x30x20x10 x 2), 0.94
- * (35x15x9x5 x 2), 0.87 (16x16x16x53 x 4) and 0.63 (2x64x64x64 x 2, whose plan at 4 threads wants the block batch:
- * est__rn_group_ok now refuses it). From 12 MiB the powers of two lose (32^4 0.94 and 0.98, 128x128x8x8 0.86 and
- * 0.92, 8^7 0.97 and 0.85) and the others still gain (15^5 1.05 and 1.09, 10^6 1.12 and 1.16): left to the other
- * two ways. At 4 threads (K = 2, 14 cases, 11 up to 8 MiB) the gain is small: geometric mean 1.02, 0.83 (8^5) to
- * 1.17 (16^4). One machine; other thread counts and machines are untested. */
+/*! The way by groups: K transforms at once, each on G = T / K threads. It is taken where the
+ *  queue allows it (K <= T / 2), the plan at G can run as a group (est__rn_group_ok), and
+ *  one transform is at most this many times the L2. Why: every thread works all the time,
+ *  and each transform is threaded over fewer cores than when the transforms run in turn.
+ *  Up to that size, the groups are the fastest of the three ways almost everywhere. Above
+ *  it the powers of two are slower in groups, and every shape is left to the other two
+ *  ways. On few threads the gain is small. The rule rests on one machine. */
 #define EST_RN_GROUPS_L2 4
+//! Tells whether a batch of K transforms of `bytes` each on T threads takes the way by groups.
 static inline int est__rn_groups(const est_machine_t *m, size_t bytes, size_t K, int T)
 {
     return m->l2 > 0 && T >= 4 && K >= 2 && K <= (size_t)T / 2 && bytes <= (size_t)EST_RN_GROUPS_L2 * (size_t)m->l2;
 }
-/* est_build_rn: the recipe p of a rank-4 to 7 request -> a plan built with nothing measured, or NULL with the reason
- * in why and the outcome in rep (may be NULL); est_build_nd's steps (the pre-flight, the rows into a store held in
- * memory, the door's replay, the plan checked against the recipe). cfg is the request as the front door translated
- * it: interleaved c2c, the recipe's rank and shape, natural, at the recipe's thread count, one transform or a
- * contiguous batch of them; its store and save flag are not used. A batch on T threads also takes the one-thread
- * recipe its queue's copies replay (q) and the way (pq: 0 all threads on each transform in turn, 1 whole transforms
- * per thread, 2 the groups), both on the rows as the queue reads them, as est_build_nd writes them; and, where the
- * policy admits the queue's GROUPS arm (vfft_policy_pq_groups_ok: K <= T / 2), the recipe at G = T / K threads (g):
- * the door builds that arm's K copies whatever the way, each replaying the cell's row at G, and with pq = 2 it runs
- * them, K transforms at once, each on G threads. Holds the create lock from the pre-flight to the end. The caller
- * owns the plan. */
+/*! Builds the plan of the recipe p of a request of rank 4 to 7, with nothing measured, in the
+ *  steps of est_build_nd: the trial build, the rows into a store that is held in memory,
+ *  the create on those rows, and the check of the plan against the recipe. Returns the
+ *  plan, or NULL with the reason in why and the outcome in rep (which may be NULL). cfg is
+ *  the request as vfft_create translated it: interleaved, complex, the rank and the shape
+ *  of the recipe, natural order, at the thread count of the recipe; one transform, or a
+ *  contiguous batch of them. Its store and its flag for saving are not used.
+ *
+ *  A batch on T threads also takes the recipe of one thread from which the copies of its
+ *  queue are built (q), and the way (pq: 0 all the threads on each transform in turn, 1
+ *  whole transforms for each thread, 2 groups); both go on the rows as the queue reads
+ *  them, as est_build_nd writes them. Where the policy allows groups
+ *  (vfft_policy_pq_groups_ok: K <= T / 2), it also takes the recipe at G = T / K threads
+ *  (g): the create builds the K copies of that way whatever the way is, each from the row
+ *  of the plan at G, and with pq = 2 it runs them, K transforms at once, each on G threads.
+ *  The create lock is held from the trial build to the end. The caller owns the plan. */
 static inline struct vfft_plan_s *est_build_rn(const est_planrn_t *p, const est_planrn_t *q, const est_planrn_t *g, int pq,
                                                const vfft_cfg_t *cfg, est_build_report_t *rep, char *why, size_t whylen)
 {
@@ -691,7 +741,7 @@ static inline struct vfft_plan_s *est_build_rn(const est_planrn_t *p, const est_
         return NULL;
     }
     T = cfg->nthreads > 1 ? cfg->nthreads : 1;
-    batch = cfg->howmany > 1 && T > 1;   /* the queue's copies, on the one-thread plan */
+    batch = cfg->howmany > 1 && T > 1; //! the copies of the queue: the plan of one thread
     whole = batch ? pq : 0;
     G = (batch && g) ? T / (int)cfg->howmany : 0;
     if (cfg->transform != VFFT_C2C || cfg->layout != VFI_LAYOUT_IL || cfg->dims != p->rank || !est__batch_ok(cfg) ||
@@ -707,9 +757,9 @@ static inline struct vfft_plan_s *est_build_rn(const est_planrn_t *p, const est_
                    "copies' one-thread recipe)");
         return NULL;
     }
-    vfft_env_init();          /* the pre-flight's tables in the create's FP mode */
-    _vfft_create_lock();      /* recursive: the pre-flight touches the create's process statics */
-    _vfft_create_depth++;     /* the whole build inside a create: a clock read enters a scope */
+    vfft_env_init();      //! the floating-point mode of a create, for the trial build
+    _vfft_create_lock();  //! recursive; the trial build uses the statics of a create
+    _vfft_create_depth++; //! inside a create, a read of the clock enters a scope
     est__meter_read(&m0);
     if (est__preflight_rn(p, why, whylen) || (batch && est__preflight_rn(q, why, whylen)) ||
         (g && est__preflight_rn(g, why, whylen)))
@@ -721,17 +771,19 @@ static inline struct vfft_plan_s *est_build_rn(const est_planrn_t *p, const est_
     }
     if (est_put_rows_rn(&S->vw2, p, why, whylen))
         goto out;
+    //! The row of one thread of the copies; and the way, on the row of the batch itself.
     if (batch)
-    {   /* the copies' one-thread row; the way on the batch's own row, as _pq_mt_replay_or_race reads it */
+    {
         vw2_key_t key;
         int i;
         if (est_put_rows_rn(&S->vw2, q, why, whylen))
             goto out;
-        if (g && est_put_rows_rn(&S->vw2, g, why, whylen))   /* the groups arm's copies: the cell's row at G threads */
+        //! The copies for groups: the row of the plan at G threads.
+        if (g && est_put_rows_rn(&S->vw2, g, why, whylen))
             goto out;
         vw2__pq_key(&key, VW2_T_C2C, p->rank, cfg->n[0], cfg->n[1], cfg->n[2], cfg->howmany, vfft_policy_ord_rankn(cfg),
                     cfg->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP, _vw2_lay_of(cfg), T);
-        for (i = 3; i < p->rank; i++)   /* the extents after the third (plane_queue.h, _pq_row_key) */
+        for (i = 3; i < p->rank; i++) //! the extents after the third
             key.n[i] = cfg->n[i];
         if (vw2_pq_bank(&S->vw2, &key, whole, 0.0) != VW2_OK)
         {
@@ -740,8 +792,9 @@ static inline struct vfft_plan_s *est_build_rn(const est_planrn_t *p, const est_
         }
     }
     h = est__replay(S, cfg, &m0, rep, why, whylen);
+    //! Groups: the queue holds K copies of the recipe at G, and the plan of one transform at T.
     if (h && whole == 2)
-    {   /* the groups: the queue with its K copies at G threads, each the recipe at G; the plan of one transform at T */
+    {
         if (!h->pq_inner || h->pq_n != cfg->howmany || h->pq_mt != 2 || h->pq_gn != (int)cfg->howmany || h->pq_G != G ||
             !h->pq_g || !h->pq_g[0])
         {
@@ -762,7 +815,8 @@ static inline struct vfft_plan_s *est_build_rn(const est_planrn_t *p, const est_
     }
     else if (h && (est__batch_one(h, cfg, whole, &h1, why, whylen) || est__check_rn(h1, p, why, whylen) ||
                    (whole && est__check_rn(h->pq_w[0], q, why, whylen))))
-    {   /* with whole transforms per thread the first copy is the one-thread recipe's plan too */
+    {
+        //! With whole transforms for each thread, the first copy is checked against its recipe too.
         rep->status = EST_NOPLAN;
         vfft_destroy((vfft_plan)h);
         h = NULL;
@@ -772,18 +826,20 @@ static inline struct vfft_plan_s *est_build_rn(const est_planrn_t *p, const est_
 out:
     vfft_child_store_free(S);
     if (--_vfft_create_depth == 0)
-        _vfft_scope_create_done();   /* leave a scope a clock read entered */
+        _vfft_scope_create_done(); //! leaves a scope that a read of the clock entered
     _vfft_create_unlock();
     return h;
 }
 
-/* THE FRONT DOOR'S ESTIMATE CREATE at rank 2 to 7 (_vfft_create_estimate): the recipe and the build.
- * NULL with the reason on the error record (vfft_error). */
+/*! The estimate create of rank 2 to 7 (from _vfft_create_estimate): the recipe, and the
+ *  build. Returns NULL with the reason in the error record (vfft_error). */
 static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg_t *cfg)
 {
     char why[640];
     struct vfft_plan_s *h = NULL;
-    const int batch = cfg->howmany > 1 && cfg->nthreads > 1;   /* the queue's copies want the one-thread recipe */
+    /* A batch on several threads: the copies of the queue need the recipe of one thread,
+     * planned for the child plans that a create of one thread builds. */
+    const int batch = cfg->howmany > 1 && cfg->nthreads > 1;
     if (cfg->dims == 2)
     {
         est_plan2d_t *p = (est_plan2d_t *)malloc(sizeof *p), *q = batch ? (est_plan2d_t *)malloc(sizeof *q) : NULL;
@@ -792,13 +848,15 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
         else if (!est_plan_2d_rt(m, cfg->n[0], cfg->n[1], cfg->nthreads > 1 ? 0u : EST_ND_2D_RULES,
                                  cfg->nthreads > 1 ? cfg->nthreads : 1, p, why, sizeof why) &&
                  (!q || !est_plan_2d_rt(m, cfg->n[0], cfg->n[1], cfg->nthreads > 1 ? 0u : EST_ND_2D_RULES, 1, q, why,
-                                        sizeof why)))   /* the queue's copies: the plan for the one-thread door's children */
+                                        sizeof why)))
         {
             if (q)
                 est_mt_2d(m, 1, q);
             est_mt_2d(m, cfg->nthreads, p);
-            est_mt_2d_serial_1t(m, cfg->nthreads, p);   /* serial at T: the one-thread request's plan */
-            if (cfg->nthreads <= 1 && cfg->howmany <= 1)   /* ROWS FIRST: one transform on one thread */
+            //! Where it stays serial at T: the plan of the request of one thread.
+            est_mt_2d_serial_1t(m, cfg->nthreads, p);
+            //! The walk with the rows first: for one transform on one thread.
+            if (cfg->nthreads <= 1 && cfg->howmany <= 1)
                 est_rfw_2d(m, cfg->placement == VFFT_OUTOFPLACE, p);
             if (q)
                 p->pq = est_batch_whole(m, 16 * (size_t)cfg->n[0] * (size_t)cfg->n[1], cfg->howmany, cfg->nthreads);
@@ -809,11 +867,12 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
     }
     else if (cfg->dims == 3)
     {
+        //! The rule ODDCT is passed for one volume on one thread.
         est_plan3d_t *p = (est_plan3d_t *)malloc(sizeof *p), *q = batch ? (est_plan3d_t *)malloc(sizeof *q) : NULL;
         if (!p || (batch && !q))
             snprintf(why, sizeof why, "out of memory");
         else if (!est_plan_3d_r(m, cfg->n[0], cfg->n[1], cfg->n[2],
-                                (cfg->nthreads <= 1 && cfg->howmany <= 1) ? EST_ND_R_ODDCT_ON : 0u,   /* rule ODDCT: one volume on one thread */
+                                (cfg->nthreads <= 1 && cfg->howmany <= 1) ? EST_ND_R_ODDCT_ON : 0u,
                                 p, why, sizeof why))
         {
             if (q)
@@ -822,7 +881,8 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
                 est_mt_3d(m, 1, q);
             }
             est_mt_3d(m, cfg->nthreads, p);
-            if (cfg->nthreads <= 1 && cfg->howmany <= 1)   /* ROWS FIRST on the plane plan: one volume on one thread */
+            //! The walk with the rows first, on the plane plan: for one volume on one thread.
+            if (cfg->nthreads <= 1 && cfg->howmany <= 1)
                 est_rfw_3d(m, p);
             if (q)
                 p->pq = est_batch_whole(m, 16 * (size_t)cfg->n[0] * (size_t)cfg->n[1] * (size_t)cfg->n[2], cfg->howmany,
@@ -833,9 +893,11 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
         free(q);
     }
     else if (cfg->dims >= 4 && cfg->dims <= 7)
-    {   /* rank 4 to 7: the rank-N tier one rank up (est_plan_rn), one transform or a contiguous batch */
+    {
+        //! Rank 4 to 7 (est_plan_rn): one transform, or a contiguous batch.
         const int Tn = cfg->nthreads > 1 ? cfg->nthreads : 1;
-        const int groups = batch && vfft_policy_pq_groups_ok(cfg, cfg->howmany, Tn);   /* the door builds the arm's copies */
+        //! groups: the create builds the copies of the way by groups.
+        const int groups = batch && vfft_policy_pq_groups_ok(cfg, cfg->howmany, Tn);
         const int Gn = groups ? Tn / (int)cfg->howmany : 0;
         est_planrn_t *p = (est_planrn_t *)malloc(sizeof *p), *q = batch ? (est_planrn_t *)malloc(sizeof *q) : NULL;
         est_planrn_t *g = groups ? (est_planrn_t *)malloc(sizeof *g) : NULL;
@@ -847,14 +909,16 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
             size_t bytes = 16;
             for (i = 0; i < cfg->dims; i++)
                 bytes *= (size_t)cfg->n[i];
+            //! The recipe of the copies: the same plan on one thread, with child plans of its own.
             if (q)
-            {   /* the copies' recipe: the same plan on one thread, with children of its own */
+            {
                 okq = !est_plan_rn(m, cfg->dims, cfg->n, q, why, sizeof why);
                 if (okq)
                     est_mt_rn(m, 1, q);
             }
+            //! The recipe of the way by groups: the same plan at G threads.
             if (okq && g)
-            {   /* the groups arm's recipe: the same plan at G threads */
+            {
                 okq = !est_plan_rn(m, cfg->dims, cfg->n, g, why, sizeof why);
                 if (okq)
                     est_mt_rn(m, Gn, g);
@@ -887,4 +951,4 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
     return (vfft_plan)h;
 }
 
-#endif /* VFFT_IL_C2C_ESTIMATE_ND_IL_H */
+#endif // VFFT_IL_C2C_ESTIMATE_ND_IL_H

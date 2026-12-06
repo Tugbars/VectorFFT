@@ -1,38 +1,43 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* zttr_avx512.h — ZTT-r's two fused kernels at 8 lanes (the avx512 build).
+/*!
+ * @file zttr_avx512.h
+ * @brief The two kernels of the real ZTURN-T with the fold, at 8 lanes (the AVX-512 build).
  *
- * Included by zttr.h at the avx512 ISA (VFFT_ZTTR_VW == 8), in place of its 4-lane kernels:
- * the plan, the job, the stack entry and the two runs are zttr.h's, and the
- * method is the one its header states. Here the plane is 128-byte
- * [re x8][im x8] blocks (the 8-lane ZTT's), a step takes eight columns, and
- * the twiddle records are the LANE records of isa/avx512/vtw_avx512.h,
- * [c x8][s x8] per leg.
- *
- *   tlfhc  the Hermitian terminator (r2c), R = 4 and 8: the primary oct
- *          (columns k .. k+7) in natural lanes; the partner window REVERSED
- *          as it is assembled, lanes 0..7 = columns L-k, L-k-1, .., L-k-7 =
- *          [B0 A7 A6 .. A1] from block A = (L-k-8 .. L-k-1) and the carried
- *          block B: one two-source permute per plane. The pass discipline is
- *          the 4-lane tlfhc's (pass 1 parks the even and the odd legs' half
- *          DFTs of both windows, pass 2 pairs leg pair m of the primary with
- *          pair R/2-1-m of the partner and untangles). Stores: X[f] and X[m]
- *          each through one two-source permute per zmm, re and im interleaved
- *          (X[m] with the reversal in its index). The run length L of the
- *          last stage is a multiple of 16.
- *   t0h    the fused backward ingest (c2r), R0 = 8 (the 8-lane ZTT's only
- *          natural ingest): four columns (k .. k+3) of every leg and their
- *          mirrors (Ls-k .. Ls-k-3) of the mirror leg per step, the mirror
- *          vector reversed whole by one 128-bit-lane shuffle; the untangle
- *          pointwise at the load edge, its conjugations inside the
- *          alternating add/subtract of a fused multiply by 1; two radix-8
- *          butterflies and the turned block stores of the emitted t0tp bwd
- *          (codelets/zil/avx512/ztt/radix8_z_t0tp_bwd_avx512.c). Sixteen legs
- *          stay in registers: nothing is parked. */
+ * il/real/zttr.h includes it in the AVX-512 build (VFFT_ZTTR_VW == 8), in place of its
+ * kernels of 4 lanes. The plan, the job, the entry that sets the stack and the two runs are
+ * those of that file, and so is the method, which its header describes. Here the plane is
+ * the blocks of 128 bytes of ZTURN-T at 8 lanes (eight real parts, eight imaginary parts),
+ * a step takes eight columns, and the twiddle record of a leg is eight cosines and then
+ * eight sines, as the records of il/isa/avx512/vtw_avx512.h.
+ * @verbatim
+ *   tlfhc  the last forward stage with the fold (R2C), R = 4 and 8. The step columns
+ *          k .. k + 7 keep their order. The mirror columns are reversed as they are put
+ *          together: the lanes 0 .. 7 are the columns L - k, L - k - 1, .., L - k - 7,
+ *          which is [B0 A7 A6 .. A1] from block A (the columns L - k - 8 .. L - k - 1) and
+ *          the carried block B: one permute of two sources for each of the two planes.
+ *          The two passes are those of tlfhc at 4 lanes. Pass 1 keeps the half transforms
+ *          of the even legs and of the odd legs, for both sets of columns. Pass 2 pairs
+ *          the pair m of the step columns with the pair R/2 - 1 - m of the mirror columns,
+ *          and folds. The stores of X[f] and of X[m] each take one permute of two sources
+ *          for a vector, which interleaves the real and the imaginary parts (for X[m],
+ *          with the reversal in its index). The run length L of the last stage is a
+ *          multiple of 16
+ *   t0h    the first backward stage with the fold (C2R), R0 = 8: the only first radix of
+ *          natural order that ZTURN-T has at 8 lanes. A step takes the four columns
+ *          k .. k + 3 of every leg, and their mirrors Ls - k .. Ls - k - 3 of the mirror
+ *          leg; the vector of the mirrors is reversed whole by one shuffle of its 128-bit
+ *          parts. The fold stands at the loads, one pair at a time, and its conjugations
+ *          are inside the alternating add and subtract of a fused multiply by 1. Then
+ *          come two butterflies of radix 8, and the stores of whole blocks of the
+ *          generated backward t0tp (codelets/zil/avx512/ztt). Sixteen legs stay in
+ *          registers: nothing is kept on the stack
+ * @endverbatim
+ */
 #ifndef VFFT_ZTTR_AVX512_H
 #define VFFT_ZTTR_AVX512_H
 
-/* a leg times its record [c x8][s x8] */
+//! Multiplies a split vector by the twiddles of one record: for each lane, cos and then -sin.
 static inline __attribute__((always_inline)) void _zttr_twl(
     const __m512d xr, const __m512d xi, const double *rec, __m512d *yr, __m512d *yi)
 {
@@ -40,8 +45,8 @@ static inline __attribute__((always_inline)) void _zttr_twl(
     *yr = _mm512_fnmadd_pd(xi, sn, _mm512_mul_pd(xr, c));
     *yi = _mm512_fmadd_pd(xr, sn, _mm512_mul_pd(xi, c));
 }
-/* the split DFT4 of (a0, a1, a2, a3): X0 = (a0+a2)+(a1+a3), X2 = (a0+a2)-(a1+a3),
- * X1 = (a0-a2) + (-i)(a1-a3), X3 = (a0-a2) - (-i)(a1-a3) */
+/*! The DFT of four points (a0, a1, a2, a3) on split vectors: X0 = (a0 + a2) + (a1 + a3),
+ *  X2 = (a0 + a2) - (a1 + a3), X1 = (a0 - a2) - i (a1 - a3), X3 = (a0 - a2) + i (a1 - a3). */
 static inline __attribute__((always_inline)) void _zttr_dft4(
     const __m512d *ar, const __m512d *ai, __m512d *xr, __m512d *xi)
 {
@@ -54,19 +59,21 @@ static inline __attribute__((always_inline)) void _zttr_dft4(
     xr[1] = _mm512_add_pd(d02r, d13i); xi[1] = _mm512_sub_pd(d02i, d13r);
     xr[3] = _mm512_sub_pd(d02r, d13i); xi[3] = _mm512_add_pd(d02i, d13r);
 }
-/* W_R^m * (or + i oi) for R = 4, 8 (m < R/2), split form */
+//! Multiplies (orr + i oi) by W_R^m, for R = 4 or 8 and m < R/2, on split vectors.
 static inline __attribute__((always_inline)) void _zttr_wm(
     const int R, const int m, const __m512d orr, const __m512d oi, __m512d *tr, __m512d *ti)
 {
     const __m512d h = _mm512_set1_pd(0.70710678118654757);
     if (m == 0) { *tr = orr; *ti = oi; return; }
-    if (R == 4 || m == 2) { *tr = oi; *ti = _mm512_sub_pd(_mm512_setzero_pd(), orr); return; }   /* -i */
+    //! m = R/4: times -i.
+    if (R == 4 || m == 2) { *tr = oi; *ti = _mm512_sub_pd(_mm512_setzero_pd(), orr); return; }
     if (m == 1) { *tr = _mm512_mul_pd(_mm512_add_pd(orr, oi), h); *ti = _mm512_mul_pd(_mm512_sub_pd(oi, orr), h); return; }
-    /* m == 3: (-1 - i)/sqrt2 */
+    //! m = 3: times (-1 - i) / sqrt 2.
     *tr = _mm512_mul_pd(_mm512_sub_pd(oi, orr), h);
     *ti = _mm512_mul_pd(_mm512_sub_pd(_mm512_setzero_pd(), _mm512_add_pd(orr, oi)), h);
 }
-/* the half DFTs of one parity's legs x[0 .. R/2-1] */
+/*! The half transform of the legs of one parity, x[0 .. R/2 - 1]: of 2 points at R = 4, and
+ *  of 4 points at R = 8. */
 static inline __attribute__((always_inline)) void _zttr_half(
     const int R, const __m512d *xr, const __m512d *xi, __m512d *Yr, __m512d *Yi)
 {
@@ -78,19 +85,19 @@ static inline __attribute__((always_inline)) void _zttr_half(
     else _zttr_dft4(xr, xi, Yr, Yi);
 }
 
-/* ── the terminator (tlfhc), one body per radix ── */
+//! The last forward stage with the fold (tlfhc): one body for each radix.
 #define ZTTR_TLFHC_BODY(RR)                                                                               \
 static __attribute__((noinline)) void _zttr_tlfhc##RR(const _zttr_job_t *jb, const double *W, double *X)  \
 {                                                                                                         \
     enum { R = RR, H = RR / 2 };                                                                          \
     const vfft_zttr_plan_t *const p = jb->p;                                                              \
     const long L = p->L;                                                                                  \
-    const long c0 = jb->lo ? L - jb->lo : 0;            /* the range's first mirror column (column L is column 0) */\
-    const double *const ein = jb->edge;                 /* a range's last partner block, from the snapshot */\
+    const long c0 = jb->lo ? L - jb->lo : 0; /* the first mirror column of the range (column L is column 0) */      \
+    const double *const ein = jb->edge; /* the last block of mirror columns of a range, from the copy */     \
     const size_t M = (size_t)p->M;                                                                        \
     const double *affS = p->affS3, *affC = p->affC3;                                                      \
     double *const cen = jb->cen;                                                                          \
-    double raw[48 * R + 8];                             /* the parking and the carry, aligned by hand */  \
+    double raw[48 * R + 8]; /* what is kept on the stack and the carried blocks, aligned by hand */       \
     double *const SP = (double *)(((uintptr_t)raw + 63u) & ~(uintptr_t)63u);                              \
     double *const SW = SP + 16 * R;                                                                       \
     double *const CR = SW + 16 * R;                                                                       \
@@ -99,8 +106,8 @@ static __attribute__((noinline)) void _zttr_tlfhc##RR(const _zttr_job_t *jb, con
     const __m512i FHI = _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15);      /*             the lanes 4..7 */\
     const __m512i MLO = _mm512_setr_epi64(7, 15, 6, 14, 5, 13, 4, 12);      /* the lanes 7..4, reversed   */\
     const __m512i MHI = _mm512_setr_epi64(3, 11, 2, 10, 1, 9, 0, 8);        /* the lanes 3..0             */\
-    const int pf = (W != X);        /* the plane mode: X went cold under W, prefetch its lines */        \
-    if (jb->mode & 1) { /* the centre column L/2: lane 0 of the oct k = L/2, its partner lane 0 of leg R-1-r */\
+    const int pf = (W != X); /* W is a plane apart: X has left the cache, and its lines are prefetched */ \
+    if (jb->mode & 1) { /* the centre column L/2: lane 0 of the step k = L/2, with lane 0 of leg R-1-r */      \
         const double *twr = p->twr3 + (size_t)(L / 16) * (size_t)(R - 1) * 16u;                           \
         __m512d Er[H], Ei[H], Or[H], Oi[H], Pr[R], Pi[R];                                                 \
         ZTTR_UNROLL for (int par = 0; par < 2; par++)                                                     \
@@ -137,7 +144,7 @@ static __attribute__((noinline)) void _zttr_tlfhc##RR(const _zttr_job_t *jb, con
         }                                                                                                 \
     }                                                                                                     \
     ZTTR_UNROLL for (int r = 0; r < R; r++)                                                               \
-    {   /* the carry's start: lane 0 of the block at the first mirror column */                           \
+    { /* the carry starts as lane 0 of the block at the first mirror column */                            \
         if (jb->carry)                                                                                    \
         {                                                                                                 \
             _mm512_store_pd(CR + 16 * r, _mm512_loadu_pd(jb->carry + 16 * r));                            \
@@ -158,7 +165,7 @@ static __attribute__((noinline)) void _zttr_tlfhc##RR(const _zttr_job_t *jb, con
         const double *twp = p->twp3 + (size_t)q * (size_t)(R - 1) * 16u;                                  \
         if (pf)                                                                                           \
             ZTTR_UNROLL for (int r = 0; r < R; r++)                                                       \
-            {   /* four windows ahead: the primary's two lines, the partner's two */                      \
+            { /* four steps ahead: two lines of the step columns, two of the mirror columns */            \
                 const double *xf = X + 2 * ((ptrdiff_t)r * L + (k + 32));                                 \
                 const double *xm = X + 2 * ((ptrdiff_t)r * L + (L - k - 40));                             \
                 _mm_prefetch((const char *)xf, _MM_HINT_T0);                                              \
@@ -166,7 +173,8 @@ static __attribute__((noinline)) void _zttr_tlfhc##RR(const _zttr_job_t *jb, con
                 _mm_prefetch((const char *)xm, _MM_HINT_T0);                                              \
                 _mm_prefetch((const char *)(xm + 8), _MM_HINT_T0);                                        \
             }                                                                                             \
-        /* pass 1, the partner window reversed [B0 A7 .. A1]: the even legs' half DFT parked, then the odd legs' */\
+        /* pass 1, the mirror columns reversed [B0 A7 .. A1]: the half transform of the                            \
+         * even legs is kept, and then that of the odd legs */                                                     \
         ZTTR_UNROLL for (int par = 0; par < 2; par++)                                                     \
         {                                                                                                 \
             __m512d xr[H], xi[H], Yr[H], Yi[H];                                                           \
@@ -189,7 +197,8 @@ static __attribute__((noinline)) void _zttr_tlfhc##RR(const _zttr_job_t *jb, con
                 _mm512_store_pd(SW + 32 * m + 16 * par + 8, Yi[m]);                                       \
             }                                                                                             \
         }                                                                                                 \
-        /* pass 1, the primary oct, natural lanes: the even legs' half DFT parked, then the odd legs' */ \
+        /* pass 1, the step columns, lanes in order: the half transform of the even legs is              \
+         * kept, and then that of the odd legs */                                                        \
         ZTTR_UNROLL for (int par = 0; par < 2; par++)                                                     \
         {                                                                                                 \
             __m512d xr[H], xi[H], Yr[H], Yi[H];                                                           \
@@ -208,7 +217,7 @@ static __attribute__((noinline)) void _zttr_tlfhc##RR(const _zttr_job_t *jb, con
                 _mm512_store_pd(SP + 32 * m + 16 * par + 8, Yi[m]);                                       \
             }                                                                                             \
         }                                                                                                 \
-        /* pass 2: pair m of the primary with pair R/2-1-m of the partner */                              \
+        /* pass 2: the pair m of the step columns with the pair R/2-1-m of the mirror columns */          \
         ZTTR_UNROLL for (int m = 0; m < H; m++)                                                           \
         {                                                                                                 \
             const int mp = H - 1 - m;                                                                     \
@@ -254,10 +263,11 @@ ZTTR_TLFHC_BODY(4)
 ZTTR_TLFHC_BODY(8)
 #undef ZTTR_TLFHC_BODY
 
-/* ── the fused backward ingest (t0h), R0 = 8 ── */
+//! The first backward stage with the fold (t0h), R0 = 8.
 
-/* the untangle of four pairs (X[n+i], X[M-n-i]): F = X[n ..], Mv = the mirrors in F's order, unconjugated;
- * t = F - conj(M), e = F + conj(M), cy = t (sin, -cos); Zhat[n+i] = e - cy, Zhat[M-n-i] = conj(e + cy) */
+/*! The backward fold of four pairs (X[n+i], X[M-n-i]). F holds X[n ..], and Mv holds the
+ *  mirrors in the order of F, not conjugated. With t = F - conj(Mv), e = F + conj(Mv) and
+ *  cy = t (sin, -cos): Zh[n+i] = e - cy goes to zf, and Zh[M-n-i] = conj(e + cy) to zm. */
 static inline __attribute__((always_inline)) void _zttr_unt_bwd(
     const __m512d F, const __m512d Mv, const __m512d wr, const __m512d wi, __m512d *zf, __m512d *zm)
 {
@@ -268,8 +278,9 @@ static inline __attribute__((always_inline)) void _zttr_unt_bwd(
     *zf = _mm512_sub_pd(e, cy);
     *zm = _mm512_fmsubadd_pd(e, PM, cy);
 }
-/* the backward radix-8 butterfly on interleaved four-column vectors, as the emitted t0tp bwd (conjugate
- * roots: the rotation is +i); E[m] = output 2m, O[m] = output 2m+1 */
+/*! The backward butterfly of radix 8 on interleaved vectors of four columns, as the generated
+ *  backward t0tp. The roots are conjugated: the rotation is by +i. E[m] is the output 2m,
+ *  and O[m] is the output 2m + 1. */
 static inline __attribute__((always_inline)) void _zttr_bf8b(const __m512d *a, __m512d *E, __m512d *O)
 {
     const __m512d pim = _mm512_setr_pd(-0.0, 0.0, -0.0, 0.0, -0.0, 0.0, -0.0, 0.0);
@@ -295,8 +306,8 @@ static inline __attribute__((always_inline)) void _zttr_bf8b(const __m512d *a, _
     O[0] = _mm512_add_pd(o0, o2); O[2] = _mm512_sub_pd(o0, o2);
     O[1] = _mm512_add_pd(o1, orr); O[3] = _mm512_sub_pd(o1, orr);
 }
-/* the run stores: the eight outputs of the four columns in the vectors' slots 0..3 -> one [re x8][im x8]
- * block per column (p0..p3; NULL skips a column) */
+/*! Stores the eight outputs of four columns, which are in the slots 0 .. 3 of the vectors, as
+ *  one split block for each column (p0 .. p3). A pointer that is NULL skips its column. */
 static inline __attribute__((always_inline)) void _zttr_blk_store(
     const __m512d *E, const __m512d *O, double *p0, double *p1, double *p2, double *p3)
 {
@@ -315,8 +326,8 @@ static inline __attribute__((always_inline)) void _zttr_blk_store(
     if (p2) { _mm512_storeu_pd(p2, _mm512_shuffle_f64x2(x0, x4, 0xEE)); _mm512_storeu_pd(p2 + 8, _mm512_shuffle_f64x2(x1, x5, 0xEE)); }
     if (p3) { _mm512_storeu_pd(p3, _mm512_shuffle_f64x2(x2, x6, 0xEE)); _mm512_storeu_pd(p3 + 8, _mm512_shuffle_f64x2(x3, x7, 0xEE)); }
 }
-/* the legs of the column quad at k: z[j] = Zhat of (leg j, columns k .. k+3), m[j] = Zhat of (leg j, columns
- * Ls-k, Ls-k-1, Ls-k-2, Ls-k-3) */
+/* The legs of the four columns at k: z[j] is Zh of (leg j, columns k .. k + 3), and m[j] is
+ * Zh of (leg j, columns Ls - k, Ls - k - 1, Ls - k - 2, Ls - k - 3). */
 #define ZTTR_T0H_LEGS(k)                                                                                  \
     ZTTR_UNROLL for (int j = 0; j < R; j++)                                                               \
     {                                                                                                     \
@@ -327,9 +338,10 @@ static inline __attribute__((always_inline)) void _zttr_blk_store(
         if ((k) == 0 && j == 0) { F = _mm512_maskz_mov_pd(0xFD, F); Mv = _mm512_maskz_mov_pd(0xFD, Mv); } /* X[0], X[M] real */\
         _zttr_unt_bwd(F, Mv, _mm512_loadu_pd(SB + 2 * n), _mm512_loadu_pd(CB + 2 * n), &z[j], &m[R - 1 - j]); \
     }
+//! t0h of radix 8: the steps [lo, hi) of a job, from the half spectrum X to the plane W.
 static __attribute__((noinline)) void _zttr_t0h8(const _zttr_job_t *jb, const double *X, double *W)
 {
-    enum { R = 8, BLK = 16 };                         /* doubles per column run */
+    enum { R = 8, BLK = 16 }; //! BLK: the doubles of the run of one column
     const vfft_zttr_plan_t *const p = jb->p;
     const size_t Ls = (size_t)p->zt->ncol;
     const size_t *rb = p->zt->rb;
@@ -344,9 +356,10 @@ static __attribute__((noinline)) void _zttr_t0h8(const _zttr_job_t *jb, const do
         _zttr_blk_store(E, O, k ? W + BLK * rb[Ls - k] : NULL, W + BLK * rb[Ls - k - 1], W + BLK * rb[Ls - k - 2],
                         W + BLK * rb[Ls - k - 3]);
     }
+    /* The centre column Ls/2: it pairs with column Ls/2 of the mirror leg. The columns after
+     * it in the vector were stored by the loop as mirrors, and are left alone. */
     if (jb->mode & 2)
-    {   /* the centre column Ls/2: its partner is column Ls/2 of the mirror leg; the columns after it in the
-         * vector were stored by the loop as mirrors and are left alone */
+    {
         __m512d z[R], m[R], E[4], O[4];
         const size_t k = Ls / 2;
         ZTTR_T0H_LEGS(k)
@@ -357,4 +370,4 @@ static __attribute__((noinline)) void _zttr_t0h8(const _zttr_job_t *jb, const do
 }
 #undef ZTTR_T0H_LEGS
 
-#endif /* VFFT_ZTTR_AVX512_H */
+#endif // VFFT_ZTTR_AVX512_H

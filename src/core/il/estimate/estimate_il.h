@@ -1,33 +1,42 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* estimate_il.h — THE ESTIMATE: the plan of a 1D interleaved c2c transform chosen by formulas,
- * with nothing measured (VFFT_FLAG_ESTIMATE, include/vfft.h).
+/*!
+ * @file estimate_il.h
+ * @brief The estimate: the plan of a 1D interleaved complex transform chosen by formulas, with
+ *        nothing measured (VFFT_FLAG_ESTIMATE, include/vfft.h).
  *
- * A planning method the caller selects, never a fallback. From N, the request and this machine's
- * cache sizes, est_plan_1d computes the row a race would have banked for the cell: the route and
- * every parameter of it (the recipe). est_put_rows writes that recipe as rows, with the store's own
- * writers, into a store the build holds in memory (il/estimate/c2c_estimate_il.h); the door's replay of
- * a banked verdict then builds the plan. No wisdom store is read or written.
+ * The estimate is a planning method that the caller selects; no other create falls back to
+ * it. From N, the request and the cache sizes of this machine, est_plan_1d computes what a
+ * race would have recorded on the row of the request: the engine, and every parameter of it.
+ * The code calls that the recipe. est_put_rows writes the recipe as rows, through the
+ * writers of the store, into a store that the create holds in memory only
+ * (il/estimate/c2c_estimate_il.h). The create then builds the plan from those rows, as it
+ * builds any plan from a stored row. No store of the library is read or written.
  *
- * SCOPE: one 1D interleaved c2c transform (howmany 1), either order, either placement, any thread
- * count; a contiguous batch of them is that transform's plan, run once per transform on one thread, and
- * on T threads either way est_batch_whole picks (c2c_estimate_il.h, est__batch_one). The front door
- * refuses every other request under the flag (vfft_api.h).
+ * What this file plans: one 1D interleaved complex transform, in either order, in either
+ * placement, at any thread count. A contiguous batch of them runs the plan of that one
+ * transform: on one thread once for each transform, and on T threads in the way that
+ * est_batch_whole chooses (est__batch_one in il/estimate/c2c_estimate_il.h). The other
+ * requests of the estimate are planned in the other files of il/estimate/.
  *
- * THE FORMULAS ARE PURE: est_plan_1d reads the machine and the request only -- no clock, no store,
- * no allocation. The facts they need are the library's own: the radix lists of the IL registry
- * (VFFT_IL_*_RADICES), the bands and ceilings of ztt.h, k1_fourstep_band.h and policy_il.h, the tile
- * laws of ztt.h, the chain3 seed of il2p.h. A law or a table that lives inside an engine's or the
- * planner's function body is mirrored here with its source. The build's pre-flight runs the door's
- * own constructors on the recipe before the door sees it, so a recipe a registry change broke is
- * refused there, never raced.
+ * The formulas are pure. est_plan_1d reads the machine and the request, and nothing else: no
+ * clock, no store, no allocation. The facts that the formulas need are those of the
+ * library: the lists of the radices of the kernels (VFFT_IL_*_RADICES); the ranges and the
+ * limits of il/rank1/ztt.h, il/rank1/k1_fourstep_band.h and il/planning/policy_il.h; the
+ * rule of the tile widths of il/rank1/ztt.h; and the default three-stage chain of
+ * il/rank1/il2p.h. Where a rule or a table stands inside the body of a function of an
+ * engine or of the planner, it is repeated here, and its source is named. Before the plan
+ * is built, the estimate create runs the constructors of the engines on the recipe: a
+ * recipe that a change of the kernel lists has broken is refused there, and never raced.
  *
- * A T > 1 request keeps the route of T = 1 and adds the threaded arm; the arms are the rules the
- * raced rows follow at T = 8, used at every T > 1.
+ * A request for T > 1 threads keeps the engine of one thread, and adds its threaded form.
+ * The rules of the threaded forms follow the rows that races record at 8 threads, and they
+ * are used at every T > 1.
  *
- * POSITION IN vfft.c: after the IL engines, the K=1 planner, the four-step and the store's row
- * writers (vw2_oop_bank_k1_il, vw2_prime_method_bank, _k1fs_child_keys); c2c_estimate_il.h
- * includes it. */
+ * vfft.c reaches this file after the interleaved engines, the planner of one transform, the
+ * four-step, and the writers of the rows of the store (vw2_oop_bank_k1_il,
+ * vw2_prime_method_bank, _k1fs_child_keys). il/estimate/c2c_estimate_il.h includes it.
+ */
 #ifndef VFFT_IL_ESTIMATE_IL_H
 #define VFFT_IL_ESTIMATE_IL_H
 
@@ -36,124 +45,152 @@
 #include <stdio.h>
 #include <string.h>
 
-/* ── the machine, the request, the recipe ───────────────────────────────── */
+//! The machine, the request and the recipe.
 
-/* The machine the formulas plan for, read once per create (_vfft_create_estimate). */
+//! The machine that the formulas plan for; read once for each create (_vfft_create_estimate).
 typedef struct est_machine_s
 {
-    int lanes;  /* VFFT_IL_VW (il/isa/il_isa.h): the formulas follow this build's laws, so
-                 * est_plan_1d refuses any other count */
-    long l1d;   /* bytes, vfft_cpu_l1d_bytes() (cpu_cache.h:560): the P-core's L1d */
-    long l2;    /* bytes, vfft_cpu_l2_bytes() (cpu_cache.h:564): the four-step's band width */
-    long l3;    /* bytes, vfft_cpu_l3_bytes() (cpu_cache.h:569), shared, 0 = not reported: the
-                 * threaded four-step's super-band and the 3D strips rule (estimate_nd_il.h) */
-    int cores;  /* vfft_topology()->ncores: reported, no rule reads it */
-    int l1d_ways; /* vfft_cpu_l1d_ways() (cpu_cache.h:564), 0 = not reported: the column chain's L1d set
-                   * rule and first radix (est__l1_ways, est_col_lead, estimate_nd_il.h) */
+    /*! VFFT_IL_VW (il/isa/il_isa.h). The formulas follow the rules of this build, so
+     *  est_plan_1d refuses any other count. */
+    int lanes;
+    long l1d;  //!< bytes, vfft_cpu_l1d_bytes(): the L1 data cache of a P-core
+    long l2;   //!< bytes, vfft_cpu_l2_bytes(): the band width of the four-step
+    /*! Bytes, vfft_cpu_l3_bytes(); shared; 0 when it is not reported. It sets the super-band
+     *  of the threaded four-step, and the rule of the strips
+     *  at rank 3 (il/estimate/estimate_nd_il.h). */
+    long l3;
+    int cores; //!< vfft_topology()->ncores; reported only: no rule reads it
+    /*! vfft_cpu_l1d_ways(); 0 when it is not reported. It is for the rule of the sets of the
+     *  L1 cache of a column chain, and for the first radix of that chain (est__l1_ways
+     *  and est_col_lead in il/estimate/estimate_nd_il.h). */
+    int l1d_ways;
 } est_machine_t;
 
-/* The request: the row's key. The values are the public enums' (include/vfft.h). */
+/*! The request, which is the key of the row. The values are those of
+ *  the public enums (include/vfft.h). */
 typedef struct est_request_s
 {
-    int N;          /* vfft_config_t.n[0] */
-    int transform;  /* VFFT_C2C; est_plan_1d refuses any other */
-    int order;      /* VFFT_ORDER_NATURAL | VFFT_ORDER_SCRAMBLED -> ord=nat | scr */
-    int placement;  /* VFFT_PLACEMENT_OUT | VFFT_PLACEMENT_IN -> place=oop | ip */
-    int nthreads;   /* T; 0 or 1 = one thread -> nthreads=T on a T > 1 row */
-    size_t howmany; /* K transforms of a contiguous batch; 0 or 1 = one -> q=K on the batch's own row */
+    int N;         //!< vfft_config_t.n[0]
+    int transform; //!< VFFT_C2C; est_plan_1d refuses any other
+    int order;     //!< natural or scrambled: ord=nat or ord=scr on the row
+    int placement; //!< out of place or in place: place=oop or place=ip
+    int nthreads;  //!< T; 0 or 1 is one thread; nthreads=T on a row of T > 1
+    //! The K transforms of a contiguous batch; 0 or 1 is one. q=K on the row of the batch itself.
+    size_t howmany;
 } est_request_t;
 
-/* The recipe: the c2c K=1 row's payload, each field named as the record names it
- * (vfft_oop_il_entry_t, wisdom2_oop_il.h:24-49), row tokens in [brackets]. Zero = absent. */
+/*! The recipe: what the row of a 1D complex plan holds. Each field has the name that the
+ *  record of the store gives it (vfft_oop_il_entry_t in il/wisdom/wisdom2_oop_il.h); the
+ *  token of the row is in [brackets]. Zero means absent. */
 typedef struct est_recipe_s
 {
-    int k1_il_route;               /* [il_route] VFFT_K1_IL_* (common/abi/route_ids.h): MONO, 2P_PURE,
-                                    * CHAIN3, FLAT, ZTT, FS, PRIME */
-    int il_R1, il_R2;              /* [il_pair] the pair, mid R1 x leaf R2; chain3 (A B) x leaf, as the
-                                    * planner banks it (dp_planner_il.h:2219-2221); the four-step its
-                                    * one-thread split N1 x N2 */
-    int il_c3[3];                  /* [il_chain] chain3 {leaf, A, B} */
-    int il_fl[VFFT_ILFD_MAX_K];    /* [il_flat] the flat DIT's chain, leaf first */
+    /*! [il_route] The engine, VFFT_K1_IL_* (common/abi/route_ids.h): MONO, 2P_PURE, CHAIN3,
+     *  FLAT, ZTT, FS or PRIME. */
+    int k1_il_route;
+    /*! [il_pair] The pair: R1 is the second pass, and R2 the first. The three-stage chain:
+     *  R1 = A B and R2 is its first pass, as the planner records it
+     *  (il/planning/dp_planner_il.h). The four-step: its split N1 x N2 on one thread. */
+    int il_R1, il_R2;
+    int il_c3[3];               //!< [il_chain] the three-stage chain: {R2, A, B}
+    int il_fl[VFFT_ILFD_MAX_K]; //!< [il_flat] the flat chain, first stage first
     int il_fl_n;
-    char il_flf[24];               /* [il_forms] the forms of stages 1..K-1, t|m|n|o '.'-joined;
-                                    * "" = the create's defaults */
-    int il_tw;                     /* [il_tw] flat: a stage's block span; ZTURN-T: the tile;
-                                    * 0 = untiled */
-    int il_rd[VFFT_ILRD_MAX_NST];  /* [il_rd] flat, one thread: the Rader stage's inner chain at p - 1
-                                    * (est_rader_window); il_rd_n = 0: the engine's own pick and width */
+    /*! [il_forms] The kernel forms of the stages 1 .. K - 1: t, m, n or o, joined by '.'.
+     *  Empty: the defaults of the create. */
+    char il_flf[24];
+    //! [il_tw] Flat chain: the block span of a stage. ZTURN-T: the tile width. 0: no tiles.
+    int il_tw;
+    /*! [il_rd] The flat chain on one thread: the inner chain of the Rader stage, at p - 1
+     *  (est_rader_window). With il_rd_n = 0 the engine chooses the chain and the width. */
+    int il_rd[VFFT_ILRD_MAX_NST];
     int il_rd_n;
-    int il_rdw;                    /* [il_rdw] its window in columns */
-    int il_zt[VFFT_ZTT_MAX_NF];    /* [il_ztt] ZTURN-T's chain; the threaded four-step's super-band
-                                    * chain [il_mtsb] */
+    int il_rdw;                 //!< [il_rdw] the window of that stage, in columns
+    /*! [il_ztt] The chain of ZTURN-T. For the threaded four-step: the chain of
+     *  its super-band form [il_mtsb]. */
+    int il_zt[VFFT_ZTT_MAX_NF];
     int il_zt_n;
-    int il_kv;                     /* [il_kv] the forward forms, always written (il_kv_raced = 1):
-                                    * pair mid | leaf<<4, chain3 A | B<<4 | leaf<<8, else 0 */
-    int il_bkv;                    /* [il_kv] of the dir=bwd row: a pair's or chain3's backward
-                                    * forms (pair mid | leaf<<4, chain3 leaf<<8) */
-    int il_mt;                     /* [il_mt] T > 1. Flat, ZTURN-T, prime: the threaded arm, 0 serial,
-                                    * 1 BLOCKS, 2 TILES (k1_commit.h:1317, 1397, 1448). The
-                                    * four-step: the threaded split's N1 (k1_commit.h:1543-1551) */
-    int il_mt_tw;                  /* [il_mt_tw] T > 1, the TILES arm's width: the flat's; ZTURN-T's (its one-thread
-                                    * tile, or the span an untiled chain takes at T) */
-    char fs[4096];                 /* the four-step's 2D child as the 2D row's tokens, fs_*, with its row
-                                    * plan at N2 as fs_row_* and that plan's backward twin as
-                                    * fs_row_bwd_*: the four-step route's child, or the prime cell's
-                                    * four-step inner's */
-    char fs_t[4096];               /* T > 1, the prime cell's four-step inner: its child at T, the T row's fs_*
-                                    * (k1_commit.h _ilprime_create_banked builds the inner at T from the row at
-                                    * T, its child's rows keyed at T); fs stays the one-thread child, the method
-                                    * row's */
+    /*! [il_kv] The kernel forms of the forward plan; always written (il_kv_raced = 1). The
+     *  pair: second pass | first pass << 4. The three-stage chain: A | B << 4 | first pass
+     *  << 8. Else 0. */
+    int il_kv;
+    /*! [il_kv] of the row dir=bwd: the backward forms of a pair (second pass | first pass << 4)
+     *  or of a three-stage chain (first pass << 8). */
+    int il_bkv;
+    /*! [il_mt] T > 1. The flat chain, ZTURN-T and the prime engine: the threaded form, 0
+     *  serial, 1 blocks, 2 tiles (il/rank1/k1_commit.h). The four-step: the N1 of
+     *  its split at T. */
+    int il_mt;
+    /*! [il_mt_tw] T > 1, the width of the form by tiles: that of the flat chain; for ZTURN-T,
+     *  its tile width on one thread, or the span that a chain without tiles takes at T. */
+    int il_mt_tw;
+    /*! The 2D child of the four-step, as the tokens of its 2D row (fs_), with its row plan at
+     *  N2 as fs_row_ and the backward companion of that plan as fs_row_bwd_. It is the child
+     *  of a four-step plan, or of the four-step inner plan of the prime engine. */
+    char fs[4096];
+    /*! T > 1, the four-step inner plan of the prime engine: its child at T, as the fs_ tokens
+     *  of the row of T. _ilprime_create_banked (il/rank1/k1_commit.h) builds the inner plan
+     *  at T from the row of T, with the rows of its child under the keys of T. fs stays the
+     *  child of one thread, for the row of the method. */
+    char fs_t[4096];
+    /*! The row of the method of the prime engine (vw2_prime_method_bank in
+     *  il/wisdom/wisdom2_oop_il.h). The row of the engine
+     *  itself says il_route=prime il_kv=0. */
     struct
     {
-        int method;                /* [eng=rader|bluestein] 1 Rader, 2 Bluestein */
-        char in_kind[8];           /* [in] 2p | 3p | ztt | fs */
-        char in_shape[64];         /* [in_sh] R1.R2 | R2.A.B | the ZTURN-T chain | N1.N2 */
-        int in_tw;                 /* [in_tw] the ZTURN-T inner's tile, 0 = untiled */
-    } prime;                       /* the prime cell's method row (vw2_prime_method_bank,
-                                    * wisdom2_oop_il.h:554); its route row says il_route=prime il_kv=0 */
-    int tcmt;                      /* [tcmt] the batch's own row (eng=tcb, q=K, nthreads=T), a batch on T threads whose
-                                    * plan has copies (not the four-step): 1 whole transforms per thread,
-                                    * 0 all threads on each transform (est_batch_whole) */
+        int method;             //!< [eng=rader|bluestein] 1 Rader, 2 Bluestein
+        char in_kind[8];        //!< [in] 2p, 3p, ztt or fs
+        char in_shape[64];      //!< [in_sh] R1.R2, R2.A.B, a chain of ZTURN-T, or N1.N2
+        int in_tw;              //!< [in_tw] the tile width of an inner ZTURN-T; 0: no tiles
+    } prime;
+    /*! [tcmt] The row of the batch itself (eng=tcb, q=K, nthreads=T): a batch on T threads
+     *  whose plan can be copied (every engine but the four-step). 1: whole transforms for
+     *  each thread. 0: all the threads on each transform (est_batch_whole). */
+    int tcmt;
 } est_recipe_t;
 
-/* ── code facts ─────────────────────────────────────────────────────────── */
+//! Facts of the code.
 
 #define EST__R(R) R,
-/* the solo kernels, the MONO route's lengths (il_solo_registry.h:38) */
+//! The lengths of the one-kernel transform, the engine MONO (il/isa/il_solo_registry.h).
 static const int est_n1_list[] = { VFFT_IL_N1_PAIR_RADICES(EST__R) };
-/* the pair's radices: the leaf resolver's list, which the planner's pair and chain3 enumerators draw
- * from (dp_planner_il.h:1587, 1689); the mid and the chain3 mids have the same list
- * (VFFT_IL_T2_PAIR_RADICES, VFFT_IL_T2TG_BWD_RADICES) */
+/*! The radices of the pair: the list of the kernels of its first pass, from which the planner
+ *  lists the pairs and the three-stage chains (il/planning/dp_planner_il.h). The second
+ *  pass, and the later stages of a three-stage chain, have the
+ *  same list (VFFT_IL_T2_PAIR_RADICES, VFFT_IL_T2TG_BWD_RADICES). */
 static const int est_pair_list[] = { VFFT_IL_N1T_PAIR_RADICES(EST__R) };
-/* the odd-composite Cooley-Tukey twins, form 5, by slot (il2p.h:786-800, 842-856, 916-923, 950-957) */
+/*! The kernels of form 5, the Cooley-Tukey form of an odd composite radix, by pass
+ *  and by direction (il/rank1/il2p.h). */
 static const int est_ct_mid_fwd[] = { VFFT_IL_T2_CT_FWD_RADICES(EST__R) };
 static const int est_ct_leaf_fwd[] = { VFFT_IL_N1T_CT_FWD_RADICES(EST__R) };
 static const int est_ct_mid_bwd[] = { VFFT_IL_T2T_CT_BWD_RADICES(EST__R) };
 static const int est_ct_leaf_bwd[] = { VFFT_IL_N1_CT_BWD_RADICES(EST__R) };
 #undef EST__R
-/* the pair list's primes from 23 up: a pair or chain3 keeps such a radix out of the leaf */
+/*! The primes of the pair list from 23 up: a pair or a three-stage chain never takes one
+ *  as its first pass. */
 static const int est_large_list[] = { 23, 29, 31, 37, 41, 43, 47 };
-/* THE SPILLING RADICES (2026-10-26, the owner): AVX2's 16 YMM registers hold a butterfly up to about
- * radix 16; an odd composite radix above EST_ODD_SPLIT_MAX (21, 25, 27, ... 63) spills in its direct
- * (conjugate-pair) kernel, and the estimate names that kernel nowhere: the solo kernel, the four-step
- * column chain, the Rader stage's inner chain and a convolution inner's pair take the split instead
- * (25 -> 5.5, 27 -> 9.3, 21 -> 7.3). The pair and chain3 slots keep them as the odd-composite
- * Cooley-Tukey twin (form 5, est_nib_fwd), which the planner's race picks at 482 of 490 such slots
- * of the store. The primes 17-47 have no split and stay; the powers of two are another question
- * (docs/roadmap/codelet_radix_sunset.md). The radices and the measurements:
- * docs/roadmap/codelet_trim_odd_radices.md. */
+/*! The largest radix whose direct kernel does not spill. The 16 YMM registers of AVX2 hold a
+ *  butterfly up to about radix 16. An odd composite radix above this (21, 25, 27, .., 63)
+ *  spills in its direct kernel, the one on conjugate pairs, and the estimate never names
+ *  that kernel. The one-kernel transform, the column chain of the four-step, the inner
+ *  chain of the Rader stage and the pair of an inner plan of a convolution take such a
+ *  radix as two (25 as 5.5, 27 as 9.3, 21 as 7.3). The pair and the three-stage chain keep
+ *  it, in form 5 (est_nib_fwd), which the races of the planner choose at almost every such
+ *  pass. The primes 17 to 47 cannot be split, and stay. */
 #define EST_ODD_SPLIT_MAX 16
+//! Tells whether the direct kernel of R spills: an odd composite above EST_ODD_SPLIT_MAX.
 static inline int est_radix_spills(int R) { return R > EST_ODD_SPLIT_MAX && (R & 1) && !vfft_is_prime(R); }
-/* the 2D tier's column pool, its odd radices in the enumerator's order (policy_il.h) */
 #define EST__R(R) R,
+/*! The odd radices of the column chains of a 2D plan, in the order
+ *  of their list (il/planning/policy_il.h). */
 static const int est_odd2d[] = { VFFT_IL2D_COL_ODD_RADICES(EST__R) };
 #undef EST__R
-/* the ZTURN-T tile range: the planner's tile widths (policy_il.h VFFT_ZTT_TILE_LADDER) */
+/*! The range of the tile widths of ZTURN-T: the widths that the planner
+ *  tries (VFFT_ZTT_TILE_LADDER in il/planning/policy_il.h). */
 #define EST_ZTT_TILE_LO VFFT_ZTT_TILE_LADDER[0]
 #define EST_ZTT_TILE_HI VFFT_ZTT_TILE_LADDER[VFFT_ZTT_TILE_LADDER_N - 1]
 
-#define EST_NELEM(a) ((int)(sizeof(a) / sizeof((a)[0])))
+#define EST_NELEM(a) ((int)(sizeof(a) / sizeof((a)[0]))) //!< the count of a list
 
+//! Tells whether R is in a list of n radices.
 static inline int est_in(const int *list, int n, long long R)
 {
     int i;
@@ -163,15 +200,18 @@ static inline int est_in(const int *list, int n, long long R)
     return 0;
 }
 
-/* ── small arithmetic ───────────────────────────────────────────────────── */
+//! Small arithmetic.
 
+//! Tells whether n is a power of two.
 static inline int est_is_pow2(long long n) { return n > 0 && (n & (n - 1)) == 0; }
+//! floor(log2(n)).
 static inline int est_lg(long long n)
 {
     int k = 0;
     while (n > 1) { n >>= 1; k++; }
     return k;
 }
+//! The exponent of 2 in n.
 static inline int est_v2(long long n)
 {
     int a = 0;
@@ -179,7 +219,7 @@ static inline int est_v2(long long n)
     while ((n & 1) == 0) { n >>= 1; a++; }
     return a;
 }
-/* the largest prime factor; 1 for n < 2 */
+//! The largest prime factor of n; 1 for n < 2.
 static inline long long est_lpf(long long n)
 {
     long long d, best = 1;
@@ -188,13 +228,14 @@ static inline long long est_lpf(long long n)
         while (n % d == 0) { best = d; n /= d; }
     return n > 1 ? n : best;
 }
-/* 2^n in the fewest stages over {8, 4}: ceil(n/3) stages, f of them radix 4 (n >= 2) */
+//! 2^n in the fewest stages of radix 8 and 4: ceil(n / 3) stages, *f4 of them of radix 4 (n >= 2).
 static inline void est_mincounts(int n, int *e8, int *f4)
 {
     const int k = (n + 2) / 3, f = 3 * k - n;
     *e8 = k - f;
     *f4 = f;
 }
+//! The product of a chain.
 static inline long long est_prod(const int *c, int n)
 {
     long long p = 1;
@@ -203,14 +244,18 @@ static inline long long est_prod(const int *c, int n)
     return p;
 }
 
-/* ── text ───────────────────────────────────────────────────────────────── */
+//! Text.
 
-typedef struct { char *b; size_t cap, len; } est_sb_t;   /* len counts what would be written */
+/*! A text in a buffer of a fixed size. len counts what would have been written, so a text
+ *  that did not fit can be told from one that did. */
+typedef struct { char *b; size_t cap, len; } est_sb_t;
+//! Starts an empty text in b.
 static inline void est_sb_init(est_sb_t *s, char *b, size_t cap)
 {
     s->b = b; s->cap = cap; s->len = 0;
     if (b && cap) b[0] = 0;
 }
+//! Appends formatted text; past the end of the buffer only len grows.
 static inline void est_sb_add(est_sb_t *s, const char *fmt, ...)
 {
     va_list ap;
@@ -223,11 +268,13 @@ static inline void est_sb_add(est_sb_t *s, const char *fmt, ...)
     va_end(ap);
     if (n > 0) s->len += (size_t)n;
 }
-static inline void est_sb_chain(est_sb_t *s, const int *c, int n)   /* "a.b.c" */
+//! Appends a chain, as a.b.c.
+static inline void est_sb_chain(est_sb_t *s, const int *c, int n)
 {
     int i;
     for (i = 0; i < n; i++) est_sb_add(s, "%s%d", i ? "." : "", c[i]);
 }
+//! Writes the reason of a refusal into why, and returns -1.
 static inline int est_refuse(char *why, size_t whylen, const char *fmt, ...)
 {
     if (why && whylen)
@@ -240,36 +287,39 @@ static inline int est_refuse(char *why, size_t whylen, const char *fmt, ...)
     return -1;
 }
 
-/* ── the machine ────────────────────────────────────────────────────────── */
+//! The machine.
 
-/* s1 = floor(log2(L1d / 24)): the largest power of two of complexes whose data, 16 bytes each, fills at most two
- * thirds of the L1d, the rest for the twiddle streams (the planner's own reason for its 2048 ceiling,
- * dp_planner_il.h:1450-1451): 11 on the 14900KF's 48 KiB, as before; 10 on Zen 4's 32 KiB (L1d / 16 gave 11 there),
- * where its ZTURN-T rows then agree on the tile at 12 of 18 against 9 */
+/*! s1 = floor(log2(L1d / 24)): the largest power of two of complex values whose data, 16
+ *  bytes each, fills at most two thirds of the L1 data cache. The rest is for the twiddle
+ *  streams; the planner gives the same reason for its limit of 2048
+ *  (il/planning/dp_planner_il.h). s1 is 11 at 48 KiB, and 10 at 32 KiB, where L1d / 16 would
+ *  give 11 and tile widths that are too large for that cache. */
 static inline int est_s1(const est_machine_t *m) { return est_lg(m->l1d / 24); }
-/* a tile the L1 formula puts off the planner's raced widths is clamped onto them (at an L1d of
- * 48-95 KiB the formula gives 1024 and 2048 and nothing moves; at 32 KiB both clamp to 1024); 0 (untiled)
- * stays 0 */
+/*! Puts a tile width of the L1 formula onto the range that the planner tries. At an L1d of
+ *  48 to 95 KiB the formula gives 1024 and 2048, and nothing moves; at 32 KiB both become
+ *  1024. 0 (no tiles) stays 0. */
 static inline int est_ztt_clamp(long long t)
 {
     if (t <= 0) return 0;
     return t < EST_ZTT_TILE_LO ? EST_ZTT_TILE_LO : (t > EST_ZTT_TILE_HI ? EST_ZTT_TILE_HI : (int)t);
 }
-/* a transform stays serial at T > 1 while its complex data fits two L1s: 16 Nc <= 2 L1d */
+//! A transform stays serial at T > 1 while its complex data fits two L1 caches: 16 Nc <= 2 L1d.
 static inline int est_serial(const est_machine_t *m, long long Nc) { return 16LL * Nc <= 2LL * m->l1d; }
-/* a ZTURN-T length at this ISA: a power of two from the policy's floor to the ceiling, or the
- * odd band (policy_il.h:63-67, 85-88) */
+/*! Tells whether M is a length of ZTURN-T in this build: a power of two from the lower limit
+ *  of the policy to the limit of the engine, or a length of
+ *  its odd range (il/planning/policy_il.h). */
 static inline int est_ztt_len(long long M)
 {
     if (M < 2 || M > VFFT_ZTT_MAX_N) return 0;
     return (est_is_pow2(M) && M >= VFFT_POLICY_ZTT_MIN_N) || vfft_policy_ztt_odd_band((int)M);
 }
 
-/* ── the pair forms ─────────────────────────────────────────────────────── */
+//! The kernel forms of the pair.
 
-/* the forward nibble of a pair slot: the Cooley-Tukey twin at an odd composite (5), the tangent
- * interior at 8 and 16 (3), at 32 the tangent as the mid (3) and its T256 store edge as the leaf
- * (4), else the create's default (0); the kernels are il2p.h:768-868 */
+/*! The forward form of one pass of a pair (leaf = 1: the first pass). 5, the Cooley-Tukey
+ *  form, at an odd composite radix. 3, tangent arithmetic, at 8 and 16. At 32: tangent
+ *  arithmetic as the second pass (3), and with its 256-bit stores as the first pass (4).
+ *  Else 0, the default of the create. The kernels are in il/rank1/il2p.h. */
 static inline int est_nib_fwd(int R, int leaf)
 {
     if (leaf ? est_in(est_ct_leaf_fwd, EST_NELEM(est_ct_leaf_fwd), R) : est_in(est_ct_mid_fwd, EST_NELEM(est_ct_mid_fwd), R))
@@ -278,8 +328,9 @@ static inline int est_nib_fwd(int R, int leaf)
     if (R == 32) return leaf ? 4 : 3;
     return 0;
 }
-/* the backward nibble: the twin at an odd composite (5), the tangent at 8 and 16 in either slot and
- * at 32 as the leaf (3); radix 32 has no backward tangent mid (il2p.h:892-957) */
+/*! The backward form: 5 at an odd composite radix; 3, tangent arithmetic, at 8 and 16 in
+ *  either pass, and at 32 with leaf = 1. Radix 32 has no backward tangent kernel for
+ *  the other pass (il/rank1/il2p.h). */
 static inline int est_nib_bwd(int R, int leaf)
 {
     if (leaf ? est_in(est_ct_leaf_bwd, EST_NELEM(est_ct_leaf_bwd), R) : est_in(est_ct_mid_bwd, EST_NELEM(est_ct_mid_bwd), R))
@@ -289,12 +340,14 @@ static inline int est_nib_bwd(int R, int leaf)
     return 0;
 }
 
-/* ── ZTURN-T ────────────────────────────────────────────────────────────── */
+//! ZTURN-T.
 
-/* the create's chain laws (_ztt_create, ztt.h): 2..7 stages, the ends in {4, 8}, the mids in
- * {4, 8, 3, 5, 7, 9, 15}, product N, (N / R0) % 4 == 0; at 8 lanes (N / R0) % 8 == 0, the natural
- * class R0 % 8 == 0, the scrambled class R_last % 8 == 0 and (N / R_last) % 8 == 0 -- but the FP64
- * natural class (VFFT_ZTT_NAT_ANY_COLS): R0 % 8 == 0 alone, no column law, and its terminator may be 2 */
+/*! Tells whether the create of ZTURN-T accepts a chain (_ztt_create in il/rank1/ztt.h): 2 to
+ *  VFFT_ZTT_MAX_NF stages; the first and the last radix 4 or 8; the middle radices 4, 8, 3, 5,
+ *  7, 9 or 15; the product N; and (N / R0) % 4 == 0. At 8 lanes: (N / R0) % 8 == 0; for
+ *  natural order R0 % 8 == 0; for scrambled order R_last % 8 == 0 and
+ *  (N / R_last) % 8 == 0. One exception, natural order in double at 8 lanes
+ *  (VFFT_ZTT_NAT_ANY_COLS): R0 % 8 == 0 is the only condition, and the last radix may be 2. */
 static inline int est_ztt_ok(long long N, const int *c, int nf, int scr)
 {
     int s;
@@ -306,7 +359,7 @@ static inline int est_ztt_ok(long long N, const int *c, int nf, int scr)
               (s == nf - 1 && _ztt_nat_term2_ok(R, scr)))) return 0;
     }
     if (est_prod(c, nf) != N) return 0;
-    if (VFFT_ZTT_NAT_ANY_COLS && !scr)   /* the 8-lane natural ingest runs any column count (ztt.h) */
+    if (VFFT_ZTT_NAT_ANY_COLS && !scr) //! that first stage takes any column count
         return c[0] % 8 == 0;
     if ((N / c[0]) % 4) return 0;
     if (VFFT_IL_VW == 8)
@@ -317,12 +370,12 @@ static inline int est_ztt_ok(long long N, const int *c, int nf, int scr)
     }
     return 1;
 }
-/* the tile law of the order class (vfft_ztt_tile_legal_ord, ztt.h:609-620) */
+//! The rule of the tile widths for the order (vfft_ztt_tile_legal_ord in il/rank1/ztt.h).
 static inline int est_ztt_tile_ok(long long N, const int *c, int nf, long long t, int scr)
 {
     return t >= 0 && vfft_ztt_tile_legal_ord((int)N, c, nf, (size_t)t, scr);
 }
-/* the fewest-stage chain of 2^n: an ingest 8, the forced 4s, then 8s; 4.4 at 16 */
+//! The chain of 2^n with the fewest stages: a first 8, the 4s that it needs, then 8s; 4.4 at 16.
 static inline int est_ztt_f0(int n, int *c)
 {
     int e, f, k = 0, i;
@@ -334,8 +387,9 @@ static inline int est_ztt_f0(int n, int *c)
     for (i = 0; i < e - 1; i++) c[k++] = 8;
     return k;
 }
-/* fill(b): b/3 eights when 3 | b; else radix-4 stages, with one 8 second when b is odd. Returns the
- * count appended, -1 when b = 1 (no such fill). */
+/*! Appends stages whose product is 2^b: b/3 eights when 3 divides b; else stages of radix 4,
+ *  with one 8 in second place when b is odd. Returns the count appended; -1 when b = 1,
+ *  which has no such stages. */
 static inline int est_ztt_fill(int b, int *c)
 {
     int k = 0, i;
@@ -348,11 +402,14 @@ static inline int est_ztt_fill(int b, int *c)
     for (i = 0; i < (b - 5) / 2; i++) c[k++] = 4;
     return k;
 }
-/* natural, out of place. Up to 2^s1 the fewest-stage chain, untiled. Above, the tiled head first:
- * s is the one value in {s1-2, s1-1, s1} with 3 | (n - s), the chain is 8, fill(s-3), then
- * (n-s)/3 eights, the tile 2^s (2^(s1-1) when s = s1-2), clamped. head (may be NULL) gets the
- * tiled head's stage count, the ingest 8 and fill(s-3), or 0 for the untiled shape: the scrambled
- * chain moves exactly that head (est_ztt_scr). */
+/*! The chain and the tile width for natural order, out of place. Up to 2^s1: the chain with
+ *  the fewest stages, without tiles. Above: the tiled stages first. s is the one value of
+ *  {s1 - 2, s1 - 1, s1} with 3 | (n - s). The chain is 8, the stages of 2^(s - 3)
+ *  (est_ztt_fill), and then (n - s)/3 eights. The tile width is 2^s (2^(s1 - 1) when
+ *  s = s1 - 2), put onto the range of the planner. head, which may be NULL, receives the
+ *  count of the tiled stages at the start (the first 8 and the stages of est_ztt_fill), or
+ *  0 for a chain without tiles: the chain of scrambled order moves exactly those stages
+ *  (est_ztt_scr). Returns the count of stages. */
 static inline int est_ztt_nat_oop_h(const est_machine_t *m, int n, int *c, int *tw, int *head)
 {
     const int s1 = est_s1(m);
@@ -365,7 +422,7 @@ static inline int est_ztt_nat_oop_h(const est_machine_t *m, int n, int *c, int *
         if ((n - s) % 3 == 0) break;
     c[k++] = 8;
     f = est_ztt_fill(s - 3, c + k);
-    if (f < 0) return est_ztt_f0(n, c);   /* an L1d so small that s - 3 = 1: the untiled shape */
+    if (f < 0) return est_ztt_f0(n, c); //! an L1d so small that s - 3 = 1: no tiles
     k += f;
     for (i = 0; i < (n - s) / 3; i++) c[k++] = 8;
     if (k > VFFT_ZTT_MAX_NF) return est_ztt_f0(n, c);
@@ -375,8 +432,9 @@ static inline int est_ztt_nat_oop_h(const est_machine_t *m, int n, int *c, int *
     if (!est_ztt_tile_ok(1LL << n, c, k, *tw, 0)) *tw = 0;
     return k;
 }
-/* natural, in place: the fewest-stage chain; the tile is the longest chain prefix whose product is
- * 2^(s1-1) or 2^s1 (else 2^(s1-1)), clamped; untiled up to 2^s1 */
+/*! Natural order, in place: the chain with the fewest stages. The tile width is the longest
+ *  product of its first stages that is 2^(s1 - 1) or 2^s1 (else 2^(s1 - 1)), put onto the
+ *  range of the planner. No tiles up to 2^s1. */
 static inline int est_ztt_nat_ip(const est_machine_t *m, int n, int *c, int *tw)
 {
     const int s1 = est_s1(m), k = est_ztt_f0(n, c);
@@ -394,11 +452,12 @@ static inline int est_ztt_nat_ip(const est_machine_t *m, int n, int *c, int *tw)
     if (!est_ztt_tile_ok(1LL << n, c, k, *tw, 0)) *tw = 0;
     return k;
 }
-/* scrambled. Up to 2^s1 the forced 4s first, then 8s, untiled. Above, the natural out-of-place
- * chain with its tiled head moved to the end, because the plain schedule tiles the suffix
- * (ztt.h:606-620); at 8 lanes the head reversed so the chain ends in 8. The tile 2^(s1-1) up to
- * n = s1 + 2, else 2^s1 (clamped); the other width when the plain tile law refuses it, else
- * untiled. */
+/*! Scrambled order. Up to 2^s1: the 4s that are needed first, then 8s, without tiles. Above:
+ *  the chain of natural order out of place, with its tiled first stages moved to the end,
+ *  because the plain schedule tiles the last stages (il/rank1/ztt.h). At 8 lanes those
+ *  stages are also reversed, so that the chain ends in 8. The tile width is 2^(s1 - 1) up
+ *  to n = s1 + 2, and 2^s1 above; the other of the two when the rule of the plain schedule
+ *  refuses it; and no tiles when it refuses both. */
 static inline int est_ztt_scr(const est_machine_t *m, int n, int *c, int *tw)
 {
     const int s1 = est_s1(m);
@@ -424,10 +483,11 @@ static inline int est_ztt_scr(const est_machine_t *m, int n, int *c, int *tw)
         if (est_ztt_tile_ok(1LL << n, c, k, w[i], 1)) { *tw = (int)w[i]; break; }
     return k;
 }
-/* the convolution form, a Rader or Bluestein inner's (the scrambled class, k1_commit.h:340-345):
- * 8s first, then the forced 4s; at 8 lanes the 4s first, then 8s (its last stage must be 8).
- * Untiled up to 2^s1, else 2^(s1-1) clamped; a width the plain tile law refuses leaves it
- * untiled. */
+/*! The chain of the inner plan of a convolution, Rader's or Bluestein's, which runs in
+ *  scrambled order (il/rank1/k1_commit.h): 8s first, then the 4s that are needed; at 8
+ *  lanes the 4s first and then 8s, because its last stage has to be 8. No tiles up to
+ *  2^s1; above, 2^(s1 - 1) on the range of the planner, and no tiles when the rule of the
+ *  plain schedule refuses that width. */
 static inline int est_ztt_conv(const est_machine_t *m, int n, int *c, int *tw)
 {
     int e, f, k = 0, i;
@@ -446,7 +506,7 @@ static inline int est_ztt_conv(const est_machine_t *m, int n, int *c, int *tw)
     if (!est_ztt_tile_ok(1LL << n, c, k, *tw, 1)) *tw = 0;
     return k;
 }
-/* 2^r as 8s then the forced 4s (r >= 2), or 4s then 8s; no stage for r < 2 */
+//! 2^r as 8s and then the 4s that are needed (r >= 2), or the 4s first; no stage for r < 2.
 static inline int est_bits(int r, int fours_first, int *c)
 {
     int e, f, k = 0, i;
@@ -456,11 +516,12 @@ static inline int est_bits(int r, int fours_first, int *c)
     else { for (i = 0; i < e; i++) c[k++] = 8; for (i = 0; i < f; i++) c[k++] = 4; }
     return k;
 }
-/* the odd band. 4 lanes: the ingest 4, the odd part greedy, largest first, then the rest of the
- * power of two as 8s and the forced 4s; a chain past 7 stages ingests 8 instead. 8 lanes: the
- * natural chain ingests 8 (t0tp exists at 8 only there), at FP64 a 2^4 * odd chain ends in 2
- * (8 . mids . 2); the scrambled chain ends in 8 (tld), with 4 as its ingest when the power of two is
- * 2^7. Untiled. 0 = no chain within the laws. */
+/*! The chain of a length of the odd range. 4 lanes: a first 4, the odd part with its largest
+ *  radices first, and then the rest of the power of two as 8s and the 4s that are needed;
+ *  a chain of more than 7 stages starts with 8. 8 lanes: the chain of natural order starts
+ *  with 8 (t0tp exists for 8 only there), and in double a chain of 2^4 times odd ends in 2
+ *  (8, the odd radices, 2); the chain of scrambled order ends in 8 (tld), and starts with
+ *  4 when the power of two is 2^7. No tiles. Returns 0 when no chain fits the conditions. */
 static inline int est_ztt_odd(long long N, int scr, int *c)
 {
     int mids[8], nm = 0, a = est_v2(N), k, i, r, head, rest[16], nr;
@@ -477,7 +538,7 @@ static inline int est_ztt_odd(long long N, int scr, int *c)
     {
         head = 8;
         nr = est_bits(a - 3, 0, rest);
-        if (a - 3 == 1 && VFFT_ZTT_NAT_ANY_COLS) { rest[0] = 2; nr = 1; }   /* 2^4 * odd: 8 . mids . 2 */
+        if (a - 3 == 1 && VFFT_ZTT_NAT_ANY_COLS) { rest[0] = 2; nr = 1; }
     }
     else
     {
@@ -497,10 +558,11 @@ static inline int est_ztt_odd(long long N, int scr, int *c)
     return est_ztt_ok(N, c, k, scr) ? k : 0;
 }
 
-/* ── the pair and chain3 ────────────────────────────────────────────────── */
+//! The pair and the three-stage chain.
 
-/* the planner's pair (dp_planner_il.h:1587-1611): R2 the leaf, R1 = N / R2 the mid, both in the
- * pair list; no radix-64 slot at a power of two (the pow2 sunset, :1598-1604) */
+/*! Tells whether R1 x R2 is a pair of the planner (il/planning/dp_planner_il.h): R2 is the
+ *  first pass and R1 = N / R2 the second, both in the list of the pair. At a power of two
+ *  neither radix is 64, as in the planner. */
 static inline int est_pair_legal(long long N, int R1, int R2)
 {
     if (R1 < 3 || R2 < 3 || R1 > 64 || R2 > 64 || (long long)R1 * R2 != N) return 0;
@@ -509,11 +571,13 @@ static inline int est_pair_legal(long long N, int R1, int R2)
     if (est_is_pow2(N) && (R1 == 64 || R2 == 64)) return 0;
     return 1;
 }
+//! Tells whether R is a prime of the pair list from 23 up.
 static inline int est_large(int R) { return est_in(est_large_list, EST_NELEM(est_large_list), R); }
-/* the pair: the most balanced legal pair (the smallest larger factor). When exactly one factor is a
- * prime from 23 up it is the mid R1; otherwise the larger factor is the leaf R2. ct = 0 keeps the
- * spilling radices out: a convolution inner names no kernel form, so it would run their direct
- * kernel; the route's own pair takes them as the Cooley-Tukey twin. 0 = none. */
+/*! The pair of N: the most balanced pair of the planner (the smallest larger factor). When
+ *  exactly one factor is a prime from 23 up, it is the second pass R1; otherwise the larger
+ *  factor is the first pass R2. ct = 0 keeps out the radices whose direct kernel spills: an
+ *  inner plan of a convolution names no kernel form, so it would run that kernel, while
+ *  the pair of the engine itself takes them in form 5. Returns 0 when there is no pair. */
 static inline int est_pair_shape_ct(long long N, int *R1, int *R2, int ct)
 {
     int i, lo = 0, hi = 0;
@@ -534,10 +598,12 @@ static inline int est_pair_shape_ct(long long N, int *R1, int *R2, int ct)
     else { *R1 = lo; *R2 = hi; }
     return 1;
 }
+//! The same with the radices of form 5 allowed: the pair of the engine itself.
 static inline int est_pair_shape(long long N, int *R1, int *R2) { return est_pair_shape_ct(N, R1, R2, 1); }
-/* the power-of-two pair's mid R1 at N = 16 .. 512 (sketch 5.3): the leaf runs N / R2 = R1 columns, R1 / (lanes / 2)
- * vectors, and wants two of them: R1 >= VFFT_IL_VW (4 at AVX2, the fitted split; 8 at AVX-512, where Zen 4's planner
- * takes 8.16 at 128 and the split 4.32 lost 1.17 x), with a leaf of 4 at least; past 128 the balanced 16 */
+/*! The second pass R1 of the pair of a power of two from 16 to 512. The first pass runs
+ *  N / R2 = R1 columns, which is R1 / (lanes / 2) vectors, and it needs two of them: R1 >=
+ *  VFFT_IL_VW (4 with AVX2, 8 with AVX-512), with a first pass of at least 4. Above
+ *  128: the balanced 16. */
 static inline int est_pair_mid_pow2(long long N)
 {
     long long r = VFFT_IL_VW;
@@ -547,8 +613,9 @@ static inline int est_pair_mid_pow2(long long N)
         r = N / 4;
     return r < 4 ? 4 : (int)r;
 }
-/* a convolution inner's pair at M: a power of two from 16 to 512 takes the mid above;
- * any other M the pair above, without the spilling radices */
+/*! The pair of the inner plan of a convolution at M. A power of two from 16 to 512 takes the
+ *  second pass above; any other M takes the most balanced pair, without the radices
+ *  whose direct kernel spills. */
 static inline int est_inner_pair(long long M, int *R1, int *R2)
 {
     if (est_is_pow2(M) && M >= 16 && M <= 512)
@@ -559,8 +626,9 @@ static inline int est_inner_pair(long long M, int *R1, int *R2)
     }
     return est_pair_shape_ct(M, R1, R2, 0);
 }
-/* the chain3 enumerator's law (dp_planner_il.h:1674-1730; il2p.h:1576-1586): the leaf R2 in the pair
- * list, R1 = A B >= 9 and not a power of two, A and B in the pair list */
+/*! Tells whether R2 x A x B is a three-stage chain of the planner
+ *  (il/planning/dp_planner_il.h, il/rank1/il2p.h): the first pass R2 in the list of the
+ *  pair; R1 = A B at least 9, and not a power of two; A and B in the list of the pair. */
 static inline int est_c3_legal(long long N, int R2, int A, int B)
 {
     const long long R1 = (long long)A * B;
@@ -569,17 +637,18 @@ static inline int est_c3_legal(long long N, int R2, int A, int B)
            est_in(est_pair_list, EST_NELEM(est_pair_list), A) &&
            est_in(est_pair_list, EST_NELEM(est_pair_list), B);
 }
-static inline double est_c3_spread(int a, int b, int c)   /* 3 x the variance of log radix */
+//! Three times the variance of the logarithms of three radices: how far from balanced they are.
+static inline double est_c3_spread(int a, int b, int c)
 {
     const double la = log((double)a), lb = log((double)b), lc = log((double)c), mu = (la + lb + lc) / 3.0;
     return (la - mu) * (la - mu) + (lb - mu) * (lb - mu) + (lc - mu) * (lc - mu);
 }
-/* NO 14 LEAD WHERE 16 DIVIDES N (2026-10-29, the owner: "it should stop putting 14 first in three-pass
- * plans"): there the race keeps the twos in one leaf (784 16.7.7, 1120 16.10.7, 480 16.5.6; none of the
- * 7 chain3 cells it raced with radix 14 at such N led with 14, while with one to three twos 14 led at 17
- * lengths, 882 14.9.7, 1400 14.10.10), and the most balanced triple led with 14 and ran up to 1.6x the
- * stored plan (784 14.8.7, 1456 14.13.8). The leaf is the largest even factor (below), so such a triple
- * is one whose largest even factor is 14. */
+/*! Tells whether a triple would start with 14 where 16 divides N. There the races keep the
+ *  twos together in the first pass (784 as 16.7.7, 1120 as 16.10.7, 480 as 16.5.6); with one
+ *  to three twos in N, 14 does start the chain (882 as 14.9.7). The most balanced triple of
+ *  such an N starts with 14, and is much slower than the plan that starts with 16. The first
+ *  pass is the largest even factor (est_chain3_shape), so the triples to skip are those
+ *  whose largest even factor is 14. */
 static inline int est_c3_lead14(long long N, int a, int b, int c)
 {
     int m = 0;
@@ -589,11 +658,14 @@ static inline int est_c3_lead14(long long N, int a, int b, int c)
     if (!(c & 1) && c > m) m = c;
     return m == 14;
 }
-/* chain3. The factors: the most balanced legal triple, the least variance of log radix (the first
- * in the enumerator's order on a tie: the leaf in list order, A ascending; est_c3_lead14 skipped). The order: the leaf is
- * the largest even factor (else the largest that is not a prime from 23 up), the two mids follow
- * descending; when the enumerator refuses that order the mids swap; failing that, the legal order
- * of the same factors with the largest leaf. c3 = {R2, A, B}. */
+/*! The three-stage chain of N, as c3 = {R2, A, B}. The factors: the most balanced triple of
+ *  the planner, the one with the least variance of the logarithms of its radices; on a tie,
+ *  the first in the order of the planner (the first pass in the order of the list, A
+ *  ascending). The triples of est_c3_lead14 are skipped. The order: the first pass is the
+ *  largest even factor, or else the largest factor that is not a prime from 23 up; the
+ *  other two follow, descending. When that order is not one of the planner, the two swap;
+ *  when that fails too, the order of the same factors with the largest first pass is
+ *  taken. Returns 0 when N has no three-stage chain. */
 static inline int est_chain3_shape(long long N, int c3[3])
 {
     int i, A, have = 0, t[3], s[3], leaf = 0, li = -1, r0, r1;
@@ -613,7 +685,7 @@ static inline int est_chain3_shape(long long N, int c3[3])
         }
     }
     if (!have) return 0;
-    s[0] = t[0]; s[1] = t[1]; s[2] = t[2];   /* the factors, ascending */
+    s[0] = t[0]; s[1] = t[1]; s[2] = t[2]; //! the factors, ascending
     for (i = 1; i < 3; i++)
         for (A = i; A > 0 && s[A] < s[A - 1]; A--) { const int x = s[A]; s[A] = s[A - 1]; s[A - 1] = x; }
     for (i = 0; i < 3; i++)
@@ -624,11 +696,12 @@ static inline int est_chain3_shape(long long N, int c3[3])
             if (!est_large(s[i]) && s[i] >= leaf) { leaf = s[i]; li = i; }
         if (li < 0) { leaf = s[2]; li = 2; }
     }
-    r0 = s[li == 2 ? 1 : 2];   /* the other two, descending */
+    r0 = s[li == 2 ? 1 : 2]; //! the other two, descending
     r1 = s[li == 0 ? 1 : 0];
     if (est_c3_legal(N, leaf, r0, r1)) { c3[0] = leaf; c3[1] = r0; c3[2] = r1; return 1; }
     if (est_c3_legal(N, leaf, r1, r0)) { c3[0] = leaf; c3[1] = r1; c3[2] = r0; return 1; }
-    {   /* the legal order of these factors with the largest leaf, the first in the enumerator's order */
+    //! Of the orders of these factors that the planner has: the one with the largest first pass.
+    {
         int found = 0;
         for (i = 0; i < EST_NELEM(est_pair_list); i++)
         {
@@ -651,9 +724,10 @@ static inline int est_chain3_shape(long long N, int c3[3])
     }
 }
 
-/* ── the flat DIT ───────────────────────────────────────────────────────── */
+//! The flat chain.
 
-/* the odd prime factors of o (o odd), 3.3 merged into 9; -1 when a factor passes the chain primes */
+/*! Lists the odd prime factors of an odd o, with each two 3s as one 9. Returns the count, or
+ *  -1 when a factor is above the primes of the chains. */
 static inline int est_odd_stages(long long o, int *c)
 {
     int k = 0, p, n3 = 0, i;
@@ -669,21 +743,24 @@ static inline int est_odd_stages(long long o, int *c)
     if (n3 % 2) c[k++] = 3;
     return k;
 }
+//! Sorts a chain, descending.
 static inline void est_sort_desc(int *c, int n)
 {
     int i, j;
     for (i = 1; i < n; i++)
         for (j = i; j > 0 && c[j] > c[j - 1]; j--) { const int x = c[j]; c[j] = c[j - 1]; c[j - 1] = x; }
 }
+//! Sorts a chain, ascending.
 static inline void est_sort_asc(int *c, int n)
 {
     int i, j;
     for (i = 1; i < n; i++)
         for (j = i; j > 0 && c[j] < c[j - 1]; j--) { const int x = c[j]; c[j] = c[j - 1]; c[j - 1] = x; }
 }
-/* a chain past the flat DIT's 10 stages (VFFT_ILFD_MAX_K): two 5s merge into 25; failing that a 3
- * and a 5 into 15, else a 3 and a 7 into 21, the merged radix in the place of the first of its two
- * factors. Returns the new stage count, or -1. */
+/*! Shortens a chain of more than VFFT_ILFD_MAX_K stages, the limit of the flat chain: two 5s
+ *  become 25; failing that, a 3 and a 5 become 15; else a 3 and a 7 become 21. The new radix
+ *  stands in the place of the first of its two factors. Returns the new count
+ *  of stages, or -1. */
 static inline int est_merge10(int *c, int K)
 {
     static const int pr[3][3] = { { 5, 5, 25 }, { 5, 3, 15 }, { 7, 3, 21 } };
@@ -708,10 +785,11 @@ static inline int est_merge10(int *c, int K)
     }
     return K;
 }
-/* the chain: a lone 2 leads when N = 2 (mod 4) (chain_search.h:239-243), otherwise the largest radix
- * leads; then the 8s and the forced 4s, then the odd primes descending with 3.3 merged into 9; at
- * most 10 stages. No Rader stage is emitted, so the scrambled class always builds
- * (il_flatdit.h:313). 0 = no chain (a factor above 47). */
+/*! The flat chain of N. A lone 2 comes first when N = 2 (mod 4), as in the chain search
+ *  (il/planning/chain_search.h); otherwise the largest radix comes first. Then the 8s and
+ *  the 4s that are needed, and then the odd primes, descending, with each two 3s as one 9.
+ *  At most VFFT_ILFD_MAX_K stages. No Rader stage is in it, so scrambled order can always
+ *  be built (il/rank1/il_flatdit.h). Returns 0 when N has a prime factor above 47. */
 static inline int est_flat_chain(long long N, int *c)
 {
     int st[64], ns = 0, a = est_v2(N), k = 0, i, lead = -1, nodd;
@@ -729,7 +807,8 @@ static inline int est_flat_chain(long long N, int *c)
         for (i = lead; i < ns - 1; i++) st[i] = st[i + 1];
         ns--;
     }
-    {   /* the pow2 stages (8s before 4s), then the odd ones descending */
+    //! The stages of powers of two (8s before 4s), and then the odd ones, descending.
+    {
         int p2[32], np2 = 0, od[32], nod = 0;
         for (i = 0; i < ns; i++)
         {
@@ -745,16 +824,15 @@ static inline int est_flat_chain(long long N, int *c)
     k = est_merge10(c, k);
     return k < 2 ? 0 : k;
 }
-/* THE RADER-STAGE CHAIN (the owner's rule, 2026-10-23): a composite N whose one prime factor p above
- * 47 appears once, whose p - 1 has no prime factor above 47, and whose rest N / p is at least the lanes
- * runs as a flat chain with the Rader stage p (il_rader_stage.h) at stage 0, or at stage 1 after a lone 2
- * when N = 2 (mod 4); the rest is the flat chain above. Natural class, either placement: a Rader stage
- * serves no scrambled walk (il_rader_stage.h:497). Over the 2,146 composites of the 2026-10-13 race record
- * the planner chose the flat chain exactly where this holds in 2,064; in place its races bank the same
- * chain (2026-11-12, one thread: 32764 8191.4, 64576 1009.4.4.4, 4040 101.8.5, 54891 107.3.19.9), where
- * the prime route lost by 1.36 - 3.69x. The stage vectorizes along its N / p columns, never along p - 1: it needs two vectors of
- * them, N / p >= VFFT_IL_VW (4 at AVX2, as fitted; 8 at AVX-512, where the Zen 4 store's 2,157 composite prime
- * cells agree 88.9 % against 81.6 % at 4, the peak of the scan over the bound). 0 = not this class. */
+/*! The flat chain with a Rader stage. It is for a composite N with one prime factor p above
+ *  47, which appears once, whose p - 1 has no prime factor above 47, and whose rest N / p is
+ *  at least the lane count. Such an N runs as a flat chain with the Rader stage p
+ *  (il/rank1/il_rader_stage.h) as its first stage, or as its second stage after a lone 2
+ *  when N = 2 (mod 4); the rest is the flat chain above. Natural order only, in either
+ *  placement: a Rader stage cannot run in scrambled order. The races of the planner choose
+ *  the flat chain at almost every such N, in both placements, and the prime engine is
+ *  slower there. The stage vectorizes along its N / p columns, never along p - 1, and it
+ *  needs two vectors of them: N / p >= VFFT_IL_VW. Returns 0 when N is not of this kind. */
 static inline int est_rader_flat_chain(long long N, int *c)
 {
     const long long p = est_lpf(N), rest = N / p;
@@ -763,8 +841,9 @@ static inline int est_rader_flat_chain(long long N, int *c)
         est_lpf(rest) > VFFT_POLICY_CHAIN_MAX_PRIME || est_lpf(p - 1) > VFFT_POLICY_CHAIN_MAX_PRIME)
         return 0;
     k = est_flat_chain(rest, r);
+    //! A rest of one stage.
     if (!k)
-    {   /* a rest of one stage */
+    {
         if (!(rest == 4 || rest == 8 || rest == 16 ||
               (rest % 2 && rest <= VFFT_POLICY_CHAIN_MAX_PRIME && (vfft_policy_is_prime((int)rest) || rest == 9))))
             return 0;
@@ -780,19 +859,25 @@ static inline int est_rader_flat_chain(long long N, int *c)
         c[j++] = r[i];
     return j;
 }
-/* THE RADER STAGE'S WINDOW (the owner's rule, 2026-10-25), one thread, on the chain above: the engine's
- * own inner pick at p - 1 (_ilrd_pick_chain, il_rader_stage.h:184) and the window
- * max(the default, min(the stage's N / p columns, EST_RD_WIN_CAP)) (_ilrd_default_W, :412). Every window
- * reads the inner tables again (about 1.6 MB at p = 12289), so a tall stage -- few columns, a large p,
- * a default of 2 -- takes all its columns at once. The cap keeps a scratch row at most 512 B: at W = 64
- * the rows of a radix-64 inner stage crowd one L1 set (65792, 98816: 1.17-1.21 against the default).
- * Measured on 19 cells (N 16336..262093): never slower than the default, within 8 % of the best width.
- * Threaded plans keep the default: one window runs the stage on one thread (il_flatdit_mt.h:67-71).
- * The inner chain runs on the column kernels, which serve 21, 25 and 27 only in their direct form: a
- * pick that holds one (est_rader_inner_spills) takes, of the engine's candidates (_ilrd_enum_inners,
- * :705), the fewest stages without one, the smallest radices first -- the 2D column Rader stage's
- * order (est__rader, estimate_nd_il.h). */
+/*! The largest window of a Rader stage, in columns. The rule is for one thread, on the chain
+ *  above. The inner chain at p - 1 is the one that the engine chooses (_ilrd_pick_chain in
+ *  il/rank1/il_rader_stage.h), and the window is
+ *  max(the default, min(the N / p columns of the stage, EST_RD_WIN_CAP)), where the default
+ *  is that of _ilrd_default_W. Why: every window reads the inner tables again, and they are
+ *  large at a large p. So a stage with few columns, a large p and a small default takes
+ *  all its columns at once. The limit keeps a scratch row to 512 bytes: with wider windows,
+ *  the rows of an inner stage of radix 64 fill one set of the L1 cache. A threaded plan
+ *  keeps the default: there one window runs the stage on one thread
+ *  (il/rank1/il_flatdit_mt.h).
+ *
+ *  The inner chain runs on the column kernels, which have 21, 25 and 27 only in their
+ *  direct form. So when the choice of the engine holds one of them
+ *  (est_rader_inner_spills), the estimate takes, among the candidates of the engine
+ *  (_ilrd_enum_inners), the chain with the fewest stages that holds none, with the
+ *  smallest radices first. That is the order of the Rader stage of a 2D column
+ *  chain (est__rader in il/estimate/estimate_nd_il.h). */
 #define EST_RD_WIN_CAP 32
+//! Tells whether an inner chain holds a radix whose direct kernel spills.
 static inline int est_rader_inner_spills(const int *Rs, int nst)
 {
     int i;
@@ -800,6 +885,9 @@ static inline int est_rader_inner_spills(const int *Rs, int nst)
         if (est_radix_spills(Rs[i])) return 1;
     return 0;
 }
+/*! Sets the inner chain and the window of the Rader stage of the flat chain of a recipe (see
+ *  EST_RD_WIN_CAP). Without a Rader stage, or without an inner chain, il_rd_n stays 0, and
+ *  the engine chooses both. */
 static inline void est_rader_window(long long N, est_recipe_t *o)
 {
     int i, p = 0, nestp = 0;
@@ -834,8 +922,9 @@ static inline void est_rader_window(long long N, est_recipe_t *o)
     if (cap > W) W = cap;
     o->il_rdw = (int)W;
 }
-/* the forms: t on every middle stage; the last stage t at K = 2, otherwise n, o in the natural
- * class from K = 5. Every pool radix has the t2csgn tail (il_flatdit.h:286-289). */
+/*! The kernel forms of the stages of a flat chain: t on every middle stage; the last stage t
+ *  at K = 2, and otherwise n, or o in natural order from K = 5. Every radix of the chains has
+ *  the kernel t2csgn that such a last stage runs (il/rank1/il_flatdit.h). */
 static inline void est_flat_forms(int K, int scr, char *f, size_t cap)
 {
     est_sb_t s;
@@ -846,12 +935,14 @@ static inline void est_flat_forms(int K, int scr, char *f, size_t cap)
     for (i = 0; i < K - 2; i++) est_sb_add(&s, "t.");
     est_sb_add(&s, "%s", (!scr && K >= 5) ? "o" : "n");
 }
-/* the tile: untiled while 16 N <= 2 L1d; otherwise the widest block span R_s D_s of a stage s in
- * [1, K-2] that is no tail (D_s > VFFT_ILFD_TAIL_D; vfft_ilfd_apply_tw, il_flatdit.h:904-916) whose data fits the
- * L1d, or on one thread past the L2 (16 N > L2) the L2: a tile then keeps the rest of the chain L2-resident, one pass
- * over memory per tile. The 14900KF's planner tiles at the stage-1 span N / R0 (16 w = 270 KB - 1.25 MB) at 10 of its
- * 10 rows past the L2 (151,875 - 390,625, both orders), the L1 span at none. On T threads the tiles are the workers'
- * pieces and the L1 span stays. */
+/*! The tile width of a flat chain. No tiles while 16 N <= 2 L1d. Otherwise: the widest block
+ *  span R_s D_s of a stage s in [1, K - 2] whose runs are long enough (D_s >
+ *  VFFT_ILFD_TAIL_D; vfft_ilfd_apply_tw in il/rank1/il_flatdit.h) and whose data fits the L1
+ *  data cache. On one thread, when the data is larger than the L2 (16 N > L2), the limit is
+ *  the L2 instead: a tile then keeps the rest of the chain inside the L2, with one pass
+ *  through memory for each tile. The races of the planner choose the span of stage 1
+ *  there, and not the span that fits the L1. On T threads the tiles are the pieces of the
+ *  workers, and the span of the L1 stays. */
 static inline int est_flat_tw(const est_machine_t *m, long long N, const int *c, int K, int T)
 {
     const long long cap = (T <= 1 && 16LL * N > (long long)m->l2) ? (long long)m->l2 : (long long)m->l1d;
@@ -859,7 +950,7 @@ static inline int est_flat_tw(const est_machine_t *m, long long N, const int *c,
     int s;
     if (16LL * N <= 2LL * m->l1d) return 0;
     for (s = 0; s < K; s++)
-        if (c[s] > VFFT_POLICY_CHAIN_MAX_PRIME) return 0;   /* a Rader chain has no tile axis (il_flatdit.h:908) */
+        if (c[s] > VFFT_POLICY_CHAIN_MAX_PRIME) return 0; //! a Rader stage: no tiles
     for (s = 1; s <= K - 2; s++)
     {
         const long long D = est_prod(c + s + 1, K - s - 1), w = c[s] * D;
@@ -868,45 +959,53 @@ static inline int est_flat_tw(const est_machine_t *m, long long N, const int *c,
     return (int)best;
 }
 
-/* ── the four-step ──────────────────────────────────────────────────────── */
+//! The four-step.
 
-/* the four-step's column chain and split (2026-10-26): every column chain of the 2D pool at every
- * split timed on 8 lengths 300000-1200000 (docs/research/estimate_threaded/evidence/fourstep/; the
- * radices: docs/roadmap/codelet_trim_odd_radices.md). A composite odd radix above EST_FS_ODD_MAX
- * spills the 16 YMM registers: the best chain with a 25 or 27 lost 2-17 % to the best without at
- * every split but one (1000000, a tie); 15 stays (300000: the 15-led chains 0.99-1.00 against the
- * planner, the best without a 15 1.08). The odd stages lead (15.5.8, 5.5.5.8, 9.8.4.8 against 8.15.5
- * 1.06, 8.4.25 1.35). The row part N2 at most EST_FS_ROW_MAX: the best splits keep it at 243-600
- * (600x500, 720x500, 1000x500, 2000x500, 2304x512); the square-root split cost 1.05-1.27 with its
- * best chain. The short row part only where the column chain then needs no radix above
- * EST_FS_COL_RADIX_MAX: past it a 4-stage chain folds into 64s (3.64.32, 5.5.5.64 from 3145728 up),
- * and 64-stage chains lost 11-15 % at 1179648 (8.64.9, 4.64.9); no such length was timed, so those
- * keep the balanced split.
- * Past the short row part, one thread, 16 N past the L3 (2026-10-27, 4000000-12000000, every part of
- * the walk timed on its own): where no short row part qualifies, the balanced split lost 15-32 % to the planner;
- * where its row part is a multiple of 256 (the column stride a multiple of 4 KB) and a banded power
- * of two stage passes EST_FS_BAND_RADIX_MAX, the banded stages ran twice as long (9216 x 512 9.8.8.16 lost
- * 11-15 % at 4718592 to 4608 x 1024 9.8.8.8; a long column alone costs nothing: 8712 x 500 beat the
- * split below by 16 % at 4356000). Three costs set the split there. The rows: a row part divisible by 16 has
- * a ZTURN-T plan (both chain ends 4 or 8, ztt.h:321-345), one that is not ran its rows 50 % slower
- * (5000 against 4000 at 5000000). The wide column stages: each stage before the band is one pass
- * over the array (about 4 ms at 5000000). The 25: one in the column chain saves a wide stage, 2-14 %
- * at every length timed (25.5.10 0.98 against 5.5.5.10 1.14 at 5000000). So a row part whose own
- * plan is ZTURN-T (divisible by 16 is not enough: a row of 2000 runs chain3, one with an 11 or a 13
- * has no ZTURN-T chain, and those lost 9-31 %), the column chain with at most one 25 leading, a band,
- * the fewest wide stages, then the fewest stages, then the longest row. */
-#define EST_FS_ODD_MAX EST_ODD_SPLIT_MAX
-#define EST_FS_ROW_MAX 512
-#define EST_FS_COL_RADIX_MAX 32
-#define EST_FS_BAND_RADIX_MAX 8
+/* The column chain and the split of the four-step. The rules, each with its cause:
+ *
+ *   - No odd composite radix above EST_FS_ODD_MAX in the column chain. Its kernel spills
+ *     the 16 YMM registers, and the best chain with a 25 or a 27 is slower than the best
+ *     chain without. 15 stays: where a chain can start with 15, that chain is the fastest.
+ *   - The odd stages come first (15.5.8, and not 8.15.5).
+ *   - One thread: the row part N2 is at most EST_FS_ROW_MAX. The fastest splits keep the
+ *     rows short (600 x 500, 2304 x 512); the split of the square root is slower, even
+ *     with its best chain.
+ *   - The short row part is taken only where the column chain then needs no radix above
+ *     EST_FS_COL_RADIX_MAX. Above that, a chain of four stages has to hold 64s (3.64.32),
+ *     and chains with a 64 are slower. Such lengths keep the balanced split.
+ *
+ * One thread, data larger than the L3 (16 N > L3), where no short row part qualifies
+ * (est_fs_far). The balanced split is slow there. Where its row part is a multiple of 256
+ * (the column stride is then a multiple of 4 KB) and a banded stage of a power of two
+ * exceeds EST_FS_BAND_RADIX_MAX, the banded stages take twice as long. A long column alone
+ * costs nothing. Three costs decide the split there:
+ *
+ *   the rows          a row part whose own plan is ZTURN-T runs its rows much faster than
+ *                     any other. Being a multiple of 16 is not enough: a row of 2000 runs
+ *                     the three-stage chain, and a row with an 11 or a 13 has no chain of
+ *                     ZTURN-T
+ *   the wide stages   each column stage before the band is one pass over the whole array
+ *   the 25            one 25 in the column chain saves a wide stage, which outweighs what
+ *                     its kernel spills
+ *
+ * So the split is: a row part whose plan is ZTURN-T; a column chain with at most one 25, in
+ * first place; a band; the fewest wide stages; then the fewest stages;
+ * then the longest row. */
+#define EST_FS_ODD_MAX EST_ODD_SPLIT_MAX //!< the largest odd composite radix of a column chain
+#define EST_FS_ROW_MAX 512               //!< the longest short row part
+#define EST_FS_COL_RADIX_MAX 32          //!< the largest column radix beside a short row part
+#define EST_FS_BAND_RADIX_MAX 8          //!< the largest banded power of two above the L3
 
-/* the column chain at N1 over the 2D tier's pool, at most 4 stages (il2d_cols.h:164-241): the odd
- * part largest first, with no composite odd radix above EST_FS_ODD_MAX (21, 25, 27 split into 7.3,
- * 5.5, 9.3), then 8s with one 4 or 16, then a closing radix; a chain holding a prime above
- * EST_FS_ODD_MAX puts the 8s first (no large radix leads). A lone 2 closes the chain folded into
- * the smallest odd factor p whose 2p is a closing radix (6, 10, 14, 22, 26), else as 2 itself (the
- * closing-only radices, il2d_cols.h:160-163). A chain past 4 stages folds its power of two into 64,
- * 32 or 16 stages. one25: at most one 25 (it leads). Returns the stage count, 0 = none. */
+/*! The column chain of N1, from the radices of the column chains of a 2D plan, at most 4
+ *  stages (il/rank2/il2d_cols.h). The odd part comes first, its largest radix first, with
+ *  no odd composite radix above EST_FS_ODD_MAX (21, 25 and 27 go as 7.3, 5.5 and 9.3). Then
+ *  come 8s, with one 4 or one 16, and then a last radix. A chain with a prime above
+ *  EST_FS_ODD_MAX puts the 8s first: no large radix starts a chain. A lone 2 goes into the
+ *  last radix with the smallest odd factor p whose 2p is a radix of the last stage (6, 10,
+ *  14, 22, 26), or else stays as a last radix 2; those radices exist for the last stage
+ *  only. A chain of more than 4 stages takes its power of two as stages of 64, 32 or 16.
+ *  With one25, one 25 is allowed, and it comes first. Returns the count of stages; 0 when
+ *  there is no chain. */
 static inline int est_fs_col_chain25(long long N1, int *c, int one25)
 {
     int odd[32], no = 0, pw[32], np = 0, close = 0, a = est_v2(N1), i, k, big;
@@ -944,8 +1043,9 @@ static inline int est_fs_col_chain25(long long N1, int *c, int one25)
         if (r == 2) pw[np++] = 4;
         if (r == 1) pw[np++] = 16;
     }
+    //! More than 4 stages: the power of two as stages of 64, 32 or 16.
     if (np + no + (close != 0) > 4 && np > 0)
-    {   /* the power of two folded into 64, 32 or 16 stages */
+    {
         for (big = 64; big >= 16; big /= 2)
         {
             const int lb = est_lg(big), q = a / lb, r = a % lb;
@@ -970,9 +1070,10 @@ static inline int est_fs_col_chain25(long long N1, int *c, int one25)
         }
     }
     k = 0;
+    /* The odd stages come first. A chain with a prime above EST_FS_ODD_MAX keeps it out of
+     * first place: the powers of two come first there. */
     if (no && (odd[0] <= EST_FS_ODD_MAX || odd[0] == 25))
-    {   /* the odd stages lead; a chain with a prime above EST_FS_ODD_MAX keeps it off the lead
-         * (no such chain was timed): the powers of two first, as before */
+    {
         for (i = 0; i < no; i++) c[k++] = odd[i];
         for (i = 0; i < np; i++) c[k++] = pw[i];
     }
@@ -984,12 +1085,15 @@ static inline int est_fs_col_chain25(long long N1, int *c, int one25)
     if (close) c[k++] = close;
     return (k >= 1 && k <= 4 && est_prod(c, k) == N1) ? k : 0;
 }
+//! The same without a 25.
 static inline int est_fs_col_chain(long long N1, int *c) { return est_fs_col_chain25(N1, c, 0); }
-/* the split N1 x N2. A power of two: 512 x 1024 at 2^19, N1 = 4096 from 2^20 (threaded: N / 2048
- * up to 2^20, then 4096). Any other N: both sides in [VFFT_K1FS_SIDE_MIN, VFFT_K1FS_SIDE_MAX], N1 a
- * column chain and N2 no prime cell (k1_fourstep.h:86-158); one thread: the largest row part N2 at
- * most EST_FS_ROW_MAX whose column chain has no radix above EST_FS_COL_RADIX_MAX, else (and
- * threaded) the most balanced split, on a tie the larger N1 (threaded: the smaller). 0 = none. */
+/*! The split N1 x N2 of the four-step. A power of two: 512 x 1024 at 2^19, and N1 = 4096 from
+ *  2^20; threaded, N1 = N / 2048 up to 2^20, and then 4096. Any other N: both sides in
+ *  [VFFT_K1FS_SIDE_MIN, VFFT_K1FS_SIDE_MAX], N1 with a column chain, and N2 not a length of
+ *  the prime engine (il/rank1/k1_fourstep.h). On one thread: the longest row part N2 of at
+ *  most EST_FS_ROW_MAX whose column chain has no radix above EST_FS_COL_RADIX_MAX.
+ *  Otherwise, and threaded: the most balanced split; on a tie the larger N1 (threaded: the
+ *  smaller). Returns 0 when there is no split. */
 static inline int est_fs_split(long long N, int threaded, int *N1, int *N2)
 {
     long long d, best = 0;
@@ -1023,8 +1127,9 @@ static inline int est_fs_split(long long N, int threaded, int *N1, int *N2)
             b2 = (int)e;
         }
     }
+    //! One thread: the short row part.
     if (r2)
-    {   /* one thread: the short row part */
+    {
         *N1 = r1;
         *N2 = r2;
         return 1;
@@ -1034,10 +1139,12 @@ static inline int est_fs_split(long long N, int threaded, int *N1, int *N2)
     *N2 = b2;
     return 1;
 }
-/* fs_wl, the band width: the widest column-stage span w < N1 with 16 w N2 <= L2 -- the 2D tier's L2
- * gate (il2d_tier.h:1992-2010, vfft_policy_fits_l2 policy_cache.h:33-37) over its spans, the
- * suffix products of the chain from stage 1 (il2d_cols.h:1054-1062), w >= 8
- * (vfft_policy_il2d_band_ok, policy_il.h:587-590); 0 when none qualifies */
+/*! fs_wl, the band width: the widest span w < N1 of a column stage with 16 w N2 <= L2. It is
+ *  the L2 condition of a 2D plan (il/rank2/il2d_tier.h; vfft_policy_fits_l2 in
+ *  common/policy/policy_cache.h) on the spans of the chain, which are the products of its
+ *  last stages from stage 1 on (il/rank2/il2d_cols.h), with w >= 8
+ *  (vfft_policy_il2d_band_ok in il/planning/policy_il.h). Returns 0
+ *  when no span qualifies. */
 static inline int est_fs_wl(const est_machine_t *m, const int *c, int nst, long long N1, long long N2)
 {
     long long L = N1, best = 0;
@@ -1051,18 +1158,21 @@ static inline int est_fs_wl(const est_machine_t *m, const int *c, int nst, long 
     return (int)best;
 }
 
-/* ── the c2c route row's tokens ─────────────────────────────────────────── */
+//! The tokens of the row of a 1D complex plan.
 
+//! Defined below.
 static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, int T, est_recipe_t *o,
                           char *why, size_t whylen);
-/* the four-step with a prime side (estimate_nd_il.h, beside the 2D estimate's Rader stage it reuses) */
+/*! The four-step with a prime side: defined in il/estimate/estimate_nd_il.h, beside the Rader
+ *  stage of the 2D estimate, which it uses. */
 static inline int est_fs_route_prime(const est_machine_t *m, long long N, int T, est_recipe_t *o, char *why,
                                      size_t whylen);
+//! Defined in the same file.
 static inline int est__fs_child_prime(const est_machine_t *m, int N1, int N2, int T, char *fs, size_t cap,
                                       char *why, size_t whylen);
 
-/* the c2c K=1 row's tokens in vw2_oop_rec_k1_il's order (wisdom2_oop_il.h:417-500), each name
- * prefixed by pfx */
+/*! Writes the tokens of the row of a 1D complex plan, in the order of vw2_oop_rec_k1_il
+ *  (il/wisdom/wisdom2_oop_il.h), each name with the prefix pfx. */
 static inline void est_c2c_tokens(est_sb_t *s, const est_recipe_t *r, const char *pfx)
 {
     est_sb_add(s, "%seng=k1 %sil_route=%s", pfx, pfx, vw2_oop_il_name[r->k1_il_route]);
@@ -1090,8 +1200,9 @@ static inline void est_c2c_tokens(est_sb_t *s, const est_recipe_t *r, const char
     }
     est_sb_add(s, " %sil_kv=%d", pfx, r->il_kv);
 }
-/* the dir=bwd row's tokens (vw2_oop_rec_k1_bwd, wisdom2_oop_il.h:359-405), with il_chain for chain3
- * as the planner adds it (dp_planner_il.h:2276-2286) */
+/*! Writes the tokens of the row dir=bwd (vw2_oop_rec_k1_bwd in il/wisdom/wisdom2_oop_il.h),
+ *  with il_chain for a three-stage chain, as the
+ *  planner adds it (il/planning/dp_planner_il.h). */
 static inline void est_bwd_tokens(est_sb_t *s, const est_recipe_t *r, const char *pfx)
 {
     est_sb_add(s, "%seng=k1 %sil_route=%s %sil_pair=%d.%d %sil_kv=%d", pfx, pfx, vw2_oop_il_name[r->k1_il_route],
@@ -1100,14 +1211,15 @@ static inline void est_bwd_tokens(est_sb_t *s, const est_recipe_t *r, const char
         est_sb_add(s, " %sil_chain=%d.%d.%d", pfx, r->il_c3[0], r->il_c3[1], r->il_c3[2]);
 }
 
-/* one thread past the short row part (the comment above EST_FS_ODD_MAX), 16 N past the L3 (every
- * length timed was; vfft_policy_exceeds_l3, policy_cache.h:46-50): when the one-thread split
- * N1 x N2 is not the short row part, or its row part is a multiple of 256 and a banded power of two
- * stage passes EST_FS_BAND_RADIX_MAX, the split whose row
- * plan is ZTURN-T (the row plan est_fs_child builds, in place) and whose column chain (at most one 25)
- * is banded, with the fewest wide
- * stages, then the fewest stages, then the longest row. Replaces N1, N2 and returns 1 (the child's
- * column chain takes the 25); 0 keeps them. */
+/*! The split of one thread when the data is larger than the L3: the rules above
+ *  EST_FS_ODD_MAX; 16 N > L3, as vfft_policy_exceeds_l3 in common/policy/policy_cache.h. It
+ *  applies when the split N1 x N2 of one thread is not the short row part, or when its row
+ *  part is a multiple of 256 and a banded stage of a power of two exceeds
+ *  EST_FS_BAND_RADIX_MAX. The new split has a row part whose plan is ZTURN-T (the row plan
+ *  that est_fs_child writes: natural order, in place), and a column chain with at most one
+ *  25 that has a band. Among those: the fewest wide stages, then the fewest stages, then
+ *  the longest row. The function replaces N1 and N2 and returns 1 (the column chain of the
+ *  child then takes the 25); 0 leaves them. */
 static inline int est_fs_far(const est_machine_t *m, long long N, int *N1, int *N2)
 {
     int c[8], nst, i, big = 0, bcut = 99, bnst = 99, b1 = 0, b2 = 0;
@@ -1155,15 +1267,17 @@ static inline int est_fs_far(const est_machine_t *m, long long N, int *N1, int *
     return 1;
 }
 
-/* ── the four-step's child ──────────────────────────────────────────────── */
+//! The child of the four-step.
 
-/* The four-step's 2D child at N1 x N2 as the 2D row's tokens: fs_chain, fs_wl, fs_tf = (fs_wl > 0)
- * (il2d_tier.h:3936), the switches fs_ro=0 fs_sw=0 fs_rbk=8 fs_turn=0 fs_csk=0, and two verdicts the
- * 2D tier races when its row lacks them (below); at T > 1 fs_cmt=1 with fs_mtarm=1 fs_msw=128 when
- * fs_wl = 0, else 0 and 0. Then the row plan at N2 -- this procedure's c2c cell, natural, in place,
- * one thread, the row plan's own key (k1_fourstep.h:226) -- as fs_row_*, and its backward twin as
- * fs_row_bwd_* (key :229) when the row plan is a pair or chain3 with backward forms. c25: the column
- * chain may hold one 25 (est_fs_far's split). */
+/*! Writes the 2D child of the four-step at N1 x N2 as the tokens of its 2D row: fs_chain,
+ *  fs_wl, fs_tf = (fs_wl > 0) (il/rank2/il2d_tier.h), the switches fs_ro=0 fs_sw=0 fs_rbk=8
+ *  fs_turn=0 fs_csk=0, and two choices that the 2D create would race when the row lacks them
+ *  (see inside). At T > 1: fs_cmt=1, with fs_mtarm=1 fs_msw=128 when fs_wl = 0, and both 0
+ *  otherwise. Then the row plan at N2 as fs_row_ tokens: the plan of this estimate for N2 in
+ *  natural order, in place, on one thread, which is the key of the row plan
+ *  (il/rank1/k1_fourstep.h). Then its backward companion as fs_row_bwd_ tokens, when the row
+ *  plan is a pair or a three-stage chain with backward forms. c25: the column chain may hold
+ *  one 25 (the split of est_fs_far). */
 static inline int est__fs_child(const est_machine_t *m, int N1, int N2, int T, int c25, char *fs, size_t cap,
                                 char *why, size_t whylen)
 {
@@ -1178,15 +1292,18 @@ static inline int est__fs_child(const est_machine_t *m, int N1, int N2, int T, i
     est_sb_add(&s, "fs_chain=");
     est_sb_chain(&s, c, nst);
     est_sb_add(&s, " fs_wl=%d fs_tf=%d fs_ro=0", wl, wl > 0);
-    {   /* The two verdicts spell the column chain fs_chain with its kernels at the construction
-         * table's defaults, in the tokens a race banks when that choice wins:
-         * - fs_blu=0: a chain with an odd radix races itself against a Bluestein column unless the
-         *   row carries the N1 arm's verdict; 0 = the chain won (il2d_tier.h:3607-3650). A power of
-         *   two never races it.
-         * - fs_forms: a stage whose radix has rival column forms races them unless the row carries
-         *   forms= (il2d_tier.h:3218-3250). The rivals are vfft_il2p_col_forms (il2p.h:481-487, a
-         *   c2c column: radix 32 {b48, b84}, every other radix one form); the race names each stage
-         *   by its first form ("b48", "b88" for 64, "-" else; il2d_tier.h:2483, 2597-2598). */
+    /* The two choices name the column chain fs_chain with the default kernels of the create,
+     * in the tokens that a race records when that choice wins:
+     *
+     *   fs_blu=0   a chain with an odd radix is raced against a Bluestein column, unless the
+     *              row holds the result; 0 says that the chain won (il/rank2/il2d_tier.h).
+     *              A chain of a power of two is never raced against one
+     *   fs_forms   a stage whose radix has several column forms has them raced, unless the
+     *              row holds the forms. The forms are those of vfft_il2p_col_forms
+     *              (il/rank1/il2p.h): for a complex column, radix 32 has b48 and b84, and
+     *              every other radix has one form. The race names each stage by its first
+     *              form: b48, b88 for radix 64, and - otherwise */
+    {
         int i, odd = 0, multi = 0;
         for (i = 0; i < nst; i++)
         {
@@ -1215,16 +1332,18 @@ static inline int est__fs_child(const est_machine_t *m, int N1, int N2, int T, i
         return est_refuse(why, whylen, "the four-step %dx%d: its child's tokens pass %u bytes", N1, N2, (unsigned)cap);
     return 0;
 }
+//! The same without a 25.
 static inline int est_fs_child(const est_machine_t *m, int N1, int N2, int T, char *fs, size_t cap,
                                char *why, size_t whylen)
 {
     return est__fs_child(m, N1, N2, T, 0, fs, cap, why, whylen);
 }
-/* The four-step route: il_pair = the one-thread split (in place the same split; at T = 1 past the
- * short row part est_fs_far's), il_kv = 0 (the transpose-sweep form). At T > 1, il_mt = the threaded
- * split's N1 and the child is that split's own (k1_commit.h:1538-1552, 1595-1620); il_mtsb = 8.64.8 when natural, 16 N passes the L3 or no L3 is
- * reported (vfft_policy_exceeds_l3, policy_cache.h:46-50), N1 = 4096 and N2 % 16 == 0
- * (k1_fourstep.h:955-958), else none. */
+/*! The recipe of the four-step. il_pair is the split of one thread (the same in place; at
+ *  T = 1 with data above the L3, that of est_fs_far), and il_kv = 0. At T > 1, il_mt is the
+ *  N1 of the split at T, and the child is that of this split (il/rank1/k1_commit.h).
+ *  il_mtsb = 8.64.8 for natural order when 16 N exceeds the L3, or no L3 is reported
+ *  (vfft_policy_exceeds_l3), with N1 = 4096 and N2 % 16 == 0 (il/rank1/k1_fourstep.h);
+ *  otherwise the row has none. */
 static inline int est_fs_route(const est_machine_t *m, long long N, int scr, int T, est_recipe_t *o,
                                char *why, size_t whylen)
 {
@@ -1247,10 +1366,12 @@ static inline int est_fs_route(const est_machine_t *m, long long N, int scr, int
     return est_fs_child(m, N1T, N2T, T, o->fs, sizeof o->fs, why, whylen);
 }
 
-/* ── the prime cell ─────────────────────────────────────────────────────── */
+//! The prime engine.
 
+//! An inner plan of a convolution: kind, shape as text, tile width; ztt = 1 for ZTURN-T.
 typedef struct { char kind[8], shape[64]; int tw, ztt; } est_inner_t;
 
+//! Fills an inner plan from a chain.
 static inline void est_inner_set(est_inner_t *in, const char *kind, const int *c, int n, int tw, int ztt)
 {
     est_sb_t s;
@@ -1260,8 +1381,9 @@ static inline void est_inner_set(est_inner_t *in, const char *kind, const int *c
     in->tw = tw;
     in->ztt = ztt;
 }
-/* a pair or chain3 inner whose chain holds a spilling radix (est_radix_spills), read off its shape; a four-step
- * inner's shape is its split, not its radices */
+/*! Tells whether an inner pair or three-stage chain holds a radix whose direct kernel spills;
+ *  read from its shape. The shape of a four-step inner plan is its split,
+ *  and holds no radices. */
 static inline int est_inner_spills(const est_inner_t *in)
 {
     const char *s = in->shape;
@@ -1278,15 +1400,18 @@ static inline int est_inner_spills(const est_inner_t *in)
     }
     return 0;
 }
-/* a four-step inner at M: the split and child of the four-step at M, the scrambled class, out of
- * place, one thread, the transpose-sweep form (k1_commit.h:276-307); the child goes in fs */
+/*! A four-step inner plan at M: the split and the child of the four-step at M, in scrambled
+ *  order, out of place, on one thread (il/rank1/k1_commit.h). The child goes into fs.
+ *  Returns 1 when found, 0 when there is none, and -1 when refused. */
 static inline int est_inner_fs(const est_machine_t *m, long long M, est_inner_t *in, char *fs, size_t cap,
                                char *why, size_t whylen)
 {
     int c[2];
+    /* The four-step with a prime side: an inner length with a prime factor above the chain
+     * radices, as N - 1 of Rader's method may be. The first split of its list is taken, with
+     * the child that est__fs_child_prime writes. */
     if (vfft_k1fs_prime_composite((int)M) && vfft_k1fs_band_t((int)M, 1))
-    {   /* the prime sides (2026-11-20): a Rader inner N - 1 with a prime factor past the chain radices, its
-         * ladder's first split and the child est_fs_route_prime writes */
+    {
         int a[VFFT_K1FS_MAX_SPLITS], b[VFFT_K1FS_MAX_SPLITS];
         if (vfft_k1fs_splits((int)M, a, b, VFFT_K1FS_MAX_SPLITS) < 1) return 0;
         if (est__fs_child_prime(m, a[0], b[0], 1, fs, cap, why, whylen) != 0) return -1;
@@ -1300,8 +1425,8 @@ static inline int est_inner_fs(const est_machine_t *m, long long M, est_inner_t 
     est_inner_set(in, "fs", c, 2, 0, 0);
     return 1;
 }
-/* a ZTURN-T inner at M, the scrambled class: the convolution chain at a power of two, the odd chain
- * in the odd band (untiled) */
+/*! An inner ZTURN-T at M, in scrambled order: the chain of a convolution at a power of two,
+ *  and the chain of the odd range, without tiles, at a length of that range. */
 static inline int est_inner_ztt(const est_machine_t *m, long long M, est_inner_t *in)
 {
     int c[16], k, tw = 0;
@@ -1315,9 +1440,11 @@ static inline int est_inner_ztt(const est_machine_t *m, long long M, est_inner_t
     est_inner_set(in, "ztt", c, k, tw, 1);
     return 1;
 }
-/* Rader's inner at M = N - 1: a pair when M <= 4096 has one; else ZTURN-T; else the chain3 seed
- * (vfft_il3p_default_chain, il2p.h:1523; the prime pool holds it up to 4096, k1_commit.h:420-438);
- * else, in the four-step's band, the four-step. 1 = found, 0 = none, -1 = refused. */
+/*! The inner plan of Rader's method at M = N - 1: a pair, when M <= 4096 has one; else
+ *  ZTURN-T; else the default three-stage chain (vfft_il3p_default_chain in
+ *  il/rank1/il2p.h; the prime engine has it up to 4096, il/rank1/k1_commit.h); else the
+ *  four-step, where it exists. Returns 1 when found, 0 when there is none,
+ *  and -1 when refused. */
 static inline int est_rader_inner(const est_machine_t *m, long long M, est_inner_t *in, char *fs, size_t cap,
                                   char *why, size_t whylen)
 {
@@ -1327,17 +1454,18 @@ static inline int est_rader_inner(const est_machine_t *m, long long M, est_inner
     if (M <= 4096 && vfft_il3p_default_chain((int)M, &c[0], &c[1], &c[2])) { est_inner_set(in, "3p", c, 3, 0, 0); return 1; }
     return est_inner_fs(m, M, in, fs, cap, why, whylen);
 }
-/* an inner exists at M = N - 1 for Rader's second case: a pair or the chain3 seed up to 4096, or a
- * ZTURN-T length */
+/*! Tells whether an inner plan exists at M = N - 1 for the second case of Rader's method: a
+ *  pair or the default three-stage chain up to 4096, or a length of ZTURN-T. */
 static inline int est_rader_inner_exists(long long M)
 {
     int c[3];
     return (M <= 4096 && (est_inner_pair(M, &c[0], &c[1]) || vfft_il3p_default_chain((int)M, &c[0], &c[1], &c[2]))) ||
            est_ztt_len(M);
 }
-/* Bluestein's inner at M, the power of two the policy names first (vfft_policy_ilprime_blue_m,
- * policy_il.h:311-317): below 256 the pair (4.32 at 128); up to 262144 ZTURN-T in its convolution
- * form; above, the four-step at M */
+/*! The inner plan of Bluestein's method at M, the power of two that the policy names first
+ *  (vfft_policy_ilprime_blue_m in il/planning/policy_il.h): below 256 the pair (4.32 at
+ *  128); up to the limit of ZTURN-T, ZTURN-T with the chain of a convolution; above it,
+ *  the four-step at M. */
 static inline int est_blue_inner(const est_machine_t *m, long long M, est_inner_t *in, char *fs, size_t cap,
                                  char *why, size_t whylen)
 {
@@ -1351,24 +1479,27 @@ static inline int est_blue_inner(const est_machine_t *m, long long M, est_inner_
     if (M <= VFFT_ZTT_MAX_N) return est_inner_ztt(m, M, in);
     return est_inner_fs(m, M, in, fs, cap, why, whylen);
 }
-/* the ZTURN-T inner's threaded arm: serial while the bound 16 Nc <= 2 L1d holds, else TILES (2) when
- * the inner is tiled with at least 2 tiles of its length M, else BLOCKS (1); no other inner has a
- * threaded form (il_prime_mt.h:36). The c2c prime cell reads the bound at its inner length M, the work
- * it threads (2026-10-26, at 4 and 6 threads): Bluestein lengths whose N fits the bound but whose M does
- * not ran 0.53-0.92 x serial threaded (4099, 2246, 3373, 3433, 3903, 4504, 4649, 5260, 5801, 5835), while
- * M <= 4096 lost (1723 at 1.33-1.39, 1868 at 1.04-1.23). */
+/*! The threaded form of an inner ZTURN-T: serial while 16 Nc <= 2 L1d; else by tiles (2) when
+ *  the inner plan has tiles, at least 2 in its length M; else by blocks (1). No other inner
+ *  plan has a threaded form (il/rank1/il_prime_mt.h). The prime engine passes the larger of
+ *  N and its inner length M as Nc, because the inner transform is the work that the threads
+ *  share: a Bluestein length whose N is within the bound, and whose M is not, gains from
+ *  its threads, while an M within the bound loses with them. */
 static inline int est_inner_mt(const est_machine_t *m, const est_inner_t *in, long long Nc, long long M, int T)
 {
     if (T <= 1 || !in->ztt || est_serial(m, Nc)) return 0;
     return (in->tw > 0 && M / in->tw >= 2) ? 2 : 1;
 }
-/* The prime cell, and the unraced Bluestein of a smooth N past 262144 with no four-step split
- * (c2c_oop_create_il.h:292-320). Rader when N is prime and N - 1 is a ZTURN-T length at this ISA,
- * or lpf(N - 1) <= 23 and N <= L1d/16 with an inner at N - 1, or Bluestein's M would pass the inner
- * ceiling (N > 2^23) and N - 1 has a four-step split; otherwise Bluestein, refused when its M passes
- * the ceiling (the other primes there stay refused). The route row says il_route=prime il_kv=0; the
- * method row carries the inner (an inner banks no forms). At T > 1 the route row's il_mt is the
- * inner's threaded arm. */
+/*! The recipe of the prime engine. It also serves the Bluestein that the create builds
+ *  without a race, for an N above the limit of ZTURN-T with small prime factors only and no
+ *  split of the four-step (il/rank1/c2c_oop_create_il.h). Rader's method is taken when N is
+ *  prime and one of these holds: N - 1 is a length of ZTURN-T in this build; the largest
+ *  prime factor of N - 1 is at most 23, N <= L1d / 16, and N - 1 has an inner plan; or the
+ *  M of Bluestein's method would exceed the limit of the inner plans (N > 2^23), and N - 1
+ *  has a split of the four-step. Otherwise Bluestein's method is taken, and refused when
+ *  its M exceeds that limit. The row of the engine says il_route=prime il_kv=0; the row of
+ *  the method holds the inner plan, which records no kernel forms. At T > 1, il_mt on the
+ *  row of the engine is the threaded form of the inner plan. */
 static inline int est_prime_route(const est_machine_t *m, long long N, int T, est_recipe_t *o, char *why,
                                   size_t whylen)
 {
@@ -1383,7 +1514,7 @@ static inline int est_prime_route(const est_machine_t *m, long long N, int T, es
         else if (est_lpf(Mr) <= 23 && N <= m->l1d / 16 && est_rader_inner_exists(Mr)) rader = 1;
         else if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N &&
                  (est_fs_split(Mr, 0, &n1, &n2) || (vfft_k1fs_prime_composite((int)Mr) && vfft_k1fs_band_t((int)Mr, 1))))
-            rader = 1;   /* N - 1 with a prime factor past the chain radices splits by the prime sides (2026-11-20) */
+            rader = 1; //! an N - 1 with a large prime factor splits with a prime side
     }
     if (rader)
     {
@@ -1393,23 +1524,22 @@ static inline int est_prime_route(const est_machine_t *m, long long N, int T, es
         if (r == 0) return est_refuse(why, whylen, "N = %lld: no inner for Rader at N - 1 = %d", N, M);
     }
     else
-    {   /* Bluestein's length (the owner's rule, 2026-10-23, refined 2026-10-27 and 2026-11-17): of the
-         * policy's smooth sizes at most 0.9 of the power of two, the smallest whose inner is ZTURN-T; when
-         * none is, the smallest when it has an inner that holds no spilling radix (est_inner_spills); else
-         * the power of two. Over the 2,103 Bluestein cells of the 2026-10-13 race record the planner chose
-         * a smooth size exactly where 0.9 holds in 1,745; above 0.9 it never did. The ZTURN-T preference:
-         * the smallest size can lack the 16 a ZTURN-T length needs and run a three-stage inner (1031: 2100
-         * = 4.21.25) where the next size has it (2160, ZTURN-T 4.15.9.4; the planner's 2D rows of 1031 bank
-         * 2240, also ZTURN-T; at 4099 the smallest, 8232, has no inner and the power of two 16384 ran, now
-         * 8400). Same-run against the planner (2026-10-27): 32/64/256 x 1031 1.61-1.80 -> 1.04-1.05, 16 x
-         * 4099 1.41 -> 0.99, 28 primes 1031-4099 1.147 -> 0.794 (1609 2.05, 1693 2.20 before). The
-         * spilling radix: the smallest size's inner without ZTURN-T, the power of two against it, both
-         * in one process at every length where it is taken (172, N = 83 - 2047; none above): where the
-         * inner held 21, 25 or 27 (89, every one chain3: 367 10.3.25, 831 16.5.21) the power of two
-         * ran 0.763 of it, faster at 76, slower at 3 by 7 - 11 % (8.7.21); the other 83 (a pair, or
-         * chain3 of radices to 16) ran 0.73 (pairs) and 0.93 (chain3) of the power of two. */
+    {
+        /* The length of Bluestein's method. Ms holds the power of two first, and then the
+         * lengths of the policy with small prime factors, ascending. Among those that are at
+         * most 0.9 of the power of two: the smallest whose inner plan is ZTURN-T. When none
+         * is: the smallest of them, if it has an inner plan that holds no radix whose direct
+         * kernel spills (est_inner_spills). Else the power of two.
+         *
+         * Why 0.9: the races of the planner choose such a length almost everywhere up to
+         * that ratio, and never above it. Why ZTURN-T first: the smallest length may lack
+         * the factor 16 that a length of ZTURN-T needs, and run a three-stage inner plan
+         * (1031: 2100 = 4.21.25), where the next length has ZTURN-T (2160 = 4.15.9.4) and
+         * is much faster. Why no spilling radix: an inner plan with a 21, 25 or 27 is slower
+         * than the power of two, while a pair, or a three-stage chain of radices up to 16,
+         * is faster than it. */
         int Ms[1 + VFFT_POLICY_ILPRIME_SMOOTH_M], nm, q;
-        nm = vfft_policy_ilprime_blue_m((int)N, Ms, 1 + VFFT_POLICY_ILPRIME_SMOOTH_M);   /* pow2, then ascending */
+        nm = vfft_policy_ilprime_blue_m((int)N, Ms, 1 + VFFT_POLICY_ILPRIME_SMOOTH_M);
         M = Ms[0];
         for (q = 1; q < nm && M == Ms[0]; q++)
             if (10LL * Ms[q] <= 9LL * Ms[0] && Ms[q] <= VFFT_POLICY_INNER_MAX_N && est_inner_ztt(m, Ms[q], &in))
@@ -1439,9 +1569,11 @@ inner_done:
     o->prime.in_tw = in.tw;
     o->il_mt = est_inner_mt(m, &in, M > N ? M : N, M, T);
     o->fs_t[0] = 0;
+    /* A four-step inner plan of the row of T is built at T, with the rows of its child under
+     * the keys of T. So the child is written at T too, as on the row of T of
+     * a four-step plan (est_fs_route). */
     if (T > 1 && !strcmp(in.kind, "fs"))
-    {   /* the T row's four-step inner is built at T, its child's rows keyed at T: the child at T, as the
-         * four-step route's T row carries it (est_fs_route) */
+    {
         int s1, s2;
         if (sscanf(in.shape, "%d.%d", &s1, &s2) != 2)
             return est_refuse(why, whylen, "the four-step inner %s is not a split", in.shape);
@@ -1452,44 +1584,48 @@ inner_done:
     return 0;
 }
 
-/* ── the c2c procedure ──────────────────────────────────────────────────── */
+//! The 1D complex transform.
 
-/* The first test that holds decides the route; T > 1 keeps it and adds the threaded arm. scr = the
- * scrambled class, ip = in place, T = the thread count. */
+/*! The recipe of a 1D complex transform. The first test that holds decides the engine; T > 1
+ *  keeps it, and adds the threaded form. scr: scrambled order. ip: in place. T: the thread
+ *  count. Returns 0, or -1 with the reason in why. */
 static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, int T, est_recipe_t *o,
                           char *why, size_t whylen)
 {
     int c[64], k, tw = 0, R1, R2, c3[3];
     memset(o, 0, sizeof *o);
-    /* 1. the planner's ceiling (k1_fourstep_band.h:10) */
+    //! 1. The limit of the planner (il/rank1/k1_fourstep_band.h).
     if (N < 2 || N > VFFT_K1FS_MAX_N)
         return est_refuse(why, whylen, "N = %lld is outside 2..%d", N, VFFT_K1FS_MAX_N);
-    /* 2. a solo kernel, when N has no legal pair or N <= 10 */
+    //! 2. The one-kernel transform, when N has no pair, or N <= 10.
     if (est_in(est_n1_list, EST_NELEM(est_n1_list), N) && !est_radix_spills((int)N) && (!est_pair_shape(N, &R1, &R2) || N <= 10))
     {
         o->k1_il_route = VFFT_K1_IL_MONO;
-        o->il_kv = 0;   /* form 0, the solo n1 (il_solo_registry.h:45) */
+        o->il_kv = 0; //! form 0: the plain kernel
         return 0;
     }
-    /* 3. the prime cell (vfft_policy_prime_cell, policy_il.h:173); a composite one whose Bluestein
-     * inner passes the ceiling has no engine (policy_il.h:299-302) */
+    /* 3. A length of the prime engine (vfft_policy_prime_cell in il/planning/policy_il.h). A
+     * composite one whose Bluestein inner plan exceeds the limit has no engine. */
     if (vfft_policy_prime_cell((int)N))
-    {   /* the Rader-stage chain (est_rader_flat_chain) wherever the measuring planner races the flat DIT: up to
-         * its odd ceiling, and above it in the four-step's band (policy_il.h: the non-pow2 upper band races the
-         * four-step, the flat DIT and the prime cell). The chain is one transform of N, a pass over N a stage
-         * and the Rader stage's p - 1 convolution; Bluestein is two FFTs over M >= 2N - 1 plus its chirp and
-         * pointwise passes over M (the owner's rule of 2026-10-23, taken past 262144 on 2026-11-16). Never past
-         * the measuring planner's own refusal (vfft_policy_prime_cell_unservable: no race, the door refuses),
-         * so the two planning ways serve the same lengths. */
+    {
+        /* The flat chain with a Rader stage (est_rader_flat_chain), wherever the measuring
+         * planner races the flat chain: up to the limit of its odd lengths, and above it
+         * where the four-step exists (il/planning/policy_il.h: there a length that is not a
+         * power of two races the four-step, the flat chain and the prime engine). Why: the
+         * chain is one transform of N, with one pass over N for each stage and the
+         * convolution of p - 1 of the Rader stage; Bluestein's method is two transforms of
+         * M >= 2N - 1, with its chirp and its pointwise passes over M. The rule never
+         * applies where the measuring planner refuses (vfft_policy_prime_cell_unservable),
+         * so both planning methods serve the same lengths. */
         if (!scr && (N <= VFFT_ZTT_MAX_N || (vfft_k1fs_band_t((int)N, 1) && !vfft_policy_prime_cell_unservable((int)N))) &&
             (k = est_rader_flat_chain(N, c)) > 0)
             goto flat_chain;
-        /* THE PRIME SIDES (owner, 2026-11-20; docs/design/k1_fourstep_prime_sides.md): a composite that splits takes
-         * the four-step with the prime on one side -- above VFFT_K1FS_MIN_N at any T, above VFFT_K1FS_PRIME_MIN_N
-         * when threaded -- where the flat chain's Rader stage does not carry it. Measured 2026-11-20 (14900KF, the
-         * measuring planner's own split against this procedure's whole-length Bluestein): 2.0-2.3x at one thread,
-         * 6-7x at eight (2097151, 4194303, 4194305). A split whose child cannot be written leaves the whole-length
-         * cell, the next test. */
+        /* The four-step with a prime side. A composite that splits takes the four-step with
+         * the prime on one side, where the Rader stage of the flat chain does not serve it:
+         * above VFFT_K1FS_MIN_N at any T, and above VFFT_K1FS_PRIME_MIN_N when threaded. It
+         * is much faster than Bluestein's method on the whole length, and more so on
+         * several threads. A split whose child cannot be written leaves the prime engine on
+         * the whole length, which is the next test. */
         if (!scr && vfft_k1fs_prime_composite((int)N) && (N > VFFT_K1FS_MIN_N || (T > 1 && N > VFFT_K1FS_PRIME_MIN_N)) &&
             vfft_k1fs_band_t((int)N, T) && est_fs_route_prime(m, N, T, o, why, whylen) == 0)
             return 0;
@@ -1498,13 +1634,15 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
                               "inner (2N - 1) passes %d", N, VFFT_POLICY_CHAIN_MAX_PRIME, VFFT_POLICY_INNER_MAX_N);
         return est_prime_route(m, N, T, o, why, whylen);
     }
-    /* 4. a power of two */
+    //! 4. A power of two.
     if (est_is_pow2(N))
     {
         const int n = est_lg(N);
-        if (N >= (1LL << 19)) return est_fs_route(m, N, scr, T, o, why, whylen);   /* 4a: past ZTURN-T */
+        //! 4a. Above the lengths of ZTURN-T: the four-step.
+        if (N >= (1LL << 19)) return est_fs_route(m, N, scr, T, o, why, whylen);
+        //! 4b. The pair (est_pair_mid_pow2).
         if (N < VFFT_POLICY_ZTT_MIN_N || (!scr && N >= 32 && N <= 512))
-        {   /* 4b: the pair, mid 4 up to 128, else 16 */
+        {
             o->k1_il_route = VFFT_K1_IL_2P_PURE;
             o->il_R1 = est_pair_mid_pow2(N);
             o->il_R2 = (int)(N / o->il_R1);
@@ -1514,7 +1652,7 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
             o->il_bkv = est_nib_bwd(o->il_R1, 0) | est_nib_bwd(o->il_R2, 1) << 4;
             return 0;
         }
-        /* 4c: ZTURN-T */
+        //! 4c. ZTURN-T.
         if (scr) k = est_ztt_scr(m, n, c, &tw);
         else if (!ip) k = est_ztt_nat_oop_h(m, n, c, &tw, NULL);
         else k = est_ztt_nat_ip(m, n, c, &tw);
@@ -1522,8 +1660,8 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
             return est_refuse(why, whylen, "N = %lld: no ZTURN-T chain within the create's laws", N);
         goto ztt;
     }
-    /* 5. ZTURN-T's odd band at this ISA and order class (policy_il.h:85-88; the natural class's own,
-     * vfft_policy_ztt_odd_band_nat) */
+    /* 5. The odd range of ZTURN-T, for this build and this order (il/planning/policy_il.h;
+     * natural order has a range of its own, vfft_policy_ztt_odd_band_nat). */
     if (N <= VFFT_ZTT_MAX_N && (scr ? vfft_policy_ztt_odd_band((int)N) : vfft_policy_ztt_odd_band_nat((int)N)))
     {
         k = est_ztt_odd(N, scr, c);
@@ -1531,21 +1669,21 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
         tw = 0;
         goto ztt;
     }
-    /* 6. past ZTURN-T's ceiling */
+    //! 6. Above the limit of ZTURN-T.
     if (N > VFFT_ZTT_MAX_N)
     {
+        /* The four-step, in either placement: in place it pays for a copy of the plane, and
+         * is still faster than the flat chain. */
         if (vfft_k1fs_band((int)N) && est_fs_split(N, 0, &R1, &R2))
-            return est_fs_route(m, N, scr, T, o, why, whylen);   /* either placement: in place the four-step pays
-                                                                   * a plane copy and still beats the flat chain by
-                                                                   * 1.07 - 2.21x (2026-11-12, 300000 - 1310720) */
-        /* the door's unraced Bluestein (c2c_oop_create_il.h:292-320) */
+            return est_fs_route(m, N, scr, T, o, why, whylen);
+        //! The Bluestein that the create builds without a race (il/rank1/c2c_oop_create_il.h).
         if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N)
             return est_refuse(why, whylen, "N = %lld has no four-step split (no divisor pair with both sides in "
                               "%d..%d) and its Bluestein inner (2N - 1) passes %d", N, VFFT_K1FS_SIDE_MIN,
                               VFFT_K1FS_SIDE_MAX, VFFT_POLICY_INNER_MAX_N);
         return est_prime_route(m, N, T, o, why, whylen);
     }
-    /* 7. a legal pair */
+    //! 7. A pair.
     if (est_pair_shape(N, &R1, &R2))
     {
         o->k1_il_route = VFFT_K1_IL_2P_PURE;
@@ -1555,8 +1693,9 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
         o->il_bkv = est_nib_bwd(R1, 0) | est_nib_bwd(R2, 1) << 4;
         return 0;
     }
-    /* 8. a legal chain3: il_kv A | B<<4 | leaf<<8; il_bkv the leaf only (a backward mid nibble
-     * refuses, il2p.h:1649-1652); il_pair = (A B).leaf as the planner banks it */
+    /* 8. A three-stage chain. il_kv is A | B << 4 | first pass << 8. il_bkv holds the first
+     * pass only: the backward form of a later stage is refused (il/rank1/il2p.h). il_pair is
+     * (A B).R2, as the planner records it. */
     if (est_chain3_shape(N, c3))
     {
         o->k1_il_route = VFFT_K1_IL_CHAIN3;
@@ -1567,7 +1706,7 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
         o->il_bkv = est_nib_bwd(c3[0], 1) << 8;
         return 0;
     }
-    /* 9. the flat DIT */
+    //! 9. The flat chain.
     k = est_flat_chain(N, c);
     if (!k) return est_refuse(why, whylen, "N = %lld: no flat chain of at most %d stages", N, VFFT_ILFD_MAX_K);
 flat_chain:
@@ -1577,7 +1716,7 @@ flat_chain:
     est_flat_forms(k, scr, o->il_flf, sizeof o->il_flf);
     o->il_tw = est_flat_tw(m, N, c, k, T);
     o->il_kv = 0;
-    if (T > 1 && !est_serial(m, N))   /* TILES at the tile's width when tiled, else BLOCKS */
+    if (T > 1 && !est_serial(m, N)) //! by tiles at the tile width, else by blocks
     {
         o->il_mt = o->il_tw ? 2 : 1;
         o->il_mt_tw = o->il_tw ? o->il_tw : 0;
@@ -1589,13 +1728,16 @@ ztt:
     o->il_zt_n = k;
     o->il_tw = tw;
     o->il_kv = 0;
+    /* By tiles at the tile width of one thread, when that gives at least 2 tiles; else by
+     * blocks (il/rank1/ztt_mt.h). A chain without tiles (an N of 2^a times odd: the tile
+     * widths of the planner are powers of two) takes the form by tiles at T, at the widest
+     * span of a stage that the race at T offers (vfft_ztt_mt_tile_cands: the products of the
+     * first radices in natural order, and of the last radices in scrambled order) and that
+     * still gives every worker a whole tile (N / span >= T). Why the widest: a wider tile
+     * keeps more stages inside one worker, and the data crosses between the cores less
+     * often. Without such a span: by blocks. */
     if (T > 1 && !est_serial(m, N))
-    {   /* TILES at the one-thread tile with at least 2 tiles, else BLOCKS (ztt_mt.h:13-17). An untiled chain (a 2^a x odd
-         * N: the planner's tile ladder is powers of two) takes the TILES arm at T at the widest stage span the race at T
-         * offers it (vfft_ztt_mt_tile_cands: the leading radices' products, natural; the trailing ones, scrambled) that
-         * still gives every worker a whole tile (N / span >= T): a wider tile keeps more stages inside one worker and
-         * crosses the cores less often (2026-11-18: 10000 at T = 4, the race's tiles 20 / 100 / 500 / 2500 ran 10403 /
-         * 9779 / 9035 / 8852 ns, blocks 10051); no such span, BLOCKS */
+    {
         o->il_mt = (tw > 0 && N / tw >= 2) ? 2 : 1;
         o->il_mt_tw = o->il_mt == 2 ? tw : 0;
         if (tw == 0)
@@ -1620,28 +1762,33 @@ ztt:
     return 0;
 }
 
-/* ── the contiguous batch on T threads ──────────────────────────────────── */
+//! A contiguous batch on T threads.
 
-/* THE BATCH'S TWO WAYS (docs/roadmap/threaded_batch_estimate_plan.md; the study of 2026-10-31, 269 cells at
- * rank 1, 2 and 3, 8 and 4 threads, both placements, docs/research/estimate_threaded/evidence/batch/). The
- * door runs K transforms on T threads either way: all threads on each transform in turn (the plan of one
- * transform at T, K times: the serial loop of the 1D wrapper, the queue's loop at rank 2 and 3), or whole
- * transforms per thread (each worker on a one-thread copy of the plan: the 1D slabs, the queue). Whole
- * transforms per thread while one transform fits a core's L2 / EST_BATCH_L2_DIV (twice that when K is
- * above T), or the whole L2 when K is a multiple of T: a worker runs its transforms through its own core's
- * L2, and past it one transform threaded over T cores keeps its pieces in T L2s; with K below T, or not a
- * multiple of it, workers idle at the end, the fewer the larger K is. A batch of fewer than EST_BATCH_FLOOR
- * bytes in all keeps the first way (its plan at T runs on one thread there): handing out the transforms
- * costs more than the work. Time lost against the faster way, geomean over the 269 cells: 1.009 (the
- * planner's own races 1.021; a bound of L3 / T on one transform, counted twice out of place, 1.11 out of
- * place and 1.31 in place); over 60 cells drawn after the rule, 1.011. Bounds scaled by 8 / T tie with the
- * fixed ones at 4 threads (1.019 against 1.018), and counting a transform twice out of place changes
- * nothing at these cells: the plain form is kept. */
-#define EST_BATCH_FLOOR (16 << 10)
-#define EST_BATCH_L2_DIV 8
+/* The two ways of a batch on T threads. The create can run K transforms on T threads in two
+ * ways:
+ *
+ *   all threads on each transform   the plan of one transform at T, K times: the serial
+ *                                   loop of the 1D wrapper; at rank 2 and 3, the loop of
+ *                                   the queue
+ *   whole transforms for a thread   each worker runs a copy of the plan for one thread:
+ *                                   the slabs of the 1D wrapper; at rank 2 and 3, the
+ *                                   queue
+ *
+ * Whole transforms are taken while one transform fits the L2 of a core divided by
+ * EST_BATCH_L2_DIV (twice that size when K is above T), or the whole L2 when K is a multiple
+ * of T. Why: a worker then runs its transforms through the L2 of its own core. Above that
+ * size, one transform threaded over T cores keeps its pieces in T L2 caches. With K below T,
+ * or not a multiple of it, workers are idle at the end, and fewer of them the larger K is.
+ * A batch of fewer than EST_BATCH_FLOOR bytes in all keeps the first way, and its plan at T
+ * runs on one thread at that size: handing out the transforms costs more than the work.
+ * With this rule the estimate loses about as little against the faster way as the races of
+ * the planner do. Bounds that scale with 8 / T, and a transform out of place counted twice,
+ * change nothing, so the plain form is kept. */
+#define EST_BATCH_FLOOR (16 << 10) //!< bytes: a smaller batch keeps all threads on each transform
+#define EST_BATCH_L2_DIV 8         //!< the part of the L2 that one transform may fill: L2 / 8
 
-/* 1: whole transforms per thread for K transforms of `bytes` each (16 per point) on T threads; 0: all
- * threads on each transform in turn */
+/*! Returns 1 for whole transforms for each thread, for K transforms of `bytes` each (16 for a
+ *  point) on T threads; 0 for all the threads on each transform in turn. */
 static inline int est_batch_whole(const est_machine_t *m, size_t bytes, size_t K, int T)
 {
     if (T < 2 || K < 2 || (double)K * (double)bytes < EST_BATCH_FLOOR || m->l2 <= 0)
@@ -1650,19 +1797,21 @@ static inline int est_batch_whole(const est_machine_t *m, size_t bytes, size_t K
         return 1;
     return K % (size_t)T == 0 && bytes <= (size_t)m->l2;
 }
-/* 1 where the door keeps the contiguous batch's copies of this plan on T > 1 threads (vfft.c, the wrapper's clones,
- * kept when _tc_inner_mt_safe holds): not of the four-step, whose 2D child threads on the pool with no serial form
- * to fall to, nor of a prime cell whose four-step inner is built at T (fs_t; il_prime.h _ilprime_inner_threads),
- * the same child. Such a batch runs all threads on each transform in turn */
+/*! Tells whether the create keeps copies of this plan for a contiguous batch on T > 1 threads
+ *  (the clones of the wrapper in vfft.c, kept when _tc_inner_mt_safe holds). It keeps none
+ *  of the four-step, whose 2D child threads on the pool and has no serial form to switch
+ *  to. It keeps none of a plan of the prime engine whose four-step inner plan is built at
+ *  T either (fs_t; _ilprime_inner_threads in il/rank1/il_prime.h): that has the same
+ *  child. Such a batch runs all the threads on each transform in turn. */
 static inline int est_c2c_copies(const est_recipe_t *rc)
 {
     return rc->k1_il_route != VFFT_K1_IL_FS && !(rc->k1_il_route == VFFT_K1_IL_PRIME && rc->fs_t[0]);
 }
 
-/* est_plan_1d: the machine and the request -> the recipe. Returns 0 with *out filled, or -1 with
- * the reason in why (cut to whylen; why may be NULL when whylen is 0). Pure. Refused besides the
- * lengths est_c2c refuses: a transform other than VFFT_C2C and a machine of another lane count than
- * this build's. */
+/*! From the machine and the request to the recipe. Returns 0 with *out filled, or -1 with the
+ *  reason in why (cut to whylen; why may be NULL when whylen is 0). Pure. Beside the lengths
+ *  that est_c2c refuses, it refuses a transform other than VFFT_C2C, and a machine whose
+ *  lane count is not that of this build. */
 static inline int est_plan_1d(const est_machine_t *m, const est_request_t *rq, est_recipe_t *out, char *why,
                               size_t whylen)
 {
@@ -1692,17 +1841,19 @@ static inline int est_plan_1d(const est_machine_t *m, const est_request_t *rq, e
     return 0;
 }
 
-/* ── the row writer ─────────────────────────────────────────────────────── */
+//! The writer of the rows.
 
-/* The four-step's child in the spelling a race banks today. The recipe spells it as the shipped rows
- * do: the 2D row's tokens under fs_, its row plan under fs_row_, that plan's backward twin under
- * fs_row_bwd_. A race banks the row plan INSIDE the 2D row as rp_* (wisdom2_child.h:5-21,
- * _k1fs_row_put_child k1_fourstep.h:615-640): fs_rp_k1=<its key> fs_rp_1_<name>=... Without it the
- * 2D create completes the row at its end (il2d_tier.h:4225, vfft_child_row_update
- * wisdom2_child.h:176-186). So fs_row_X becomes fs_rp_1_X under the row plan's key and fs_row_bwd_X
- * becomes fs_rp_2_X under its backward twin's (the four-step's child keys, k1_fourstep.h:215-230);
- * a text already in the rp_ spelling is copied as it is. to_rp = 0 copies every text as it is.
- * Returns 0, or -1 when a token is malformed or the text does not fit cap. */
+/*! Converts the child of a four-step to the tokens that a race records. The recipe writes
+ *  the child as the older rows do: the tokens of the 2D row under fs_, its row plan under
+ *  fs_row_, and the backward companion of that plan under fs_row_bwd_. A race records the
+ *  row plan inside the 2D row, as rp_ tokens (il/wisdom/wisdom2_child.h; _k1fs_row_put_child
+ *  in il/rank1/k1_fourstep.h): fs_rp_k1=<its key> fs_rp_1_<name>=... Without them, the 2D
+ *  create adds them to the row at its end (il/rank2/il2d_tier.h; vfft_child_row_update in
+ *  il/wisdom/wisdom2_child.h). So fs_row_X becomes fs_rp_1_X under the key of the row plan,
+ *  and fs_row_bwd_X becomes fs_rp_2_X under the key of its backward companion (the keys of
+ *  the child of the four-step, il/rank1/k1_fourstep.h). A text that has rp_ tokens already
+ *  is copied as it is; with to_rp = 0 every text is. Returns 0, or -1 when a token is
+ *  malformed or the text does not fit cap. */
 static inline int est__fs_text(const char *in, int n1, int n2, int to_rp, char *out, size_t cap)
 {
     char buf[4096], *sp = buf, *t, kr[192], kb[192];
@@ -1716,7 +1867,7 @@ static inline int est__fs_text(const char *in, int n1, int n2, int to_rp, char *
     while ((t = vw2__tok(&sp)) != NULL)
     {
         if (!strchr(t, '=') || strncmp(t, "fs_", 3))
-            return -1;   /* every child token is name=value under fs_ */
+            return -1; //! every token of the child is name=value under fs_
         if (!strncmp(t, "fs_rp_", 6)) has_rp = 1;
         else if (!strncmp(t, "fs_row_bwd_", 11)) has_bwd = 1;
         else if (!strncmp(t, "fs_row_", 7)) has_row = 1;
@@ -1734,7 +1885,8 @@ static inline int est__fs_text(const char *in, int n1, int n2, int to_rp, char *
     vw2__key_format(&kbwd, kb, sizeof kb);
     for (j = 0; kr[j]; j++) if (kr[j] == ' ') kr[j] = ',';
     for (j = 0; kb[j]; j++) if (kb[j] == ' ') kb[j] = ',';
-    /* pass 0: the 2D row's own tokens; 1: the row plan, its key first; 2: its backward twin */
+    /* Pass 0: the tokens of the 2D row itself. Pass 1: the row plan, with its key first.
+     * Pass 2: the backward companion of the row plan. */
     for (pass = 0; pass < 3; pass++)
     {
         if (pass == 1 && has_row)
@@ -1768,8 +1920,8 @@ static inline int est__fs_text(const char *in, int n1, int n2, int to_rp, char *
     }
     return 0;
 }
-/* 1 = the text carries the 2D row: an fs_ token that is not the row plan's (what
- * _k1fs_row_has_child asks of a row, k1_fourstep.h:526-538) */
+/*! Tells whether a text holds the 2D row: an fs_ token that is not one of the row plan. It is
+ *  what _k1fs_row_has_child asks of a row (il/rank1/k1_fourstep.h). */
 static inline int est__fs_has_child(const char *fs)
 {
     const char *p = fs;
@@ -1782,8 +1934,8 @@ static inline int est__fs_has_child(const char *fs)
     }
     return 0;
 }
-/* the fs_ tokens onto the row at key, one vw2_update_field each (wisdom2.h:1494), as
- * _k1fs_row_put_child puts them on a row (k1_fourstep.h:615-640) */
+/*! Puts the fs_ tokens on the row at key, with one vw2_update_field for each, as
+ *  _k1fs_row_put_child puts them on a row (il/rank1/k1_fourstep.h). Returns 0, or -1. */
 static inline int est__put_fs(vw2_store_t *st, const vw2_key_t *key, const char *fs)
 {
     char buf[4096], *sp = buf, *t;
@@ -1801,14 +1953,15 @@ static inline int est__put_fs(vw2_store_t *st, const vw2_key_t *key, const char 
     }
     return 0;
 }
-/* N1.N2 of a four-step inner's shape (the prime row's in_sh=) */
+//! Reads N1.N2 from the shape of a four-step inner plan (in_sh on the row of the method).
 static inline int est__split_of(const char *shape, int *n1, int *n2)
 {
     return sscanf(shape, "%d.%d", n1, n2) == 2 && *n1 >= 4 && *n2 >= 4;
 }
-/* The recipe's own legality before a row is written: a route the door replays, its shape a split
- * of n. A chain3's il_pair is the race's (A B).leaf (dp_planner_il.h:136-138), filled when the
- * recipe leaves it 0. R1, R2: the row's il_pair. Returns 0, or -1 with the reason. */
+/*! Checks the recipe itself before a row is written: an engine that the create builds from a
+ *  row, with a shape that multiplies to n. For a three-stage chain, il_pair is (A B).R2, as
+ *  a race records it (il/planning/dp_planner_il.h); it is filled in when the recipe leaves
+ *  it 0. R1 and R2 receive the il_pair of the row. Returns 0, or -1 with the reason. */
 static inline int est__c2c_shape(const est_recipe_t *rc, int n, int *R1, int *R2, char *why, size_t whylen)
 {
     *R1 = rc->il_R1;
@@ -1855,9 +2008,10 @@ static inline int est__c2c_shape(const est_recipe_t *rc, int n, int *R1, int *R2
         return est_refuse(why, whylen, "route %d is not one the door replays", rc->k1_il_route);
     }
 }
-/* the four-step child's split: the route's one-thread split, or at T > 1 the threaded split il_mt
- * (the door seeds the child under (il_mt, T), k1_commit.h:1538-1552); a prime cell's four-step
- * inner: its shape. 0 = no four-step child. */
+/*! The split of the child of a four-step: the split of one thread of the plan, or at T > 1
+ *  the split at T, il_mt (the create stores the child under (il_mt, T); il/rank1/k1_commit.h).
+ *  For a four-step inner plan of the prime engine: its shape. Returns 0 when the recipe
+ *  has no four-step child. */
 static inline int est__fs_split(const est_recipe_t *rc, int n, int T, int *n1, int *n2)
 {
     if (rc->k1_il_route == VFFT_K1_IL_FS)
@@ -1871,14 +2025,15 @@ static inline int est__fs_split(const est_recipe_t *rc, int n, int T, int *n1, i
     return 0;
 }
 
-/* est_put_rows: the rows a race would bank for the request, into st, with the store's own writers --
- * never the planner's vfft_il_dp_emit_wisdom, which banks a four-step's child from a race context
- * (dp_planner_il.h:2191-2197). In this order: the prime METHOD row (its own key, role=method) before the route row; the
- * route row as the planner fills it
- * (dp_planner_il.h:2207-2240), il_kv always written (il_kv_raced = 1, else the door races,
- * c2c_oop_create_il.h:85-98); the T row's threaded tokens; the four-step's child; the dir=bwd row.
- * to_rp: the four-step's child in the spelling a race banks today (1) or as the recipe spells it
- * (0). Returns 0, or -1 with the reason. */
+/*! Writes the rows that a race would record for the request into st, through the writers of
+ *  the store. The emit of the planner (vfft_il_dp_emit_wisdom in
+ *  il/planning/dp_planner_il.h) is never used: it records the child of a four-step from the
+ *  state of a race. The order: the row of the method of the prime engine (a key of its own,
+ *  role=method) before the row of the engine; the row of the engine as the planner fills
+ *  it, with il_kv always written (il_kv_raced = 1; without it the create races,
+ *  il/rank1/c2c_oop_create_il.h); the threaded tokens of the row of T; the child of the
+ *  four-step; the row dir=bwd. to_rp: 1 writes the child of the four-step as a race records
+ *  it, and 0 as the recipe holds it. Returns 0, or -1 with the reason. */
 static inline int est_put_rows(vw2_store_t *st, const est_recipe_t *rc, const est_request_t *rq, int to_rp, char *why,
                                size_t whylen)
 {
@@ -1900,12 +2055,14 @@ static inline int est_put_rows(vw2_store_t *st, const est_recipe_t *rc, const es
     if (T > 1 && route == VFFT_K1_IL_PRIME && !strcmp(rc->prime.in_kind, "fs") &&
         est__fs_text(rc->fs_t, n1, n2, to_rp, fsbT, sizeof fsbT))
         return est_refuse(why, whylen, "the prime cell's four-step inner: its child's tokens at T do not parse");
+    //! The row of the method: ord=scr place=ip role=method lay=il, on one thread.
     if (route == VFFT_K1_IL_PRIME)
-    {   /* the method row: ord=scr place=ip role=method lay=il, one thread (wisdom2_oop_il.h:529-535, :554) */
+    {
         if (vw2_prime_method_bank(st, N, rc->prime.method, rc->prime.in_kind, rc->prime.in_shape, rc->prime.in_tw) != VW2_OK)
             return est_refuse(why, whylen, "the prime method row was refused by its writer");
+        //! The child of a four-step inner plan goes on the row of the method.
         if (!strcmp(rc->prime.in_kind, "fs"))
-        {   /* a four-step inner's child rides on the METHOD row (k1_commit.h:594-596) */
+        {
             vw2_key_t pk;
             vw2__prime_method_key(N, &pk);
             if (!fsb[0] || est__put_fs(st, &pk, fsb))
@@ -1952,8 +2109,9 @@ static inline int est_put_rows(vw2_store_t *st, const est_recipe_t *rc, const es
     if (!r)
         return est_refuse(why, whylen, "the c2c row is not the door's after banking (its key holds another row)");
     key = r->key;
+    //! The threaded form on the row of T: the flat chain with its width, ZTURN-T, the prime engine.
     if (T > 1 && (route == VFFT_K1_IL_FLAT || route == VFFT_K1_IL_ZTT || route == VFFT_K1_IL_PRIME))
-    {   /* the threaded arm on the T row: k1_commit.h:1317 (flat, with its width), 1397 (ZTURN-T), 1448 (prime) */
+    {
         snprintf(b, sizeof b, "%d", rc->il_mt);
         if (vw2_update_field(st, &key, "il_mt", b) != VW2_OK)
             goto tok;
@@ -1963,18 +2121,22 @@ static inline int est_put_rows(vw2_store_t *st, const est_recipe_t *rc, const es
             if (vw2_update_field(st, &key, "il_mt_tw", b) != VW2_OK)
                 goto tok;
         }
+        /* The width of the form by tiles on the row of T: the width that the threaded form
+         * of this recipe runs (the tile width of one thread, or the span that a chain without
+         * tiles takes at T). A row with il_mt and no il_mt_tw would race
+         * again (_ztt_mt_replay_or_race in il/rank1/k1_commit.h). */
         if (route == VFFT_K1_IL_ZTT)
-        {   /* the tiles arm's width on the T row (k1_commit.h _ztt_mt_replay_or_race, 2026-11-18: a row with il_mt and
-             * no il_mt_tw races again): the width this recipe's threaded arm runs (the one-thread tile, or the span
-             * an untiled chain takes at T) */
+        {
             snprintf(b, sizeof b, "%d", rc->il_mt == 2 ? rc->il_mt_tw : 0);
             if (vw2_update_field(st, &key, "il_mt_tw", b) != VW2_OK)
                 goto tok;
         }
+        /* The inner plan at T on the row of T. At T > 1 the create reads the inner plan from
+         * the row of T, and never from the row of the method (_ilprime_create_banked in
+         * il/rank1/k1_commit.h). It is the inner plan of the row of the method; a four-step
+         * inner plan comes with its child at T (fs_t: the inner plan is built at T). */
         if (route == VFFT_K1_IL_PRIME)
-        {   /* the inner AT T on the T row (k1_commit.h _ilprime_create_banked, 2026-11-18: at T > 1 the door reads the
-             * inner from the row at T, never the method row's): the method row's inner, a four-step inner's child
-             * at T with it (fs_t: the inner is built at T) */
+        {
             if (vw2_update_field(st, &key, "il_prime", rc->prime.method == 1 ? "rader" : "bluestein") != VW2_OK ||
                 vw2_update_field(st, &key, "il_prime_in", rc->prime.in_kind) != VW2_OK ||
                 vw2_update_field(st, &key, "il_prime_sh", rc->prime.in_shape) != VW2_OK)
@@ -1988,8 +2150,9 @@ static inline int est_put_rows(vw2_store_t *st, const est_recipe_t *rc, const es
     }
     if (route == VFFT_K1_IL_FS)
     {
+        //! The split at T, and the chain of the super-band form; il_mtsb=0 when there is none.
         if (T > 1)
-        {   /* the threaded split and the super-band, il_mtsb=0 when none (k1_commit.h:1543-1551) */
+        {
             est_sb_t s;
             snprintf(b, sizeof b, "%d", rc->il_mt);
             if (vw2_update_field(st, &key, "il_mt", b) != VW2_OK)
@@ -2001,7 +2164,8 @@ static inline int est_put_rows(vw2_store_t *st, const est_recipe_t *rc, const es
                 goto tok;
         }
         else if (rc->il_kv == 1 && rc->il_zt_n >= 2)
-        {   /* the one-thread super-band form's chain beside il_pair (dp_planner_il.h:2244-2252) */
+        {
+            //! One thread: the chain of the super-band form, beside il_pair.
             est_sb_t s;
             est_sb_init(&s, b, sizeof b);
             est_sb_chain(&s, rc->il_zt, rc->il_zt_n);
@@ -2012,8 +2176,9 @@ static inline int est_put_rows(vw2_store_t *st, const est_recipe_t *rc, const es
             return est_refuse(why, whylen, "the four-step row has no child tokens (fs_*): the door would race it "
                               "(k1_commit.h:1573-1577)");
     }
+    //! The row dir=bwd, as the planner records it, in the placement of the request.
     if ((route == VFFT_K1_IL_2P_PURE || route == VFFT_K1_IL_CHAIN3) && rc->il_bkv)
-    {   /* the dir=bwd row as the planner banks it, at the request's placement (dp_planner_il.h:2266-2290) */
+    {
         vw2_rec_t br;
         const char *w2 = NULL;
         if (vw2_oop_rec_k1_bwd(&br, N, route, R1, R2, rc->il_bkv, 0.0, "race", &w2) != VW2_OK)
@@ -2041,4 +2206,4 @@ tok:
     return est_refuse(why, whylen, "a recipe token was refused by the store's lexical rules (wisdom2.h:462-471)");
 }
 
-#endif /* VFFT_IL_ESTIMATE_IL_H */
+#endif // VFFT_IL_ESTIMATE_IL_H

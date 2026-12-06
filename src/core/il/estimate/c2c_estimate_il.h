@@ -1,84 +1,103 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* c2c_estimate_il.h — the ESTIMATE create (VFFT_FLAG_ESTIMATE): a 1D interleaved c2c plan built
- * from the formulas' recipe (il/estimate/estimate_il.h) through the door's own replay, with
- * nothing measured. Rank 2 and 3 are il/estimate/c2c_estimate_nd_il.h's, included at the end on
- * this file's pre-flight, replay and detectors.
+/*!
+ * @file c2c_estimate_il.h
+ * @brief The estimate create (VFFT_FLAG_ESTIMATE): a 1D interleaved complex plan built from
+ *        the recipe of the formulas, through the ordinary create, with nothing measured.
  *
- * vfft_create (vfft_api.h) calls _vfft_create_estimate for a request the front door admitted under
- * the flag (_vfft_api_translate). It reads this machine, computes the recipe (est_plan_1d) and
- * builds it (est_build_c2c):
- *   1. THE PRE-FLIGHT. A row the door cannot build as written is no error to the door: it marks the
- *      row stale and races the cell (c2c_oop_create_il.h:416-441, c2c_ip_create_il.h:94-119). So the
- *      door's own constructor sequence runs first, at one thread, and what it built is destroyed.
- *      A four-step child is a nested create, so it is checked without one: its column chain with
- *      the 2D tier's own resolver, its row plan by this same pre-flight.
- *   2. THE ROWS. The recipe is written as the rows a race would bank (est_put_rows) into a store held
- *      in memory (vfft_child_store_new, wisdom2_child.h:40), then disowned (vw2_disown,
- *      wisdom2.h:1486): from there on a row marked own is one the door banked.
- *   3. THE DOOR. The library's own create (_vfft_create_cfg) runs against that store, nested so its
- *      wisdom_write = 0 holds (vfft.c:2523-2524): the replay of a banked verdict builds the handle,
- *      binds the executor and holds the pool, as for any plan served from wisdom. The caller's store
- *      is not opened (the front door skips wisdom_dir under the flag) and the library's own store is
- *      not loaded: cfg.wisdom is set (vfft.c:2276).
- *   4. NOTHING MEASURED. Read before the pre-flight and after the create: the races counted
- *      (_vfft_create_race_count, vfft.c:255), the race scopes entered (vfft_measure_scopes,
- *      vfft_measure.h:112 -- the whole build runs inside a create, so any clock read enters one,
- *      race_scope.h:612-618), the private store's row count, whether the library's store was loaded
- *      (_def_loaded, vfft.c:496) or a directory store opened (_vfft_api_nstores, vfft_api.h:41).
- *      Any change: the plan is destroyed and the create refused. A row the door re-banked at an
- *      existing key without measuring (k1_commit.h:1558-1564; il2d_tier.h:4413-4424) is compared
- *      with the row written: a changed payload means the plan is not the recipe, so it is
- *      destroyed and the create refused as well.
- *   5. THE RECIPE'S PLAN. The handle must carry the recipe's engine, and every threaded arm the
- *      recipe names must have bound (a bind that declines leaves the plan serial in silence). A
- *      contiguous batch (howmany > 1) is the door's wrapper over the plan of one transform: on one
- *      thread it builds no copy and runs that plan once per transform; on T threads the batch's own
- *      row (eng=tcb tcmt=, written from est_batch_whole) says which way the copies run, and the
- *      wrapper must serve that way. The recipe is checked against the plan it wraps, and with whole
- *      transforms per thread against the first copy too (est__batch_one).
- * An estimate create never hands back a plan that measured.
+ * The recipe is that of il/estimate/estimate_il.h. The other requests of the estimate (rank 2
+ * and up, the lane-major batches, the real transforms) are in the files that this one
+ * includes at its end; they use its trial build, its create and its checks.
  *
- * The store detector sees a FIRST load of the library's store only: once the process has loaded it
- * (any create without wisdom_dir), a nested create that fell to _default_wisdom() would read it
- * unseen. None does: every IL nested create sets .wisdom (k1_fourstep.h:403, 606; k1_commit.h:296,
- * 301; the 2D tier's).
+ * vfft_create (vfft_api.h) calls _vfft_create_estimate for a request that it accepted with
+ * the flag (_vfft_api_translate). That reads this machine, computes the recipe
+ * (est_plan_1d), and builds it (est_build_c2c), in five steps.
  *
- * POSITION IN vfft.c: included by vfft_api.h after the directory stores' table it reads; the
- * engines, the doors and the store are all defined above. */
+ * 1. The trial build. A row that the create cannot build as it is written is no error for
+ * the create: it marks the row as stale, and races (il/rank1/c2c_oop_create_il.h,
+ * il/rank1/c2c_ip_create_il.h). So the constructors of the create run on the recipe first,
+ * on one thread, and what they build is destroyed. The child of a four-step is a nested
+ * create, so it is checked without one: its column chain by the resolver of the 2D plans,
+ * and its row plan by this same trial build.
+ *
+ * 2. The rows. The recipe is written as the rows that a race would record (est_put_rows),
+ * into a store that is held in memory only (vfft_child_store_new in
+ * il/wisdom/wisdom2_child.h). The rows are then marked as not new (vw2_disown): from there
+ * on, a row that is marked new is one that the create recorded.
+ *
+ * 3. The create. The ordinary create of the library (_vfft_create_cfg) runs on that store,
+ * as a nested create, so that it saves nothing. It builds the plan from the rows, binds the
+ * executor and holds the pool, as for any plan from a stored row. The store of the caller is
+ * not opened (with the flag, vfft_create opens no directory), and the store of the library
+ * is not loaded, because the request names its store.
+ *
+ * 4. Nothing measured. Four things are read before the trial build and after the create:
+ * the count of the creates that raced (_vfft_create_race_count); the count of the
+ * measurement scopes that were entered (vfft_measure_scopes: the whole build runs inside a
+ * create, so any read of the clock enters one); the count of the rows of the private
+ * store; and whether the store of the library was loaded (_def_loaded) or the store of a
+ * directory opened (_vfft_api_nstores). On any change, the plan is destroyed and the create
+ * refuses. A row that the create recorded again under its key without measuring
+ * (il/rank1/k1_commit.h, il/rank2/il2d_tier.h) is compared with the row that was written:
+ * another content means that the plan is not that of the recipe, and it is destroyed and
+ * refused too.
+ *
+ * 5. The plan of the recipe. The plan has to hold the engine of the recipe, and every
+ * threaded form that the recipe names has to be set: a form that cannot be set leaves the
+ * plan serial, without a message. A contiguous batch (howmany > 1) is the wrapper of the
+ * create over the plan of one transform. On one thread it builds no copy, and runs that
+ * plan once for each transform. On T threads the row of the batch itself (eng=tcb tcmt=,
+ * written from est_batch_whole) says in which of the two ways the copies run, and the
+ * wrapper has to run in that way. The recipe is checked against the plan that the wrapper
+ * holds and, with whole transforms for each thread, against the first copy too
+ * (est__batch_one).
+ *
+ * An estimate create never returns a plan for which something was measured.
+ *
+ * The check on the store of the library sees its first load only. Once the process has
+ * loaded it (any create without a wisdom directory), a nested create that used the default
+ * store would read it unseen. None does: every nested create of the interleaved library
+ * names its store (il/rank1/k1_fourstep.h, il/rank1/k1_commit.h, il/rank2/il2d_tier.h).
+ *
+ * vfft_api.h includes this file after the table of the directory stores, which it reads.
+ * The engines, the creates and the store are defined above it.
+ */
 #ifndef VFFT_IL_C2C_ESTIMATE_IL_H
 #define VFFT_IL_C2C_ESTIMATE_IL_H
 
 #include "il/estimate/estimate_il.h"
 
-/* the outcome of a build */
+//! The outcome of a build.
 enum
 {
-    EST_BUILT = 0,    /* a plan, built from the recipe with nothing measured */
-    EST_REFUSED = 1,  /* the recipe does not build as written */
-    EST_MEASURED = 2, /* the create measured or read a wisdom store (plan destroyed) */
-    EST_SERIAL = 3,   /* a threaded arm the recipe names did not bind (plan destroyed) */
-    EST_NOPLAN = 4,   /* the door built no plan and measured nothing */
-    EST_REWRITTEN = 5 /* the door re-banked a recipe row with another payload, measuring nothing:
-                       * the plan is not the recipe (plan destroyed) */
+    EST_BUILT = 0,    //!< a plan, built from the recipe with nothing measured
+    EST_REFUSED = 1,  //!< the recipe cannot be built as it is written
+    EST_MEASURED = 2, //!< the create measured, or read a store; the plan is destroyed
+    EST_SERIAL = 3,   //!< a threaded form of the recipe was not set; the plan is destroyed
+    EST_NOPLAN = 4,   //!< the create built no plan, and measured nothing
+    /*! The create recorded a row of the recipe again with another content, without measuring:
+     *  the plan is not that of the recipe, and is destroyed. */
+    EST_REWRITTEN = 5
 };
 
-/* what a build's detectors saw */
+//! What the checks of a build saw.
 typedef struct
 {
-    int status;                 /* EST_* */
-    long races, scopes;         /* their moves over the pre-flight and the create; 0 when EST_BUILT */
-    int rows_before, rows_after;/* the private store's rows around the create */
-    int rewritten;              /* rows the door re-banked without measuring */
-    int changed;                /* of those, rows whose payload is no longer the recipe's */
-    char rewritten_key[192];    /* the first such row's key (the first changed one, when any) */
+    int status;                  //!< EST_*
+    long races, scopes;          //!< their change over the build; 0 for EST_BUILT
+    int rows_before, rows_after; //!< the rows of the private store before and after the create
+    int rewritten;               //!< rows that the create recorded again without measuring
+    int changed;                 //!< of those, rows whose content is not that of the recipe
+    char rewritten_key[192];     //!< the key of the first such row (of the first changed one)
 } est_build_report_t;
 
-/* ── the pre-flight ─────────────────────────────────────────────────────── */
+//! The trial build.
 
+//! Defined below.
 static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq, char *why, size_t whylen);
 
-/* the value of token `name` in a space-joined token text, copied to out; 0 when absent */
+/*! Copies the value of the token `name`, from a text of tokens joined by spaces, to out.
+ *  Returns 0 when the token is absent. */
 static inline int est__fs_get(const char *fs, const char *name, char *out, size_t cap)
 {
     const size_t ln = strlen(name);
@@ -99,12 +118,13 @@ static inline int est__fs_get(const char *fs, const char *name, char *out, size_
     }
     return 0;
 }
-/* the four-step child's row plan -- the c2c cell at N2, in place, natural, one thread
- * (k1_fourstep.h:215-230) -- as a recipe, from its tokens in either spelling: fs_row_* /
- * fs_row_bwd_*, or fs_rp_<i>_* under fs_rp_k<i> (the 2D tier's). A prime cell's method row
- * (role=method, the prime sides of 2026-11-20) gives the recipe its method and inner, and a
- * four-step inner's own child (its fs_*); the flat chain's Rader stage its il_rd / il_rdw.
- * 0 when it carries none. */
+/*! Reads the row plan of the child of a four-step as a recipe: the plan of N2, in place, in
+ *  natural order, on one thread (il/rank1/k1_fourstep.h). The tokens may be written in
+ *  either of two ways: fs_row_ and fs_row_bwd_, or fs_rp_<i>_ under fs_rp_k<i>, as a 2D
+ *  create records them. The row of the method of a plan of the prime engine (role=method;
+ *  the four-step with a prime side has one) gives the recipe its method, its inner plan,
+ *  and the child of a four-step inner plan (its fs_ tokens). The Rader stage of a flat
+ *  chain gives il_rd and il_rdw. Returns 0 when the text holds no row plan. */
 static inline int est__fs_row_recipe(const char *fs, est_recipe_t *rr)
 {
     char buf[4096], *sp = buf, *t, rowp[24] = "fs_row_", bwdp[24] = "fs_row_bwd_", methp[24] = "";
@@ -114,9 +134,10 @@ static inline int est__fs_row_recipe(const char *fs, est_recipe_t *rr)
     if (strlen(fs) >= sizeof buf)
         return 0;
     memcpy(buf, fs, strlen(fs) + 1);
+    //! As a 2D create records them: which row is the plan, and which its backward companion.
     while ((t = vw2__tok(&sp)) != NULL)
         if (!strncmp(t, "fs_rp_k", 7) && (i = atoi(t + 7)) > 0)
-        {   /* the 2D tier's spelling: which row is the plan, which its backward twin */
+        {
             if (strstr(t, "dir=bwd")) snprintf(bwdp, sizeof bwdp, "fs_rp_%d_", i);
             else if (strstr(t, "role=method")) snprintf(methp, sizeof methp, "fs_rp_%d_", i);
             else if (strstr(t, "place=ip") && strstr(t, "ord=nat")) snprintf(rowp, sizeof rowp, "fs_rp_%d_", i);
@@ -131,8 +152,9 @@ static inline int est__fs_row_recipe(const char *fs, est_recipe_t *rr)
         if (!eq) continue;
         *eq = 0;
         v = eq + 1;
+        //! The row of the method: the method, the inner plan, the child of a four-step inner plan.
         if (methp[0] && !strncmp(t, methp, strlen(methp)))
-        {   /* the prime cell's method row: the method, the inner, a four-step inner's child */
+        {
             nm = t + strlen(methp);
             if (!strcmp(nm, "eng")) rr->prime.method = !strcmp(v, "rader") ? 1 : !strcmp(v, "bluestein") ? 2 : 0;
             else if (!strcmp(nm, "in")) snprintf(rr->prime.in_kind, sizeof rr->prime.in_kind, "%s", v);
@@ -145,8 +167,9 @@ static inline int est__fs_row_recipe(const char *fs, est_recipe_t *rr)
             }
             continue;
         }
+        //! The backward companion: its forms are the il_bkv of the plan.
         if (!strncmp(t, bwdp, strlen(bwdp)))
-        {   /* the backward twin: its forms are the plan's il_bkv */
+        {
             if (!strcmp(t + strlen(bwdp), "il_kv")) rr->il_bkv = atoi(v);
             continue;
         }
@@ -167,11 +190,12 @@ static inline int est__fs_row_recipe(const char *fs, est_recipe_t *rr)
     }
     return have;
 }
-/* A four-step child cannot be built without its nested create, but its two plans can be checked
- * with none: the 2D child's column chain fs_chain must multiply to N1 and resolve with the 2D tier's
- * own resolver -- else the tier races its column pool or a Bluestein column (il2d_tier.h:3440-3510)
- * -- and its row plan at N2 must pass this pre-flight as the c2c cell it is (in place, natural, one
- * thread; k1_fourstep.h:215-230). Returns 0, or -1 with the reason. */
+/*! The trial build of the child of a four-step. The child cannot be built without its nested
+ *  create, but its two plans can be checked without one. The column chain of the 2D child,
+ *  fs_chain, has to multiply to N1 and to resolve with the resolver of the 2D plans; else
+ *  the 2D create races its column chains, or a Bluestein column (il/rank2/il2d_tier.h). Its
+ *  row plan at N2 has to pass this trial build as the plan that it is: in place, in natural
+ *  order, on one thread (il/rank1/k1_fourstep.h). Returns 0, or -1 with the reason. */
 static inline int est__fs_preflight(const char *fs, int n1, int n2, char *why, size_t whylen)
 {
     char v[96];
@@ -186,9 +210,11 @@ static inline int est__fs_preflight(const char *fs, int n1, int n2, char *why, s
         return est_refuse(why, whylen, "the four-step's column chain fs_chain=%s does not resolve at N1 = %d "
                           "(il2d_cols.h:93-113): the 2D tier would race its column",
                           est__fs_get(fs, "fs_chain", v, sizeof v) ? v : "?", n1);
-    {   /* a chain with an odd radix replays only with the N1 arm's verdict on its row (fs_blu=0: the
-         * chain won), else the tier races it against a Bluestein column (il2d_tier.h:3607-3650); a
-         * stage with more than one column form only with the row's forms= (il2d_tier.h:3218-3250) */
+    /* A chain with an odd radix is built from its row only when the row holds the result of
+     * its race against a Bluestein column (fs_blu=0: the chain won); else the 2D create runs
+     * that race (il/rank2/il2d_tier.h). A stage with several column forms is built from the
+     * row only when the row holds the forms. */
+    {
         int s, odd = 0, multi = 0;
         const char *nm[VFFT_IL2P_COL_MAXFORMS];
         for (s = 0; s < m; s++)
@@ -215,18 +241,20 @@ static inline int est__fs_preflight(const char *fs, int n1, int n2, char *why, s
         return est_refuse(why, whylen, "the four-step's row plan at N2 = %d does not build: %s", n2, v);
     return 0;
 }
-/* the length a prime cell's four-step inner must have, checked before its nested create (a wrong M
- * fails the replay and the door races the prime pool, k1_commit.h:615): Rader M = N - 1
- * (il_prime.h:299-318; _ilprime_fs_inner_build, k1_commit.h:288-289), Bluestein an even
- * M >= 2N - 1 (il_prime.h:249-250) */
+/*! Tells whether a four-step inner plan of the prime engine has the length that it must
+ *  have. It is checked before the nested create: with a wrong M the build from the row
+ *  fails, and the create races the inner plans of the prime engine (il/rank1/k1_commit.h).
+ *  Rader's method: M = N - 1 (il/rank1/il_prime.h; _ilprime_fs_inner_build in
+ *  il/rank1/k1_commit.h). Bluestein's method: an even M >= 2N - 1. */
 static inline int est__prime_inner_len_ok(int N, int method, long M)
 {
     if (method == 1)
         return M == (long)N - 1;
     return M >= 2L * N - 1 && !(M & 1);
 }
-/* The door's own constructor sequence for the recipe at one thread, the plans destroyed again.
- * Returns 0 when the recipe builds as written, -1 with the reason. */
+/*! The trial build: the constructors of the create, in its order, on the recipe at one
+ *  thread; the plans are destroyed again. Returns 0 when the recipe can be built as it is
+ *  written, or -1 with the reason. */
 static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq, char *why, size_t whylen)
 {
     const int N = rq->N, T = rq->nthreads > 1 ? rq->nthreads : 1, ip = (rq->placement == VFFT_PLACEMENT_IN);
@@ -237,16 +265,17 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
     switch (rc->k1_il_route)
     {
     case VFFT_K1_IL_MONO:
-        /* out of place the form-resolved solo (c2c_oop_create_il.h); in place the form's in-place
-         * kernel, the alias-tolerant solo for form 0 (_k1_il_mono_candidate, k1_commit.h) */
+        /* Out of place: the kernel of the form (il/rank1/c2c_oop_create_il.h). In place: the
+         * in-place kernel of the form, which for form 0 is the plain
+         * kernel (_k1_il_mono_candidate in il/rank1/k1_commit.h). */
         if (ip ? (!vfft_k1_mono_il_ip_fn(N, rc->il_kv, 0) || !vfft_k1_mono_il_ip_fn(N, rc->il_kv, 1))
                : (!vfft_k1_mono_il_form_fn(N, rc->il_kv, 0) || !vfft_k1_mono_il_form_fn(N, rc->il_kv, 1)))
             return est_refuse(why, whylen, "no solo kernel at N = %d (form %d, %s)", N, rc->il_kv,
                               ip ? "in place" : "out of place");
         return 0;
     case VFFT_K1_IL_2P_PURE:
-    {   /* vfft_il2p_create and the forms (c2c_oop_create_il.h:168-180, k1_commit.h:100-156); the binder
-         * needs the backward to resolve (il/il_execute.h:472) */
+    {
+        //! The pair and its kernel forms; the executor also needs the backward kernels to resolve.
         vfft_il2p_plan_t *p = vfft_il2p_create(N, R1, R2);
         int bad;
         if (!p)
@@ -260,7 +289,8 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
         return 0;
     }
     case VFFT_K1_IL_CHAIN3:
-    {   /* vfft_il3p_create and the forms (c2c_oop_create_il.h:188-211, k1_commit.h:65-95) */
+    {
+        //! The three-stage chain and its kernel forms.
         vfft_il3p_plan_t *p = vfft_il3p_create(N, rc->il_c3[0], rc->il_c3[1], rc->il_c3[2]);
         int bad;
         if (!p)
@@ -274,7 +304,8 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
         return 0;
     }
     case VFFT_K1_IL_FLAT:
-    {   /* natural: the chain, bwd_ok, the forms, the tile; scrambled: create_scr_of (c2c_oop_create_il.h:216-246) */
+    {
+        //! Natural: the chain, bwd_ok, the forms, the tile. Scrambled: vfft_ilfd_create_scr_of.
         vfft_ilfd_plan_t *p;
         if (scr)
             p = vfft_ilfd_create_scr_of(N, rc->il_fl, rc->il_fl_n, rc->il_flf, rc->il_tw);
@@ -287,8 +318,9 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
                 vfft_ilfd_destroy(p);
                 p = NULL;
             }
+            //! The inner chain and the window of the Rader stage, set as the create sets them.
             if (p && rc->il_rd_n > 0)
-            {   /* the Rader stage's inner and window, as the replay applies them (c2c_oop_create_il.h:234-243) */
+            {
                 int rs = 0;
                 if (!p->has_rd || !vfft_ilrd_get_inner(p, &rs, NULL, NULL, NULL) ||
                     !vfft_ilrd_set_inner(p, rs, rc->il_rd, rc->il_rd_n, (size_t)rc->il_rdw))
@@ -305,9 +337,10 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
         return 0;
     }
     case VFFT_K1_IL_ZTT:
-    {   /* vfft_ztt_create_chain_ord and set_tile (c2c_oop_create_il.h:253-271); the create treats a
-         * row below the policy's floor (policy_il.h:63-67) as unusable and races the cell, so the
-         * floor is refused here first */
+    {
+        /* The chain and the tile of ZTURN-T. The create treats a row below the lower limit of
+         * the policy (il/planning/policy_il.h) as one that it cannot use, and races; so that
+         * limit is refused here first. */
         vfft_ztt_plan_t *p;
         if (N < VFFT_POLICY_ZTT_MIN_N)
             return est_refuse(why, whylen, "ZTURN-T below its floor %d at %d lanes", VFFT_POLICY_ZTT_MIN_N, VFFT_IL_VW);
@@ -324,10 +357,12 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
         return 0;
     }
     case VFFT_K1_IL_FS:
-    {   /* a nested create: the band and the split (k1_fourstep.h:386), the super-band form's law
-         * (:387), a threaded split from the race's own ladder (k1_commit.h:1594-1601), the child */
+    {
+        /* A nested create: the range and the split, the condition of the super-band form
+         * (il/rank1/k1_fourstep.h), a split at T that is in the list of the race
+         * (il/rank1/k1_commit.h), and the child. */
         int n1, n2;
-        if (!vfft_k1fs_band_t(N, T))   /* the prime sides at this T (2026-11-20) */
+        if (!vfft_k1fs_band_t(N, T)) //! the range at T, with the prime sides
             return est_refuse(why, whylen, "N = %d is outside the four-step's band at T = %d", N, T);
         if (rc->il_kv == 1 && !scr && R2 % 16)
             return est_refuse(why, whylen, "the four-step's super-band form needs N2 %% 16 == 0");
@@ -342,9 +377,11 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
                                   rc->il_mt, N);
         }
         (void)est__fs_split(rc, N, T, &n1, &n2);
+        /* The conditions of the super-band form (il/rank1/k1_fourstep.h): its chain multiplies
+         * to N1 and resolves; its first radix is even, from 4 to 16; and its last stage has a
+         * width from 4 to 32 that tiles N1. */
         if (!scr && rc->il_zt_n >= 2 && (T > 1 || rc->il_kv == 1))
-        {   /* the super-band form's laws (k1_fourstep.h:387, 438-448): its chain multiplies to N1,
-             * resolves, ingests an even R0 in 4..16, closes on a width in 4..32 that tiles N1 */
+        {
             vfft_il2p_fn ff[8], fb[8];
             const int sbn = rc->il_zt_n, R0 = rc->il_zt[0], wl = rc->il_zt[sbn - 1];
             if (sbn > 8 || est_prod(rc->il_zt, sbn) != n1 || n2 % 16 || R0 < 4 || R0 > 16 || (R0 & 1) || wl < 4 ||
@@ -354,8 +391,10 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
         return est__fs_preflight(rc->fs, n1, n2, why, whylen);
     }
     case VFFT_K1_IL_PRIME:
-    {   /* the prime cell's admission (policy_il.h:173, 299) and its own build, as the replay makes it
-         * (_ilprime_create_banked, k1_commit.h:582-617: _ilprime_desc_parse, then _ilprime_build_with) */
+    {
+        /* What the prime engine accepts (il/planning/policy_il.h), and its own build as the
+         * create makes it from a row (_ilprime_create_banked in il/rank1/k1_commit.h:
+         * _ilprime_desc_parse, and then _ilprime_build_with). */
         _ilprime_inner_desc_t d;
         vfft_ilprime_plan_t *p;
         int n1, n2;
@@ -366,8 +405,9 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
         if (!_ilprime_desc_parse(&d, rc->prime.in_kind, rc->prime.in_shape, rc->prime.in_tw))
             return est_refuse(why, whylen, "the prime cell's inner \"%s %s\" does not parse", rc->prime.in_kind,
                               rc->prime.in_shape);
+        //! A four-step inner plan is a nested create: its range, its length, its child.
         if (d.kind == 4)
-        {   /* a four-step inner is a nested create: its band, the method's inner length, its child */
+        {
             if (!est__split_of(rc->prime.in_shape, &n1, &n2) || !vfft_k1fs_band_t(n1 * n2, 1))
                 return est_refuse(why, whylen, "the four-step inner %s is outside the band", rc->prime.in_shape);
             if (!est__prime_inner_len_ok(N, rc->prime.method, (long)n1 * n2))
@@ -375,7 +415,8 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
                                   rc->prime.method == 1 ? "Rader" : "Bluestein", N);
             if (est__fs_preflight(rc->fs, n1, n2, why, whylen))
                 return -1;
-            return T > 1 ? est__fs_preflight(rc->fs_t, n1, n2, why, whylen) : 0;   /* the T row's child at T */
+            //! At T > 1 also the child at T, which the row of T holds.
+            return T > 1 ? est__fs_preflight(rc->fs_t, n1, n2, why, whylen) : 0;
         }
         p = _ilprime_build_with(N, rc->prime.method == 1, &d);
         if (!p)
@@ -389,11 +430,12 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
     }
 }
 
-/* ── the plan the door built ────────────────────────────────────────────── */
+//! The plan that the create built.
 
-/* 1 when the handle is the recipe's engine and, at T > 1, the threaded arm the recipe names bound.
- * The in-place door sets the engine pointers only (c2c_ip_create_il.h:136-147), so the engine is
- * read from them in both placements. *serial = 1: the engine is right, its arm did not bind. */
+/*! Returns 1 when the plan holds the engine of the recipe and, at T > 1, the threaded form
+ *  that the recipe names is set. The create in place sets the pointers of the engine only
+ *  (il/rank1/c2c_ip_create_il.h), so the engine is read from those in both placements.
+ *  *serial = 1: the engine is right, and its threaded form was not set. */
 static inline int est__check_plan(const struct vfft_plan_s *h, const est_recipe_t *rc, const est_request_t *rq,
                                   int *serial, char *why, size_t whylen)
 {
@@ -419,8 +461,9 @@ static inline int est__check_plan(const struct vfft_plan_s *h, const est_recipe_
         est_refuse(why, whylen, "the door built another engine than the recipe's (%s)", vw2_oop_il_name[rc->k1_il_route]);
         return 0;
     }
+    //! The Rader stage of the plan has to hold the inner chain and the window of the recipe.
     if (rc->k1_il_route == VFFT_K1_IL_FLAT && rc->il_rd_n > 0)
-    {   /* the Rader stage the door bound: the recipe's inner chain and window */
+    {
         int s = 0, Rs[VFFT_ILRD_MAX_NST], nst = 0, W = 0;
         if (!vfft_ilrd_get_inner(h->k1ilfd, &s, Rs, &nst, &W) || nst != rc->il_rd_n ||
             memcmp(Rs, rc->il_rd, sizeof(int) * (size_t)nst) || W != rc->il_rdw)
@@ -438,19 +481,22 @@ static inline int est__check_plan(const struct vfft_plan_s *h, const est_recipe_
     return 1;
 }
 
-/* a request the build serves: one transform, or a contiguous batch of them */
+//! Tells whether the build serves the request: one transform, or a contiguous batch of them.
 static inline int est__batch_ok(const vfft_cfg_t *cfg)
 {
     return cfg->howmany <= 1 || cfg->batch_geom != VFFT_BATCH_LANE_MAJOR;
 }
-/* THE BATCH (howmany > 1, contiguous): the door serves it as a wrapper over the plan of one transform -- at
- * rank 1 the transform-contiguous wrapper (tcb, vfft.c:2011-2157), at rank 2 and 3 the plane or the volume
- * queue (pq_inner, fft2d_create_il.h:72-324). On one thread it builds no copy and the batch is that plan,
- * run once per transform. On T threads it runs the way the recipe's verdict says (est_batch_whole), read
- * back from its row, never raced: whole (1) the copies take whole transforms (the 1D slabs, tc_mt; the
- * queue, pq_mt), else all threads on each transform in turn (the 1D copies stay idle, the queue drops its
- * own). *one is the plan of one transform the recipe is checked against: the handle itself at howmany 1.
- * Returns 0, or -1 with the reason. */
+/*! Checks a contiguous batch (howmany > 1). The create serves it as a wrapper over the plan
+ *  of one transform: at rank 1 the wrapper of contiguous transforms (tcb, in vfft.c), and at
+ *  rank 2 and 3 the queue of planes or of volumes (pq_inner, il/rank2/fft2d_create_il.h).
+ *  On one thread it builds no copy, and the batch is that plan, run once for each
+ *  transform. On T threads it runs in the way that the recipe chose (est_batch_whole),
+ *  which is read from the row of the batch and never raced. whole = 1: the copies take
+ *  whole transforms (the slabs at rank 1, tc_mt; the queue, pq_mt). Otherwise all the
+ *  threads work on each transform in turn: the copies of rank 1 stay idle, and the queue
+ *  has none. *one receives the plan of one transform, against which the recipe is
+ *  checked; with a howmany of 1 that is the plan itself. Returns 0, or
+ *  -1 with the reason. */
 static inline int est__batch_one(const struct vfft_plan_s *h, const vfft_cfg_t *cfg, int whole,
                                  const struct vfft_plan_s **one, char *why, size_t whylen)
 {
@@ -468,12 +514,13 @@ static inline int est__batch_one(const struct vfft_plan_s *h, const vfft_cfg_t *
     return 0;
 }
 
-/* ── the rows as written ────────────────────────────────────────────────── */
+//! The rows as they were written.
 
-/* a row's payload as one text: its payload tokens (section 1, wisdom2.h:182) "name=value", sorted and
- * space-joined, so a re-bank that only reorders tokens reads the same; malloc'ed, NULL when out of
- * memory */
+//! Compares two strings, for qsort.
 static int est__cmp_str(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+/*! The content of a row as one text: its content tokens (section 1 of a row), as
+ *  name=value, sorted and joined by spaces. So a row that is recorded again with its tokens
+ *  in another order reads the same. Allocated; NULL when memory runs out. */
 static inline char *est__payload_text(const vw2_rec_t *r)
 {
     size_t len = 1, off = 0;
@@ -506,8 +553,9 @@ static inline char *est__payload_text(const vw2_rec_t *r)
     free(pool);
     return out;
 }
-/* the store's rows as written: their keys and payload texts */
+//! A row of a store as it was written: its key, and its content as text.
 typedef struct { vw2_key_t key; char *pay; } est__snap_t;
+//! Frees a list of n such rows.
 static inline void est__snap_free(est__snap_t *s, int n)
 {
     int i;
@@ -515,6 +563,7 @@ static inline void est__snap_free(est__snap_t *s, int n)
         free(s[i].pay);
     free(s);
 }
+//! Copies the rows of a store. Returns NULL when memory runs out.
 static inline est__snap_t *est__snap_take(const vw2_store_t *st)
 {
     est__snap_t *s = (est__snap_t *)calloc((size_t)st->nrec + 1, sizeof *s);
@@ -532,7 +581,7 @@ static inline est__snap_t *est__snap_take(const vw2_store_t *st)
     }
     return s;
 }
-/* 1 = the own row r still carries the payload written at its key */
+//! Tells whether a row r that is marked new still has the content that was written under its key.
 static inline int est__snap_same(const est__snap_t *s, int n, const vw2_rec_t *r)
 {
     int i, same = 0;
@@ -547,11 +596,12 @@ static inline int est__snap_same(const est__snap_t *s, int n, const vw2_rec_t *r
     return same;
 }
 
-/* ── the replay and its detectors ───────────────────────────────────────── */
+//! The create and its checks.
 
-/* the detectors' readings: races counted, scopes entered, the library's store loaded, the
- * directory stores open */
+/*! What the checks read: the creates that raced, the scopes entered, whether the store of
+ *  the library is loaded, and the count of the directory stores that are open. */
 typedef struct { long races, scopes; int def_loaded, nstores; } est__meter_t;
+//! Reads them.
 static inline void est__meter_read(est__meter_t *m)
 {
     m->races = _vfft_create_race_count;
@@ -560,11 +610,12 @@ static inline void est__meter_read(est__meter_t *m)
     m->nstores = _vfft_api_nstores;
 }
 
-/* The door's replay of the rows in S, run inside a create (_vfft_create_depth >= 1, the caller's):
- * S disowned and its rows kept as written, the library's own create run against it with
- * wisdom_write = 0, then the detectors against m0, read before the pre-flight. Returns the plan, or
- * NULL with rep->status and the reason. S stays the caller's to free (a plan keeps no pointer to
- * it, wisdom2_child.h:47). */
+/*! The create on the rows in S. It runs inside a create (_vfft_create_depth >= 1, which the
+ *  caller sets). The rows of S are marked as not new, and copied as they were written. The
+ *  ordinary create of the library runs on S with wisdom_write = 0. Then the checks are read
+ *  against m0, which was read before the trial build. Returns the plan, or NULL with
+ *  rep->status and the reason. The caller frees S: a plan keeps no
+ *  pointer to it (il/wisdom/wisdom2_child.h). */
 static inline struct vfft_plan_s *est__replay(struct vfft_wisdom_s *S, const vfft_cfg_t *cfg, const est__meter_t *m0,
                                               est_build_report_t *rep, char *why, size_t whylen)
 {
@@ -590,9 +641,10 @@ static inline struct vfft_plan_s *est__replay(struct vfft_wisdom_s *S, const vff
     rep->races = m1.races - m0->races;
     rep->scopes = m1.scopes - m0->scopes;
     rep->rows_after = S->vw2.nrec;
+    //! A row marked new was recorded again by the create (as vfft_child_store_raced tests).
     for (i = 0; i < S->vw2.nrec; i++)
         if (S->vw2.rec[i].own)
-        {   /* a row the door re-banked (vfft_child_store_raced's test, wisdom2_child.h:164-173) */
+        {
             const int same = est__snap_same(snap, rep->rows_before, &S->vw2.rec[i]);
             if (!rep->rewritten++ || (!same && !rep->changed))
                 vw2__key_format(&S->vw2.rec[i].key, rep->rewritten_key, sizeof rep->rewritten_key);
@@ -629,15 +681,16 @@ static inline struct vfft_plan_s *est__replay(struct vfft_wisdom_s *S, const vff
     return NULL;
 }
 
-/* ── the build ──────────────────────────────────────────────────────────── */
+//! The build.
 
-/* est_build_c2c: the recipe of rq -> a plan built with nothing measured, or NULL with the reason in
- * why and the outcome in rep (may be NULL). cfg is the request as the front door translated it
- * (vfft_cfg_t: 1D interleaved c2c, one transform or a contiguous batch of them); its store and save
- * flag are not used. A batch on T threads also gets its own row, the way est_batch_whole picks (a
- * four-step plan at T > 1 has no copy, so its batch keeps the plan's own threads). Holds the create
- * lock from the pre-flight to the end. The caller owns the plan (vfft_destroy); the caller's pin of a
- * threaded plan is vfft_create's to arm (vfft_api.h). */
+/*! Builds the plan of the recipe of rq, with nothing measured. Returns the plan, or NULL with
+ *  the reason in why and the outcome in rep (which may be NULL). cfg is the request as
+ *  vfft_create translated it (vfft_cfg_t: 1D, interleaved, complex; one transform or a
+ *  contiguous batch of them); its store and its flag for saving are not used. A batch on T
+ *  threads gets a row of its own, with the way that est_batch_whole chose. A four-step plan
+ *  at T > 1 has no copies, so its batch keeps the threads of the plan. The create lock is
+ *  held from the trial build to the end. The caller owns the plan (vfft_destroy);
+ *  vfft_create then sets the entry of a threaded plan (vfft_api.h). */
 static inline struct vfft_plan_s *est_build_c2c(const est_recipe_t *rc, const est_request_t *rq, const vfft_cfg_t *cfg,
                                                 est_build_report_t *rep, char *why, size_t whylen)
 {
@@ -659,7 +712,8 @@ static inline struct vfft_plan_s *est_build_c2c(const est_recipe_t *rc, const es
         return NULL;
     }
     T = rq->nthreads > 1 ? rq->nthreads : 1;
-    copies = cfg->howmany > 1 && T > 1 && est_c2c_copies(rc);   /* the batch's copies: none of a four-step at T > 1 */
+    //! The copies of a batch on T threads; a four-step plan at T > 1 has none.
+    copies = cfg->howmany > 1 && T > 1 && est_c2c_copies(rc);
     if (rq->transform != VFFT_C2C || cfg->transform != VFFT_C2C || cfg->dims > 1 || cfg->n[0] != rq->N ||
         !est__batch_ok(cfg) || cfg->layout != VFI_LAYOUT_IL || (cfg->nthreads > 1 ? cfg->nthreads : 1) != T ||
         (cfg->howmany > 1 ? cfg->howmany : 1) != (rq->howmany > 1 ? rq->howmany : 1))
@@ -668,9 +722,9 @@ static inline struct vfft_plan_s *est_build_c2c(const est_recipe_t *rc, const es
                    "the recipe's thread count and batch");
         return NULL;
     }
-    vfft_env_init();          /* env.h:96: the pre-flight's tables in the create's FP mode */
-    _vfft_create_lock();      /* vfft.c:2485, recursive: the pre-flight touches the create's process statics */
-    _vfft_create_depth++;     /* the whole build inside a create: a clock read enters a scope */
+    vfft_env_init();      //! the floating-point mode of a create, for the trial build
+    _vfft_create_lock();  //! recursive; the trial build uses the statics of a create
+    _vfft_create_depth++; //! inside a create, a read of the clock enters a scope
     est__meter_read(&m0);
     if (est__preflight(rc, rq, why, whylen))
         goto out;
@@ -681,11 +735,12 @@ static inline struct vfft_plan_s *est_build_c2c(const est_recipe_t *rc, const es
     }
     if (est_put_rows(&S->vw2, rc, rq, 1, why, whylen))
         goto out;
+    //! The row of the batch itself, under the key that the wrapper reads (_tc_mt_decide in vfft.c).
     if (copies && vw2_tcmt_bank(&S->vw2, VW2_T_C2C, rq->N, cfg->howmany,
                                        vfft_policy_ord_k1(cfg, rq->N, cfg->placement == VFFT_INPLACE),
                                        cfg->placement == VFFT_INPLACE ? VW2_PL_IP : VW2_PL_OOP, _vw2_lay_of(cfg), rc->tcmt,
                                        T, 0.0) != VW2_OK)
-    {   /* the batch's own row as the wrapper looks it up (_tc_mt_decide, vfft.c:1555-1585) */
+    {
         est_refuse(why, whylen, "the batch's row (eng=tcb) was refused by its writer");
         goto out;
     }
@@ -698,7 +753,8 @@ static inline struct vfft_plan_s *est_build_c2c(const est_recipe_t *rc, const es
         h = NULL;
     }
     else if (h && copies && rc->tcmt)
-    {   /* the first copy runs the recipe's engine in its one-thread form (_tc_slab_role) */
+    {
+        //! The first copy runs the engine of the recipe in its form of one thread (_tc_slab_role).
         est_request_t q1 = *rq;
         int s1 = 0;
         q1.nthreads = 1;
@@ -714,60 +770,60 @@ static inline struct vfft_plan_s *est_build_c2c(const est_recipe_t *rc, const es
 out:
     vfft_child_store_free(S);
     if (--_vfft_create_depth == 0)
-        _vfft_scope_create_done();   /* race_scope.h:621: leave a scope a clock read entered */
+        _vfft_scope_create_done(); //! leaves a scope that a read of the clock entered
     _vfft_create_unlock();
     return h;
 }
 
-/* rank 2 and 3: the formulas and the build one rank up, on this file's pieces */
+// Rank 2 and 3: the formulas and the build, on the pieces of this file.
 #include "il/estimate/c2c_estimate_nd_il.h"
-/* the lane-major batches at rank 1 to 3, on the column pieces of the 2D and 3D build */
+// The lane-major batches of rank 1 to 3, on the column pieces of the build of rank 2 and 3.
 #include "il/estimate/c2c_estimate_lm_il.h"
-/* one 1D real transform (R2C and C2R), on this file's replay and detectors */
+// One 1D real transform, R2C or C2R, with the create and the checks of this file.
 #include "il/estimate/real_estimate_il.h"
-/* one 2D real transform, on the column pieces of the 2D build and the 1D real estimate */
+// The real transforms of rank 2 and 3, on the column pieces of that build and the 1D real estimate.
 #include "il/estimate/real_estimate_nd_il.h"
-/* the lane-major real batch at rank 1, on the lane-major file's pieces */
+// The lane-major real batch of rank 1, on the pieces of the lane-major file.
 #include "il/estimate/real_estimate_lm_il.h"
+// The real transforms of rank 4 to 7.
 #include "il/estimate/real_estimate_rn_il.h"
 
-/* ── the environment guard ──────────────────────────────────────────────── */
+//! The guard on the environment.
 
-/* THE VARIABLES THAT STEER A PLAN the estimate builds (the owner's ruling, 2026-10-22): a door that
- * reads one of them pins, drops or re-races what the row says, so an estimate create refuses while
- * any is set (est_env_steers, one getenv sweep at create, never at execute). Each is read on a path
- * an estimate create runs:
- *   - the 1D c2c doors: VFFT_NO_IL2P (c2c_oop_create_il.h:171-254, k1_commit.h), VFFT_NO_ILBLK
- *     (il2p.h:972, 1000, 1614), VFFT_NO_T2B (k1_commit.h:1211), VFFT_IL_KV / VFFT_IL_BKV
- *     (k1_commit.h:85-90, 146-151), VFFT_ILFD_NO_MSZ / _NO_GL / _NO_GORD / _NO_GEN2
- *     (il_flatdit.h:283-482), VFFT_ILFD_MT and VFFT_ZTT_MT (k1_commit.h:1298, 1383), VFFT_K1_FS and
- *     VFFT_K1_FSSB (k1_fourstep.h:75, k1_commit.h:1513, 1589), VFFT_ILPR_METHOD (k1_commit.h:576),
- *     VFFT_RD_ONE_LEVEL (il_rader_stage.h:396, k1_commit.h:468), VFFT_NO_K1PLAN (k1_commit.h:833),
- *     VFFT_NO_NAT_ILP (c2c_ip_create_il.h:88);
- *   - the 2D door (fft2d_create_il.h, il2d_tier.h, il2d_cols.h), also inside a 1D four-step:
- *     VFFT_IL2D_CHAIN, _FORMS, _BLU, _TPC, _WL, _TFUSE, _WC, _ROWOOP, _CSK, _RB2_KB, _STAGED,
- *     _NO_COLMT, _MTARM;
- *   - the 3D door (fftnd_il.h:1427-1430, 1563-1564): VFFT_ILND_ARM, _WL, _NF, _SW, and at T > 1 the
- *     threaded pins _MT and _PT (fftnd_il.h:1768-1776: they replace the row's threaded verdict);
- *   - the batch doors at T > 1: VFFT_NO_TCMT (no copies, vfft.c:2082) and VFFT_TCMT (pins the 1D
- *     batch's way over its row, vfft.c _tc_mt_decide), VFFT_PQ_NO_MT (pins the queue's way over its
- *     row, plane_queue.h _pq_mt_replay_or_race and _pq_mt_race);
- *   - the 1D real doors (il/estimate/real_estimate_il.h): VFFT_ZRM, VFFT_ZRF, VFFT_ZFSR (zrp_build.h:178,
- *     271, 365), VFFT_ZRP and VFFT_ZTTR (zrp_build.h:975, 991: an engine pin beats the row), VFFT_ZRB
- *     (odd_build.h:328), VFFT_ZR2C_ROUTE (zr2c_build.h:720);
- *   - the 2D real door (il/estimate/real_estimate_nd_il.h): VFFT_IL2D_RX / _RX_C2R (il2d_real_plan.h:772),
- *     VFFT_IL2D_CX / _CX_C2R (il2d_real_plan.h:1570), VFFT_IL2D_CXD_C2R (il2d_real_plan.h:1964),
- *     VFFT_IL2D_RAXIS (il2d_real_axis.h:369), VFFT_IL2D_TF / _TF_C2R (il2d_real_fuse.h:198),
- *     VFFT_IL2D_CXP_C2R and VFFT_IL2D_RCSK (il2d_real_pitch.h:80, 250);
- *   - the 3D real door (fftnd_real_il.h:1318, 1702): VFFT_ILNDR_ARM, _NF, _SW, _WL, and at T > 1 _MT and _PT.
- * Not here: the logging names (VFFT_IL2D_LOG, VFFT_NAT_LOG, VFFT_ILPR_LOG, VFFT_IL_DP_VERBOSE,
- * VFFT_RACE_LOG, VFFT_TCMT_LOG, VFFT_TCMT_VERBOSE, VFFT_VERBOSE, ...), the execute-time profiling
- * (VFFT_IL2D_PHASES, VFFT_ILND_PROF), the stores' names (VFFT_WISDOM_DIR, VFFT_WISDOM_WRITE: estimate
- * opens none), the split doors' names (the flag refuses those requests), the real lane-major Bluestein's
- * VFFT_ZRBL (no estimate create reaches it: a lane-major real batch is the column door's,
- * real_estimate_lm_il.h, and a contiguous one the wrapper over one transform), the names no
- * estimate create or execute reads (VFFT_IL2D_DENSE), and VFFT_HIGHN_PLAN, read only inside a race
- * (k1_commit.h:777, 1651). */
+/*! The variables that steer a plan which the estimate builds. A create that reads one of them
+ *  takes, drops or races again what the row says. So an estimate create refuses while any
+ *  of them is set (est_env_steers: one pass of getenv at a create, never at an execute).
+ *  Each is read on a path that an estimate create runs:
+ *  @verbatim
+ *    the 1D complex creates   VFFT_NO_IL2P, VFFT_NO_ILBLK, VFFT_NO_T2B, VFFT_IL_KV and
+ *                             VFFT_IL_BKV, VFFT_ILFD_NO_MSZ / _NO_GL / _NO_GORD / _NO_GEN2,
+ *                             VFFT_ILFD_MT and VFFT_ZTT_MT, VFFT_K1_FS and VFFT_K1_FSSB,
+ *                             VFFT_ILPR_METHOD, VFFT_RD_ONE_LEVEL, VFFT_NO_K1PLAN,
+ *                             VFFT_NO_NAT_ILP
+ *    the 2D create            (also inside a 1D four-step) VFFT_IL2D_CHAIN, _FORMS, _BLU,
+ *                             _TPC, _WL, _TFUSE, _WC, _ROWOOP, _CSK, _RB2_KB, _STAGED,
+ *                             _NO_COLMT, _MTARM
+ *    the create of rank 3     VFFT_ILND_ARM, _WL, _NF, _SW; at T > 1 also _MT and _PT,
+ *                             which replace the threaded choice of the row
+ *    the batches at T > 1     VFFT_NO_TCMT (no copies) and VFFT_TCMT (sets the way of a 1D
+ *                             batch over its row); VFFT_PQ_NO_MT (sets the way of the
+ *                             queue over its row)
+ *    the 1D real creates      VFFT_ZRM, VFFT_ZRF, VFFT_ZFSR, VFFT_ZRP, VFFT_ZTTR, VFFT_ZRB,
+ *                             VFFT_ZR2C_ROUTE
+ *    the 2D real create       VFFT_IL2D_RX / _RX_C2R, VFFT_IL2D_CX / _CX_C2R,
+ *                             VFFT_IL2D_CXD_C2R, VFFT_IL2D_RAXIS, VFFT_IL2D_TF / _TF_C2R,
+ *                             VFFT_IL2D_CXP_C2R, VFFT_IL2D_RCSK
+ *    the real create, rank 3  VFFT_ILNDR_ARM, _NF, _SW, _WL; at T > 1 also _MT and _PT
+ *  @endverbatim
+ *  Not in the list: the variables that only log (VFFT_IL2D_LOG, VFFT_NAT_LOG, VFFT_ILPR_LOG,
+ *  VFFT_IL_DP_VERBOSE, VFFT_RACE_LOG, VFFT_TCMT_LOG, VFFT_TCMT_VERBOSE, VFFT_VERBOSE and the
+ *  like); those that profile an execute (VFFT_IL2D_PHASES, VFFT_ILND_PROF); those of the
+ *  stores (VFFT_WISDOM_DIR, VFFT_WISDOM_WRITE: the estimate opens none); those of the split
+ *  library, whose requests the flag refuses; VFFT_ZRBL of the real Bluestein over lanes,
+ *  which no estimate create reaches (a lane-major real batch goes to the column create of
+ *  il/estimate/real_estimate_lm_il.h, and a contiguous one is the wrapper over one
+ *  transform); those that no estimate create or execute reads (VFFT_IL2D_DENSE); and
+ *  VFFT_HIGHN_PLAN, which is read inside a race only. */
 static const char *const est_env_names[] = {
     "VFFT_NO_IL2P", "VFFT_NO_ILBLK", "VFFT_NO_T2B", "VFFT_IL_KV", "VFFT_IL_BKV", "VFFT_ILFD_NO_MSZ",
     "VFFT_ILFD_NO_GL", "VFFT_ILFD_NO_GORD", "VFFT_ILFD_NO_GEN2", "VFFT_ILFD_MT", "VFFT_ZTT_MT", "VFFT_K1_FS",
@@ -782,7 +838,8 @@ static const char *const est_env_names[] = {
     "VFFT_IL2D_TF", "VFFT_IL2D_TF_C2R", "VFFT_IL2D_CXP_C2R", "VFFT_IL2D_RCSK",
     "VFFT_ILNDR_ARM", "VFFT_ILNDR_NF", "VFFT_ILNDR_SW", "VFFT_ILNDR_WL", "VFFT_ILNDR_MT", "VFFT_ILNDR_PT",
 };
-/* the first steering variable set in this process's environment, NULL when none is */
+/*! Returns the first of those variables that is set in the environment of the process, or
+ *  NULL when none is. */
 static inline const char *est_env_steers(void)
 {
     int i;
@@ -792,9 +849,10 @@ static inline const char *est_env_steers(void)
     return NULL;
 }
 
-/* THE FRONT DOOR'S ESTIMATE CREATE (vfft_create, under VFFT_FLAG_ESTIMATE): the environment guard,
- * this machine's facts, the request, the recipe, the build; rank 2 and 3 through
- * _vfft_create_estimate_nd. NULL with the reason on the error record (vfft_error). */
+/*! The estimate create of vfft_create (VFFT_FLAG_ESTIMATE): the guard on the environment,
+ *  the facts of this machine, the request, the recipe and the build. Every request but one
+ *  1D complex transform, or a contiguous batch of them, goes to the create of its own
+ *  file. Returns NULL with the reason in the error record (vfft_error). */
 static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
 {
     est_machine_t m;
@@ -809,37 +867,43 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
                    "plan-steering switch is set (unset it: estimate plans from formulas only)", env);
         return NULL;
     }
-    if (_vfft_nthreads_refused(cfg))   /* the thread count's bound, as the measuring create states it (vfft.c) */
+    if (_vfft_nthreads_refused(cfg)) //! the limit of the thread count, as the measuring create
         return NULL;
 #ifndef VFFT_FLOAT
+    /* DST-II and DST-III (il/real/dst.h): the two real transforms of N inside it are planned
+     * here, as an R2C and a C2R request; the plan around them measures nothing. The measuring
+     * create retains the pool for the plans that it builds (_vfft_create_cfg); this plan is
+     * built here, so the retain is done here. */
     if (cfg->transform == VFFT_DST2 || cfg->transform == VFFT_DST3)
-    {   /* DST-II / DST-III (il/real/dst.h): its two real FFTs at N each planned here, as an R2C and a C2R
-         * request; the plan around them measures nothing. The door's retain is this create's (_vfft_create_cfg
-         * retains the plans it builds; this one is built here) */
+    {
         vfft_plan hd = _vfft_create_dst_il(cfg, NULL, 1);
         if (hd)
             thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
         return hd;
     }
+    /* DCT-I and DST-I (il/real/dct1_dst1.h): the real transform of the extended input is
+     * planned here, as an R2C request. The retain as above. */
     if (cfg->transform == VFFT_DCT1 || cfg->transform == VFFT_DST1)
-    {   /* DCT-I / DST-I (il/real/dct1_dst1.h): its real FFT of the extended input planned here, as an R2C
-         * request; the plan around it measures nothing. The retain as above */
+    {
         vfft_plan hd = _vfft_create_type1_il(cfg, NULL, 1);
         if (hd)
             thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
         return hd;
     }
+    /* DCT-II and DCT-III (il/real/dct.h): the two real transforms of N inside it are planned
+     * here, as for the sine transforms. The retain as above. */
     if (cfg->transform == VFFT_DCT2 || cfg->transform == VFFT_DCT3)
-    {   /* DCT-II / DCT-III (il/real/dct.h): its two real FFTs at N each planned here, as the sine pair's;
-         * the plan around them measures nothing. The retain as above */
+    {
         vfft_plan hd = _vfft_create_dct_il(cfg, NULL, 1);
         if (hd)
             thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
         return hd;
     }
+    /* DCT-IV and DST-IV (il/real/dct4_dst4.h): the transform inside it is planned here, as a
+     * complex request of N/2 at an even N, and as an R2C request of N at an odd N.
+     * The retain as above. */
     if (cfg->transform == VFFT_DCT4 || cfg->transform == VFFT_DST4)
-    {   /* DCT-IV / DST-IV (il/real/dct4_dst4.h): its FFT planned here, a C2C request at N/2 at an even N and
-         * an R2C request at N at an odd one; the plan around it measures nothing. The retain as above */
+    {
         vfft_plan hd = _vfft_create_type4_il(cfg, NULL, 1);
         if (hd)
             thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
@@ -853,13 +917,15 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
     m.l3 = vfft_cpu_l3_bytes();
     m.cores = vfft_topology()->ncores;
     m.l1d_ways = (int)vfft_cpu_l1d_ways();
+    /* Rank 4 to 7: one transform, or a contiguous batch (il/estimate/real_estimate_rn_il.h).
+     * A lane-major batch goes on to the next test. */
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims >= 4 &&
         !(cfg->howmany > 1 && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR))
-        return _vfft_create_estimate_realn(&m, cfg);   /* rank 4 to 7: one transform or a contiguous batch
-                                                        * (real_estimate_rn_il.h); a lane-major batch goes on */
+        return _vfft_create_estimate_realn(&m, cfg);
+    //! A real batch is lane-major by default at rank 1, and above it when the request says so.
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->howmany > 1 &&
         (cfg->dims < 2 ? cfg->batch_geom != VFFT_BATCH_CONTIGUOUS : cfg->batch_geom == VFFT_BATCH_LANE_MAJOR))
-        return _vfft_create_estimate_lmr(&m, cfg);   /* a real batch is lane-major by DEFAULT at rank 1, when named above */
+        return _vfft_create_estimate_lmr(&m, cfg);
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims >= 2)
         return _vfft_create_estimate_real_nd(&m, cfg);
     if (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R)
@@ -886,4 +952,4 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
     return (vfft_plan)h;
 }
 
-#endif /* VFFT_IL_C2C_ESTIMATE_IL_H */
+#endif // VFFT_IL_C2C_ESTIMATE_IL_H

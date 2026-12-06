@@ -1,66 +1,66 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
-/* odd_build.h — the real door's ODD-N engine pick (K=1, INTERLEAVED, both
- * placements): env pin, the banked engine, or THE ODD REAL RACE.
+/*!
+ * @file odd_build.h
+ * @brief The engine of a 1D real transform of an odd N: set by hand, read from the row, or
+ *        raced.
  *
- * Three engines serve an odd N:
- *   zrm  the real mono (zrm.h): one rn1 kernel, N <= 64 at the rn1 radices,
- *        both placements (the kind is alias-tolerant);
- *   zrf  the real flat DIT (zrf.h): a real leaf, the c2c flat DIT's stages on
- *        the digit blocks, a mono at the bottom; every N whose factors are
- *        the leaf's radices, both placements. Its chain, its split-body
- *        switch and its tile budget are plan input: the chain pick (the
- *        shared measured search, il/planning/chain_search.h) names the
- *        finalists, each is gated and burst-timed untiled with and without
- *        the split body, the two fastest again at every budget (a
- *        threaded plan: each budget serial and in both threaded arms,
- *        zrf_mt.h), and the two fastest plans of all join the race;
- *   zrb  the real Bluestein (zrb.h): the chirp-z convolution at M >= (3N-1)/2
- *        on a matched IL inner pair; every odd N past the mono with no chain,
- *        both placements. Its length and its inner are plan input: a handful
- *        of lengths at or above the bound, at each the prime route's own
- *        inner pool, every candidate gated and burst-timed, the two fastest
- *        plans of all join the race.
- * The race has no incumbent: the fastest gated arm serves and is banked in
- * the real shard (wisdom2_real_il.h). A row naming an engine this door no
- * longer builds (the retired odd-real bridge's `oddr`) is a miss: the race
- * runs and overwrites it.
+ * One transform, interleaved, in both placements. Three engines exist for an odd N:
+ * @verbatim
+ *   zrm  the one-kernel real transform (il/real/zrm.h): one rn1 kernel, for N <= 64 at the
+ *        radices of that kind
+ *   zrf  the real flat chain (il/real/zrf.h): every N whose factors are radices of its
+ *        first stage. The plan is given a chain, the switch of the kernel form msz and a
+ *        budget of the tile width. The chain search (il/planning/chain_search.h) names
+ *        the finalists. Each is checked and timed in bursts without tiles, with msz and
+ *        without it; then the two fastest at every budget (on several threads: each
+ *        budget serial and in both threaded forms, il/real/zrf_mt.h). The two fastest
+ *        plans of all go to the race
+ *   zrb  the real Bluestein (il/real/zrb.h): every odd N above the one-kernel transform
+ *        that has no chain. The plan is given M and the inner plan: a few lengths from
+ *        the bound up, and at each the inner plans that the prime engine would try. Every
+ *        candidate is checked and timed in bursts, and the two fastest plans of all go
+ *        to the race
+ * @endverbatim
+ * The race has no favourite: the fastest candidate that passed the check runs, and is
+ * recorded on the real row (il/wisdom/wisdom2_real_il.h). A row that names an engine which
+ * this file does not build counts as missing: the race runs, and overwrites it.
  *
- * THE GATE'S REFERENCE is the independent forward DFT the c2c planner gates
- * against (_real_il_ref, il/real/zrp_build.h: the even door's too) -- no
- * plan, no wisdom. A reference that fails its own self-check builds nothing:
- * the door returns NULL and the front door refuses.
+ * The reference of the check is the independent forward DFT that the complex planner checks
+ * against (_real_il_ref in il/real/zrp_build.h, which the even lengths use too): it needs no
+ * plan and no store. A reference that fails its own check builds nothing: this file returns
+ * NULL, and vfft_create refuses.
  *
- * Admission (_real_il_odd_admits) is the front door's too: an in-place odd
- * request is admitted exactly where this door has an engine.
+ * _real_il_odd_admits tells vfft_create what can be built: an odd request, in place too, is
+ * accepted exactly where an engine exists.
  *
- * VFFT_ZRM=1 pins the mono, VFFT_ZRM=0 keeps it out; VFFT_ZRF=chain (e.g.
- * 9.9.5, then "/t" = the split body off, "/w256" = the tile budget) pins the
- * flat DIT, VFFT_ZRF=0 keeps it out; VFFT_ZRB=M/kind:shape[/tW] (e.g.
- * 1152/ztt:4.4.8.9) pins the Bluestein, VFFT_ZRB=0 keeps it out.
- * VFFT_ZRACE_VERBOSE=1 logs the race.
+ * Set by hand: VFFT_ZRM=1 takes the one-kernel transform, and VFFT_ZRM=0 keeps it out.
+ * VFFT_ZRF=chain (as 9.9.5, then "/t" for msz off and "/w256" for the budget) takes the flat
+ * chain, and VFFT_ZRF=0 keeps it out. VFFT_ZRB=M/kind:shape[/tW] (as 1152/ztt:4.4.8.9) takes
+ * the Bluestein, and VFFT_ZRB=0 keeps it out. VFFT_ZRACE_VERBOSE=1 prints the race.
  *
- * POSITION IN vfft.c IS LOAD-BEARING: after zrp_build.h (the engines' plan
- * builders, the race body, _zrpr_relerr), k1_commit.h (the prime route's
- * inner pool) and dp_planner_il.h (chain_search.h); before vfft_create (the
- * admission).
+ * vfft.c includes it after il/real/zrp_build.h (the builders of the plans of the engines,
+ * the race, _zrpr_relerr), after il/rank1/k1_commit.h (the inner plans of the prime engine)
+ * and il/planning/dp_planner_il.h (the chain search), and before vfft_create.
  */
 #ifndef VFFT_IL_REAL_ODD_BUILD_H
 #define VFFT_IL_REAL_ODD_BUILD_H
 
-/* an odd K=1 cell with an IL real engine, in either placement */
+//! Tells whether an odd N of one transform has an engine, in either placement.
 static int _real_il_odd_admits(int N, int c2r)
 {
     return (N & 1) && N >= 3 &&
            ((N <= VFFT_ZRM_MAX_N && vfft_zrm_fn(N, c2r) != 0) || _zrf_has_chain(N) || _zrb_ok(N));
 }
 
+//! One candidate of the race: a plan and its buffers.
 typedef struct { struct vfft_plan_s *h; const double *in; double *out; } _odd_arm_t;
+//! Runs the candidate. In a role (il/real/real_role.h): the whole pass of the plan around it.
 static void _odd_arm_run(void *v)
 {
     _odd_arm_t *c = (_odd_arm_t *)v;
     if (_real_il_role_run(c->h))
-        return;   /* raced in a role: the composite's whole pass (il/real/real_role.h) */
+        return;
     if (c->h->zrm)
         _exec_zrm(c->h, c->in, c->out);
     else if (c->h->zrf)
@@ -71,10 +71,10 @@ static void _odd_arm_run(void *v)
         _exec_zrbl(c->h, c->in, c->out);
 }
 
-/* the flat DIT's sweep. One candidate: built, gated against ref, burst-timed
- * (best of five); it enters the two-slot podium or is destroyed. Returns 1
- * when it built (whatever became of it). s0 = the arm's input (b itself in
- * place). */
+/*! Tries one candidate of the real flat chain: it is built, checked against ref, and timed in
+ *  bursts (the best of five). It then takes a place among the two fastest (out, bns), or is
+ *  destroyed. Returns 1 when it was built, whatever became of it. s0 is the input of the
+ *  candidate, which is b itself in place. */
 static int _zrf_try(const vfft_cfg_t *cfg, int N, const int *R, int K, int nomsz, int tile, int mt,
                     const double *a, const double *ref, double *b, const double *s0, size_t xs, size_t nchk,
                     struct vfft_plan_s *out[2], double bns[2], int *any_msz, int need_tiled)
@@ -84,13 +84,15 @@ static int _zrf_try(const vfft_cfg_t *cfg, int N, const int *R, int K, int nomsz
     int reps;
     if (!h)
         return 0;
+    //! No level can use this budget: the plan has no tiles, and that plan was timed already.
     if (need_tiled && !vfft_zrf_tiled(h->zrf))
-    {   /* no level takes this budget: the untiled plan, already timed */
+    {
         vfft_destroy((vfft_plan)h);
         return 1;
     }
+    //! The threaded form refuses this plan.
     if (mt && !vfft_zrf_mt_bind(h->zrf, h->nthreads, mt))
-    {   /* the threaded arm declines this plan */
+    {
         vfft_destroy((vfft_plan)h);
         return 1;
     }
@@ -112,9 +114,10 @@ static int _zrf_try(const vfft_cfg_t *cfg, int N, const int *R, int K, int nomsz
             return 1;
         }
     }
-    _exec_zrf(h, s0, b); /* warm (a threaded form: its workers too) */
+    _exec_zrf(h, s0, b); //! an untimed run; in a threaded form, its workers too
     t0 = vfft_now_ns();
-    if (!_real_il_role_run(h)) _exec_zrf(h, s0, b);   /* in a role: the composite's whole pass (il/real/real_role.h) */
+    //! In a role, the run is the whole pass of the plan around the transform (il/real/real_role.h).
+    if (!_real_il_role_run(h)) _exec_zrf(h, s0, b);
     est = vfft_now_ns() - t0;
     reps = (int)(1.0e5 / (est > 1.0 ? est : 1.0));
     if (reps < 2) reps = 2;
@@ -143,15 +146,13 @@ static int _zrf_try(const vfft_cfg_t *cfg, int N, const int *R, int K, int nomsz
     return 1;
 }
 
-/* ── THE CHAIN PICK: the shared measured search (il/planning/chain_search.h:
- * every radix set in two orders -- its lowest radix as the first stage, its
- * second-lowest as the first stage -- the best three sets' orderings, the
- * finalists) with zrf's HEAT: every chain built serial and untiled, gated
- * against the reference, raced in one same-run race on the door's planes.
- * A heat's plans together stay under 512 MB. */
+/* The chain search (il/planning/chain_search.h) with the heat of the real flat chain: every
+ * chain is built serial and without tiles, checked against the reference, and raced in one
+ * race on the buffers of the create. The plans of one heat stay below 512 MB together. */
 #if VFFT_CHAIN_MAX_K != VFFT_ILFD_MAX_K
 #error "chain_search.h's VFFT_CHAIN_MAX_K must be the flat DIT's VFFT_ILFD_MAX_K"
 #endif
+//! What a heat needs: the request, the buffers and the reference.
 typedef struct
 {
     const vfft_cfg_t *cfg;
@@ -160,23 +161,30 @@ typedef struct
     double *b;
     size_t xs, nchk;
 } _zrf_hctx_t;
+//! One candidate of a heat: a plan and its buffers.
 typedef struct { struct vfft_plan_s *h; const double *s0; double *b; } _zrf_arm_t;
+//! Runs the candidate. In a role: the whole pass of the plan around it.
 static void _zrf_arm_run(void *v)
 {
     _zrf_arm_t *a = (_zrf_arm_t *)v;
     if (_real_il_role_run(a->h))
-        return;   /* raced in a role: the composite's whole pass (il/real/real_role.h) */
+        return;
     _exec_zrf(a->h, a->s0, a->b);
 }
+//! Restores the input before every sample: a candidate in place runs on its own output.
 static void _zrf_arm_reset(void *v)
-{   /* the input before every sample: an in-place arm walks its own output */
+{
     const _zrf_hctx_t *c = (const _zrf_hctx_t *)v;
     memcpy(c->b, c->a, c->xs * sizeof(double));
 }
+/*! The heat: builds the chains idx[0 .. n) of the list f, checks each against the reference,
+ *  races those that pass, and gives the time of each in ns (1e18 for a chain that was not
+ *  raced). With fix, a chain that cannot be built, or fails the check, is replaced by the
+ *  next ordering of its set, up to 16 times. */
 static void _zrf_heat(void *hv, vfft_chain_t *f, const int *idx, int n, int fix, double *ns)
 {
     _zrf_hctx_t *c = (_zrf_hctx_t *)hv;
-    static _zrf_arm_t arm[VFFT_CHAIN_HEAT];   /* off the stack: creates are single-threaded */
+    static _zrf_arm_t arm[VFFT_CHAIN_HEAT]; //! static, not on the stack: creates run one at a time
     vfft_race_arm_t ra[VFFT_CHAIN_HEAT];
     double rns[VFFT_CHAIN_HEAT], t0, est;
     int map[VFFT_CHAIN_HEAT], na = 0, k, reps;
@@ -223,9 +231,10 @@ static void _zrf_heat(void *hv, vfft_chain_t *f, const int *idx, int n, int fix,
     est = vfft_now_ns() - t0;
     reps = (int)(2.0e5 / (est > 1.0 ? est : 1.0));
     if (reps < 1) reps = 1;
-    if (reps > (ip ? 32 : 1024)) reps = ip ? 32 : 1024;   /* in place: the data grows per pass */
+    if (reps > (ip ? 32 : 1024)) reps = ip ? 32 : 1024; //! in place the values grow at every pass
     {
-        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 1, _zrf_arm_reset, c, 1, 1 }; /* single-thread arms: paced (VFFT_RACE_PACE_MS); each sample warm */
+        //! Candidates on one thread: a pause before the race, an untimed run before each sample.
+        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 1, _zrf_arm_reset, c, 1, 1 };
         vfft_race_run(&proto, ra, na, rns);
     }
     for (k = 0; k < na; k++)
@@ -234,9 +243,10 @@ static void _zrf_heat(void *hv, vfft_chain_t *f, const int *idx, int n, int fix,
         vfft_destroy((vfft_plan)arm[k].h);
     }
 }
-/* the chain pick's finalists x the split-body switch untiled; then the two
- * fastest at each tile budget (and, threaded, its two threaded arms). The two
- * fastest plans of all are returned as finished handles. */
+/*! Tries the finalists of the chain search, each with the form msz and without it, without
+ *  tiles; then the two fastest at each budget of the tile width and, on several threads, in
+ *  the two threaded forms. The two fastest plans of all are kept in out, and the function
+ *  returns their count. */
 static int _zrf_chain_sweep(const vfft_cfg_t *cfg, int N, const double *a, const double *ref, double *b,
                             const double *s0, size_t xs, size_t nchk, struct vfft_plan_s *out[2])
 {
@@ -249,8 +259,8 @@ static int _zrf_chain_sweep(const vfft_cfg_t *cfg, int N, const double *a, const
     int seedR[2][VFFT_ILFD_MAX_K], seedK[2] = { 0, 0 }, seedm[2] = { 0, 0 }, nf;
     out[0] = out[1] = NULL;
     hc.cfg = cfg; hc.N = N; hc.a = a; hc.ref = ref; hc.s0 = s0; hc.b = b; hc.xs = xs; hc.nchk = nchk;
-    memset(&e, 0, sizeof e);   /* every field the engine reads: leadp (no fixed first stage) above all; left
-                                * unset, it held the stack's leftovers and the search pinned them as a stage */
+    //! Zeroed whole: a field left unset (leadp: no fixed first stage) would be read as set.
+    memset(&e, 0, sizeof e);
     e.pool = VFFT_ZRF_POOL;
     e.npool = VFFT_ZRF_NPOOL;
     e.lead2 = 0;
@@ -277,7 +287,7 @@ static int _zrf_chain_sweep(const vfft_cfg_t *cfg, int N, const double *a, const
         int any = 0;
         if (!_zrf_try(cfg, N, fin[c].R, fin[c].n, 0, 0, 0, a, ref, b, s0, xs, nchk, out, bns, &any, 0))
             continue;
-        if (any) /* a stage takes the split body: its twin without it is another plan */
+        if (any) //! a stage takes the form msz: the plan without it is another candidate
             _zrf_try(cfg, N, fin[c].R, fin[c].n, 1, 0, 0, a, ref, b, s0, xs, nchk, out, bns, NULL, 0);
     }
     for (int i = 0; i < 2; i++)
@@ -290,8 +300,9 @@ static int _zrf_chain_sweep(const vfft_cfg_t *cfg, int N, const double *a, const
         for (int t = 0; seedK[i] && t < (int)(sizeof budgets / sizeof budgets[0]); t++)
         {
             _zrf_try(cfg, N, seedR[i], seedK[i], seedm[i], budgets[t], 0, a, ref, b, s0, xs, nchk, out, bns, NULL, 1);
+            //! The two threaded forms (il/real/zrf_mt.h).
             if (_vfft_plan_threads(cfg) > 1)
-            {   /* the two threaded arms: FIRST and LEVELS (il/real/zrf_mt.h) */
+            {
                 _zrf_try(cfg, N, seedR[i], seedK[i], seedm[i], budgets[t], 1, a, ref, b, s0, xs, nchk, out, bns, NULL, 1);
                 _zrf_try(cfg, N, seedR[i], seedK[i], seedm[i], budgets[t], 2, a, ref, b, s0, xs, nchk, out, bns, NULL, 1);
             }
@@ -299,9 +310,9 @@ static int _zrf_chain_sweep(const vfft_cfg_t *cfg, int N, const double *a, const
     return (out[0] != NULL) + (out[1] != NULL);
 }
 
-/* the real Bluestein's handle: the length and the inner descriptor are plan
- * input (the descriptor is the prime route's, il/rank1/k1_commit.h). A
- * descriptor that does not build is a miss, never the structural rule's plan. */
+/*! Builds the plan of the real Bluestein for a length M and the description of an inner plan
+ *  (that of the prime engine, il/rank1/k1_commit.h). A description that cannot be built
+ *  gives NULL, and never the plan that the rule would build. */
 static struct vfft_plan_s *_zrb_build_plan(const vfft_cfg_t *cfg, int N, int M, _ilprime_inner_desc_t *d)
 {
     char kind[8], shape[64];
@@ -330,8 +341,8 @@ static struct vfft_plan_s *_zrb_build_plan(const vfft_cfg_t *cfg, int N, int M, 
     return h;
 }
 
-/* VFFT_ZRB at create: 1 = pinned at "M/kind:shape[/tW]" (e.g. 1152/ztt:4.4.8.9,
- * 2048/2p:32.64), 0 = kept out of the race, -1 = unset */
+/*! Reads VFFT_ZRB. Returns 1 when it names "M/kind:shape[/tW]" (as 1152/ztt:4.4.8.9 or
+ *  2048/2p:32.64), 0 when it keeps the engine out of the race, and -1 when it is not set. */
 static int _zrb_env(int *M, _ilprime_inner_desc_t *d)
 {
     const char *e = getenv("VFFT_ZRB");
@@ -364,30 +375,31 @@ static int _zrb_env(int *M, _ilprime_inner_desc_t *d)
     return _ilprime_desc_parse(d, kind, shape, tw) ? 1 : 0;
 }
 
-/* THE REAL BLUESTEIN'S SWEEP. The lengths: the smallest power of two at or
- * above the bound, the smooth lengths 2^a*{3,5,7,9,15} below it (the three
- * smallest) and, within the pair engines' reach, the two smallest lengths
- * any inner builds; at each length the prime route's own inner pool
- * (_ilprime_inner_cands). Every candidate is built, gated against ref and
- * burst-timed (best of three); the two fastest plans of all are returned as
- * finished handles. */
-#define VFFT_ZRB_MAX_M 6
+/* The sweep of the real Bluestein. The lengths: the smallest power of two at or above the
+ * bound; the three smallest lengths of the form 2^a q (q = 3, 5, 7, 9, 15) below it; and, up
+ * to 4096, the two smallest lengths for which any inner plan can be built. At each length:
+ * the inner plans that the prime engine would try (_ilprime_inner_cands). Every candidate is
+ * built, checked against ref and timed in bursts (the best of three), and the two fastest
+ * plans of all are kept. */
+#define VFFT_ZRB_MAX_M 6 //!< the most lengths that _zrb_m_cands lists
+//! Lists the candidate lengths M for N, and returns their count.
 static int _zrb_m_cands(int N, int *out)
 {
     static const int q[5] = { 3, 5, 7, 9, 15 };
-    static _ilprime_inner_desc_t pool[_ILPR_MAX_CANDS];   /* off the stack */
+    static _ilprime_inner_desc_t pool[_ILPR_MAX_CANDS]; //! static, not on the stack
     const int mn = vfft_zrb_min_m(N);
     int sm[64], nsm = 0, n = 0, p2 = 16, i, a, k;
     while (p2 < mn) p2 <<= 1;
     for (i = 0; i < 5; i++)
         for (a = 2; (1 << a) * q[i] < p2 && nsm < 64; a++)
             if ((1 << a) * q[i] >= mn) sm[nsm++] = (1 << a) * q[i];
-    for (i = 1; i < nsm; i++)   /* ascending */
+    for (i = 1; i < nsm; i++) //! ascending
         for (k = i; k > 0 && sm[k] < sm[k - 1]; k--) { const int t = sm[k]; sm[k] = sm[k - 1]; sm[k - 1] = t; }
     for (i = 0, k = 0; i < nsm && k < 3; i++)
         if (_ilprime_inner_cands(sm[i], pool, _ILPR_MAX_CANDS) > 0) { out[n++] = sm[i]; k++; }
+    //! Up to 4096: the two smallest lengths that can be built and are not listed yet.
     if (mn <= 4096)
-    {   /* the pair engines' lengths: the two smallest that build, not already listed */
+    {
         int M;
         for (M = mn, k = 0; M < p2 && M <= 4096 && k < 2; M++)
         {
@@ -400,6 +412,9 @@ static int _zrb_m_cands(int N, int *out)
     out[n++] = p2;
     return n;
 }
+/*! Tries one candidate of the real Bluestein, in the threaded form mt (0: serial): it is built,
+ *  checked against ref, timed in bursts (the best of three), and kept when it is among the
+ *  two fastest. Returns 1 when it was built. */
 static int _zrb_try(const vfft_cfg_t *cfg, int N, int M, _ilprime_inner_desc_t *d, int mt,
                     const double *a, const double *ref, double *b, const double *s0, size_t xs, size_t nchk,
                     struct vfft_plan_s *out[2], double bns[2])
@@ -409,8 +424,9 @@ static int _zrb_try(const vfft_cfg_t *cfg, int N, int M, _ilprime_inner_desc_t *
     int reps;
     if (!h)
         return 0;
+    //! The threaded form refuses this plan: no inner ZTURN-T, or no tiles.
     if (mt && !vfft_zrb_mt_bind(h->zrb, h->nthreads, mt))
-    {   /* the threaded arm declines this plan (no ZTURN-T inner, or no tiles) */
+    {
         vfft_destroy((vfft_plan)h);
         return 1;
     }
@@ -429,7 +445,8 @@ static int _zrb_try(const vfft_cfg_t *cfg, int N, int M, _ilprime_inner_desc_t *
     }
     _exec_zrb(h, s0, b);
     t0 = vfft_now_ns();
-    if (!_real_il_role_run(h)) _exec_zrb(h, s0, b);   /* in a role: the composite's whole pass (il/real/real_role.h) */
+    //! In a role, the run is the whole pass of the plan around the transform (il/real/real_role.h).
+    if (!_real_il_role_run(h)) _exec_zrb(h, s0, b);
     est = vfft_now_ns() - t0;
     reps = (int)(5.0e4 / (est > 1.0 ? est : 1.0));
     if (reps < 2) reps = 2;
@@ -457,23 +474,29 @@ static int _zrb_try(const vfft_cfg_t *cfg, int N, int M, _ilprime_inner_desc_t *
         vfft_destroy((vfft_plan)h);
     return 1;
 }
+/*! Tries every candidate length with every inner plan, and on several threads each in the
+ *  threaded forms that it has. Returns the count of the plans kept in out, which are the
+ *  two fastest of all. */
 static int _zrb_sweep(const vfft_cfg_t *cfg, int N, const struct vfft_wisdom_s *W, const double *a,
                       const double *ref, double *b, const double *s0, size_t xs, size_t nchk, struct vfft_plan_s *out[2])
 {
-    static _ilprime_inner_desc_t pool[_ILPR_MAX_CANDS];   /* off the stack */
+    static _ilprime_inner_desc_t pool[_ILPR_MAX_CANDS]; //! static, not on the stack
     int Ms[VFFT_ZRB_MAX_M + 2];
     const int nm = _zrb_m_cands(N, Ms);
     double bns[2] = { 1e300, 1e300 };
     int built = 0;
-    struct vfft_wisdom_s *pS = NULL;   /* the four-step inners' race store (k1_commit.h, the prime cell's recipe) */
+    //! The store in which the children of the four-step inner plans race (il/rank1/k1_commit.h).
+    struct vfft_wisdom_s *pS = NULL;
     vfft_cfg_t pcfg;
     out[0] = out[1] = NULL;
     for (int m = 0; m < nm; m++)
     {
         const int nc = _ilprime_inner_cands(Ms[m], pool, _ILPR_MAX_CANDS);
         int nb = 0;
+        /* The splits of the four-step at this M: their children race on one private store, into
+         * which the rows of the row plans are copied first. */
         if (vfft_k1fs_band(Ms[m]))
-        {   /* the four-step's splits at this M: their children on ONE private store, the row cells warmed into it first */
+        {
             if (!pS && (pS = _k1fs_store_new()) != NULL)
             {
                 pcfg = *cfg; pcfg.wisdom = (vfft_wisdom *)pS; pcfg.wisdom_write = 0; pcfg.recalibrate = 0;
@@ -485,13 +508,16 @@ static int _zrb_sweep(const vfft_cfg_t *cfg, int N, const struct vfft_wisdom_s *
         for (int c = 0; c < nc; c++)
         {
             const int T = _vfft_plan_threads(cfg);
+            //! On several threads a four-step inner plan is built for T, with the rows of T.
             if (T > 1 && pool[c].kind == 4)
-                pool[c].T = T;   /* a four-step inner's threaded form: built at T, its child's rows keyed at T */
+                pool[c].T = T;
             nb += _zrb_try(cfg, N, Ms[m], &pool[c], 0, a, ref, b, s0, xs, nchk, out, bns);
+            /* On several threads, every candidate runs in each threaded form that it has: blocks
+             * and tiles for an inner ZTURN-T (il/real/zrb_mt.h), and the cut passes for a
+             * four-step inner plan that was built for T. Threading only the fastest serial
+             * plans would miss the plan that gains most from its threads. */
             if (T > 1)
-            {   /* AT T EVERY CANDIDATE IN EACH THREADED FORM IT HAS (2026-11-19; before, only the two fastest one-thread
-                 * plans were threaded and a four-step inner never: r2c 200003 ran 1.0x at T = 8): ZTURN-T's walk BLOCKS
-                 * and TILES (zrb_mt.h), a four-step inner built at T its cut passes */
+            {
                 if (pool[c].kind == 3)
                 {
                     _zrb_try(cfg, N, Ms[m], &pool[c], 1, a, ref, b, s0, xs, nchk, out, bns);
@@ -506,20 +532,22 @@ static int _zrb_sweep(const vfft_cfg_t *cfg, int N, const struct vfft_wisdom_s *
             fprintf(stderr, "[zrb] N=%d M=%d: %d of %d inner(s) built; best so far %.0f ns\n", N, Ms[m], nb, nc, bns[0]);
     }
     (void)built;
+    /* The child of a winner goes to the real row from a copy of its own, because the store of
+     * the race is freed here. */
     for (int i = 0; i < 2; i++)
         if (out[i] && out[i]->zrb->inner.fs && !out[i]->zrb->inner.fs->own && pS)
-            out[i]->zrb->inner.fs->own = _k1fs_store_dup(pS);   /* the winner's child rides to the real row from its own copy; the race's store dies here */
+            out[i]->zrb->inner.fs->own = _k1fs_store_dup(pS);
     _vfft_wisdom_free((vfft_wisdom *)pS);
     return (out[0] != NULL) + (out[1] != NULL);
 }
 
-/* THE ODD REAL RACE (header). Returns the serving handle bare (the caller
- * finishes it), or NULL when no gated arm was built. The verdict is banked
- * unless the store is off. */
+/*! The race of an odd length (see the file header). Returns the plan of the winner, without
+ *  its executor (the caller binds it), or NULL when no candidate passed the check. The
+ *  winner is recorded, unless the store is off. */
 static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struct vfft_wisdom_s *W)
 {
     const int c2r = cfg->transform == VFFT_C2R, ip = cfg->placement == VFFT_INPLACE;
-    const int Tk = _vfft_plan_threads(cfg);   /* the verdict's thread key */
+    const int Tk = _vfft_plan_threads(cfg); //! the thread count of the row
     const int mono_ok = N <= VFFT_ZRM_MAX_N && _zrm_env() != 0 && vfft_zrm_fn(N, c2r) != 0;
     int fR[VFFT_ILFD_MAX_K], fK = 0, fnomsz = 0, ftile = 0, fmt = 0;
     const int fenv = _zrf_env(fR, &fK, &fnomsz, &ftile, &fmt);
@@ -528,7 +556,7 @@ static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struc
     const int benv = _zrb_env(&bM, &bd);
     const int blue_ok = _zrb_ok(N) && benv != 0;
     const size_t xs = (size_t)N + 3;
-    const size_t nchk = c2r ? (size_t)N : (size_t)N + 1; /* odd N: (N+1)/2 bins, N reals */
+    const size_t nchk = c2r ? (size_t)N : (size_t)N + 1; //! an odd N: (N+1)/2 bins, or N reals
     double *a = (double *)vfft_aligned_alloc(xs * sizeof(double));
     double *b = (double *)vfft_aligned_alloc(xs * sizeof(double));
     double *ref = (double *)vfft_aligned_alloc(xs * sizeof(double));
@@ -550,7 +578,7 @@ static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struc
         }
     }
     if (c2r)
-        a[1] = 0.0; /* a CCE spectrum: real DC (odd N has no Nyquist bin) */
+        a[1] = 0.0; //! a half spectrum: bin 0 is real; an odd N has no bin N/2
     memset(ref, 0, xs * sizeof(double));
     memset(b, 0, xs * sizeof(double));
     if (_real_il_ref(c2r, N, a, ref) != 0)
@@ -617,7 +645,7 @@ static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struc
         if (reps < 2) reps = 2;
         if (reps > 4096) reps = 4096;
         {
-            /* a threaded plan's arms are never paused: two warm passes, no pacing */
+            //! A threaded plan: two untimed runs, no pause. One thread: one untimed run, a pause.
             const vfft_race_proto_t proto = { 9, reps, VFFT_RACE_MEDIAN, 1, Tk > 1 ? 2 : 1, NULL, NULL, Tk > 1 ? 0 : 1 };
             vfft_race_run(&proto, arms, narm, ns);
         }
@@ -657,8 +685,9 @@ static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struc
                                    : vw2_real_il_bank_zrm(&W->vw2, N, c2r, ip, Tk, ns[win]);
             if (rc == VW2_OK)
             {
+                //! The child of a four-step inner plan goes on the real row (fs_ tokens).
                 if (hw->zrb && hw->zrb->inner.fs && hw->zrb->inner.fs->own)
-                {   /* the four-step inner's child onto the real row (fs_ tokens): a replay seeds it from there */
+                {
                     vw2_key_t rk;
                     const vw2_rec_t *rr;
                     vw2_real_il_key(&rk, N, c2r, ip, Tk);
@@ -666,7 +695,7 @@ static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struc
                     rr = vw2_lookup(&W->vw2, &rk);
                     if (!rr || _k1fs_row_put_child(&W->vw2, rr, hw->zrb->inner.fs->own, hw->zrb->inner.fs->N1,
                                                    hw->zrb->inner.fs->N2, 0,
-                                                   hw->zrb->inner.fs_t > 1 ? hw->zrb->inner.fs_t : 1) != VW2_OK)   /* at its T */
+                                                   hw->zrb->inner.fs_t > 1 ? hw->zrb->inner.fs_t : 1) != VW2_OK)
                         fprintf(stderr, "vfft: the real Bluestein's four-step child at N=%d NOT banked -- its inner's child will race again\n", N);
                 }
                 _vw2_persist(W, cfg);
@@ -680,12 +709,12 @@ static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struc
     }
 }
 
-/* The door's odd engine pick: env pin, the banked engine, or the race.
- * Returns the handle bare; NULL when nothing could be built. */
+/*! Chooses the engine of an odd N: set by hand, the engine of the row, or the race. Returns
+ *  the plan without its executor; NULL when nothing could be built. */
 static struct vfft_plan_s *_real_il_odd_build(const vfft_cfg_t *cfg, int N, struct vfft_wisdom_s *W)
 {
     const int c2r = cfg->transform == VFFT_C2R, ip = cfg->placement == VFFT_INPLACE;
-    const int Tk = _vfft_plan_threads(cfg);   /* the verdict's thread key */
+    const int Tk = _vfft_plan_threads(cfg); //! the thread count of the row
     const int menv = _zrm_env();
     const int mono_ok = N <= VFFT_ZRM_MAX_N && menv != 0 && vfft_zrm_fn(N, c2r) != 0;
     int fR[VFFT_ILFD_MAX_K], fK = 0, fnomsz = 0, ftile = 0, fmt = 0;
@@ -732,7 +761,8 @@ static struct vfft_plan_s *_real_il_odd_build(const vfft_cfg_t *cfg, int N, stru
                 struct vfft_plan_s *hf = _zrf_build_plan(cfg, N, ch, ck, cn, ct);
                 if (hf)
                 {
-                    if (cm) vfft_zrf_mt_bind(hf->zrf, hf->nthreads, cm); /* the banked threaded arm, at the row's T */
+                    //! The threaded form of the row, at its thread count.
+                    if (cm) vfft_zrf_mt_bind(hf->zrf, hf->nthreads, cm);
                     return hf;
                 }
             }
@@ -748,14 +778,17 @@ static struct vfft_plan_s *_real_il_odd_build(const vfft_cfg_t *cfg, int N, stru
                 vw2_key_t rk;
                 vw2_real_il_key(&rk, N, c2r, ip, Tk);
                 rk.q = 1;
-                bd.row = vw2_lookup(&W->vw2, &rk);   /* a four-step inner's child replays from this row's fs_ tokens */
+                //! The child of a four-step inner plan is read from the fs_ tokens of this row.
+                bd.row = vw2_lookup(&W->vw2, &rk);
                 if (bd.kind == 4 && Tk > 1)
-                    bd.T = Tk;   /* built at the row's T, its child keyed there (the race at T, _zrb_sweep) */
+                    bd.T = Tk; //! built for the T of the row, as in the race
                 hb = _zrb_build_plan(cfg, N, M, &bd);
                 if (hb)
                 {
+                    /* The child was not read from the row: it raced on the private store of the
+                     * plan, and the row takes it now. */
                     if (bd.kind == 4 && bd.grew && hb->zrb->inner.fs && hb->zrb->inner.fs->own)
-                    {   /* the child did not replay: it raced in the plan's private store; the row takes it now */
+                    {
                         const vw2_rec_t *rr = vw2_lookup(&W->vw2, &rk);
                         fprintf(stderr, "vfft: the real Bluestein's four-step inner at N=%d (M=%d, %dx%d) did not replay -- "
                                         "its child raced in the plan's private store\n", N, M, bd.R1, bd.R2);
@@ -763,15 +796,16 @@ static struct vfft_plan_s *_real_il_odd_build(const vfft_cfg_t *cfg, int N, stru
                                                       bd.T > 1 ? bd.T : 1) == VW2_OK)
                             _vw2_persist(W, cfg);
                     }
-                    if (bmt) vfft_zrb_mt_bind(hb->zrb, hb->nthreads, bmt); /* the banked threaded arm, at the row's T */
+                    //! The threaded form of the row, at its thread count.
+                    if (bmt) vfft_zrb_mt_bind(hb->zrb, hb->nthreads, bmt);
                     return hb;
                 }
             }
         }
-        /* any other row (an engine this door does not build, a recipe that no
-         * longer builds): the race, which overwrites it */
+        /* Any other row (an engine that this file does not build, or rows that can no longer be
+         * built) goes to the race, which overwrites it. */
     }
     return _real_il_odd_race(cfg, N, W);
 }
 
-#endif /* VFFT_IL_REAL_ODD_BUILD_H */
+#endif // VFFT_IL_REAL_ODD_BUILD_H
