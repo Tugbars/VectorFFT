@@ -95,11 +95,9 @@ static inline int est__preflight_col(const est_col_t *c, char *why, size_t whyle
 {
     vfft_il2p_fn ff[8], fb[8];
     int L[8];
-    long long M = 16;
+    const long long M = est__blu_m(c->N);
     if (c->nst < 1 || c->nst > 8)
         return est_refuse(why, whylen, "the column chain at N = %d has %d stages", c->N, c->nst);
-    while (M < 2LL * c->N - 1)
-        M <<= 1;
     if (c->blu > 0 && c->blu != M)
         return est_refuse(why, whylen, "the column Bluestein at N = %d is M = %lld, not %d", c->N, M, c->blu);
     if (_il2d_chain_prod(c->R, c->nst) != (c->blu > 0 ? c->blu : c->N))
@@ -330,7 +328,7 @@ static inline int est__preflight_rn(const est_planrn_t *p, char *why, size_t why
     char w2[400], sh[96];
     const long long block = est__rn_block(p);
     int sp[8], n, i, in = 0, inmt = 0;
-    est__rn_shape(p->n, p->rank, sh, sizeof sh);
+    est_shape_text(p->n, p->rank, 0, sh, sizeof sh);
     if (p->rank < 4 || p->rank > 7 || vfft_policy_c2c_row_refused(p->n[p->rank - 1]))
         return est_refuse(why, whylen, "%s is not a cell the rank-N door serves", sh);
     for (i = 0; i < p->rank; i++)
@@ -551,7 +549,7 @@ static inline int est__check_rn(const struct vfft_plan_s *h, const est_planrn_t 
     const int T = p->T > 1 ? p->T : 1, mt = T > 1 ? p->cmt : 0, nf = mt ? p->cmtf : p->nf,
               nsw = nf != 2 ? 0 : mt ? p->mtnsw : p->nsw;
     char sh[96];
-    est__rn_shape(p->n, p->rank, sh, sizeof sh);
+    est_shape_text(p->n, p->rank, 0, sh, sizeof sh);
     if (!d || d->rank != p->rank || memcmp(d->N, p->n, sizeof(int) * (size_t)p->rank))
         return est_refuse(why, whylen, "the door built no rank-%d plan at %s", p->rank, sh);
     if ((T > 1 && h->nthreads != T) || d->arm != 1 || d->mt != mt || d->ptw != 0 || !d->child || d->row || d->nf != nf ||

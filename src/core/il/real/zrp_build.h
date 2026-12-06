@@ -67,6 +67,24 @@
 /* The plans of the engines. A builder creates the engine and the plan that holds it; the
  * execute of the engine runs the plan from sre to dre. */
 
+/*! Allocates the plan of one real transform of N, and fills what the plans of all the engines
+ *  share: the transform and the placement of the request, the interleaved layout, one
+ *  transform, and the thread count of the plan. The builder adds its engine. Returns NULL
+ *  when memory runs out. */
+static struct vfft_plan_s *_real_il_plan_new(const vfft_cfg_t *cfg, int N)
+{
+    struct vfft_plan_s *h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    if (!h)
+        return NULL;
+    h->transform = cfg->transform;
+    h->placement = cfg->placement;
+    h->layout = (int)VFI_LAYOUT_IL;
+    h->N = N;
+    h->K = 1;
+    h->nthreads = _vfft_plan_threads(cfg);
+    return h;
+}
+
 //! Builds the plan of the real pair R1 x R2 in one form (0: form A, 1: form B).
 static struct vfft_plan_s *_zrp_build_pair(const vfft_cfg_t *cfg, int N,
                                            int R1, int R2, int form)
@@ -75,18 +93,12 @@ static struct vfft_plan_s *_zrp_build_pair(const vfft_cfg_t *cfg, int N,
     struct vfft_plan_s *h;
     if (!zp)
         return NULL;
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = _real_il_plan_new(cfg, N);
     if (!h)
     {
         vfft_zrp_destroy(zp);
         return NULL;
     }
-    h->transform = cfg->transform;
-    h->placement = cfg->placement;
-    h->layout = (int)VFI_LAYOUT_IL;
-    h->N = N;
-    h->K = 1;
-    h->nthreads = _vfft_plan_threads(cfg);
     h->zrp = zp;
     return h;
 }
@@ -101,7 +113,7 @@ static void _exec_zrp(struct vfft_plan_s *h, const double *sre, double *dre)
 }
 
 /*! Builds the plan of the real ZTURN-T for a chain, a tile width (0: no tiles) and a stack
- *  state of its kernels (0 to 3; see _zttr_call_aligned in il/real/zttr.h). A plan in place
+ *  state of its kernels (0 to 3; see _zttr_call_job in il/real/zttr.h). A plan in place
  *  also allocates the scratch plane. */
 static struct vfft_plan_s *_zttr_build_plan(const vfft_cfg_t *cfg, int N,
                                             const int *chain, int nf, size_t tile, int stk)
@@ -116,18 +128,12 @@ static struct vfft_plan_s *_zttr_build_plan(const vfft_cfg_t *cfg, int N,
         vfft_zttr_destroy(zp);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = _real_il_plan_new(cfg, N);
     if (!h)
     {
         vfft_zttr_destroy(zp);
         return NULL;
     }
-    h->transform = cfg->transform;
-    h->placement = cfg->placement;
-    h->layout = (int)VFI_LAYOUT_IL;
-    h->N = N;
-    h->K = 1;
-    h->nthreads = _vfft_plan_threads(cfg);
     h->zttr = zp;
     return h;
 }
@@ -165,15 +171,9 @@ static struct vfft_plan_s *_zrm_build_plan(const vfft_cfg_t *cfg, int N)
     struct vfft_plan_s *h;
     if (!fn)
         return NULL;
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = _real_il_plan_new(cfg, N);
     if (!h)
         return NULL;
-    h->transform = cfg->transform;
-    h->placement = cfg->placement;
-    h->layout = (int)VFI_LAYOUT_IL;
-    h->N = N;
-    h->K = 1;
-    h->nthreads = _vfft_plan_threads(cfg);
     h->zrm = fn;
     return h;
 }
@@ -202,18 +202,12 @@ static struct vfft_plan_s *_zrf_build_plan(const vfft_cfg_t *cfg, int N, const i
     struct vfft_plan_s *h;
     if (!zp)
         return NULL;
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = _real_il_plan_new(cfg, N);
     if (!h)
     {
         vfft_zrf_destroy(zp);
         return NULL;
     }
-    h->transform = cfg->transform;
-    h->placement = cfg->placement;
-    h->layout = (int)VFI_LAYOUT_IL;
-    h->N = N;
-    h->K = 1;
-    h->nthreads = _vfft_plan_threads(cfg);
     h->zrf = zp;
     return h;
 }
@@ -356,18 +350,12 @@ static struct vfft_plan_s *_zfsr_build_plan(const vfft_cfg_t *cfg, int N, int n1
         vfft_zfsr_destroy(zp);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = _real_il_plan_new(cfg, N);
     if (!h)
     {
         vfft_zfsr_destroy(zp);
         return NULL;
     }
-    h->transform = cfg->transform;
-    h->placement = cfg->placement;
-    h->layout = (int)VFI_LAYOUT_IL;
-    h->N = N;
-    h->K = 1;
-    h->nthreads = _vfft_plan_threads(cfg);
     h->zfsr = zp;
     return h;
 }
@@ -563,7 +551,7 @@ static int _zttr_sweep(const vfft_cfg_t *cfg, int N, const double *a, const doub
 /*! The sweep of the real four-step: every split of N/2 is built, checked against ref and timed
  *  (the best of three runs). Returns the fastest, which is the one candidate of the race;
  *  the others are destroyed. */
-static struct vfft_plan_s *_zfsr_sweep(const vfft_cfg_t *cfg, int N, struct vfft_wisdom_s *W,
+static struct vfft_plan_s *_zfsr_sweep(const vfft_cfg_t *cfg, int N,
                                        const double *a, const double *ref, double *b,
                                        const double *s0, size_t xs, size_t nchk)
 {
@@ -992,7 +980,7 @@ static struct vfft_plan_s *_real_il_race(const vfft_cfg_t *cfg, int N, struct vf
         int e1, e2;
         if (vfft_zfsr_band(N) && _zfsr_env(&e1, &e2) != 0 && nall < NARMS)
         {
-            struct vfft_plan_s *hf = _zfsr_sweep(cfg, N, W, a, ref, b, s0, xs, nchk);
+            struct vfft_plan_s *hf = _zfsr_sweep(cfg, N, a, ref, b, s0, xs, nchk);
             if (hf)
             {
                 snprintf(names[nall], sizeof names[nall], "zfsr%dx%d", hf->zfsr->N1, hf->zfsr->N2);

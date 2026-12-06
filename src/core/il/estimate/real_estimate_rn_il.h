@@ -79,21 +79,6 @@ static inline long long est__realn_lanes(const est_planrr_t *p)
         l *= (long long)p->n[i];
     return l;
 }
-static inline const char *est__realn_shape(const est_planrr_t *p, char *b, size_t n)
-{
-    size_t off = 0;
-    int i;
-    if (n)
-        b[0] = 0;
-    for (i = 0; i < p->rank && i < 7 && off < n; i++)
-    {
-        const int w = snprintf(b + off, n - off, "%s%d", i ? "x" : "", p->n[i]);
-        if (w < 0)
-            break;
-        off += (size_t)w;
-    }
-    return b;
-}
 
 static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n, int c2r, int T, int top,
                                  est_planrr_t *out, char *why, size_t whylen);
@@ -229,7 +214,7 @@ static inline int est__preflight_realn(const est_planrr_t *p, char *why, size_t 
 static inline int est__preflight_realn_bq(const est_planrr_t *p, char *why, size_t whylen)
 {
     char sh[96], w2[400];
-    est__realn_shape(p, sh, sizeof sh);
+    est_shape_text(p->n, p->rank, 0, sh, sizeof sh);
     if (p->T < 2 || p->bpq)
     {
         if (p->c3t || p->c3g || p->cnt || (p->T > 1 && p->bpq != 1))
@@ -265,7 +250,7 @@ static inline int est__preflight_realn(const est_planrr_t *p, char *why, size_t 
     char sh[96], w2[400], fr[64];
     const long long lanes = est__realn_lanes(p);
     est_planlm_t q = p->pass;
-    est__realn_shape(p, sh, sizeof sh);
+    est_shape_text(p->n, p->rank, 0, sh, sizeof sh);
     if (p->pass.rank != 1 || p->pass.N1 != p->n[0] || (long long)p->pass.K != lanes || p->pass.T != p->T || !p->pass.nat)
         return est_refuse(why, whylen, "the real transform %s: the first axis is not its pass at %d over %lld lanes", sh,
                           p->n[0], lanes);
@@ -306,7 +291,7 @@ static inline int est_put_rows_realn(vw2_store_t *st, const est_planrr_t *p, cha
     char sh[96];
     int bad, ok;
     est__realn_key(&ck, p);
-    est__realn_shape(p, sh, sizeof sh);
+    est_shape_text(p->n, p->rank, 0, sh, sizeof sh);
     if (est__put_lm_row(st, &ck, &p->pass, sh, why, whylen))
         return -1;
     if (!(C = vfft_child_store_new()))
@@ -354,7 +339,8 @@ static inline int est_put_rows_realn(vw2_store_t *st, const est_planrr_t *p, cha
 static inline int est__check_realn(const struct vfft_plan_s *h, const est_planrr_t *p, char *why, size_t whylen)
 {
     char sh[112], b[96], w2[400];
-    snprintf(sh, sizeof sh, "%s %s", p->c2r ? "C2R" : "R2C", est__realn_shape(p, b, sizeof b));
+    snprintf(sh, sizeof sh, "%s %s", p->c2r ? "C2R" : "R2C",
+             est_shape_text(p->n, p->rank, 0, b, sizeof b));
     if (!h || !h->lm || h->transform != (p->c2r ? VFFT_C2R : VFFT_R2C) || h->K != 1 || h->N != p->n[0] ||
         h->N2 != p->n[1] || h->N3 != p->n[2] || h->N4 != p->n[3] || h->N5 != (p->rank > 4 ? p->n[4] : 0) ||
         h->N6 != (p->rank > 5 ? p->n[5] : 0) || h->N7 != (p->rank > 6 ? p->n[6] : 0))

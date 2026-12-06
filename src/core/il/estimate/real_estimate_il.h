@@ -251,7 +251,7 @@ static inline int est_zttr_chain(long long N, int c2r, int *c, size_t *tile)
     *tile = 0;
     if (M >= 4096)
         for (i = 0; i < 4; i++)
-            if (widths[i] < M && M % widths[i] == 0 && widths[i] % ((long long)c[0] * c[1]) == 0)
+            if (est__zttr_tile_ok(M, c, widths[i]))
             {
                 *tile = (size_t)widths[i];
                 break;
@@ -415,16 +415,9 @@ static inline int est_real(const est_machine_t *m, long long N, int c2r, int ip,
             {
                 static const int tiles[3] = { 1024, 2048, 512 };
                 est_inner_t in;
-                int zc[16], nz = 0, v = 0, t;
-                const char *p;
+                int zc[16], t;
                 //! The chain of the inner plan, read from its shape.
-                for (p = o->zrb.shape;; p++)
-                {
-                    if (*p >= '0' && *p <= '9') { v = 10 * v + (*p - '0'); continue; }
-                    if (v && nz < 16) zc[nz++] = v;
-                    v = 0;
-                    if (!*p) break;
-                }
+                const int nz = est_chain_read(o->zrb.shape, zc, 16);
                 for (t = 0; t < 3 && !o->zrb.tw; t++)
                     if (o->zrb.M / tiles[t] >= 2 && est_ztt_tile_ok(o->zrb.M, zc, nz, tiles[t], 1))
                         o->zrb.tw = tiles[t];
@@ -626,18 +619,12 @@ static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, i
             memset(&in, 0, sizeof in);
             if (prime)
             {
-                const char *p = o->c.prime.in_shape;
-                long long v = 0;
+                int sc[16];
+                const int ns = est_chain_read(o->c.prime.in_shape, sc, 16);
                 in.tw = o->c.prime.in_tw;
                 in.ztt = !strcmp(o->c.prime.in_kind, "ztt");
                 //! M is the product of the shape of the inner plan (_ilprime_desc_len).
-                for (;; p++)
-                {
-                    if (*p >= '0' && *p <= '9') { v = 10 * v + (*p - '0'); continue; }
-                    M *= v;
-                    v = 0;
-                    if (!*p) break;
-                }
+                M = est_prod(sc, ns);
             }
             /* The fold of R2C reads the output of the child of one thread, which is in the L2 of
              * the calling core: it threads once the input and the output of the child, 16 N
@@ -812,7 +799,8 @@ static inline int est_plan_real(const est_machine_t *m, const est_request_t *rq,
         return -1;
     if (rq->howmany <= 1 && T > 1)
         est__real_zr2c_child_mt(m, rq->N, out, T);
-    //! Before the way of the batch is chosen: a four-step inner plan built at T has no copies.
+    /* At every batch size: the plan of one transform is the create of the row at T. It is done
+     * before the way of the batch is chosen: a four-step inner plan built at T has no copies. */
     if (T > 1)
         est__real_zr2c_prime_fs_t(m, out, T);
     if (rq->howmany > 1 && T > 1)
@@ -835,9 +823,6 @@ static inline int est_plan_real(const est_machine_t *m, const est_request_t *rq,
             out->tcmt = est__real_batch_whole(m, out, rq->N, rq->howmany);
         why[0] = 0;
     }
-    //! At every batch size: the plan of one transform is the create of the row at T.
-    if (T > 1)
-        est__real_zr2c_prime_fs_t(m, out, T);
     return 0;
 }
 

@@ -323,6 +323,7 @@ static void _ilfd_mt_arm_run(void *v)
     if (c->mt == 0) { vfft_ilfd_execute_fwd(p, c->zin, c->zout); return; }
     if (c->ok && !vfft_ilfd_execute_mt(p, c->zin, c->zout, 0)) c->ok = 0;
 }
+
 /*!
  * @brief Measures the threaded forms of a plan at T threads, and sets the fastest.
  *

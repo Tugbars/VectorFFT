@@ -274,6 +274,31 @@ static inline void est_sb_chain(est_sb_t *s, const int *c, int n)
     int i;
     for (i = 0; i < n; i++) est_sb_add(s, "%s%d", i ? "." : "", c[i]);
 }
+/*! Reads a chain a.b.c, as est_sb_chain writes it, into c[0 .. cap): every run of digits is
+ *  one number. Returns the count. */
+static inline int est_chain_read(const char *s, int *c, int cap)
+{
+    int n = 0, v = 0;
+    for (;; s++)
+    {
+        if (*s >= '0' && *s <= '9') { v = 10 * v + (*s - '0'); continue; }
+        if (v && n < cap) c[n++] = v;
+        v = 0;
+        if (!*s) break;
+    }
+    return n;
+}
+/*! Writes a shape as text into b, for a message: the extents n[0 .. rank) as n0xn1x.., and
+ *  then " x K" for a batch of K transforms (K = 0: no batch). Returns b. */
+static inline const char *est_shape_text(const int *n, int rank, size_t K, char *b, size_t cap)
+{
+    est_sb_t s;
+    int i;
+    est_sb_init(&s, b, cap);
+    for (i = 0; i < rank; i++) est_sb_add(&s, "%s%d", i ? "x" : "", n[i]);
+    if (K) est_sb_add(&s, " x %zu", K);
+    return b;
+}
 //! Writes the reason of a refusal into why, and returns -1.
 static inline int est_refuse(char *why, size_t whylen, const char *fmt, ...)
 {
@@ -452,6 +477,16 @@ static inline int est_ztt_nat_ip(const est_machine_t *m, int n, int *c, int *tw)
     if (!est_ztt_tile_ok(1LL << n, c, k, *tw, 0)) *tw = 0;
     return k;
 }
+//! 2^r as 8s and then the 4s that are needed (r >= 2), or the 4s first; no stage for r < 2.
+static inline int est_bits(int r, int fours_first, int *c)
+{
+    int e, f, k = 0, i;
+    if (r < 2) return 0;
+    est_mincounts(r, &e, &f);
+    if (fours_first) { for (i = 0; i < f; i++) c[k++] = 4; for (i = 0; i < e; i++) c[k++] = 8; }
+    else { for (i = 0; i < e; i++) c[k++] = 8; for (i = 0; i < f; i++) c[k++] = 4; }
+    return k;
+}
 /*! Scrambled order. Up to 2^s1: the 4s that are needed first, then 8s, without tiles. Above:
  *  the chain of natural order out of place, with its tiled first stages moved to the end,
  *  because the plain schedule tiles the last stages (il/rank1/ztt.h). At 8 lanes those
@@ -461,17 +496,10 @@ static inline int est_ztt_nat_ip(const est_machine_t *m, int n, int *c, int *tw)
 static inline int est_ztt_scr(const est_machine_t *m, int n, int *c, int *tw)
 {
     const int s1 = est_s1(m);
-    int nat[16], ntw, k, i, j, e, f, cut = 0;
+    int nat[16], ntw, k, i, j, cut = 0;
     long long w[2];
     *tw = 0;
-    if (n <= s1)
-    {
-        est_mincounts(n, &e, &f);
-        k = 0;
-        for (i = 0; i < f; i++) c[k++] = 4;
-        for (i = 0; i < e; i++) c[k++] = 8;
-        return k;
-    }
+    if (n <= s1) return est_bits(n, 1, c);
     k = est_ztt_nat_oop_h(m, n, nat, &ntw, &cut);
     j = 0;
     for (i = cut; i < k; i++) c[j++] = nat[i];
@@ -490,30 +518,9 @@ static inline int est_ztt_scr(const est_machine_t *m, int n, int *c, int *tw)
  *  plain schedule refuses that width. */
 static inline int est_ztt_conv(const est_machine_t *m, int n, int *c, int *tw)
 {
-    int e, f, k = 0, i;
-    est_mincounts(n, &e, &f);
-    if (VFFT_IL_VW == 8)
-    {
-        for (i = 0; i < f; i++) c[k++] = 4;
-        for (i = 0; i < e; i++) c[k++] = 8;
-    }
-    else
-    {
-        for (i = 0; i < e; i++) c[k++] = 8;
-        for (i = 0; i < f; i++) c[k++] = 4;
-    }
+    const int k = est_bits(n, VFFT_IL_VW == 8, c);
     *tw = n <= est_s1(m) ? 0 : est_ztt_clamp(1LL << (est_s1(m) - 1));
     if (!est_ztt_tile_ok(1LL << n, c, k, *tw, 1)) *tw = 0;
-    return k;
-}
-//! 2^r as 8s and then the 4s that are needed (r >= 2), or the 4s first; no stage for r < 2.
-static inline int est_bits(int r, int fours_first, int *c)
-{
-    int e, f, k = 0, i;
-    if (r < 2) return 0;
-    est_mincounts(r, &e, &f);
-    if (fours_first) { for (i = 0; i < f; i++) c[k++] = 4; for (i = 0; i < e; i++) c[k++] = 8; }
-    else { for (i = 0; i < e; i++) c[k++] = 8; for (i = 0; i < f; i++) c[k++] = 4; }
     return k;
 }
 /*! The chain of a length of the odd range. 4 lanes: a first 4, the odd part with its largest
@@ -1386,18 +1393,13 @@ static inline void est_inner_set(est_inner_t *in, const char *kind, const int *c
  *  and holds no radices. */
 static inline int est_inner_spills(const est_inner_t *in)
 {
-    const char *s = in->shape;
+    int c[16], n, i;
     if (strcmp(in->kind, "2p") && strcmp(in->kind, "3p"))
         return 0;
-    while (*s)
-    {
-        if (est_radix_spills(atoi(s)))
+    n = est_chain_read(in->shape, c, 16);
+    for (i = 0; i < n; i++)
+        if (est_radix_spills(c[i]))
             return 1;
-        while (*s && *s != '.')
-            s++;
-        if (*s == '.')
-            s++;
-    }
     return 0;
 }
 /*! A four-step inner plan at M: the split and the child of the four-step at M, in scrambled

@@ -222,10 +222,7 @@ static inline int est__chain_crowds(const est_machine_t *m, int N, const int *R,
 //! Tells whether a Bluestein column of N over `lanes` lanes at T takes the turned prime pass.
 static inline int est__real_tpc(int N, long long lanes, int T)
 {
-    long long M = 16;
-    while (M < 2LL * N - 1)
-        M <<= 1; //! the length of est__col_blu
-    return (T > 1 && lanes >= 8) || M > EST_REAL_TPC_BLU_M;
+    return (T > 1 && lanes >= 8) || est__blu_m(N) > EST_REAL_TPC_BLU_M;
 }
 
 struct est_plan2dr_s;

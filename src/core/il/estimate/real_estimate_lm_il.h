@@ -105,32 +105,11 @@ static inline void est_free_lmr(est_planlmr_t *p)
         p->child = NULL;
     }
 }
+//! Writes the shape of the batch as text, for a message.
 static inline const char *est__lmr_shape(const est_planlmr_t *p, char *b, size_t n)
 {
-    if (p->rank == 1)
-        snprintf(b, n, "%d x %zu", p->N1, p->K);
-    else if (p->rank == 2)
-        snprintf(b, n, "%dx%d x %zu", p->N1, p->N2, p->K);
-    else if (p->rank == 3)
-        snprintf(b, n, "%dx%dx%d x %zu", p->N1, p->N2, p->N3, p->K);
-    else
-    {   /* rank 4 to 7 */
-        const int e[7] = { p->N1, p->N2, p->N3, p->Nx[0], p->Nx[1], p->Nx[2], p->Nx[3] };
-        size_t off = 0;
-        int i;
-        if (n)
-            b[0] = 0;
-        for (i = 0; i < p->rank && i < 7 && off < n; i++)
-        {
-            const int w = snprintf(b + off, n - off, "%s%d", i ? "x" : "", e[i]);
-            if (w < 0)
-                break;
-            off += (size_t)w;
-        }
-        if (off < n)
-            snprintf(b + off, n - off, " x %zu", p->K);
-    }
-    return b;
+    const int e[7] = { p->N1, p->N2, p->N3, p->Nx[0], p->Nx[1], p->Nx[2], p->Nx[3] };
+    return est_shape_text(e, p->rank, p->K, b, n);
 }
 /* the first axis's lanes: rank 1 K (the pass at M), rank 2 H K, rank 3 N2 H K, rank 4 to 7 the extents between the
  * first and the last times H K (H the real axis's bins) */
@@ -301,12 +280,6 @@ static inline int est_plan_lmrn(const est_machine_t *m, int rank, int N1, int N2
                                 est_planlmr_t *out, char *why, size_t whylen)
 {
     return est__plan_lmrn(m, rank, N1, N2, N3, K, T, ip, 1, out, why, whylen);
-}
-/* est_plan_lmr: rank 1, the 1D real batch */
-static inline int est_plan_lmr(const est_machine_t *m, int N, size_t K, int T, est_planlmr_t *out, char *why,
-                               size_t whylen)
-{
-    return est_plan_lmrn(m, 1, N, 0, 0, K, T, 0, out, why, whylen);
 }
 
 /* the batch's row key, as its door keys it (lm_batch_il.h _vfft_create_lmr_il, lm_batch2dr_il.h, lm_batch3dr_il.h) */

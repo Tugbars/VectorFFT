@@ -55,13 +55,12 @@ static void _zttr_mt_tramp(void *v)
 }
 
 /*! Sets the threaded form of the plan for T threads. Returns 0, with no form set, when T is
- *  below 2, when the last forward stage is not the kernel tlfhc (which alone takes a range),
- *  or when the form by tiles has fewer than two tiles. */
+ *  below 2, or when the form by tiles has fewer than two tiles. */
 static inline int vfft_zttr_mt_bind(vfft_zttr_plan_t *p, int T, int arm)
 {
     const vfft_ztt_plan_t *zt = p->zt;
     p->mt = 0; p->mt_t = 0;
-    if (T < 2 || arm < 1 || arm > 2 || p->blocked != 2) return 0;
+    if (T < 2 || arm < 1 || arm > 2) return 0;
     if (arm == 2 && (zt->tile == 0 || (size_t)p->M / zt->tile < 2)) return 0;
     p->mt = arm;
     p->mt_t = T;
@@ -82,7 +81,7 @@ static inline int vfft_zttr_execute_mt(const vfft_zttr_plan_t *p, const double *
     //! The copies of the boundary blocks: at most 8 legs, of one block each.
     double snapL[THREAD_POOL_MAX_DISPATCH][8 * VFFT_ZTTR_REC], snapH[THREAD_POOL_MAX_DISPATCH][8 * VFFT_ZTTR_REC];
     int s, w;
-    if (p->mt <= 0 || T < 2 || T != p->mt_t || p->blocked != 2) return 0;
+    if (p->mt <= 0 || T < 2 || T != p->mt_t) return 0;
     if (p->mt == 2 && (tile == 0 || M / tile < 2)) return 0;
     if (!bwd)
         _ztt_mt_columns(T, st[0], in, W, 0, 0, 0, 0, (size_t)zt->ncol, 0, (size_t)zt->ncol, zt->rb);

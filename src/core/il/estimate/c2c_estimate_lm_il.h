@@ -27,7 +27,7 @@
  * sw=; at T > 1 the threaded choices cmt=, mtarm= and msw= (_lm_race); and the child of the
  * blocks under rp_.
  *
- * The recipe (est_plan_lm) is the formulas of the 2D plane, with the three rules below.
+ * The recipe (est_plan_lm_n) is the formulas of the 2D plane, with the three rules below.
  * @verbatim
  *   the column pass  est_col_plan_r at w = the lanes (K, N2 K, N2 N3 K): natural for a
  *                    request of natural order (vfft_policy_lm_axis_nat), and without bands
@@ -143,31 +143,9 @@ static inline int est__lm_child_shape(const est_planlm_t *p, const est_planlm_t 
 //! Writes the shape of the batch as text, for a message.
 static inline const char *est__lm_shape(const est_planlm_t *p, char *b, size_t n)
 {
-    if (p->rank == 1)
-        snprintf(b, n, "%d x %zu", p->N1, p->K);
-    else if (p->rank == 2)
-        snprintf(b, n, "%dx%d x %zu", p->N1, p->N2, p->K);
-    else if (p->rank == 3)
-        snprintf(b, n, "%dx%dx%d x %zu", p->N1, p->N2, p->N3, p->K);
-    else
-    {
-        //! Rank 4 to 7.
-        int e[7], i;
-        size_t off = 0;
-        est__lm_extents(p, e);
-        if (n)
-            b[0] = 0;
-        for (i = 0; i < p->rank && i < 7 && off < n; i++)
-        {
-            const int w = snprintf(b + off, n - off, "%s%d", i ? "x" : "", e[i]);
-            if (w < 0)
-                break;
-            off += (size_t)w;
-        }
-        if (off < n)
-            snprintf(b + off, n - off, " x %zu", p->K);
-    }
-    return b;
+    int e[7];
+    est__lm_extents(p, e);
+    return est_shape_text(e, p->rank, p->K, b, n);
 }
 /*! The count of lanes up to which a column with a Rader stage at the prime p runs as the
  *  Bluestein with the turned prime pass: max(EST_LM_TPC_MIN, N / EST_LM_TPC_DIV) when p - 1
@@ -231,7 +209,7 @@ static inline void est__lm_threaded(const est_machine_t *m, est_planlm_t *p, lon
     p->mtarm = strips ? 1 : est__lm_tile(p) ? 2 : 0;
     p->msw = strips ? est__msw_2d(m, p->N1, lanes, p->T) : 0;
 }
-/* The options of est__plan_lm, which is the body of est_plan_lm:
+/* The options of est__plan_lm and est__plan_lm_n, the bodies of the recipe:
  *
  *   EST_LM_TPC  the test that turns a prime column into the turned prime pass. The create
  *               offers that pass for the first axis of a complex batch only
@@ -247,20 +225,10 @@ static inline void est__lm_threaded(const est_machine_t *m, est_planlm_t *p, lon
 #define EST_LM_TPC 1
 #define EST_LM_UNB 2
 #define EST_LM_MT 4
-//! Defined below.
-static inline int est__plan_lm(const est_machine_t *m, int rank, int N1, int N2, int N3, size_t K, int T, int nat,
-                               int opts, est_planlm_t *out, char *why, size_t whylen);
-/*! The recipe of a lane-major batch (see the file header). Returns 0 with *out filled (the
- *  child of its blocks is allocated: est_free_lm), or -1 with the reason. Pure. */
-static inline int est_plan_lm(const est_machine_t *m, int rank, int N1, int N2, int N3, size_t K, int T, int nat,
-                              est_planlm_t *out, char *why, size_t whylen)
-{
-    return est__plan_lm(m, rank, N1, N2, N3, K, T, nat, EST_LM_TPC | EST_LM_UNB, out, why, whylen);
-}
-//! The body of est__plan_lm, with the shape as n[0 .. rank - 1], for rank 1 to 7. Defined below.
+//! The recipe with options, for rank 1 to 7 and the shape as n[0 .. rank - 1]. Defined below.
 static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n, size_t K, int T, int nat,
                                  int opts, est_planlm_t *out, char *why, size_t whylen);
-//! est_plan_lm with options (see above), for rank 1 to 3.
+//! The recipe with options (see above), for rank 1 to 3 and the extents as three arguments.
 static inline int est__plan_lm(const est_machine_t *m, int rank, int N1, int N2, int N3, size_t K, int T, int nat,
                                int opts, est_planlm_t *out, char *why, size_t whylen)
 {
@@ -273,7 +241,9 @@ static inline int est__plan_lm(const est_machine_t *m, int rank, int N1, int N2,
     }
     return est__plan_lm_n(m, rank, n, K, T, nat, opts, out, why, whylen);
 }
-//! est_plan_lm for rank 1 to 7, with the shape as n[0 .. rank - 1].
+/*! The recipe of a lane-major batch of rank 1 to 7, with the shape as n[0 .. rank - 1] (see
+ *  the file header). Returns 0 with *out filled (the child of its blocks is allocated:
+ *  est_free_lm), or -1 with the reason. Pure. */
 static inline int est_plan_lm_n(const est_machine_t *m, int rank, const int *n, size_t K, int T, int nat,
                                 est_planlm_t *out, char *why, size_t whylen)
 {

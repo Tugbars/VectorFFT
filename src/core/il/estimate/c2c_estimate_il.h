@@ -870,44 +870,37 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
     if (_vfft_nthreads_refused(cfg)) //! the limit of the thread count, as the measuring create
         return NULL;
 #ifndef VFFT_FLOAT
-    /* DST-II and DST-III (il/real/dst.h): the two real transforms of N inside it are planned
-     * here, as an R2C and a C2R request; the plan around them measures nothing. The measuring
-     * create retains the pool for the plans that it builds (_vfft_create_cfg); this plan is
-     * built here, so the retain is done here. */
-    if (cfg->transform == VFFT_DST2 || cfg->transform == VFFT_DST3)
+    /* The DCTs and the DSTs: the transforms inside the plan are planned here, and the plan
+     * around them measures nothing.
+     *
+     *   DST-II, DST-III  il/real/dst.h: the two real transforms of N, as an R2C and a C2R
+     *                    request
+     *   DCT-I, DST-I     il/real/dct1_dst1.h: the real transform of the extended input, as
+     *                    an R2C request
+     *   DCT-II, DCT-III  il/real/dct.h: the two real transforms of N, as for the sine
+     *                    transforms
+     *   DCT-IV, DST-IV   il/real/dct4_dst4.h: a complex request of N/2 at an even N, and an
+     *                    R2C request of N at an odd N
+     *
+     * The measuring create retains the pool for the plans that it builds (_vfft_create_cfg);
+     * this plan is built here, so the retain is done here. */
     {
-        vfft_plan hd = _vfft_create_dst_il(cfg, NULL, 1);
-        if (hd)
-            thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
-        return hd;
-    }
-    /* DCT-I and DST-I (il/real/dct1_dst1.h): the real transform of the extended input is
-     * planned here, as an R2C request. The retain as above. */
-    if (cfg->transform == VFFT_DCT1 || cfg->transform == VFFT_DST1)
-    {
-        vfft_plan hd = _vfft_create_type1_il(cfg, NULL, 1);
-        if (hd)
-            thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
-        return hd;
-    }
-    /* DCT-II and DCT-III (il/real/dct.h): the two real transforms of N inside it are planned
-     * here, as for the sine transforms. The retain as above. */
-    if (cfg->transform == VFFT_DCT2 || cfg->transform == VFFT_DCT3)
-    {
-        vfft_plan hd = _vfft_create_dct_il(cfg, NULL, 1);
-        if (hd)
-            thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
-        return hd;
-    }
-    /* DCT-IV and DST-IV (il/real/dct4_dst4.h): the transform inside it is planned here, as a
-     * complex request of N/2 at an even N, and as an R2C request of N at an odd N.
-     * The retain as above. */
-    if (cfg->transform == VFFT_DCT4 || cfg->transform == VFFT_DST4)
-    {
-        vfft_plan hd = _vfft_create_type4_il(cfg, NULL, 1);
-        if (hd)
-            thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
-        return hd;
+        vfft_plan hd = NULL;
+        int r2r = 1;
+        switch ((int)cfg->transform)
+        {
+        case VFFT_DST2: case VFFT_DST3: hd = _vfft_create_dst_il(cfg, NULL, 1); break;
+        case VFFT_DCT1: case VFFT_DST1: hd = _vfft_create_type1_il(cfg, NULL, 1); break;
+        case VFFT_DCT2: case VFFT_DCT3: hd = _vfft_create_dct_il(cfg, NULL, 1); break;
+        case VFFT_DCT4: case VFFT_DST4: hd = _vfft_create_type4_il(cfg, NULL, 1); break;
+        default: r2r = 0; break;
+        }
+        if (r2r)
+        {
+            if (hd)
+                thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
+            return hd;
+        }
     }
 #endif
     memset(&m, 0, sizeof m);

@@ -7,7 +7,7 @@
  *
  * The 2D create (il/rank2/fft2d_create_il.h) and the create of rank 3 (il/rank3/fftnd_il.h)
  * build a plan from a complete row with nothing timed: each of their races runs only when a
- * token is missing. est_plan_2d and est_plan_3d compute that row: the choices of the column
+ * token is missing. est_plan_2d_rt and est_plan_3d_r compute that row: the choices of the column
  * pass (the chain and its kernel forms; for N1 the chain, a chain with a Rader stage, or the
  * Bluestein column with the turned prime pass), the band width, how the rows run, and at
  * rank 3 the structure and the form of natural order. They also compute the recipe of every
@@ -322,7 +322,7 @@ typedef struct est_plan3d_s
  *   one walk   the skewed pass and the turned walk have one threaded walk each
  *   strips     the chain walk runs as strips (est__msw_2d). The create runs strips without
  *              bands, so the plan takes the chain of a walk without bands
- *              (est__unbanded_chain_2d): est__pick with radix 8 at most, as est_blu_chain
+ *              (est__col_unbanded): est__pick with radix 8 at most, as est_blu_chain
  *              takes it. A stage of radix 32 in a pass without bands, on data larger than
  *              the L2, reads 64 streams that are 16 KB apart
  *
@@ -413,7 +413,7 @@ typedef struct est_plan3d_s
  * The chain of the strips. Where every side is a power of two, and the first axis runs
  * threaded strips with more columns than workers (N2 N3 > T), its chain is that of est__pick
  * with radix 8 at most: the chain that the 2D estimate gives its threaded strips
- * (est__unbanded_chain_2d). More and smaller stages are faster there. It does not apply
+ * (est__col_unbanded). More and smaller stages are faster there. It does not apply
  * with one column for each worker (the column pass is then a 1D transform for each
  * worker), nor to the walk by cycles, nor to sides that are not powers of two.
  *
@@ -939,11 +939,6 @@ static inline int est__col_chain_x(const est_machine_t *m, int N, long long w, i
 {
     return est__col_chain_r(m, N, w, nat, sets, 0u, R);
 }
-//! The same with the check of the sets on, and no rule.
-static inline int est_col_chain(const est_machine_t *m, int N, long long w, int nat, int *R)
-{
-    return est__col_chain_x(m, N, w, nat, 1, R);
-}
 /*! The inner chain of a Bluestein column at M. The create races it without bands in the
  *  scrambled pass (il/rank2/il2d_tier.h), so it is the chain of est__pick with radix 8 at
  *  most, of two stages or more, whatever the row width is. */
@@ -1246,27 +1241,32 @@ static inline void est__col_single_under_prime_rows(est_col_t *c)
             return;
         }
 }
+/*! The length of the Bluestein of a column of N: the power of two, at least 16, that is at
+ *  least 2N - 1 (il/rank2/il2d_cols.h). It is computed in 64 bits: at an N near the top of
+ *  the range of an int, a loop on an int would not end. */
+static inline long long est__blu_m(long long N)
+{
+    long long M = 16;
+    while (M < 2 * N - 1)
+        M <<= 1;
+    return M;
+}
 /*! Makes c the Bluestein column: its N, w and order are kept, and everything else is
- *  replaced. M is the power of two, at least 16, that is at least 2N - 1
- *  (il/rank2/il2d_cols.h); the chain is that of M (est_blu_chain); and the turned prime
- *  pass is set (tpc = 1). M is computed in 64 bits. An M that cannot have a chain (above
- *  2^24: four stages of at most 64) is refused, and an M above the range of an int at
- *  once, where a loop on an int would not end. It is the column where no chain exists, and
- *  the prime column of a lane-major batch of few lanes (est_plan_lm). Returns 0, or
- *  -1 with the reason. */
+ *  replaced. M is the length of est__blu_m; the chain is that of M (est_blu_chain); and the
+ *  turned prime pass is set (tpc = 1). An M that cannot have a chain (above 2^24: four
+ *  stages of at most 64) is refused, and an M above the range of an int at once. It is the
+ *  column where no chain exists, and the prime column of a lane-major batch of few lanes
+ *  (est_plan_lm_n). Returns 0, or -1 with the reason. */
 static inline int est__col_blu(const est_machine_t *m, est_col_t *c, char *why, size_t whylen)
 {
     const int N = c->N, nat = c->nat;
-    const long long w = c->w;
-    long long M = 16;
+    const long long w = c->w, M = est__blu_m(N);
     memset(c, 0, sizeof *c);
     c->N = N;
     c->w = w;
     c->nat = nat;
     c->blu = -1;
     c->tpc = -1;
-    while (M < 2LL * N - 1)
-        M <<= 1;
     if (M > INT_MAX || (c->nst = est_blu_chain(m, (int)M, w, c->R)) < 1)
         return est_refuse(why, whylen, "N = %d has no column chain and its Bluestein length %lld none either", N, M);
     c->blu = (int)M;
@@ -1305,10 +1305,10 @@ static inline int est_col_plan(const est_machine_t *m, int N, long long w, int n
 {
     return est_col_plan_r(m, N, w, nat, 0u, c, why, whylen);
 }
-/*! Gives the column c the chain of a walk without bands (the choice of
- *  est__unbanded_chain_2d: est__pick for wide rows, without a single stage). A chain with a
- *  Rader stage, and a Bluestein column, keep theirs. Returns 1 when the chain was replaced,
- *  and 0 when it was kept. */
+/*! Gives the column c the chain of a walk without bands (as est_blu_chain chooses: est__pick
+ *  for wide rows, without a single stage). A chain with a Rader stage, a Bluestein column,
+ *  and an N without such a chain keep theirs. Returns 1 when the chain was replaced, and 0
+ *  when it was kept. */
 static inline int est__col_unbanded(const est_machine_t *m, est_col_t *c)
 {
     est_pool_t P;
@@ -1660,11 +1660,6 @@ static inline int est_plan_2d_r(const est_machine_t *m, int N1, int N2, unsigned
 {
     return est_plan_2d_rt(m, N1, N2, rules, 1, out, why, whylen);
 }
-//! The plan of a 2D request of one thread, with the rules of this build.
-static inline int est_plan_2d(const est_machine_t *m, int N1, int N2, est_plan2d_t *out, char *why, size_t whylen)
-{
-    return est_plan_2d_r(m, N1, N2, EST_ND_2D_RULES, out, why, whylen);
-}
 /*! The strip width at T (EST_ND_MT_*): one of the widths of the create (_il2d_sw_ladder: w at
  *  most the column block of a worker, N2 / T; the last strip narrower where w does not
  *  divide it; and the strip, 16 N1 w bytes, within the L2). While a strip of 8 columns fits
@@ -1684,23 +1679,6 @@ static inline int est__msw_2d(const est_machine_t *m, int N1, long long N2, int 
         if (l1 ? 16LL * N1 * lad[i] <= m->l1d / EST_ND_MT_SW_L1_DIV : 32LL * N1 * lad[i] <= m->l2)
             w = lad[i];
     return w ? w : lad[0];
-}
-/*! Gives the plan the chain of a walk without bands (as est_blu_chain chooses: est__pick for
- *  wide rows, without a single stage). A chain with a Rader stage, a Bluestein column, and
- *  an N1 without such a chain keep the chain of the plan. */
-static inline void est__unbanded_chain_2d(const est_machine_t *m, est_plan2d_t *p)
-{
-    est_pool_t P;
-    int R[8], k;
-    if (p->col.blu > 0 || p->col.rd_n)
-        return;
-    est__pool(p->N1, &P);
-    if ((k = est__pick(&P, NULL, 0, p->N1, m, p->N2, 1, /*wide=*/1, /*single=*/0, R)) > 0)
-    {
-        memcpy(p->col.R, R, sizeof(int) * (size_t)k);
-        p->col.nst = k;
-        est__col_forms(p->col.R, p->col.nst, p->col.forms, sizeof p->col.forms);
-    }
 }
 /*! The chain of the tile at T. Returns 1 when the create has a tile for the chain of p (a
  *  natural chain of two stages or more, with no Bluestein; il/rank2/il2d_tier.h) and the
@@ -1770,7 +1748,7 @@ static inline int est__serial_2d_div(int N1, int N2, int T)
  *  than the serial one. The serial bound of the plane (EST_ND_MT_SERIAL_L1_DIV, in the
  *  callers) still keeps the small planes on one thread. */
 #define EST_ND_TPC_MT_LANES 2
-/*! Threads the plan p of one thread (est_plan_2d) at T (EST_ND_MT_*): serial or threaded and,
+/*! Threads the plan p of one thread (est_plan_2d_rt) at T (EST_ND_MT_*): serial or threaded and,
  *  where it threads: the turned walk on few columns; blocks where the create would run the
  *  skewed pass serial; the tile on a tall plane; or strips, with the chain of a walk
  *  without bands. A column through the turned prime pass threads in its own form (its
@@ -1809,7 +1787,7 @@ static inline void est_mt_2d(const est_machine_t *m, int T, est_plan2d_t *p)
         if (p->turn && p->N1 % EST_ND_MT_TURN_N1_DIV && tall)
         {
             const est_col_t keep = p->col;
-            est__unbanded_chain_2d(m, p);
+            (void)est__col_unbanded(m, &p->col);
             if ((tile = est__tile_chain_2d(m, T, p)) != 0 || p->col.rd_n)
             {
                 p->turn = 0;
@@ -1837,7 +1815,7 @@ static inline void est_mt_2d(const est_machine_t *m, int T, est_plan2d_t *p)
         {
             if (!tile)
             {
-                est__unbanded_chain_2d(m, p);
+                (void)est__col_unbanded(m, &p->col);
                 tile = tall && est__tile_chain_2d(m, T, p);
             }
             p->col.wl = 0;
@@ -2396,22 +2374,6 @@ static inline long long est__rn_block(const est_planrn_t *p)
         b *= p->n[i];
     return b;
 }
-//! Writes the extents as text, n0xn1x.., into b.
-static inline const char *est__rn_shape(const int *n, int rank, char *b, size_t cap)
-{
-    size_t off = 0;
-    int i;
-    if (cap)
-        b[0] = 0;
-    for (i = 0; i < rank && off < cap; i++)
-    {
-        const int r = snprintf(b + off, cap - off, "%s%d", i ? "x" : "", n[i]);
-        if (r < 0)
-            break;
-        off += (size_t)r;
-    }
-    return b;
-}
 //! Defined below.
 static inline void est_mt_rn(const est_machine_t *m, int T, est_planrn_t *p);
 //! Defined in il/estimate/real_estimate_nd_il.h.
@@ -2435,7 +2397,7 @@ static inline int est_plan_rn(const est_machine_t *m, int rank, const int *n, es
         return -1;
     if (rank < 4 || rank > 7)
         return est_refuse(why, whylen, "rank %d: the rank-N recipe plans ranks 4 to 7", rank);
-    est__rn_shape(n, rank, sh, sizeof sh);
+    est_shape_text(n, rank, 0, sh, sizeof sh);
     for (i = 0; i < rank; i++)
         if (n[i] < 2)
             return est_refuse(why, whylen, "%s: estimate plans every axis of at least 2 points", sh);
@@ -2583,7 +2545,7 @@ static inline int est_put_rows_rn(vw2_store_t *st, const est_planrn_t *p, char *
     struct vfft_wisdom_s *C;
     char sh[96];
     int ok;
-    est__rn_shape(p->n, p->rank, sh, sizeof sh);
+    est_shape_text(p->n, p->rank, 0, sh, sizeof sh);
     est__colkey_rn(&ck, p->rank, p->n);
     ck.nthreads = p->T > 1 ? p->T : 1;
     if (est__put_col(st, &ck, &p->col, -1, p->nf != 2) || vw2_ilcol_tok_seti(st, &ck, "s", 1) != VW2_OK ||
