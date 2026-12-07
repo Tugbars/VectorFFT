@@ -341,6 +341,76 @@ static struct vfft_plan_s *_zrb_build_plan(const vfft_cfg_t *cfg, int N, int M, 
     return h;
 }
 
+/* The child of a four-step inner plan. An inner plan of the four-step kind has a 2D child plan
+ * of its own, which a race measures (il/rank1/k1_commit.h). It is carried by the real row of N
+ * that records the engine, under its fs_ tokens (il/rank1/k1_fourstep.h). The 1D create keeps
+ * that row in its own store. The row pass of a 2D real plan keeps it in the store of the row
+ * pass, at the request of one row (il/rank2/il2d_real_plan.h). Both read the child and write
+ * it through the functions below, so a build that finds the row measures nothing. */
+
+/*! Returns the real row at (N, c2r, ip, T) in st that carries the child of the four-step inner
+ *  plan of the real Bluestein at M with the inner plan kind:shape: the row of that same
+ *  engine. Returns NULL for an inner plan of another kind, or when the row records another
+ *  engine, or none; the child is then measured. */
+static const vw2_rec_t *_zrb_child_row(const vw2_store_t *st, int N, int c2r, int ip, int T, int M,
+                                       const char *kind, const char *shape)
+{
+    char k[8], s[64];
+    int m = 0, tw = 0;
+    vw2_key_t rk;
+    if (!st || strcmp(kind, "fs") ||
+        !vw2_real_il_lookup_zrb(st, N, c2r, ip, T, &m, k, sizeof k, s, sizeof s, &tw, NULL) || m != M ||
+        strcmp(k, kind) || strcmp(s, shape))
+        return NULL;
+    vw2_real_il_key(&rk, N, c2r, ip, T);
+    return vw2_lookup(st, &rk);
+}
+/*! Builds the real Bluestein of N at M with the inner plan d, named kind:shape, for the placement
+ *  and the thread count of cfg. A four-step inner plan reads its child from the real row in
+ *  st (_zrb_child_row). On several threads it is built for T, as the race builds it. A child
+ *  that is not on the row is measured in the private store of the plan, and d->grew is set. */
+static struct vfft_plan_s *_zrb_build_on_row(const vfft_cfg_t *cfg, const vw2_store_t *st, int N, int M,
+                                             const char *kind, const char *shape, _ilprime_inner_desc_t *d)
+{
+    const int Tk = _vfft_plan_threads(cfg);
+    d->row = _zrb_child_row(st, N, cfg->transform == VFFT_C2R, cfg->placement == VFFT_INPLACE, Tk, M, kind, shape);
+    if (d->kind == 4 && Tk > 1)
+        d->T = Tk;
+    return _zrb_build_plan(cfg, N, M, d);
+}
+/*! Tells whether the child of the four-step inner plan of the real Bluestein h was measured by
+ *  its build, rather than read from a row: its private store holds rows recorded here. */
+static int _zrb_child_raced(const struct vfft_plan_s *h)
+{
+    return h && h->zrb && h->zrb->inner.fs && h->zrb->inner.fs->own && vfft_child_store_raced(h->zrb->inner.fs->own);
+}
+/*! Puts the child of the four-step inner plan of the real Bluestein h on its real row at
+ *  (N, c2r, ip, T) in st, in place of the fs_ tokens there. Returns VW2_OK, also where h has
+ *  no such child, and an error when the row is missing. The row is rewritten: pointers into
+ *  st are stale afterwards. */
+static int _zrb_row_put_child(vw2_store_t *st, int N, int c2r, int ip, int T, const struct vfft_plan_s *h)
+{
+    const _ilprime_inner_t *in = &h->zrb->inner;
+    vw2_key_t rk;
+    const vw2_rec_t *rr;
+    if (!in->fs || !in->fs->own)
+        return VW2_OK;
+    vw2_real_il_key(&rk, N, c2r, ip, T);
+    rr = vw2_lookup(st, &rk);
+    return rr ? _k1fs_row_put_child(st, rr, in->fs->own, in->fs->N1, in->fs->N2, 0, in->fs_t > 1 ? in->fs_t : 1) : VW2_EKEY;
+}
+/*! Records the real Bluestein h on its real row at (N, c2r, ip, T) in st, in place of whatever
+ *  engine held it, with the child of a four-step inner plan. Returns the result of the row;
+ *  a child that cannot go on the row is reported, and is measured again by the next build. */
+static int _zrb_bank(vw2_store_t *st, int N, int c2r, int ip, int T, const struct vfft_plan_s *h, double ns)
+{
+    const int rc = vw2_real_il_bank_zrb(st, N, c2r, ip, T, h->zrb->M, h->zrb->ikind, h->zrb->ishape, h->zrb->itw,
+                                        h->zrb->mt, ns);
+    if (rc == VW2_OK && _zrb_row_put_child(st, N, c2r, ip, T, h) != VW2_OK)
+        fprintf(stderr, "vfft: the real Bluestein's four-step child at N=%d NOT banked -- its inner's child will race again\n", N);
+    return rc;
+}
+
 /*! Reads VFFT_ZRB. Returns 1 when it names "M/kind:shape[/tW]" (as 1152/ztt:4.4.8.9 or
  *  2048/2p:32.64), 0 when it keeps the engine out of the race, and -1 when it is not set. */
 static int _zrb_env(int *M, _ilprime_inner_desc_t *d)
@@ -683,28 +753,13 @@ static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struc
         struct vfft_plan_s *hw = arm[win];
         if (W && !W->vw2_off_oop)
         {
+            //! The real Bluestein goes on the row with the child of a four-step inner plan (fs_ tokens).
             const int rc = hw->zrf ? vw2_real_il_bank_zrf(&W->vw2, N, c2r, ip, Tk, hw->zrf->R, hw->zrf->K, hw->zrf->nomsz,
                                                           hw->zrf->tile, hw->zrf->mt, ns[win])
-                         : hw->zrb ? vw2_real_il_bank_zrb(&W->vw2, N, c2r, ip, Tk, hw->zrb->M, hw->zrb->ikind, hw->zrb->ishape,
-                                                          hw->zrb->itw, hw->zrb->mt, ns[win])
+                         : hw->zrb ? _zrb_bank(&W->vw2, N, c2r, ip, Tk, hw, ns[win])
                                    : vw2_real_il_bank_zrm(&W->vw2, N, c2r, ip, Tk, ns[win]);
             if (rc == VW2_OK)
-            {
-                //! The child of a four-step inner plan goes on the real row (fs_ tokens).
-                if (hw->zrb && hw->zrb->inner.fs && hw->zrb->inner.fs->own)
-                {
-                    vw2_key_t rk;
-                    const vw2_rec_t *rr;
-                    vw2_real_il_key(&rk, N, c2r, ip, Tk);
-                    rk.q = 1;
-                    rr = vw2_lookup(&W->vw2, &rk);
-                    if (!rr || _k1fs_row_put_child(&W->vw2, rr, hw->zrb->inner.fs->own, hw->zrb->inner.fs->N1,
-                                                   hw->zrb->inner.fs->N2, 0,
-                                                   hw->zrb->inner.fs_t > 1 ? hw->zrb->inner.fs_t : 1) != VW2_OK)
-                        fprintf(stderr, "vfft: the real Bluestein's four-step child at N=%d NOT banked -- its inner's child will race again\n", N);
-                }
                 _vw2_persist(W, cfg);
-            }
             else
                 fprintf(stderr, "vfft: real engine verdict NOT banked at odd N=%d (rc=%d) -- the cell will re-race\n", N, rc);
         }
@@ -779,26 +834,17 @@ static struct vfft_plan_s *_real_il_odd_build(const vfft_cfg_t *cfg, int N, stru
             if (vw2_real_il_lookup_zrb(&W->vw2, N, c2r, ip, Tk, &M, kind, sizeof kind, shape, sizeof shape, &tw, &bmt) &&
                 _ilprime_desc_parse(&bd, kind, shape, tw))
             {
-                struct vfft_plan_s *hb;
-                vw2_key_t rk;
-                vw2_real_il_key(&rk, N, c2r, ip, Tk);
-                rk.q = 1;
                 //! The child of a four-step inner plan is read from the fs_ tokens of this row.
-                bd.row = vw2_lookup(&W->vw2, &rk);
-                if (bd.kind == 4 && Tk > 1)
-                    bd.T = Tk; //! built for the T of the row, as in the race
-                hb = _zrb_build_plan(cfg, N, M, &bd);
+                struct vfft_plan_s *hb = _zrb_build_on_row(cfg, &W->vw2, N, M, kind, shape, &bd);
                 if (hb)
                 {
                     /* The child was not read from the row: it raced on the private store of the
                      * plan, and the row takes it now. */
                     if (bd.kind == 4 && bd.grew && hb->zrb->inner.fs && hb->zrb->inner.fs->own)
                     {
-                        const vw2_rec_t *rr = vw2_lookup(&W->vw2, &rk);
                         fprintf(stderr, "vfft: the real Bluestein's four-step inner at N=%d (M=%d, %dx%d) did not replay -- "
                                         "its child raced in the plan's private store\n", N, M, bd.R1, bd.R2);
-                        if (rr && _k1fs_row_put_child(&W->vw2, rr, hb->zrb->inner.fs->own, bd.R1, bd.R2, 0,
-                                                      bd.T > 1 ? bd.T : 1) == VW2_OK)
+                        if (_zrb_row_put_child(&W->vw2, N, c2r, ip, Tk, hb) == VW2_OK)
                             _vw2_persist(W, cfg);
                     }
                     //! The threaded form of the row, at its thread count.

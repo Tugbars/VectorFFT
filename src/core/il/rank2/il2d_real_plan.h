@@ -711,7 +711,10 @@ static int _il2d_rowx_build(const vfft_cfg_t *cfg, struct vfft_wisdom_s *S, int 
     else if (!strncmp(tok, "zrb_", 4))
     {
         /* zrb_<M>_<kind>:<shape>[_t<tw>]: the real Bluestein, for an odd N2 (il/real/zrb.h). Its
-         * inner transform is written as the prime engine writes it (il/rank1/k1_commit.h). */
+         * inner transform is written as the prime engine writes it (il/rank1/k1_commit.h). The
+         * child of a four-step inner plan is read from the 1D real row of N2 in S, at the
+         * request of one row (_zrb_build_on_row in il/real/odd_build.h); where S has none, the
+         * build measures it, and _il2d_rowx_zrb_bank puts it there. */
         char kind[8], shape[64], *end;
         const char *q = tok + 4, *s;
         size_t n;
@@ -738,12 +741,24 @@ static int _il2d_rowx_build(const vfft_cfg_t *cfg, struct vfft_wisdom_s *S, int 
                         s = end;
                     }
                     if (!*s && tw >= 0 && _ilprime_desc_parse(&d, kind, shape, tw))
-                        *eng = _zrb_build_plan(&c, N2, M, &d);
+                        *eng = _zrb_build_on_row(&c, S ? &S->vw2 : NULL, N2, M, kind, shape, &d);
                 }
             }
         }
     }
     return *eng != NULL;
+}
+/*! Records the real Bluestein e of the row pass on its 1D real row in the store of the row pass
+ *  S, with the child of its four-step inner plan: the row from which _il2d_rowx_build reads
+ *  that child (the request of one row, _il2d_rowx_cfg). An engine without such a child is
+ *  not recorded: its token builds it whole. */
+static void _il2d_rowx_zrb_bank(const vfft_cfg_t *cfg, struct vfft_wisdom_s *S, int N2, const struct vfft_plan_s *e, int c2r)
+{
+    vfft_cfg_t c;
+    if (!S || !e || !e->zrb || !e->zrb->inner.fs || !e->zrb->inner.fs->own)
+        return;
+    _il2d_rowx_cfg(cfg, N2, &c, S, c2r);
+    (void)_zrb_bank(&S->vw2, N2, c2r, c.placement == VFFT_INPLACE, _vfft_plan_threads(&c), e, 0.0);
 }
 
 //! Frees the clones of a 1D real plan.
@@ -972,6 +987,11 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
             const int serial = wv && atoi(wv) == 1;
             if (_il2d_rowx_build(cfg, h->il2d_rxS, N1, N2, tok, &lm, &eng, c2r))
             {
+                /* A real Bluestein whose four-step child was not in the store of the row pass
+                 * measured it: it goes there now, before the clones below are built from that
+                 * store, and with the store onto the row, for the next create. */
+                if (_zrb_child_raced(eng))
+                    _il2d_rowx_zrb_bank(cfg, h->il2d_rxS, N2, eng, c2r);
                 h->il2d_rx_lm = lm;
                 h->il2d_rx_eng = eng;
                 h->il2d_rx_stk = _il2d_plan_stk_parse(sv);
@@ -1422,9 +1442,13 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
         h->il2d_rx_w1 = ctx[best].w1;
         h->il2d_rx_stk = _il2d_plan_stk(&ns[4 * (best / 4)], ctx[best].stk);
         h->il2d_rx_on = 1;
-        //! The child of the winner is recorded in the store of the row pass: it goes on the row.
+        /* The child of the winner is recorded in the store of the row pass: it goes on the row.
+         * That is the complex child of zr2c, and the child of the four-step inner plan of a
+         * real Bluestein. */
         if (h->il2d_rx_eng && h->il2d_rx_eng->zr2c_kid && h->il2d_rxS)
             (void)_zr2c_bank(h->il2d_rxS, &c, N2, h->il2d_rx_eng, 0.0);
+        else
+            _il2d_rowx_zrb_bank(cfg, h->il2d_rxS, N2, h->il2d_rx_eng, c2r);
         if (log && h->il2d_rx_stk < 0)
             fprintf(stderr, "[il2d-real] %srows %dx%d: %s is stack-insensitive -> any\n", dn, N1, N2, names[best / 4]);
         {

@@ -529,6 +529,37 @@ static inline int est_plan_rax_real(const est_machine_t *m, struct est_plan2dr_s
     return est_plan_1d(m, &rq, &p->raxr, why, whylen);
 }
 
+/*! Puts the 1D real row of the engine of the row pass on the row of the plane at key, under rx_
+ *  (rx_c2r_ for C2R): the row of N2 that the create builds that engine from, in the store of
+ *  the row pass (il/rank2/il2d_real_plan.h). It is written from the recipe rxe, as
+ *  est_put_rows_real writes it for a 1D request at that placement on one thread, with the
+ *  child of the engine. Returns 0, or -1 with the reason. */
+static inline int est__put_rx_row(vw2_store_t *st, const vw2_key_t *key, const est_plan2dr_t *p, int placement,
+                                  char *why, size_t whylen)
+{
+    struct vfft_wisdom_s *S = vfft_child_store_new();
+    est_request_t rq;
+    int ok;
+    if (!S)
+        return est_refuse(why, whylen, "out of memory");
+    memset(&rq, 0, sizeof rq);
+    rq.N = p->N2;
+    rq.transform = p->c2r ? VFFT_C2R : VFFT_R2C;
+    rq.order = VFFT_ORDER_NATURAL;
+    rq.placement = placement;
+    rq.nthreads = 1;
+    rq.howmany = 1;
+    if (est_put_rows_real(&S->vw2, &p->rxe, &rq, 1, why, whylen))
+    {
+        vfft_child_store_free(S);
+        return -1;
+    }
+    ok = vfft_child_row_update(st, key, p->c2r ? "rx_c2r_" : "rx_", S);
+    vfft_child_store_free(S);
+    return ok ? 0 : est_refuse(why, whylen, "the %s row engine's child could not be put on the %dx%d row", p->rxe.eng,
+                               p->N1, p->N2);
+}
+
 /*! Writes the row of the plane into st: the choices of the direction of the request, with the
  *  row child. Returns 0, or -1 with the reason. */
 static inline int est_put_rows_2d_real(vw2_store_t *st, const est_plan2dr_t *p, char *why, size_t whylen)
@@ -625,23 +656,19 @@ static inline int est_put_rows_2d_real(vw2_store_t *st, const est_plan2dr_t *p, 
     //! A row pass by zr2c is built from the row of its child, in the store of the row pass.
     if (!strncmp(p->rx, "zr2c_r", 6))
     {
-        est_request_t rq;
-        if (!p->has_rxe || strcmp(p->rxe.eng, "zr2c") || !(S = vfft_child_store_new()))
+        if (!p->has_rxe || strcmp(p->rxe.eng, "zr2c"))
             return est_refuse(why, whylen, "the zr2c row engine has no recipe");
-        memset(&rq, 0, sizeof rq);
-        rq.N = N2;
-        rq.transform = p->c2r ? VFFT_C2R : VFFT_R2C;
-        rq.order = VFFT_ORDER_NATURAL;
-        rq.placement = VFFT_PLACEMENT_OUT;
-        rq.nthreads = 1;
-        rq.howmany = 1;
-        if (est_put_rows_real(&S->vw2, &p->rxe, &rq, 1, why, whylen))
-            goto child_out;
-        ok = vfft_child_row_update(st, &key, p->c2r ? "rx_c2r_" : "rx_", S);
-        vfft_child_store_free(S);
-        if (!ok)
-            return est_refuse(why, whylen, "the zr2c row engine's child could not be put on the %dx%d row", N1, N2);
+        if (est__put_rx_row(st, &key, p, VFFT_PLACEMENT_OUT, why, whylen))
+            return -1;
     }
+    /* A row pass by the real Bluestein with a four-step inner plan: the child of that inner plan
+     * goes with the 1D real row of N2, at the placement of the plane on one thread. That is
+     * the request of one row in the create (_il2d_rowx_cfg), which reads the child from that
+     * row (_zrb_build_on_row in il/real/odd_build.h). Without it the create measures the
+     * child. */
+    if (!strncmp(p->rx, "zrb_", 4) && p->has_rxe && !strcmp(p->rxe.eng, "zrb") && !strcmp(p->rxe.zrb.kind, "fs") &&
+        est__put_rx_row(st, &key, p, ip ? VFFT_PLACEMENT_IN : VFFT_PLACEMENT_OUT, why, whylen))
+        return -1;
     /* The real axis on N1 (il/rank2/il2d_real_axis.h): rax_, the column chain at M = N1/2 over
      * the N2 columns (a complex row in scrambled order, on one thread); and raxr_, the
      * complex plan of N2 that the batch of the folded rows runs. */

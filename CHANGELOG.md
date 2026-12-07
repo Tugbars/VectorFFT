@@ -196,6 +196,10 @@ version can change how a function behaves, so compile your program again with ea
   `VFFT_ORDER_SCRAMBLED` of lengths from 8,388,609 to 16,777,216 points with a prime factor
   above 47, such as 8,388,610 or 8,501,600, with a message that called the length prime. They
   are now planned.
+- With `VFFT_FLAG_ESTIMATE`, `vfft_create()` timed candidates and then refused real transforms
+  (R2C, C2R) of rank 2 to 7 whose last extent is odd, from 174,765 to 11,184,811, and whose
+  rows are computed with Bluestein's method, such as 2 x 2 x 219,201. They are now planned
+  without timing anything.
 
 ## 0.9.0 beta (2026-11-25)
 
