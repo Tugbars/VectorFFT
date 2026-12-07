@@ -1815,8 +1815,8 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                 return NULL;
             }
     }
-    //! Above rank 3, natural order only: the scrambled form is not built there.
-    if (rank > 3 && !nat)
+    //! Above rank 3, natural order only: the scrambled form is not built there (vfft_policy_scr_ok).
+    if (!nat && !vfft_policy_scr_ok(cfg))
     {
         _vfft_warn("vfft_create: %dD INTERLEAVED c2c %s serves natural order only (VFFT_ORDER_NATURAL, the "
                    "default); VFFT_ORDER_SCRAMBLED is served up to rank 3", rank, shp);

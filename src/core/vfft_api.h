@@ -36,6 +36,10 @@
  *     VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE. The environment variables that select a
  *     choice of a plan (VFFT_IL2D_WL, ...) steer the measuring creates only: an estimate
  *     create reads none of them (common/support/replay.h).
+ *   - Scrambled order is served where vfft_policy_scr_ok says (il/planning/policy_il.h),
+ *     whichever way the request is planned. The estimate plans a request of rank 2 or 3 that
+ *     names it as its natural twin, which the contract of scrambled order allows
+ *     (_vfft_create_estimate in il/estimate/c2c_estimate_il.h).
  *   - A C2R plan may overwrite its input unless VFFT_FLAG_PRESERVE_INPUT is set. Every
  *     other plan keeps its input unless VFFT_FLAG_DESTROY_INPUT is set. The two flags
  *     together are refused.
@@ -224,8 +228,9 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     }
 #endif
     /* What the estimate plans: C2C, R2C and C2R at ranks 1 to 7 and the eight real-to-real
-     * transforms, interleaved, in natural order above rank 1. Any other request with the
-     * flag is refused here; it is never planned by measuring in its place. */
+     * transforms, interleaved. Any other request with the flag is refused here; it is never
+     * planned by measuring in its place. The order is checked where the estimate plans
+     * (_vfft_create_estimate), by the rule that the measuring create reads too. */
     if (p->flags & VFFT_FLAG_ESTIMATE)
     {
         if (p->flags & VFFT_FLAG_RECALIBRATE)
@@ -250,12 +255,6 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
         {
             _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE plans ranks 1 to 3, and VFFT_C2C, VFFT_R2C and VFFT_C2R at "
                        "ranks 4 to 7, not rank %d VFFT_%s", p->rank, _vfft_tname(p->transform));
-            return 0;
-        }
-        if (p->rank > 1 && p->order == VFFT_ORDER_SCRAMBLED)
-        {
-            _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE plans rank 2 and above in natural order only, not "
-                       "VFFT_ORDER_SCRAMBLED (drop the flag to plan it by measuring)");
             return 0;
         }
         if (p->layout != VFFT_LAYOUT_INTERLEAVED)

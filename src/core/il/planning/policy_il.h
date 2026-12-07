@@ -1270,6 +1270,34 @@ static inline int vfft_policy_lm_axis_nat(int ord)
 {
     return ord == VW2_ORD_NAT;
 }
+/*!
+ * @brief Tells whether an interleaved request may name scrambled order: where that order is
+ *        served, written once.
+ *
+ * Scrambled order is a contract, not one permutation: a plan may leave its forward output in
+ * any order that its own backward accepts, natural order included (_vfft_create_inner in
+ * vfft.c). It is served for a complex transform up to rank 3: in 1D the engines write their
+ * own order, and at rank 2 and 3 the column passes run the pass of the request's order (the
+ * two rules above), for one transform and for either kind of batch. Above rank 3 no scrambled
+ * form is built, and a real spectrum is natural by its nature. Who reads it:
+ *   - the create (_vfft_create_inner in vfft.c). Its order check refuses scrambled order
+ *     for every transform but VFFT_C2C, in either layout, before it reads this function;
+ *     on the interleaved layout this function then adds the bound on the rank.
+ *   - the estimate (_vfft_create_estimate in il/estimate/c2c_estimate_il.h), before any
+ *     formula. It plans a request of rank 2 or 3 that names the order as its natural twin.
+ *   - the creates of rank 3 to 7 (il/rank3/fftnd_il.h, il/rank3/lm_batch3d_il.h), so that
+ *     neither builds a form it does not have. A request reaches them only through
+ *     _vfft_create_inner, which has refused it already.
+ * The split layout is not under this rule: its engines are natural by construction, and its
+ * creates refuse the order themselves.
+ *
+ * @param cfg  the request
+ * @return 1 when the request may name scrambled order
+ */
+static inline int vfft_policy_scr_ok(const vfft_cfg_t *cfg)
+{
+    return cfg && cfg->transform == VFFT_C2C && cfg->layout == VFI_LAYOUT_IL && cfg->dims <= 3;
+}
 
 /*!
  * @brief Tells whether a request is a 3D real transform that the library serves out of place.

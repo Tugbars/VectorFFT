@@ -134,6 +134,9 @@ version can change how a function behaves, so compile your program again with ea
   seconds. The `VFFT_*` environment variables that steer the measuring planner no longer make
   such a create refuse: it ignores them. When memory runs out during such a create, it refuses
   and `vfft_error()` names the allocation that failed.
+- With `VFFT_FLAG_ESTIMATE`, complex transforms (C2C) of rank 2 and 3 in `VFFT_ORDER_SCRAMBLED`
+  are now planned as in natural order, which scrambled order allows, where they were refused.
+  With the measuring planner they keep their scrambled plan.
 
 ### Fixed
 

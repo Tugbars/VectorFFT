@@ -831,8 +831,9 @@ out:
 // The real transforms of rank 4 to 7.
 #include "il/estimate/real_estimate_rn_il.h"
 
-/*! The estimate create of vfft_create (VFFT_FLAG_ESTIMATE): the facts of this machine, the
- *  request, the recipe and the build. Every request but one 1D complex transform, or a
+/*! The estimate create of vfft_create, for every request that _vfft_api_estimates sends to
+ *  the estimate (with VFFT_FLAG_ESTIMATE or without it): the order, the facts of this
+ *  machine, the request, the recipe and the build. Every request but one 1D complex transform, or a
  *  contiguous batch of them, goes to the create of its own file. The developer switches of
  *  the environment steer measuring creates only: the build replays its rows with none of them
  *  read (common/support/replay.h). Returns NULL with the reason in the error record
@@ -842,10 +843,34 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
     est_machine_t m;
     est_request_t rq;
     est_recipe_t rc;
+    vfft_cfg_t twin;
     char why[640];
     struct vfft_plan_s *h;
     if (_vfft_nthreads_refused(cfg)) //! the limit of the thread count, as the measuring create
         return NULL;
+    /* The order. Where scrambled order is not served (vfft_policy_scr_ok in
+     * il/planning/policy_il.h), the request is refused before any formula, as the measuring
+     * create refuses it (_vfft_create_inner in vfft.c). Where it is served, a request of rank
+     * 2 or 3 is planned as its natural twin, for one transform and for every kind of batch:
+     * scrambled order is a contract that natural order meets (the plan's own backward reads
+     * it), and the recipes of rank 2 and above plan the natural passes. A 1D request keeps
+     * the order: its recipe plans the chain of that order. */
+    if (cfg->order == VFI_ORDER_SCRAMBLED)
+    {
+        if (!vfft_policy_scr_ok(cfg))
+        {
+            _vfft_warn("vfft_create: rank %d VFFT_%s at VFFT_ORDER_SCRAMBLED: scrambled order is served for "
+                       "interleaved VFFT_C2C up to rank 3; ask VFFT_ORDER_NATURAL (the default)", cfg->dims,
+                       _vfft_tname(cfg->transform));
+            return NULL;
+        }
+        if (cfg->dims >= 2)
+        {
+            twin = *cfg;
+            twin.order = VFI_ORDER_DEFAULT; //! what a request in natural order carries (_vfft_api_translate)
+            cfg = &twin;
+        }
+    }
 #ifndef VFFT_FLOAT
     /* The DCTs and the DSTs: the transforms inside the plan are planned here, and the plan
      * around them measures nothing.

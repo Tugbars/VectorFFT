@@ -59,8 +59,8 @@ static vfft_plan _vfft_create_lm3d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
                    rank, _vfft_tname(cfg->transform), shp, K);
         return NULL;
     }
-    //! Above rank 3, natural order only: no scrambled form exists for one transform there either.
-    if (rank > 3 && ord != VW2_ORD_NAT)
+    //! Above rank 3, natural order only: no scrambled form exists for one transform there either (vfft_policy_scr_ok).
+    if (ord != VW2_ORD_NAT && !vfft_policy_scr_ok(cfg))
     {
         _vfft_warn("vfft_create: the lane-major interleaved %dD batch %s x %zu serves natural order only "
                    "(VFFT_ORDER_NATURAL, the default); VFFT_ORDER_SCRAMBLED is served up to rank 3", rank, shp, K);

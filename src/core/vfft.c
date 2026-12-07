@@ -1348,6 +1348,18 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    cfg->transform == VFFT_C2C ? "?" : "not C2C");
         return NULL;
     }
+    /* Scrambled order on the interleaved layout, where it is served (vfft_policy_scr_ok in
+     * il/planning/policy_il.h: complex up to rank 3). The check above has refused it for
+     * every other transform already, so here only the bound on the rank can fire. The
+     * estimate reads the same rule (_vfft_create_estimate), so both ways of planning serve
+     * the same requests. */
+    if (cfg->order == VFI_ORDER_SCRAMBLED && cfg->layout == VFI_LAYOUT_IL && !vfft_policy_scr_ok(cfg))
+    {
+        _vfft_warn("vfft_create: %dD INTERLEAVED %s at VFFT_ORDER_SCRAMBLED: scrambled order is served for VFFT_C2C up "
+                   "to rank 3, and no scrambled form is built above it; ask VFFT_ORDER_NATURAL (the default)",
+                   cfg->dims, _vfft_tname(cfg->transform));
+        return NULL;
+    }
     //! The DHT is the one real-to-real transform that is not served; it has no interleaved form.
     if (cfg->layout == VFI_LAYOUT_IL && _VFFT_IS_TRIG(cfg->transform) &&
         !_VFFT_IS_R2R_SERVED(cfg->transform))
