@@ -1313,10 +1313,13 @@ static inline long long est__blu_m(long long N)
 }
 /*! Makes c the Bluestein column: its N, w and order are kept, and everything else is
  *  replaced. M is the length of est__blu_m; the chain is that of M (est_blu_chain); and the
- *  turned prime pass is set (tpc = 1). An M that cannot have a chain (above 2^24: four
- *  stages of at most 64) is refused, and an M above the range of an int at once. It is the
- *  column where no chain exists, and the prime column of a lane-major batch of few lanes
- *  (est_plan_lm_n). Returns 0, or -1 with the reason. */
+ *  turned prime pass is set (tpc = 1) where its 1D plan of N can be served
+ *  (vfft_policy_c2c_1d_served, the rule by which the create offers the pass); elsewhere the
+ *  column stays the plain Bluestein (tpc = 0), as the create keeps it. An M that cannot have
+ *  a chain (above 2^24: four stages of at most 64) is refused, and an M above the range of an
+ *  int at once. It is the column where no chain exists (a column of one row among them), and
+ *  the prime column of a lane-major batch of few lanes (est_plan_lm_n). Returns 0, or -1 with
+ *  the reason. */
 static inline int est__col_blu(const est_machine_t *m, est_col_t *c, char *why, size_t whylen)
 {
     const int N = c->N, nat = c->nat;
@@ -1330,15 +1333,16 @@ static inline int est__col_blu(const est_machine_t *m, est_col_t *c, char *why, 
     if (M > INT_MAX || (c->nst = est_blu_chain(m, (int)M, w, c->R)) < 1)
         return est_refuse(why, whylen, "N = %d has no column chain and its Bluestein length %lld none either", N, M);
     c->blu = (int)M;
-    c->tpc = 1;
+    c->tpc = vfft_policy_c2c_1d_served(N);
     est__col_forms(c->R, c->nst, c->forms, sizeof c->forms);
     return 0;
 }
 /*! Plans the column pass of N over rows of w. The chain, when the list has one: with blu=0
  *  where N is not a power of two (the chain is faster than the Bluestein; the race records
  *  blu only then, il/rank2/il2d_tier.h), and with the inner chain and the window of a Rader
- *  stage where one starts the chain. Else the Bluestein column (est__col_blu). The band
- *  width is left to the caller. Returns 0, or -1 with the reason. */
+ *  stage where one starts the chain. Else the Bluestein column (est__col_blu); a column of
+ *  one row has no chain, and the create builds it as that Bluestein too. The band width is
+ *  left to the caller. Returns 0, or -1 with the reason. */
 static inline int est_col_plan_r(const est_machine_t *m, int N, long long w, int nat, unsigned rules, est_col_t *c,
                                  char *why, size_t whylen)
 {
@@ -1348,7 +1352,7 @@ static inline int est_col_plan_r(const est_machine_t *m, int N, long long w, int
     c->nat = nat;
     c->blu = -1;
     c->tpc = -1;
-    if (N < 2 || w < 1)
+    if (N < 1 || w < 1)
         return est_refuse(why, whylen, "a column of %d rows over %lld lanes", N, w);
     c->nst = est__col_chain_r(m, N, w, nat, 1, rules, c->R);
     if (c->nst < 1)
@@ -1680,8 +1684,9 @@ static inline int est_plan_2d_rt(const est_machine_t *m, int N1, int N2, unsigne
     out->nls = -1;
     if (est__machine_ok(m, why, whylen))
         return -1;
-    if (N1 < 2 || N2 < 2)
-        return est_refuse(why, whylen, "%dx%d: estimate plans every axis of at least 2 points", N1, N2);
+    if (N1 < 1 || N2 < 2)
+        return est_refuse(why, whylen, "%dx%d: estimate plans a first axis of at least 1 point and rows of at least 2",
+                          N1, N2);
     if ((rowno = vfft_policy_c2c_row_refused(N2)) != NULL)
         return est_refuse(why, whylen, "%dx%d: its rows at the last axis N = %d have no 1D engine: %s", N1, N2, N2, rowno);
     out->N1 = N1;

@@ -4767,10 +4767,12 @@ static int _il2d_tpc_key_admits(const vw2_ilcol_key_t *key)
 {
     return key->axis == 0;
 }
-//! Tells whether this column pass can have one: a prime axis (the mark blu), on axis 0.
-static int _il2d_tpc_admits(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
+/*! Tells whether this column pass of N rows can have one: a prime axis (the mark blu), on axis
+ *  0, where a 1D plan of N can be served (vfft_policy_c2c_1d_served; the estimate plans the
+ *  pass by the same rule). */
+static int _il2d_tpc_admits(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c, int N)
 {
-    return c->blu > 0 && _il2d_tpc_key_admits(key);
+    return c->blu > 0 && _il2d_tpc_key_admits(key) && vfft_policy_c2c_1d_served(N);
 }
 /*!
  * @brief Tells whether the turned pass is raced against a Rader chain that beat the
@@ -4794,10 +4796,10 @@ static int _il2d_tpc_admits(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
  * Bluestein at its next create (_il2d_tpc_replay). VFFT_IL2D_TPC sets the choice, and
  * nothing is then recorded.
  */
-static int _il2d_tpc_meets_rader(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
+static int _il2d_tpc_meets_rader(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c, int N)
 {
     if (!(c->nst >= 1 && VFFT_IL2D_RADER_RADIX(c->R[0]) && c->rd0 && _il2d_tpc_key_admits(key) &&
-          !vfft_dev_switch("VFFT_IL2D_TPC")))
+          vfft_policy_c2c_1d_served(N) && !vfft_dev_switch("VFFT_IL2D_TPC")))
         return 0;
     return c->nst == 1 || (key->lm && c->nat && c->lmsw >= 0);
 }
@@ -5087,7 +5089,7 @@ static void _il2d_tpc_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     int r;
     char tkb[16];
     const char *tk = _il2d_tpc_tok(key, cfg, tkb, sizeof tkb);
-    if (!_il2d_tpc_admits(key, c))
+    if (!_il2d_tpc_admits(key, c, N))
         return;
     if (pin && atoi(pin) == 0)
         return;
@@ -5155,7 +5157,7 @@ static void _il2d_tpc_replay(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     const char *pin = vfft_dev_switch("VFFT_IL2D_TPC");
     char tkb[16];
     int want;
-    if (!_il2d_tpc_admits(key, c))
+    if (!_il2d_tpc_admits(key, c, N))
         return;
     want = pin ? atoi(pin) : vw2_ilcol_tok_geti(&W->vw2, key, _il2d_tpc_tok(key, cfg, tkb, sizeof tkb), -1);
     if (want < 0)
@@ -5859,7 +5861,7 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                  * pass has to beat every form in which the chain may run. The 2D and 3D plans
                  * run the chain through the pass of the race above. A win gives the turned
                  * pass, with the mark of a prime column (blu = M, tpc = 1). */
-                if (!use_blu && !be && _il2d_tpc_meets_rader(key, c))
+                if (!use_blu && !be && _il2d_tpc_meets_rader(key, c, N))
                 {
                     const size_t tn = 2 * (size_t)N * rn;
                     const int Tc = key->nthreads, lmc = key->lm && c->lmsw >= 0;

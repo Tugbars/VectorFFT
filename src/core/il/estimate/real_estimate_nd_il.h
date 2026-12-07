@@ -217,11 +217,14 @@ static inline int est__chain_crowds(const est_machine_t *m, int N, const int *R,
  *  T > 1 on 8 lanes or more, or where the length M of the Bluestein exceeds this bound (N
  *  above 1024); else the Bluestein keeps the column. On threads the turned pass is several
  *  times faster. On one thread it is faster at the long lengths, and about equal to the
- *  Bluestein at the short ones. */
+ *  Bluestein at the short ones. Where no 1D plan of N can be served
+ *  (vfft_policy_c2c_1d_served) there is no turned pass, and the Bluestein keeps the column. */
 #define EST_REAL_TPC_BLU_M 2048
 //! Tells whether a Bluestein column of N over `lanes` lanes at T takes the turned prime pass.
 static inline int est__real_tpc(int N, long long lanes, int T)
 {
+    if (!vfft_policy_c2c_1d_served(N))
+        return 0;
     return (T > 1 && lanes >= 8) || est__blu_m(N) > EST_REAL_TPC_BLU_M;
 }
 
@@ -249,8 +252,11 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
     memset(p, 0, sizeof *p);
     if (est__machine_ok(m, why, whylen))
         return -1;
-    if (N1 < 2 || N2 < 2)
-        return est_refuse(why, whylen, "a %dx%d plane: every axis at least 2", N1, N2);
+    if (N1 < 1 || N2 < 2)
+        return est_refuse(why, whylen, "a %dx%d plane: a first axis of at least 1 point and rows of at least 2", N1, N2);
+    if (!vfft_policy_il2d_real_rows_run(N1, N2))
+        return est_refuse(why, whylen, "a %dx%d plane: the rows of an even N2 run as a batch of N1 1D real transforms, "
+                          "and a batch of one row has no wrapper (vfft_policy_il2d_real_rows_run)", N1, N2);
     p->N1 = N1; p->N2 = N2; p->T = T > 1 ? T : 1; p->c2r = c2r; p->ip = ip;
     if (est_col_plan(m, N1, hp1, 1, &p->col, why, whylen))
         return -1;
@@ -539,7 +545,7 @@ static inline int est_put_rows_2d_real(vw2_store_t *st, const est_plan2dr_t *p, 
         if (vw2_2d_rl_tok_sets(st, N1, N2, ord, T, nm, (VAL), ip)) goto refused; } while (0)
 #define EST_TOK_RAW(NAME, VAL) do { if (vw2_2d_rl_tok_sets(st, N1, N2, ord, T, (NAME), (VAL), ip)) goto refused; } while (0)
     if (vw2_2d_rl_bank(st, N1, N2, p->c2r, p->col.R, p->col.nst, p->wl, T > 1 ? p->cmt : -1, T > 1 ? 1 : 0,
-                       est_is_pow2(N1) ? -1 : (p->col.blu > 0 ? p->col.blu : 0), 0.0, ord, T, ip) != VW2_OK)
+                       p->col.blu, 0.0, ord, T, ip) != VW2_OK)
         goto refused;
     if (p->col.forms[0] && !vw2_ilcol_forms_bank_base(st, &ck, p->col.blu > 0 ? "bluforms" : "forms", p->col.forms))
         goto refused;

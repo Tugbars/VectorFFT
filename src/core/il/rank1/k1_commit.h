@@ -355,6 +355,36 @@ static int _ilprime_inner_from_desc(int M, _ilprime_inner_t *in, void *v)
     return 0;
 }
 
+/*! Gives the splits of the four-step that are candidates for an inner transform of M: those of
+ *  vfft_k1fs_splits, where the four-step serves M on one thread (vfft_k1fs_band_t). Returns
+ *  how many were written to n1 and n2, at most 8. */
+static int _ilprime_fs_splits(int M, int *n1, int *n2)
+{
+    return vfft_k1fs_band_t(M, 1) ? vfft_k1fs_splits(M, n1, n2, 8) : 0;
+}
+/*!
+ * @brief Tells whether Rader's method at the prime N has a split of the four-step or a flat
+ *        chain with a Rader stage, that may build, as its inner transform of N - 1.
+ *
+ * These are the only inner candidates of the prime engine (_ilprime_inner_cands) past the
+ * lengths of the pairs, the three-stage chain and ZTURN-T. A split is counted as it is listed
+ * (_ilprime_fs_splits): its 2D child is measured, and may still fail. A flat chain is counted
+ * by the rule that lists it (_ilprime_fd_chains): N - 1 holds a Rader stage that the engine
+ * can build (_ilrd_chain_prime), and is not that prime itself. Where this says 0, no
+ * candidate of these two kinds builds. vfft_policy_c2c_1d_served (il/planning/policy_il.h)
+ * asks it for a prime that Bluestein's method does not reach.
+ *
+ * @param N  the prime
+ * @return 1 when such a candidate may build
+ */
+static int _ilprime_rader_fs_fd_ok(int N)
+{
+    int n1[8], n2[8], p;
+    if (_ilprime_fs_splits(N - 1, n1, n2) > 0)
+        return 1;
+    p = _ilrd_chain_prime(N - 1);
+    return p && p != N - 1;
+}
 /*!
  * @brief Lists the flat chains with a Rader stage for a length M.
  *
@@ -483,9 +513,8 @@ static int _ilprime_inner_cands(int M, _ilprime_inner_desc_t *out, int max)
     if (!vfft_dev_switch("VFFT_RD_ONE_LEVEL"))                 //! VFFT_RD_ONE_LEVEL: no Rader stage inside the prime engine
         n += _ilprime_fd_chains(M, out + n, max - n); //! the flat chains with a Rader stage
     //! The four-step, for a length above those of ZTURN-T: each of its splits is a candidate.
-    if (vfft_k1fs_band_t(M, 1))
     {
-        int n1[8], n2[8], ns = vfft_k1fs_splits(M, n1, n2, 8), i;
+        int n1[8], n2[8], ns = _ilprime_fs_splits(M, n1, n2), i;
         for (i = 0; i < ns; i++)
         {
             if (n >= max) { dropped++; continue; }

@@ -113,15 +113,18 @@ static inline int est__preflight_col(const est_col_t *c, char *why, size_t whyle
             return est_refuse(why, whylen, "the column forms \"%s\" do not fit the chain at %d", c->forms,
                               c->blu > 0 ? c->blu : c->N);
     }
-    /* A Bluestein column: the turned prime pass is set (tpc = 1); or the Bluestein is kept by
-     * the rule of a real column (tpc = 0, est__real_tpc); or nothing is written (tpc = -1: an
-     * axis for which the builder does not offer the
-     * pass, _il2d_tpc_admits in il/rank2/il2d_tier.h). */
+    /* A Bluestein column: the turned prime pass is set (tpc = 1); or the Bluestein is kept, by
+     * the rule of a real column (tpc = 0, est__real_tpc) or where no 1D plan of N can be served;
+     * or nothing is written (tpc = -1: an axis for which the builder does not offer the pass,
+     * _il2d_tpc_admits in il/rank2/il2d_tier.h). The builder offers the pass only where
+     * vfft_policy_c2c_1d_served allows its 1D plan. */
     if (c->blu > 0)
     {
         if (c->tpc < -1 || c->tpc > 1 || c->rd_n || c->wl)
             return est_refuse(why, whylen, "the column Bluestein at N = %d with a Rader stage, a band or tpc = %d", c->N,
                               c->tpc);
+        if (c->tpc == 1 && !vfft_policy_c2c_1d_served(c->N))
+            return est_refuse(why, whylen, "a turned prime pass at N = %d, where no 1D plan of N can be served", c->N);
         return 0;
     }
     if (c->tpc >= 0)
@@ -193,7 +196,7 @@ static inline int est__preflight_2d(const est_plan2d_t *p, char *why, size_t why
     const int n1ccs = vfft_il_rowt_fn(p->N2, 0) && vfft_il_rowt_fn(p->N2, 1);
     const int rowk = vfft_il_row_fn(p->N2, 0) && vfft_il_row_fn(p->N2, 1);
     char w2[400];
-    if (p->N1 < 2 || p->N2 < 2 || vfft_policy_c2c_row_refused(p->N2))
+    if (p->N1 < 1 || p->N2 < 2 || vfft_policy_c2c_row_refused(p->N2))
         return est_refuse(why, whylen, "%dx%d is not a 2D cell the door serves", p->N1, p->N2);
     if (est__preflight_col(&p->col, w2, sizeof w2))
         return est_refuse(why, whylen, "%dx%d: %s", p->N1, p->N2, w2);

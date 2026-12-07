@@ -182,6 +182,9 @@ version can change how a function behaves, so compile your program again with ea
   16,777,421, and some real transforms of more than 16,777,216 points, such as 16,777,804,
   which the measuring planner served. They are now planned. Plans that run a step of Rader's
   method on several threads now keep its work memory only for the threads that run it.
+- With `VFFT_FLAG_ESTIMATE`, `vfft_create()` refused transforms with an extent of 1, such as
+  1 x 9, 1 x 2,187 or 1 x 65,537, and transforms whose columns have a prime length above
+  8,388,608, such as 12,360,917 x 2. They are now planned.
 
 ## 0.9.0 beta (2026-11-25)
 

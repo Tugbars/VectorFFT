@@ -859,6 +859,15 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     {
         int rok = 1;
         const int oddn2 = (N2 % 2) != 0;
+        /* A plane without a row pass (vfft_policy_il2d_real_rows_run: one row at an even N2) is
+         * refused before its column is planned, and so before anything is measured. */
+        if (!vfft_policy_il2d_real_rows_run(N1, N2))
+        {
+            _vfft_warn("vfft_create: IL 2D real %dx%d — the rows of an even N2 run as a batch of "
+                       "N1 1D real transforms, and a batch of one row has no wrapper; the cell refuses",
+                       N1, N2);
+            return NULL;
+        }
         /* An odd N2. The 1D real engine needs an even length, so an odd row runs as a complex
          * transform of N2: forward, the real row is promoted to complex, transformed, and its
          * first hp1 bins are kept; backward, the half row is extended to the Hermitian row,

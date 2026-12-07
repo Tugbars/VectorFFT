@@ -322,10 +322,17 @@ static inline int vfft_policy_il2d_level(int N1, long long lanes)
         return 2;
     return (l3 <= 0 || b <= l3) ? 3 : 4; //! a CPU without L3: nothing is past it
 }
-//! The turn: not on an odd column, nor on a composite one on one thread above the L1 data cache.
+//! Defined below, with the limits of the prime engine.
+static inline int vfft_policy_c2c_1d_served(long long N);
+/*! The turn: not on an odd column, nor on a composite one on one thread above the L1 data
+ *  cache. Its child is the in-place 1D plan of N1, so there is no turn where no 1D engine
+ *  serves N1 (vfft_policy_c2c_1d_served): the create would only try a child that cannot be
+ *  built, and the estimate would carry the recipe of a plan that does not exist. */
 static inline int vfft_policy_il2d_turn_races(int N1, long long N2, int T)
 {
     const int c = vfft_policy_il2d_colclass(N1);
+    if (!vfft_policy_c2c_1d_served(N1))
+        return 0;
     return !(c == 2 || (c == 1 && T <= 1 && vfft_policy_il2d_level(N1, N2) > 1));
 }
 //! The banded walk: not on one thread where the plane fits L2.
@@ -512,20 +519,72 @@ static inline int vfft_policy_il2d_rader_prime(int N1)
 //! The largest inner transform that the prime engine can build: the limit of the four-step.
 #define VFFT_POLICY_INNER_MAX_N VFFT_K1FS_MAX_N
 /*!
- * @brief Tells whether N needs the prime engine and cannot be served by it.
+ * @brief Tells whether an engine of the 1D complex create other than Rader's method reaches N.
+ *
+ * The engines and their reach:
+ *  - a power of two: the chains, ZTURN-T and the four-step, up to VFFT_K1FS_MAX_N;
+ *  - any other length: the chains and ZTURN-T up to the lengths that are measured, and
+ *    Bluestein's method while its inner transform of at least 2N - 1 points stays within
+ *    VFFT_POLICY_INNER_MAX_N (the next power of two is one of its inner lengths); past that,
+ *    the four-step where it splits N (vfft_k1fs_band_t).
+ * A length below 2 has no 1D plan. Past these, only a prime has an engine left, Rader's
+ * method (vfft_policy_c2c_1d_served).
+ *
+ * @param N  the length
+ * @return 1 when one of these engines may serve N
+ */
+static inline int vfft_policy_c2c_1d_served_nonrader(long long N)
+{
+    if (N < 2 || N > INT_MAX)
+        return 0;
+    if ((N & (N - 1)) == 0)
+        return N <= VFFT_K1FS_MAX_N;
+    return 2 * N - 1 <= (long long)VFFT_POLICY_INNER_MAX_N || vfft_k1fs_band_t((int)N, 1);
+}
+//! The prime engine's own answer for Rader's method past ZTURN-T (il/rank1/k1_commit.h).
+static int _ilprime_rader_fs_fd_ok(int N);
+/*!
+ * @brief Tells whether a 1D complex plan of N can be served: 0 where no engine of the 1D
+ *        create reaches N.
+ *
+ * The engines other than Rader's method answer by their reach
+ * (vfft_policy_c2c_1d_served_nonrader). Past it, a prime still has Rader's method, with its
+ * inner transform of N - 1. Of the inner transforms of the prime engine, only two kinds reach
+ * such a length: a split of the four-step and a flat chain with a Rader stage, and the engine
+ * answers whether one of them may build (_ilprime_rader_fs_fd_ok in il/rank1/k1_commit.h).
+ * Any other length has nothing there.
+ *
+ * Several plans hold the in-place 1D plan of one of their axes as a child that they may go
+ * without: the turned prime pass of a Bluestein column (il/rank2/il2d_tier.h), the turned walk
+ * of a 2D plane (vfft_policy_il2d_turn_races). They offer it only where this rule allows it,
+ * and so does the estimate that plans them. Where it allows it, the child may still fail to
+ * build (a split of the four-step whose sides do not build), and the create then goes
+ * without it. Where it does not, no candidate of the 1D create can build.
+ *
+ * @param N  the length
+ * @return 1 when an engine may serve N, in place or out of place
+ */
+static inline int vfft_policy_c2c_1d_served(long long N)
+{
+    if (vfft_policy_c2c_1d_served_nonrader(N))
+        return 1;
+    return N > 2 && N <= INT_MAX && vfft_policy_is_prime((int)N) && _ilprime_rader_fs_fd_ok((int)N);
+}
+/*!
+ * @brief Tells whether N is a composite that needs the prime engine and cannot be served by it.
  *
  * A composite N with a prime factor above the chain radices can use Bluestein's method only
  * (Rader's needs a prime N), and its inner transform, of at least 2N - 1 points, cannot be
  * built past VFFT_POLICY_INNER_MAX_N. Such an N is served only where the four-step can split
- * it. With no engine there is nothing to measure, and the create refuses at once.
+ * it (vfft_policy_c2c_1d_served_nonrader). With no engine there is nothing to measure, and
+ * the create refuses at once.
  *
  * @param N  the length
  * @return 1 when no engine serves N
  */
 static inline int vfft_policy_prime_cell_unservable(int N)
 {
-    return vfft_policy_prime_cell(N) && !vfft_policy_is_prime(N) && 2L * N - 1 > (long)VFFT_POLICY_INNER_MAX_N &&
-           !vfft_k1fs_band_t(N, 1);
+    return vfft_policy_prime_cell(N) && !vfft_policy_is_prime(N) && !vfft_policy_c2c_1d_served_nonrader(N);
 }
 
 //! How many lengths of small factors Bluestein's method is measured with, beside the power of two.
@@ -792,14 +851,17 @@ static inline int vfft_policy_races(const vfft_cell_t *c)
 /*!
  * @brief Gives the reason when a length cannot be the row length of a 2D or 3D plan.
  *
- * The rows of a 2D or 3D plan are 1D complex transforms of the last extent. Two kinds of
- * length have no engine, with certainty: a length that is not a power of two, above
- * VFFT_K1_IL_PLAN_ODD_MAX_N, that the four-step cannot split; and a composite length with a
- * prime factor above the chain radices whose Bluestein inner transform passes
- * VFFT_POLICY_INNER_MAX_N. The creates of rank 2 and 3 ask this before they measure their
- * other axes, so that such a request is refused at once and under its own name, and not
- * after minutes inside the create of its rows. Nothing that may still be served is named
- * here.
+ * The rows of a 2D or 3D plan are 1D complex transforms of the last extent. Three kinds of
+ * length are refused as rows: a length below 2 and a power of two above VFFT_K1FS_MAX_N,
+ * where no 1D engine reaches (vfft_policy_c2c_1d_served); a length that is not a power of
+ * two, above VFFT_K1_IL_PLAN_ODD_MAX_N, that the four-step cannot split; and a composite
+ * length with a prime factor above the chain radices whose Bluestein inner transform passes
+ * VFFT_POLICY_INNER_MAX_N. The first and the third kind have no 1D plan at all. A length of
+ * the second kind may still have one through the prime engine (Bluestein's method while
+ * 2N - 1 stays within VFFT_POLICY_INNER_MAX_N, or Rader's method), and is refused as a row
+ * all the same. The creates of rank 2 and 3 ask this before they measure their other axes,
+ * so that such a request is refused at once and under its own name, and not after minutes
+ * inside the create of its rows.
  *
  * @param N  the row length
  * @return the reason, or NULL when the length may be served
@@ -807,7 +869,9 @@ static inline int vfft_policy_races(const vfft_cell_t *c)
 static inline const char *vfft_policy_c2c_row_refused(int N)
 {
     if (N < 2048 || (N & (N - 1)) == 0)
-        return NULL;
+        return vfft_policy_c2c_1d_served(N) ? NULL
+               : N < 2                      ? "a length below 2 (no 1D plan of one point)"
+                                            : "a power of two above 16777216 (past the four-step's reach)";
     if ((long)N > (long)VFFT_K1_IL_PLAN_ODD_MAX_N && !vfft_k1fs_band_t(N, 1))
         return (long)N > (long)VFFT_K1FS_MAX_N
                    ? "a non-power-of-two length above 16777216 (past the four-step's reach)"
@@ -1012,6 +1076,16 @@ static inline int vfft_policy_il2d_rows_even_door(int N2)
 static inline int vfft_policy_il2d_rows_odd_door(int N2)
 {
     return (N2 & 1) != 0;
+}
+/*! Tells whether a 2D real plane of N1 rows of N2 has a row pass. At an odd N2 each row runs
+ *  through the 1D complex plan of N2. At an even N2 the rows are a contiguous batch of N1 1D
+ *  real transforms, and the pass runs the plan of one transform that the wrapper of that
+ *  batch holds (il/rank2/il2d_real_plan.h). The 1D create makes that wrapper for a batch of
+ *  two or more only (vfft.c), so a plane of one row at an even N2 has no row pass. The 2D
+ *  create and the estimate both refuse such a plane before they plan its column. */
+static inline int vfft_policy_il2d_real_rows_run(int N1, int N2)
+{
+    return (N2 & 1) != 0 || N1 >= 2;
 }
 
 /*!

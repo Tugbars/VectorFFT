@@ -161,10 +161,15 @@ static inline long long est__lm_tpc_lanes(int N, int p)
  *  L1d / EST_ND_MT_SERIAL_L1_DIV. Why: both passes thread by lanes (the turned pass in its
  *  own form, _il2d_tpc_cols_mt in il/rank2/il2d_tier.h; the Rader column by ranges of
  *  lanes), so each worker faces the choice of one thread at its own lanes. A share within
- *  the bound is too small to pay for the waits of the turned pass between its phases. */
+ *  the bound is too small to pay for the waits of the turned pass between its phases. Where
+ *  no 1D plan of N can be served (vfft_policy_c2c_1d_served), there is no turned pass, and the
+ *  create keeps the Rader column (_il2d_tpc_meets_rader). */
 static inline int est__lm_tpc_takes(const est_machine_t *m, int N, int p, long long lanes, int T)
 {
-    long long L = est__lm_tpc_lanes(N, p);
+    long long L;
+    if (!vfft_policy_c2c_1d_served(N))
+        return 0;
+    L = est__lm_tpc_lanes(N, p);
     if (T > 1 && 16LL * N * ((lanes + T - 1) / T) > (long long)m->l1d / EST_ND_MT_SERIAL_L1_DIV &&
         L < (long long)EST_LM_TPC_MIN * T)
         L = (long long)EST_LM_TPC_MIN * T;
