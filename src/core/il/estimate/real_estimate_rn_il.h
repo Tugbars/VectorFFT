@@ -489,7 +489,7 @@ static vfft_plan _vfft_create_estimate_realn(const est_machine_t *m, const vfft_
         free(q);
     }
     if (!h)
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: %s", why);
+        _vfft_warn(EST_WARN_PREFIX "%s", why);
     return (vfft_plan)h;
 }
 

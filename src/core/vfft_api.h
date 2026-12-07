@@ -9,7 +9,9 @@
  *
  * What is here, in reading order:
  * @verbatim
+ *   _vfft_api_dir_refused  the check of a wisdom_dir name, for both planners
  *   _vfft_store_for_dir    the wisdom store of a directory, opened once for the process
+ *   _vfft_api_estimates    which planner plans a request
  *   _vfft_api_translate    the caller's vfft_config_t into the internal request
  *   vfft_create            the CPU check, then _vfft_create_checked
  *   vfft_execute           the fast path, then _vfft_api_execute_slow
@@ -29,12 +31,21 @@
  *   - The default batch is contiguous for interleaved complex transforms, and lane-major
  *     for real transforms and for the split layout.
  *   - A thread count of 0 or 1 is one thread.
- *   - A create without VFFT_FLAG_ESTIMATE plans by measuring. VFFT_FLAG_PATIENT names that
- *     default, and VFFT_FLAG_EXHAUSTIVE is refused.
- *   - VFFT_FLAG_ESTIMATE plans by formulas (il/estimate/). It serves the interleaved layout
- *     only, measures nothing and opens no wisdom store. It is refused together with
- *     VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE. The environment variables that select a
- *     choice of a plan (VFFT_IL2D_WL, ...) steer the measuring creates only: an estimate
+ *   - Two planners: the estimate (il/estimate/) plans by formulas, measures nothing and
+ *     opens no wisdom store; the measuring planner (vfft.c) serves a stored choice or
+ *     measures. Which one plans a request is decided once, on this configuration, by
+ *     _vfft_api_estimates: the estimate plans every interleaved C2C, R2C and C2R request,
+ *     and the measuring planner the real-to-real transforms (the DHT among them, which
+ *     neither planner serves), the split layout and the float library. VFFT_FLAG_PATIENT
+ *     and VFFT_FLAG_RECALIBRATE select the measuring planner; VFFT_FLAG_ESTIMATE selects
+ *     the estimate, which then also plans DCT-I to DCT-IV and DST-I to DST-IV.
+ *     VFFT_FLAG_ESTIMATE beside either of the other two is refused, and so is
+ *     VFFT_FLAG_EXHAUSTIVE. A request that the estimate refuses is never planned by
+ *     measuring in its place. The estimate's own refusals start with EST_WARN_PREFIX,
+ *     whether the estimate was named or taken by default; a check that it shares with the
+ *     measuring planner (the thread count, the wisdom_dir name, the creates of the DCT and
+ *     the DST) keeps the text of that check. The environment variables that select a
+ *     choice of a plan (VFFT_IL2D_WL, ...) steer the measuring planner only: an estimate
  *     create reads none of them (common/support/replay.h).
  *   - Scrambled order is served where vfft_policy_scr_ok says (il/planning/policy_il.h),
  *     whichever way the request is planned. The estimate plans a request of rank 2 or 3 that
@@ -43,8 +54,10 @@
  *   - A C2R plan may overwrite its input unless VFFT_FLAG_PRESERVE_INPUT is set. Every
  *     other plan keeps its input unless VFFT_FLAG_DESTROY_INPUT is set. The two flags
  *     together are refused.
- *   - wisdom_dir names the store to use. It is loaded once for the process and kept, and a
- *     create saves its winners into it before it returns.
+ *   - wisdom_dir names the store of the measuring planner: it is loaded once for the
+ *     process and kept, and a create saves its winners into it before it returns. The
+ *     estimate does not open it. The name is checked in the same way for both planners
+ *     (_vfft_api_dir_refused).
  * @endverbatim
  * Refusals. A function that refuses records why with _vfft_warn (common/support/diag.h). The
  * text goes into a buffer of the calling thread, which vfft_error() returns. It is printed
@@ -66,28 +79,64 @@ static struct
     vfft_wisdom *w;
 } _vfft_api_stores[VFFT_API_MAX_STORES];
 static int _vfft_api_nstores = 0;
-/*! Returns the store of a directory, loaded on first use; NULL, with the reason recorded,
- *  when it cannot be opened. The caller holds the create lock. */
-static vfft_wisdom *_vfft_store_for_dir(const char *dir)
+/*! Returns the index of the open store of a directory; -1 when none is open. */
+static int _vfft_api_store_index(const char *dir)
 {
     int i;
-    vfft_wisdom *w;
     for (i = 0; i < _vfft_api_nstores; i++)
         if (!strcmp(_vfft_api_stores[i].path, dir))
-            return _vfft_api_stores[i].w;
+            return i;
+    return -1;
+}
+/*!
+ * @brief Checks the name in wisdom_dir; the same check for both planners, so that a name is
+ *        served or refused whichever planner the request goes to.
+ *
+ * A name is refused when it is empty, when it is longer than a store's path can hold, and
+ * when it is not open yet while the table of stores is full. The estimate opens no store,
+ * but a name that the measuring planner would refuse is refused for it too:
+ * _vfft_api_translate calls this for a request of the estimate, and _vfft_store_for_dir
+ * calls it before it adds a store to the table. The caller holds the create lock.
+ *
+ * @param dir  the name, not NULL
+ * @return 0 when the name is served; 1 when it is refused, with the reason recorded
+ */
+static int _vfft_api_dir_refused(const char *dir)
+{
+    /* An empty path names no folder; most likely it is an unset variable read as "". It is
+     * refused, and not taken for NULL: a winner must never land in a store that was not
+     * named by the caller. */
+    if (!dir[0])
+    {
+        _vfft_warn("vfft_create: wisdom_dir is an empty string: pass NULL for the library's own store, or a folder");
+        return 1;
+    }
     if (strlen(dir) >= sizeof _vfft_api_stores[0].path)
     {
         _vfft_warn("vfft_create: wisdom_dir is %zu characters; at most %zu are served",
                    strlen(dir), sizeof _vfft_api_stores[0].path - 1);
-        return NULL;
+        return 1;
     }
-    if (_vfft_api_nstores == VFFT_API_MAX_STORES)
+    if (_vfft_api_store_index(dir) < 0 && _vfft_api_nstores == VFFT_API_MAX_STORES)
     {
-        _vfft_warn("vfft_create: %d wisdom directories are already open in this process; "
-                   "a plan uses one of them or the library's own store",
+        _vfft_warn("vfft_create: %d wisdom directories are already open in this process, the most it keeps "
+                   "(name one of them, or pass NULL)",
                    VFFT_API_MAX_STORES);
-        return NULL;
+        return 1;
     }
+    return 0;
+}
+/*! Returns the store of a directory, loaded on first use; NULL, with the reason recorded,
+ *  when the name is refused (_vfft_api_dir_refused) or the store cannot be loaded. The
+ *  caller holds the create lock. */
+static vfft_wisdom *_vfft_store_for_dir(const char *dir)
+{
+    const int i = _vfft_api_store_index(dir);
+    vfft_wisdom *w;
+    if (i >= 0)
+        return _vfft_api_stores[i].w;
+    if (_vfft_api_dir_refused(dir)) //! the check also bounds the table that is written below
+        return NULL;
     w = _vfft_wisdom_load(dir);
     if (!w)
     {
@@ -134,6 +183,32 @@ int vfft_wisdom_reread(const char *dir)
 static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out);
 
 /*!
+ * @brief Tells which planner plans a request: the estimate, or the measuring planner.
+ *
+ * The rule of the file header, read on the caller's configuration alone, before anything is
+ * built; _vfft_api_translate and vfft_create both read it, so the checks, the store and the
+ * planner of a create always agree. It never depends on whether a planner can serve the
+ * request: a request that the estimate refuses is refused.
+ *
+ * @param p  the public configuration, accepted by the first checks of _vfft_api_translate
+ * @return 1 when the estimate plans it; 0 when the measuring planner does
+ */
+static int _vfft_api_estimates(const vfft_config_t *p)
+{
+#ifdef VFFT_FLOAT
+    (void)p; //! the float library plans by measuring only
+    return 0;
+#else
+    if (p->flags & VFFT_FLAG_ESTIMATE)
+        return 1;
+    if (p->flags & (VFFT_FLAG_PATIENT | VFFT_FLAG_RECALIBRATE))
+        return 0;
+    return (p->transform == VFFT_C2C || p->transform == VFFT_R2C || p->transform == VFFT_C2R) &&
+           p->layout == VFFT_LAYOUT_INTERLEAVED;
+#endif
+}
+
+/*!
  * @brief Translates the caller's configuration into the internal request, by the rules of
  *        the file header.
  *
@@ -146,7 +221,7 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     const unsigned known = VFFT_FLAG_PATIENT | VFFT_FLAG_EXHAUSTIVE | VFFT_FLAG_RECALIBRATE |
                            VFFT_FLAG_DESTROY_INPUT | VFFT_FLAG_OWN_PITCH | VFFT_FLAG_VERBOSE |
                            VFFT_FLAG_ESTIMATE | VFFT_FLAG_PRESERVE_INPUT;
-    int trig, rank;
+    int trig, rank, est;
     memset(c, 0, sizeof *c);
     if ((unsigned)p->transform > (unsigned)VFFT_DHT)
     {
@@ -181,7 +256,8 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     }
     if (p->flags & VFFT_FLAG_EXHAUSTIVE)
     {
-        _vfft_warn("vfft_create: VFFT_FLAG_EXHAUSTIVE is not served (a create plans PATIENT, or by formulas with VFFT_FLAG_ESTIMATE; drop the flag)");
+        _vfft_warn("vfft_create: VFFT_FLAG_EXHAUSTIVE is not served (drop the flag; VFFT_FLAG_PATIENT plans by measuring, "
+                   "VFFT_FLAG_ESTIMATE by formulas)");
         return 0;
     }
     if ((p->flags & VFFT_FLAG_DESTROY_INPUT) && (p->flags & VFFT_FLAG_PRESERVE_INPUT))
@@ -227,40 +303,45 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
         }
     }
 #endif
-    /* What the estimate plans: C2C, R2C and C2R at ranks 1 to 7 and the eight real-to-real
-     * transforms, interleaved. Any other request with the flag is refused here; it is never
-     * planned by measuring in its place. The order is checked where the estimate plans
-     * (_vfft_create_estimate), by the rule that the measuring create reads too. */
-    if (p->flags & VFFT_FLAG_ESTIMATE)
+    //! The flags that name both planners.
+    if ((p->flags & VFFT_FLAG_ESTIMATE) && (p->flags & VFFT_FLAG_RECALIBRATE))
     {
-        if (p->flags & VFFT_FLAG_RECALIBRATE)
-        {
-            _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE with VFFT_FLAG_RECALIBRATE: estimate measures nothing and "
-                       "recalibrate measures the cell (drop one of the two)");
-            return 0;
-        }
-        if (p->flags & VFFT_FLAG_PATIENT)
-        {
-            _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE with VFFT_FLAG_PATIENT: two ways of planning (drop one of the two)");
-            return 0;
-        }
+        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE with VFFT_FLAG_RECALIBRATE: estimate measures nothing and "
+                   "recalibrate measures the cell (drop one of the two)");
+        return 0;
+    }
+    if ((p->flags & VFFT_FLAG_ESTIMATE) && (p->flags & VFFT_FLAG_PATIENT))
+    {
+        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE with VFFT_FLAG_PATIENT: two ways of planning (drop one of the two)");
+        return 0;
+    }
+    /* What the estimate plans: C2C, R2C and C2R at ranks 1 to 7 and the eight real-to-real
+     * transforms, interleaved. Any other request that goes to the estimate is refused here;
+     * it is never planned by measuring in its place. The transform, rank and layout tests
+     * below fire only where the flag is named: a request without it goes to the estimate
+     * only when it is an interleaved C2C, R2C or C2R. The order is checked where the
+     * estimate plans (_vfft_create_estimate), by the rule that the measuring create reads
+     * too. */
+    est = _vfft_api_estimates(p);
+    if (est)
+    {
         if (p->transform != VFFT_C2C && p->transform != VFFT_R2C && p->transform != VFFT_C2R &&
             !_VFFT_IS_R2R_SERVED(p->transform))
         {
-            _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE plans VFFT_C2C, VFFT_R2C, VFFT_C2R, VFFT_DCT1 to VFFT_DCT4 "
-                       "and VFFT_DST1 to VFFT_DST4 only, not VFFT_%s", _vfft_tname(p->transform));
+            _vfft_warn(EST_WARN_PREFIX "it plans VFFT_C2C, VFFT_R2C, VFFT_C2R, VFFT_DCT1 to VFFT_DCT4 and VFFT_DST1 "
+                       "to VFFT_DST4 only, not VFFT_%s", _vfft_tname(p->transform));
             return 0;
         }
         if (p->rank > 3 && p->transform != VFFT_C2C && p->transform != VFFT_R2C && p->transform != VFFT_C2R)
         {
-            _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE plans ranks 1 to 3, and VFFT_C2C, VFFT_R2C and VFFT_C2R at "
-                       "ranks 4 to 7, not rank %d VFFT_%s", p->rank, _vfft_tname(p->transform));
+            _vfft_warn(EST_WARN_PREFIX "it plans ranks 1 to 3, and VFFT_C2C, VFFT_R2C and VFFT_C2R at ranks 4 to 7, "
+                       "not rank %d VFFT_%s", p->rank, _vfft_tname(p->transform));
             return 0;
         }
         if (p->layout != VFFT_LAYOUT_INTERLEAVED)
         {
-            _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE plans the INTERLEAVED layout only, not SPLIT (drop the flag to "
-                       "plan it by measuring)");
+            _vfft_warn(EST_WARN_PREFIX "it plans the INTERLEAVED layout only, not SPLIT (without VFFT_FLAG_ESTIMATE "
+                       "a SPLIT request goes to the measuring planner)");
             return 0;
         }
     }
@@ -287,7 +368,7 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
         c->order = VFI_ORDER_DEFAULT; //! natural is the layout's own order
     c->batch_geom = trig ? VFFT_BATCH_DEFAULT : (int)p->batch;
     c->nthreads = p->nthreads > 1 ? p->nthreads : 1;
-    c->rigor = VFFT_PATIENT;          //! every measuring create, with VFFT_FLAG_PATIENT or without
+    c->rigor = VFFT_PATIENT;          //! how the measuring planner races; the estimate's replay races nothing
     c->recalibrate = (p->flags & VFFT_FLAG_RECALIBRATE) != 0;
     /* Out of place, a C2R plan may overwrite its input unless the caller keeps it. Every
      * other plan keeps its input unless the caller lets it go. In place, the input and the
@@ -295,16 +376,12 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     c->destroy_input = (p->flags & VFFT_FLAG_DESTROY_INPUT) != 0 ||
                        (p->transform == VFFT_C2R && !(p->flags & VFFT_FLAG_PRESERVE_INPUT));
     c->owned_buffers = (p->flags & VFFT_FLAG_OWN_PITCH) != 0;
-    /* An empty path names no folder; most likely it is an unset variable read as "". It is
-     * refused, and not taken for NULL: a winner must never land in a store that was not
-     * named by the caller. */
-    if (p->wisdom_dir && !p->wisdom_dir[0])
-    {
-        _vfft_warn("vfft_create: wisdom_dir is an empty string: pass NULL for the library's own store, or a folder");
+    /* The name in wisdom_dir is checked for both planners. The estimate reads no store, so
+     * none is opened for it and only the name is checked; the opener of the measuring
+     * planner's store checks the name itself. */
+    if (p->wisdom_dir && est && _vfft_api_dir_refused(p->wisdom_dir))
         return 0;
-    }
-    //! The estimate reads no store, so none is opened for it.
-    if (p->wisdom_dir && !(p->flags & VFFT_FLAG_ESTIMATE))
+    if (p->wisdom_dir && !est)
     {
         c->wisdom = _vfft_store_for_dir(p->wisdom_dir);
         if (!c->wisdom)
@@ -379,11 +456,7 @@ __attribute__((noinline)) static vfft_plan _vfft_create_checked(const vfft_confi
     _vfft_create_lock();
     if (_vfft_api_translate(config, &c))
     {
-#ifdef VFFT_FLOAT
-        h = _vfft_create_cfg(&c); //! the float library plans by measuring only
-#else
-        h = (config->flags & VFFT_FLAG_ESTIMATE) ? _vfft_create_estimate(&c) : _vfft_create_cfg(&c);
-#endif
+        h = _vfft_api_estimates(config) ? _vfft_create_estimate(&c) : _vfft_create_cfg(&c);
         if (h && h->nthreads > 1) //! a threaded plan's executor is entered through _vfft_k1_go_mt
             for (int d = VFFT_FORWARD; d <= VFFT_BACKWARD; d++)
                 if (h->k1_go[d])

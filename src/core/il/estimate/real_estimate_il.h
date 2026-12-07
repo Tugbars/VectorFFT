@@ -1304,7 +1304,7 @@ static vfft_plan _vfft_create_estimate_real(const est_machine_t *m, const vfft_c
     //! _vfft_create_estimate sends these requests elsewhere before it comes here.
     if (cfg->dims > 1 || (cfg->howmany > 1 && cfg->batch_geom != VFFT_BATCH_CONTIGUOUS))
     {
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE plans one R2C or C2R transform at rank 1 here, or a contiguous batch");
+        _vfft_warn(EST_WARN_PREFIX "it plans one R2C or C2R transform at rank 1 here, or a contiguous batch");
         return NULL;
     }
     memset(&rq, 0, sizeof rq);
@@ -1316,12 +1316,12 @@ static vfft_plan _vfft_create_estimate_real(const est_machine_t *m, const vfft_c
     rq.howmany = cfg->howmany > 1 ? cfg->howmany : 1;
     if (est_plan_real(m, &rq, &rc, why, sizeof why))
     {
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: %s", why);
+        _vfft_warn(EST_WARN_PREFIX "%s", why);
         return NULL;
     }
     h = est_build_real(&rc, &rq, cfg, NULL, why, sizeof why);
     if (!h)
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: %s", why);
+        _vfft_warn(EST_WARN_PREFIX "%s", why);
     return (vfft_plan)h;
 }
 

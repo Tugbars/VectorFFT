@@ -952,7 +952,7 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
     else
         snprintf(why, sizeof why, "rank %d: estimate plans ranks 1 to 7", cfg->dims);
     if (!h)
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: %s", why);
+        _vfft_warn(EST_WARN_PREFIX "%s", why);
     return (vfft_plan)h;
 }
 

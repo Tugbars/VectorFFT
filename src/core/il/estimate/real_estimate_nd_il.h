@@ -1318,8 +1318,8 @@ static vfft_plan _vfft_create_estimate_real_nd(const est_machine_t *m, const vff
     //! _vfft_create_estimate sends a lane-major batch elsewhere before it comes here.
     if ((cfg->dims != 2 && cfg->dims != 3) || (cfg->howmany > 1 && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR))
     {
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE plans one R2C or C2R transform at rank 2 or 3 here, or a contiguous "
-                   "batch of them");
+        _vfft_warn(EST_WARN_PREFIX "it plans one R2C or C2R transform at rank 2 or 3 here, or a contiguous batch "
+                   "of them");
         return NULL;
     }
     /* VFFT_FLAG_OWN_PITCH lets the plan choose the row pitch of its in-place buffer. It is served
@@ -1352,7 +1352,7 @@ static vfft_plan _vfft_create_estimate_real_nd(const est_machine_t *m, const vff
         {
             free(p);
             free(q);
-            _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: out of memory");
+            _vfft_warn(EST_WARN_PREFIX "out of memory");
             return NULL;
         }
         if (est_plan_2d_real(m, cfg->n[0], cfg->n[1], c2r, ip, T, p, why, sizeof why) ||
@@ -1378,7 +1378,7 @@ static vfft_plan _vfft_create_estimate_real_nd(const est_machine_t *m, const vff
             free(p);
             free(q);
             free(g);
-            _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: out of memory");
+            _vfft_warn(EST_WARN_PREFIX "out of memory");
             return NULL;
         }
         if (est_plan_3d_real(m, cfg->n[0], cfg->n[1], cfg->n[2], c2r, ip, T, p, why, sizeof why) ||
@@ -1397,7 +1397,7 @@ static vfft_plan _vfft_create_estimate_real_nd(const est_machine_t *m, const vff
         free(g);
     }
     if (!h)
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: %s", why);
+        _vfft_warn(EST_WARN_PREFIX "%s", why);
     return (vfft_plan)h;
 }
 

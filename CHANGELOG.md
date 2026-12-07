@@ -121,6 +121,14 @@ version can change how a function behaves, so compile your program again with ea
 
 ### Changed: adjust your program
 
+- `vfft_create()` without a planning flag now plans with the estimate, as `VFFT_FLAG_ESTIMATE`
+  does: it times nothing and neither reads nor writes the wisdom, so `wisdom_dir` serves only
+  the measuring planner. `VFFT_FLAG_PATIENT` and `VFFT_FLAG_RECALIBRATE` select the measuring
+  planner. The DCT, the DST, the split layout and `vfftf_create()` still plan by measuring. A
+  request that the estimate refuses is refused; it is not planned by measuring in its place.
+  The estimate's messages now start with `vfft_create: estimate:`, and the checks on
+  `wisdom_dir` (an empty string, a name that is too long, too many folders open) apply to every
+  create.
 - An out-of-place C2R plan may now overwrite its input, the spectrum, as an in-place plan
   does. Create the plan with the new flag `VFFT_FLAG_PRESERVE_INPUT` to keep it; `vfft_create()`
   refuses that flag together with `VFFT_FLAG_DESTROY_INPUT`. Every other out-of-place plan

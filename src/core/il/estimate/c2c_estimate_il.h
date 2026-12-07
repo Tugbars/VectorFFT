@@ -9,8 +9,9 @@
  * and up, the lane-major batches, the real transforms) are in the files that this one
  * includes at its end; they use its trial build, its create and its checks.
  *
- * vfft_create (vfft_api.h) calls _vfft_create_estimate for a request that it accepted with
- * the flag (_vfft_api_translate). That reads this machine, computes the recipe
+ * vfft_create (vfft_api.h) calls _vfft_create_estimate for a request that it accepted and
+ * sent to the estimate (_vfft_api_translate, _vfft_api_estimates), with VFFT_FLAG_ESTIMATE
+ * or by default. That reads this machine, computes the recipe
  * (est_plan_1d), and builds it (est_build_c2c), in five steps.
  *
  * 1. The trial build. A row that the create cannot build as it is written is no error for
@@ -28,7 +29,7 @@
  * 3. The create. The ordinary create of the library (_vfft_create_cfg) runs on that store,
  * as a nested create, so that it saves nothing. It builds the plan from the rows, binds the
  * executor and holds the pool, as for any plan from a stored row. The store of the caller is
- * not opened (with the flag, vfft_create opens no directory), and the store of the library
+ * not opened (for the estimate, vfft_create opens no directory), and the store of the library
  * is not loaded, because the request names its store. The whole build, from the trial build
  * to the end of the create, is a replay (common/support/replay.h): no developer switch of the
  * environment is read; where the create would drop a row of the recipe and race, it refuses
@@ -74,6 +75,12 @@
 #define VFFT_IL_C2C_ESTIMATE_IL_H
 
 #include "il/estimate/estimate_il.h"
+
+/*! The start of the estimate's own refusals, in vfft_error(); a check that the estimate shares
+ *  with the measuring create keeps the text of that check. The estimate plans a request
+ *  whether the caller named VFFT_FLAG_ESTIMATE or took it by default (_vfft_api_estimates in
+ *  vfft_api.h), so the text names the planner, not the flag. */
+#define EST_WARN_PREFIX "vfft_create: estimate: "
 
 //! The outcome of a build.
 enum
@@ -938,12 +945,12 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
     rq.howmany = cfg->howmany;
     if (est_plan_1d(&m, &rq, &rc, why, sizeof why))
     {
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: %s", why);
+        _vfft_warn(EST_WARN_PREFIX "%s", why);
         return NULL;
     }
     h = est_build_c2c(&rc, &rq, cfg, NULL, why, sizeof why);
     if (!h)
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: %s", why);
+        _vfft_warn(EST_WARN_PREFIX "%s", why);
     return (vfft_plan)h;
 }
 

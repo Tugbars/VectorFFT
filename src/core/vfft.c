@@ -38,8 +38,9 @@
  *   3. Measuring: the candidates are built and timed against each other, and the winner is
  *      recorded in the store and saved to its files before the create returns.
  * @endverbatim
- * With VFFT_FLAG_ESTIMATE, formulas make the choices (il/estimate/); such a create reads no
- * store and measures nothing.
+ * That is the measuring planner. The estimate (il/estimate/) makes the choices by formulas
+ * instead, reads no store and measures nothing; vfft_api.h says which requests go to which
+ * planner (_vfft_api_estimates).
  *
  * The code has three words for this. A race is a timed comparison of candidates. To bank is
  * to record a winner in the store. To replay is to build a plan from a stored row.
