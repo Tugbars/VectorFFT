@@ -408,7 +408,9 @@ static inline int est__put_lm_row(vw2_store_t *st, const vw2_ilcol_key_t *ck, co
                                   char *why, size_t whylen)
 {
     vw2_key_t key;
-    if (est__put_col(st, ck, &p->col, -1, 0) || vw2_ilcol_tok_seti(st, ck, "sw", p->sw) != VW2_OK)
+    if (est__put_col(st, ck, &p->col, -1, 0, why, whylen))
+        return -1;
+    if (vw2_ilcol_tok_seti(st, ck, "sw", p->sw) != VW2_OK)
         return est_refuse(why, whylen, "the lane-major batch %s: its row was refused by the store's writers", sh);
     /* The row of a real batch: its create reads the choice of the turned prime pass under the
      * name of the direction (tpc and tpc_c2r; _il2d_tpc_tok in il/rank2/il2d_tier.h). The real

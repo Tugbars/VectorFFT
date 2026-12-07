@@ -5188,6 +5188,42 @@ static int _il2d_chain_fewest(int N)
     return k;
 }
 /*!
+ * @brief Returns the most stages that a column chain of N may have under the key of a
+ *        column pass.
+ *
+ * Up to this count, a chain that a row names is built as it is named, and a chain of the pool
+ * takes part in the race; a longer chain is neither built nor raced (vfft_policy_il2d_chain_races
+ * in il/planning/policy_il.h, counted from the fewest stages of the pool, _il2d_chain_fewest).
+ * The rule holds under the key of a 2D complex plan: rank 2, complex, not lane-major, on axis 0.
+ * Every plan that is built as a 2D complex plan has such a key: the plan of a 2D request, the
+ * copies of a batch of them, the plane child of a plan of rank 3 and above, the column of the
+ * real axis of a 2D real plan, and the 2D child of the four-step. Every other key takes every
+ * chain. The estimate asks the same question of the chains that it writes under such keys
+ * (il/estimate/estimate_nd_il.h, il/estimate/estimate_il.h), so that a row it writes is built
+ * as written.
+ *
+ * The pool is enumerated only where the rule can leave a chain out. The rule admits more
+ * chains as the fewest stages grow, so a longest chain that takes part at the least fewest
+ * takes part at any: on several threads, and on a column that is a power of two or a length
+ * for the prime engine, every chain does, and the enumeration is skipped.
+ *
+ * @param key  the key of the row of the column pass
+ * @param N    the column length
+ * @return the most stages; VFFT_IL2D_CHAIN_MAX where the key is not under the rule
+ */
+static int _il2d_chain_cap(const vw2_ilcol_key_t *key, int N)
+{
+    int fewest, nst;
+    if (key->rank != 2 || key->real || key->lm || key->axis != 0 ||
+        vfft_policy_il2d_chain_races(N, key->nthreads, VFFT_IL2D_CHAIN_MAX, 0))
+        return VFFT_IL2D_CHAIN_MAX;
+    fewest = _il2d_chain_fewest(N);
+    for (nst = VFFT_IL2D_CHAIN_MAX; nst > 1; nst--)
+        if (vfft_policy_il2d_chain_races(N, key->nthreads, nst, fewest))
+            break;
+    return nst;
+}
+/*!
  * @brief Builds the column pass of one axis of an interleaved plan: N rows of rn complex
  *        values, under the key of its row.
  *
@@ -5264,12 +5300,11 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             _il2d_resolve(c->R, c->nst, c->f, c->b))
         {
             chain_ok = 1;
-            /* A long chain on the row (vfft_policy_il2d_chain_races in il/planning/policy_il.h):
-             * the rule takes such a chain out of the race, so the row is raced again: the
-             * chain, and with it the choices that were raced on it (the band, the folded rows,
-             * the way of the rows, the threading of the columns). It never runs. */
-            if (il2d_bblu <= 0 && key->rank == 2 && !key->real && !key->lm && key->axis == 0 && c->nst >= 2 &&
-                !vfft_policy_il2d_chain_races(N, key->nthreads, c->nst, _il2d_chain_fewest(N)))
+            /* A long chain on the row (_il2d_chain_cap): the rule takes such a chain out of the
+             * race, so the row is raced again: the chain, and with it the choices that were
+             * raced on it (the band, the folded rows, the way of the rows, the threading of the
+             * columns). It never runs. */
+            if (il2d_bblu <= 0 && c->nst > _il2d_chain_cap(key, N))
             {
                 chain_ok = 0;
                 il2d_bwl = il2d_btf = il2d_bro = il2d_bcmt = il2d_bcmtt = -1;
@@ -5284,15 +5319,14 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             _il2d_enum_rec(N, 0, cur, cand, lens, &ncand,
                            &dropped);
             //! The enumerator warns by itself when it drops candidates.
-            /* The long chains (vfft_policy_il2d_chain_races): on a composite or odd column of a
-             * 2D complex plan on one thread, a chain is no candidate when it has more stages
-             * than one above the fewest of the pool. */
-            if (key->rank == 2 && !key->real && !key->lm && key->axis == 0)
+            /* The long chains (_il2d_chain_cap): on a composite or odd column of a 2D complex
+             * plan on one thread, a chain is no candidate when it has more stages than one
+             * above the fewest of the pool. */
             {
-                const int fewest = _il2d_chain_fewest(N);
+                const int cap = _il2d_chain_cap(key, N);
                 int ci, cm = 0;
                 for (ci = 0; ci < ncand; ci++)
-                    if (vfft_policy_il2d_chain_races(N, key->nthreads, lens[ci], fewest))
+                    if (lens[ci] <= cap)
                     {
                         if (cm != ci)
                         {

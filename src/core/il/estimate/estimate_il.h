@@ -178,6 +178,21 @@ static const int est_large_list[] = { 23, 29, 31, 37, 41, 43, 47 };
 #define EST_ODD_SPLIT_MAX 16
 //! Tells whether the direct kernel of R spills: an odd composite above EST_ODD_SPLIT_MAX.
 static inline int est_radix_spills(int R) { return R > EST_ODD_SPLIT_MAX && (R & 1) && !vfft_is_prime(R); }
+/*! The most stages of a column chain of N1 that the door builds as written under the key of a
+ *  2D complex plan of T threads (_il2d_chain_cap in il/rank2/il2d_tier.h). A row that names
+ *  a longer chain is raced again, so every column chain that the estimate writes under such a
+ *  key stays within it: the column of a 2D plan and of the copies of a batch of them, the
+ *  plane child of a plan of rank 3 and above, the column of the real axis, and the child of
+ *  the four-step. */
+static inline int est_chain_cap(long long N1, int T)
+{
+    vw2_ilcol_key_t k;
+    memset(&k, 0, sizeof k);
+    k.rank = 2;
+    k.n0 = (int)N1;
+    k.nthreads = T;
+    return _il2d_chain_cap(&k, (int)N1);
+}
 #define EST__R(R) R,
 /*! The odd radices of the column chains of a 2D plan, in the order
  *  of their list (il/planning/policy_il.h). */
@@ -1003,17 +1018,34 @@ static inline int est_flat_tw(const est_machine_t *m, long long N, const int *c,
 #define EST_FS_COL_RADIX_MAX 32          //!< the largest column radix beside a short row part
 #define EST_FS_BAND_RADIX_MAX 8          //!< the largest banded power of two above the L3
 
-/*! The column chain of N1, from the radices of the column chains of a 2D plan, at most 4
- *  stages (il/rank2/il2d_cols.h). The odd part comes first, its largest radix first, with
- *  no odd composite radix above EST_FS_ODD_MAX (21, 25 and 27 go as 7.3, 5.5 and 9.3). Then
- *  come 8s, with one 4 or one 16, and then a last radix. A chain with a prime above
+/*! The most stages of the column chain of a four-step child of N1 columns whose key has T
+ *  threads (il/rank1/k1_fourstep.h): the reach of the lists of the door,
+ *  VFFT_IL2D_CHAIN_REACH, or fewer where the door builds no longer chain as written under
+ *  that key (est_chain_cap). */
+static inline int est_fs_cap(long long N1, int T)
+{
+    const int k = est_chain_cap(N1, T);
+    return k < VFFT_IL2D_CHAIN_REACH ? k : VFFT_IL2D_CHAIN_REACH;
+}
+/*! The column chain of N1, from the radices of the column chains of a 2D plan, at most maxst
+ *  stages (est_fs_cap). The odd part comes first, its largest radix first, with no odd
+ *  composite radix above EST_FS_ODD_MAX (21, 25 and 27 go as 7.3, 5.5 and 9.3). Then come
+ *  8s, with one 4 or one 16, and then a last radix. A chain with a prime above
  *  EST_FS_ODD_MAX puts the 8s first: no large radix starts a chain. A lone 2 goes into the
  *  last radix with the smallest odd factor p whose 2p is a radix of the last stage (6, 10,
  *  14, 22, 26), or else stays as a last radix 2; those radices exist for the last stage
- *  only. A chain of more than 4 stages takes its power of two as stages of 64, 32 or 16.
- *  With one25, one 25 is allowed, and it comes first. Returns the count of stages; 0 when
+ *  only. A chain of more than maxst stages takes its power of two as stages of 64, 32 or
+ *  16. With one25, one 25 is allowed, and it comes first.
+ *
+ *  A chain that is still longer than maxst where the door takes fewer stages than its reach
+ *  (the fewest stages of N1 and one more, on one thread) takes one 25 in the place of two 5s,
+ *  first, as est_fs_far takes it. The rule without 21, 25 and 27 is a preference among the
+ *  chains that the door builds: their column kernels are the factored ones (n1c_ct and
+ *  t2c_ct in il/rank1/il2p.h), not the direct kernel that spills. The first place keeps the
+ *  25 out of the last stage, where its kernel spills the 16 registers of AVX2; with the 32
+ *  registers of AVX-512 it does not (est__leaf_spills). Returns the count of stages; 0 when
  *  there is no chain. */
-static inline int est_fs_col_chain25(long long N1, int *c, int one25)
+static inline int est_fs_col_chain25(long long N1, int *c, int one25, int maxst)
 {
     int odd[32], no = 0, pw[32], np = 0, close = 0, a = est_v2(N1), i, k, big;
     long long o = N1 >> est_v2(N1);
@@ -1050,8 +1082,8 @@ static inline int est_fs_col_chain25(long long N1, int *c, int one25)
         if (r == 2) pw[np++] = 4;
         if (r == 1) pw[np++] = 16;
     }
-    //! More than 4 stages: the power of two as stages of 64, 32 or 16.
-    if (np + no + (close != 0) > 4 && np > 0)
+    //! More than maxst stages: the power of two as stages of 64, 32 or 16.
+    if (np + no + (close != 0) > maxst && np > 0)
     {
         for (big = 64; big >= 16; big /= 2)
         {
@@ -1090,19 +1122,25 @@ static inline int est_fs_col_chain25(long long N1, int *c, int one25)
         for (i = 0; i < no; i++) c[k++] = odd[i];
     }
     if (close) c[k++] = close;
-    return (k >= 1 && k <= 4 && est_prod(c, k) == N1) ? k : 0;
+    //! Longer than the door takes, below its reach: one 25.
+    if (k > maxst && k <= VFFT_IL2D_CHAIN_REACH && !one25 && maxst < VFFT_IL2D_CHAIN_REACH)
+        return est_fs_col_chain25(N1, c, 1, maxst);
+    return (k >= 1 && k <= maxst && est_prod(c, k) == N1) ? k : 0;
 }
-//! The same without a 25.
-static inline int est_fs_col_chain(long long N1, int *c) { return est_fs_col_chain25(N1, c, 0); }
+//! The same without a 25, for a child whose key has T threads.
+static inline int est_fs_col_chain(long long N1, int *c, int T) { return est_fs_col_chain25(N1, c, 0, est_fs_cap(N1, T)); }
 /*! The split N1 x N2 of the four-step. A power of two: 512 x 1024 at 2^19, and N1 = 4096 from
  *  2^20; threaded, N1 = N / 2048 up to 2^20, and then 4096. Any other N: both sides in
  *  [VFFT_K1FS_SIDE_MIN, VFFT_K1FS_SIDE_MAX], N1 with a column chain, and N2 not a length of
  *  the prime engine (il/rank1/k1_fourstep.h). On one thread: the longest row part N2 of at
  *  most EST_FS_ROW_MAX whose column chain has no radix above EST_FS_COL_RADIX_MAX.
  *  Otherwise, and threaded: the most balanced split; on a tie the larger N1 (threaded: the
- *  smaller). Returns 0 when there is no split. */
-static inline int est_fs_split(long long N, int threaded, int *N1, int *N2)
+ *  smaller). T is the thread count of the child, whose key decides the column chain
+ *  (est_fs_col_chain); the split is the threaded one where T > 1. Returns 0 when there is
+ *  no split. */
+static inline int est_fs_split(long long N, int T, int *N1, int *N2)
 {
+    const int threaded = T > 1;
     long long d, best = 0;
     int c[8], b1 = 0, b2 = 0, r1 = 0, r2 = 0;
     if (N < VFFT_K1FS_MIN_N || N > VFFT_K1FS_MAX_N) return 0;
@@ -1119,7 +1157,7 @@ static inline int est_fs_split(long long N, int threaded, int *N1, int *N2)
         const long long e = N / d, hi = d > e ? d : e;
         int nst, i, big = 0;
         if (N % d || e < VFFT_K1FS_SIDE_MIN || e > VFFT_K1FS_SIDE_MAX) continue;
-        if (!(nst = est_fs_col_chain(d, c)) || vfft_policy_prime_cell((int)e)) continue;
+        if (!(nst = est_fs_col_chain(d, c, T)) || vfft_policy_prime_cell((int)e)) continue;
         for (i = 0; i < nst; i++)
             if (c[i] > big) big = c[i];
         if (!threaded && e <= EST_FS_ROW_MAX && big <= EST_FS_COL_RADIX_MAX && e > r2)
@@ -1177,6 +1215,7 @@ static inline int est_fs_route_prime(const est_machine_t *m, long long N, int T,
 //! Defined in the same file.
 static inline int est__fs_child_prime(const est_machine_t *m, int N1, int N2, int T, char *fs, size_t cap,
                                       char *why, size_t whylen);
+static inline int est__fs_prime_split(long long N, int T, int *a, int *b, int *j);
 
 /*! Writes the tokens of the row of a 1D complex plan, in the order of vw2_oop_rec_k1_il
  *  (il/wisdom/wisdom2_oop_il.h), each name with the prefix pfx. */
@@ -1234,7 +1273,7 @@ static inline int est_fs_far(const est_machine_t *m, long long N, int *N1, int *
     est_recipe_t row;
     char why[256];
     if (est_is_pow2(N) || (m->l3 > 0 && 16LL * N <= (long long)m->l3)) return 0;
-    if ((nst = est_fs_col_chain(*N1, c)))
+    if ((nst = est_fs_col_chain(*N1, c, 1)))
     {
         const int wl = est_fs_wl(m, c, nst, *N1, *N2);
         long long L = *N1;
@@ -1254,7 +1293,7 @@ static inline int est_fs_far(const est_machine_t *m, long long N, int *N1, int *
         long long L = d;
         int wl, cut = 0;
         if (N % d || e < VFFT_K1FS_SIDE_MIN || e > VFFT_K1FS_SIDE_MAX || e % 16 || vfft_policy_prime_cell((int)e)) continue;
-        if (!(nst = est_fs_col_chain25(d, c, 1))) continue;
+        if (!(nst = est_fs_col_chain25(d, c, 1, est_fs_cap(d, 1)))) continue;
         if (est_c2c(m, e, 0, 1, 1, &row, why, sizeof why) != 0 || row.k1_il_route != VFFT_K1_IL_ZTT) continue;
         for (i = 0, big = 0; i < nst; i++)
             if (c[i] > big) big = c[i];
@@ -1291,7 +1330,7 @@ static inline int est__fs_child(const est_machine_t *m, int N1, int N2, int T, i
     est_recipe_t row;
     est_sb_t s;
     int c[8], nst, wl;
-    nst = est_fs_col_chain25(N1, c, c25);
+    nst = est_fs_col_chain25(N1, c, c25, est_fs_cap(N1, T));
     if (!nst) return est_refuse(why, whylen, "the four-step %dx%d has no column chain at %d", N1, N2, N1);
     wl = est_fs_wl(m, c, nst, N1, N2);
     if (est_c2c(m, N2, 0, 1, 1, &row, why, whylen) != 0) return -1;
@@ -1355,14 +1394,14 @@ static inline int est_fs_route(const est_machine_t *m, long long N, int scr, int
                                char *why, size_t whylen)
 {
     int N1, N2, N1T, N2T, c25 = 0;
-    if (!est_fs_split(N, 0, &N1, &N2)) return est_refuse(why, whylen, "N = %lld has no four-step split", N);
+    if (!est_fs_split(N, 1, &N1, &N2)) return est_refuse(why, whylen, "N = %lld has no four-step split", N);
     if (T <= 1) c25 = est_fs_far(m, N, &N1, &N2);
     o->k1_il_route = VFFT_K1_IL_FS;
     o->il_R1 = N1;
     o->il_R2 = N2;
     o->il_kv = 0;
     if (T <= 1) return est__fs_child(m, N1, N2, 1, c25, o->fs, sizeof o->fs, why, whylen);
-    if (!est_fs_split(N, 1, &N1T, &N2T))
+    if (!est_fs_split(N, T, &N1T, &N2T))
         return est_refuse(why, whylen, "N = %lld has no four-step split for the threaded plan", N);
     o->il_mt = N1T;
     if (!scr && (m->l3 <= 0 || 16LL * N > (long long)m->l3) && N1T == 4096 && N2T % 16 == 0)
@@ -1410,19 +1449,19 @@ static inline int est_inner_fs(const est_machine_t *m, long long M, est_inner_t 
 {
     int c[2];
     /* The four-step with a prime side: an inner length with a prime factor above the chain
-     * radices, as N - 1 of Rader's method may be. The first split of its list is taken, with
-     * the child that est__fs_child_prime writes. */
+     * radices, as N - 1 of Rader's method may be. The split of est__fs_prime_split is taken,
+     * with the child that est__fs_child_prime writes. */
     if (vfft_k1fs_prime_composite((int)M) && vfft_k1fs_band_t((int)M, 1))
     {
-        int a[VFFT_K1FS_MAX_SPLITS], b[VFFT_K1FS_MAX_SPLITS];
-        if (vfft_k1fs_splits((int)M, a, b, VFFT_K1FS_MAX_SPLITS) < 1) return 0;
-        if (est__fs_child_prime(m, a[0], b[0], 1, fs, cap, why, whylen) != 0) return -1;
-        c[0] = a[0];
-        c[1] = b[0];
+        int a[VFFT_K1FS_MAX_SPLITS], b[VFFT_K1FS_MAX_SPLITS], j;
+        if (!est__fs_prime_split(M, 1, a, b, &j)) return 0;
+        if (est__fs_child_prime(m, a[j], b[j], 1, fs, cap, why, whylen) != 0) return -1;
+        c[0] = a[j];
+        c[1] = b[j];
         est_inner_set(in, "fs", c, 2, 0, 0);
         return 1;
     }
-    if (!vfft_k1fs_band((int)M) || !est_fs_split(M, 0, &c[0], &c[1])) return 0;
+    if (!vfft_k1fs_band((int)M) || !est_fs_split(M, 1, &c[0], &c[1])) return 0;
     if (est_fs_child(m, c[0], c[1], 1, fs, cap, why, whylen) != 0) return -1;
     est_inner_set(in, "fs", c, 2, 0, 0);
     return 1;
@@ -1515,7 +1554,7 @@ static inline int est_prime_route(const est_machine_t *m, long long N, int T, es
         if (est_ztt_len(Mr)) rader = 1;
         else if (est_lpf(Mr) <= 23 && N <= m->l1d / 16 && est_rader_inner_exists(Mr)) rader = 1;
         else if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N &&
-                 (est_fs_split(Mr, 0, &n1, &n2) || (vfft_k1fs_prime_composite((int)Mr) && vfft_k1fs_band_t((int)Mr, 1))))
+                 (est_fs_split(Mr, 1, &n1, &n2) || (vfft_k1fs_prime_composite((int)Mr) && vfft_k1fs_band_t((int)Mr, 1))))
             rader = 1; //! an N - 1 with a large prime factor splits with a prime side
     }
     if (rader)
@@ -1676,7 +1715,7 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
     {
         /* The four-step, in either placement: in place it pays for a copy of the plane, and
          * is still faster than the flat chain. */
-        if (vfft_k1fs_band((int)N) && est_fs_split(N, 0, &R1, &R2))
+        if (vfft_k1fs_band((int)N) && est_fs_split(N, 1, &R1, &R2))
             return est_fs_route(m, N, scr, T, o, why, whylen);
         //! The Bluestein that the create builds without a race (il/rank1/c2c_oop_create_il.h).
         if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N)

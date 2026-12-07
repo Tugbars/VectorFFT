@@ -261,6 +261,13 @@ typedef struct est_plan3d_s
 #endif
 #define EST_ND_R_ODDCT 0x800u
 #define EST_ND_R_ODDCT_ON (EST_ND_RULE_ODDCT ? EST_ND_R_ODDCT : 0u)
+/* KEY1: the column chain is written under the key of a 2D complex plan of one thread, where
+ * the door builds a chain as written only within est_chain_cap (il/estimate/estimate_il.h).
+ * est_plan_2d_rt sets it for a plan of one thread (a 2D request on one thread, the copies of
+ * a batch, the plane child of a plan of rank 3 and above); est_plan_rax_real for the column
+ * of the real axis. It is not a rule of speed: every choice of est__col_chain_r is made
+ * among the chains within that bound. */
+#define EST_ND_R_KEY1 0x1000u
 //! The rules that are on in this build.
 #define EST_ND_2D_RULES ((EST_ND_2D_RULE_ORDER ? EST_ND_2D_R_ORDER : 0u) | (EST_ND_2D_RULE_CSK ? EST_ND_2D_R_CSK : 0u) | \
                          (EST_ND_2D_RULE_ROWS ? EST_ND_2D_R_ROWS : 0u) | (EST_ND_2D_RULE_TURN ? EST_ND_2D_R_TURN : 0u) | \
@@ -439,14 +446,31 @@ typedef struct
     int len[VFFT_IL2D_POOL_MAX];
     int n;
 } est_pool_t;
-//! Lists them. A chain with a radix whose direct kernel spills is left out while another exists.
-static inline void est__pool(int N, est_pool_t *P)
+/*! Lists those of at most maxst stages: the chains that the door builds as written under the
+ *  key of the row (est_chain_cap). A chain with a radix whose direct kernel spills is left out
+ *  while another of them exists. That is a preference among the chains that the door builds,
+ *  and never leaves none: the column kernels of 21, 25 and 27 are the factored ones (n1c_ct
+ *  and t2c_ct in il/rank1/il2p.h), not the direct kernel. */
+static inline void est__pool_cap(int N, int maxst, est_pool_t *P)
 {
     int cur[8], dropped = 0, i, j, k = 0, bad;
     P->n = 0;
     memset(cur, 0, sizeof cur);
     if (N >= 2)
         _il2d_enum_rec(N, 0, cur, P->c, P->len, &P->n, &dropped);
+    //! The bound of the key.
+    for (i = 0; i < P->n; i++)
+    {
+        if (P->len[i] > maxst) continue;
+        if (k != i)
+        {
+            memcpy(P->c[k], P->c[i], sizeof P->c[k]);
+            P->len[k] = P->len[i];
+        }
+        k++;
+    }
+    P->n = k;
+    k = 0;
     //! No chain with a radix that spills (21, 25, 27, ..) while another chain exists.
     for (i = 0; i < P->n; i++)
     {
@@ -463,6 +487,8 @@ static inline void est__pool(int N, est_pool_t *P)
     if (k)
         P->n = k;
 }
+//! The same with no bound: a column whose key is not under the rule of the door.
+static inline void est__pool(int N, est_pool_t *P) { est__pool_cap(N, VFFT_IL2D_CHAIN_MAX, P); }
 //! Tells whether a chain is in the list.
 static inline int est__in_pool(const est_pool_t *P, const int *R, int nst)
 {
@@ -862,7 +888,11 @@ static inline int est__pick_smooth_wide(const est_machine_t *m, int N, long long
  *  EST_ND_VEC_FILLS_LINE). On a pass that runs on one thread (EST_ND_R_LMONE), where the
  *  check reads the plane, one stage is taken while it fills no set, whatever the size of
  *  the plane: it is one pass over the plane, where a chain is two or more. On several
- *  threads two stages are faster, so one stage is the form of one thread only. */
+ *  threads two stages are faster, so one stage is the form of one thread only.
+ *
+ *  A chain written under the key of a 2D complex plan of one thread (EST_ND_R_KEY1): every
+ *  choice above is made among the chains that the door builds as written there
+ *  (est_chain_cap). */
 static inline int est__col_chain_r(const est_machine_t *m, int N, long long w, int nat, int sets, unsigned rules, int *R)
 {
     const int lm = nat && (rules & EST_ND_R_LMSET) != 0;
@@ -870,7 +900,7 @@ static inline int est__col_chain_r(const est_machine_t *m, int N, long long w, i
     const int lm1 = lm && filt && (rules & EST_ND_R_LMONE) != 0;
     est_pool_t P, Q;
     int k, i, pre[1] = { 0 }, one = 0;
-    est__pool(N, &P);
+    est__pool_cap(N, (rules & EST_ND_R_KEY1) ? est_chain_cap(N, 1) : VFFT_IL2D_CHAIN_MAX, &P);
     if (P.n == 0)
         return 0;
     //! A Rader prime: every candidate is p, and then a chain of N / p (il/rank2/il2d_cols.h).
@@ -1129,6 +1159,44 @@ static inline int est__fs_role_rows(const est_machine_t *m, int N, int placement
     vfft_child_store_free(S);
     return 0;
 }
+/*! The column chain of the 2D child of a four-step with a prime side at N1 columns, under the
+ *  key of the child at T threads, into c (room for 8 stages). A column with a Rader prime p
+ *  (vfft_policy_il2d_rader_prime) starts with the stage p, and then a chain of N1 / p. Such a
+ *  column is a length for the prime engine, which the door's rule on long chains does not
+ *  reach (vfft_policy_il2d_colclass): its bound, est_fs_cap at N1, is the reach of the lists,
+ *  VFFT_IL2D_CHAIN_REACH, for the chain of N1 / p. Any other column takes est_fs_col_chain,
+ *  within the door's bound under the key of the child. Returns the count of stages; 0 when
+ *  there is no chain. */
+static inline int est__fs_prime_col_chain(int N1, int T, int *c)
+{
+    const int p = vfft_policy_il2d_rader_prime(N1);
+    int k;
+    if (!p)
+        return est_fs_col_chain(N1, c, T);
+    c[0] = p;
+    if (N1 / p == 1)
+        return 1;
+    k = est_fs_col_chain25(N1 / p, c + 1, 0, est_fs_cap(N1, T));
+    return k ? 1 + k : 0;
+}
+/*! The split of a four-step with a prime side at N, for its child at T threads, into a[*j] x
+ *  b[*j]. The door takes from a row any split of its list (vfft_k1fs_splits: the most
+ *  balanced first; on a tie the smaller column side), and builds the child of that row as
+ *  written only where its column chain is within the door's bound under the key of the child
+ *  (_il2d_chain_cap in il/rank2/il2d_tier.h). So the split is the first of the list whose
+ *  column side has such a chain (est__fs_prime_col_chain). With none, it is the first of the
+ *  list, whose child then names the reason. Returns the count of splits in the list; 0 when it
+ *  is empty. */
+static inline int est__fs_prime_split(long long N, int T, int *a, int *b, int *j)
+{
+    int c[8];
+    const int ns = vfft_k1fs_splits((int)N, a, b, VFFT_K1FS_MAX_SPLITS);
+    for (*j = 0; *j < ns; ++*j)
+        if (est__fs_prime_col_chain(a[*j], T, c))
+            return ns;
+    *j = 0;
+    return ns;
+}
 /*! Writes the 2D child of a four-step with a prime side at N1 x N2 into fs, as the note above
  *  describes. T is the thread count of the plan. Returns 0, or -1 with the reason. */
 static inline int est__fs_child_prime(const est_machine_t *m, int N1, int N2, int T, char *fs, size_t cap,
@@ -1136,28 +1204,20 @@ static inline int est__fs_child_prime(const est_machine_t *m, int N1, int N2, in
 {
     est_col_t col;
     est_sb_t s;
-    int c[8], nst = 0, wl, i, odd = 0, multi = 0;
+    int c[8], nst, wl, i, odd = 0, multi = 0;
     const int p = vfft_policy_il2d_rader_prime(N1);
     memset(&col, 0, sizeof col);
+    if (!(nst = est__fs_prime_col_chain(N1, T, c)))
+        return p ? est_refuse(why, whylen, "the four-step %dx%d: no column chain at %d after the Rader stage %d", N1,
+                              N2, N1 / p, p)
+                 : est_refuse(why, whylen, "the four-step %dx%d has no column chain at %d", N1, N2, N1);
     if (p)
     {
-        c[0] = p;
-        nst = 1;
-        if (N1 / p > 1)
-        {
-            const int k = est_fs_col_chain(N1 / p, c + 1);
-            if (!k)
-                return est_refuse(why, whylen, "the four-step %dx%d: no column chain at %d after the Rader stage %d",
-                                  N1, N2, N1 / p, p);
-            nst += k;
-        }
         col.N = N1;
         col.w = N2;
         if (est__rader(&col, p) != 0 || col.rd_n < 1)
             return est_refuse(why, whylen, "the four-step %dx%d: no Rader inner at %d", N1, N2, p - 1);
     }
-    else if (!(nst = est_fs_col_chain(N1, c)))
-        return est_refuse(why, whylen, "the four-step %dx%d has no column chain at %d", N1, N2, N1);
     wl = p ? 0 : est_fs_wl(m, c, nst, N1, N2);
     est_sb_init(&s, fs, cap);
     est_sb_add(&s, "fs_chain=");
@@ -1195,26 +1255,26 @@ static inline int est__fs_child_prime(const est_machine_t *m, int N1, int N2, in
     return 0;
 }
 /*! The recipe of the four-step with a prime side (the third test of est_c2c). The split is
- *  the first of the list (vfft_k1fs_splits: the most balanced; on a tie the smaller column side).
- *  The splits of one length differ little, against the large gain over the plan of the
- *  whole length. The same split is taken at every T (il_mt at T > 1), with the child at the
- *  T of the plan. o is written only when the child can be written. */
+ *  that of est__fs_prime_split for the child at the T of the plan. The splits of one length
+ *  differ little, against the large gain over the plan of the whole length. The same split is
+ *  taken at every T (il_mt at T > 1), with the child at the T of the plan. o is written only
+ *  when the child can be written. */
 static inline int est_fs_route_prime(const est_machine_t *m, long long N, int T, est_recipe_t *o, char *why,
                                      size_t whylen)
 {
-    int a[VFFT_K1FS_MAX_SPLITS], b[VFFT_K1FS_MAX_SPLITS];
+    int a[VFFT_K1FS_MAX_SPLITS], b[VFFT_K1FS_MAX_SPLITS], j;
+    const int Tc = T > 1 ? T : 1;
     est_recipe_t r;
-    const int ns = vfft_k1fs_splits((int)N, a, b, VFFT_K1FS_MAX_SPLITS);
-    if (ns < 1)
+    if (!est__fs_prime_split(N, Tc, a, b, &j))
         return est_refuse(why, whylen, "N = %lld has no four-step split with a prime side", N);
     memset(&r, 0, sizeof r);
     r.k1_il_route = VFFT_K1_IL_FS;
-    r.il_R1 = a[0];
-    r.il_R2 = b[0];
+    r.il_R1 = a[j];
+    r.il_R2 = b[j];
     r.il_kv = 0;
     if (T > 1)
-        r.il_mt = a[0];
-    if (est__fs_child_prime(m, a[0], b[0], T > 1 ? T : 1, r.fs, sizeof r.fs, why, whylen))
+        r.il_mt = a[j];
+    if (est__fs_child_prime(m, a[j], b[j], Tc, r.fs, sizeof r.fs, why, whylen))
         return -1;
     *o = r;
     return 0;
@@ -1588,11 +1648,24 @@ static inline int est__leaf_staged(const est_machine_t *m, const est_plan2d_t *p
         return 0;
     return (long long)Rl * (low < way ? low : way) > est__l1_ways(m) * way;
 }
+/*! The natural column pass of N1 over rows of N2 of a 2D complex plan (est_col_plan_r), with
+ *  one stage over rows of the 1D prime engine where the list has it. rules as
+ *  est__col_chain_r takes them. Returns 0, or -1 with the reason. */
+static inline int est__col_2d(const est_machine_t *m, int N1, int N2, unsigned rules, est_col_t *c, char *why,
+                              size_t whylen)
+{
+    if (est_col_plan_r(m, N1, N2, 1, rules, c, why, whylen))
+        return -1;
+    if (vfft_policy_prime_cell(N2)) //! rows of the 1D prime engine
+        est__col_single_under_prime_rows(c);
+    return 0;
+}
 /*! The 2D complex plan of N1 x N2, in natural order, for one thread, with the rules given
  *  (EST_ND_2D_R_*; 0: none of them), for a create at T threads: the child plans are those
  *  that the create builds at T (the plan of N1 of the turned walk only where the policy
- *  offers that walk at T, vfft_policy_il2d_turn_races). Returns 0 with *out filled, or -1
- *  with the reason. Pure. */
+ *  offers that walk at T, vfft_policy_il2d_turn_races). The row of the plan has the key of a
+ *  2D complex plan at T, so on one thread its chain is within the door's bound
+ *  (EST_ND_R_KEY1). Returns 0 with *out filled, or -1 with the reason. Pure. */
 static inline int est_plan_2d_rt(const est_machine_t *m, int N1, int N2, unsigned rules, int T, est_plan2d_t *out,
                                  char *why, size_t whylen)
 {
@@ -1613,10 +1686,8 @@ static inline int est_plan_2d_rt(const est_machine_t *m, int N1, int N2, unsigne
         return est_refuse(why, whylen, "%dx%d: its rows at the last axis N = %d have no 1D engine: %s", N1, N2, N2, rowno);
     out->N1 = N1;
     out->N2 = N2;
-    if (est_col_plan_r(m, N1, N2, 1, rules, &out->col, why, whylen))
+    if (est__col_2d(m, N1, N2, rules | (T <= 1 ? EST_ND_R_KEY1 : 0u), &out->col, why, whylen))
         return -1;
-    if (vfft_policy_prime_cell(N2))                           //! rows of the 1D prime engine
-        est__col_single_under_prime_rows(&out->col);
     mono = vfft_k1_mono_ilc_fn(N1, 0) && vfft_k1_mono_ilc_fn(N1, 1);
     n1ccs = vfft_il_rowt_fn(N2, 0) && vfft_il_rowt_fn(N2, 1); //! the kernel of the turned walk
     out->has_turn = out->col.blu <= 0 && n1ccs && vfft_policy_il2d_turn_races(N1, N2, T);
@@ -1981,7 +2052,9 @@ static inline int est_plan_3d_r(const est_machine_t *m, int N1, int N2, int N3, 
     out->N1 = N1;
     out->N2 = N2;
     out->N3 = N3;
-    //! The plane child: no rule of the 2D plan of one thread, except WIDE (est__wide_fit).
+    /* The plane child: no rule of the 2D plan of one thread, except WIDE (est__wide_fit). The
+     * create builds it with a key of one thread at every T of the volume (il/rank3/fftnd_il.h),
+     * so its chain is within the door's bound (EST_ND_R_KEY1, from est_plan_2d_r). */
     if (est_plan_2d_r(m, N2, N3, EST_ND_R_WIDE_ON | oddct, &out->plane, why, whylen))
         return -1;
     out->plane.col.wl = est_wl_2d(m, &out->plane.col, N3, out->plane.csk, out->plane.turn, EST_ND_3D_PLANE_DIV);
@@ -1993,7 +2066,11 @@ static inline int est_plan_3d_r(const est_machine_t *m, int N1, int N2, int N3, 
     out->s = est__flat_plane(m, N1, N2, N3, &out->plane) ? 2 : 1;
     if (out->s == 2)
     {
-        out->col1 = out->plane.col;
+        /* The flat structure runs axis 1 itself, under the key of axis 1 of the plan of rank 3,
+         * which the door's bound on the chains of a 2D complex plan does not reach
+         * (_il2d_chain_cap): the column pass of the plane plan, planned without that bound. */
+        if (est__col_2d(m, N2, N3, EST_ND_R_WIDE_ON | oddct, &out->col1, why, whylen))
+            return -1;
         out->col1.wl = 0;
     }
     out->nf = est_nf_3d(m, &out->col, N2, N3, &out->nsw);
@@ -2128,29 +2205,40 @@ static inline void est__colkey(vw2_ilcol_key_t *ck, int rank, int n0, int n1, in
  *  chain; then forms or bluforms, rd and rdw, and tpc, as the creates record them
  *  (il/rank2/il2d_tier.h). ro < 0: not written (rank 3). wlw = 0: wl and tf are not written
  *  (the strips of rank 3: the create records the band only where the walk by cycles won,
- *  il/rank3/fftnd_il.h). Returns 0, or -1. */
-static inline int est__put_col(vw2_store_t *st, const vw2_ilcol_key_t *ck, const est_col_t *c, int ro, int wlw)
+ *  il/rank3/fftnd_il.h). A chain that the door would not build as written under ck
+ *  (_il2d_chain_cap, il/rank2/il2d_tier.h) is not written: the create would race it. Returns
+ *  0, or -1 with the reason. */
+static inline int est__put_col(vw2_store_t *st, const vw2_ilcol_key_t *ck, const est_col_t *c, int ro, int wlw,
+                               char *why, size_t whylen)
 {
     char b[64];
     est_sb_t s;
+    int cap;
+    if (c->blu <= 0 && c->nst > (cap = _il2d_chain_cap(ck, c->N)))
+        return est_refuse(why, whylen, "the column chain at %d has %d stages, where the door builds at most %d as "
+                          "written under the key of rank %d, axis %d, T = %d: the create would race it", c->N, c->nst,
+                          cap, ck->rank, ck->axis, ck->nthreads);
     if (vw2_ilcol_chain_bank(st, ck, c->R, c->nst, wlw ? c->wl : -1, wlw ? c->wl > 0 : -1, ro, -1, -1, c->blu, 0.0) !=
         VW2_OK)
-        return -1;
+        goto refused;
     if (c->forms[0] && !vw2_ilcol_forms_bank_base(st, ck, c->blu > 0 ? "bluforms" : "forms", c->forms))
-        return -1;
+        goto refused;
     if (c->rd_n > 0)
     {
         est_sb_init(&s, b, sizeof b);
         est_sb_chain(&s, c->rd, c->rd_n);
         if (s.len >= sizeof b || !vw2_ilcol_forms_bank_base(st, ck, "rd", b))
-            return -1;
+            goto refused;
         snprintf(b, sizeof b, "%d", c->rdw);
         if (!vw2_ilcol_forms_bank_base(st, ck, "rdw", b))
-            return -1;
+            goto refused;
     }
     if (c->tpc >= 0 && vw2_ilcol_tok_seti(st, ck, "tpc", c->tpc) != VW2_OK)
-        return -1;
+        goto refused;
     return 0;
+refused:
+    return est_refuse(why, whylen, "the column pass at %d (rank %d, axis %d) was refused by the store's writers", c->N,
+                      ck->rank, ck->axis);
 }
 /*! Puts a 1D child plan on the row of its parent at key, under the prefix pre. Its rows are
  *  written by est_put_rows into a store of their own, and moved with vfft_child_row_update
@@ -2194,7 +2282,9 @@ static inline int est_put_rows_2d(vw2_store_t *st, const est_plan2d_t *p, char *
     vw2_key_t key;
     est__colkey(&ck, 2, p->N1, p->N2, 0);
     ck.nthreads = p->T > 1 ? p->T : 1;
-    if (est__put_col(st, &ck, &p->col, p->ro, 1) || vw2_ilcol_tok_seti(st, &ck, "sw", p->sw) != VW2_OK ||
+    if (est__put_col(st, &ck, &p->col, p->ro, 1, why, whylen))
+        return -1;
+    if (vw2_ilcol_tok_seti(st, &ck, "sw", p->sw) != VW2_OK ||
         vw2_ilcol_tok_seti(st, &ck, "rbk", p->rbk) != VW2_OK || vw2_ilcol_tok_seti(st, &ck, "turn", p->turn) != VW2_OK ||
         vw2_ilcol_tok_seti(st, &ck, "csk", p->csk) != VW2_OK)
         return est_refuse(why, whylen, "the %dx%d row was refused by the store's writers", p->N1, p->N2);
@@ -2235,8 +2325,9 @@ static inline int est_put_rows_3d(vw2_store_t *st, const est_plan3d_t *p, char *
     int ok;
     est__colkey(&ck, 3, p->N1, p->N2, p->N3);
     ck.nthreads = p->T > 1 ? p->T : 1;
-    if (est__put_col(st, &ck, &p->col, -1, p->nf != 2) || vw2_ilcol_tok_seti(st, &ck, "s", p->s) != VW2_OK ||
-        vw2_ilcol_tok_seti(st, &ck, "nf", p->nf) != VW2_OK ||
+    if (est__put_col(st, &ck, &p->col, -1, p->nf != 2, why, whylen))
+        return -1;
+    if (vw2_ilcol_tok_seti(st, &ck, "s", p->s) != VW2_OK || vw2_ilcol_tok_seti(st, &ck, "nf", p->nf) != VW2_OK ||
         (p->nf == 2 && vw2_ilcol_tok_seti(st, &ck, "nsw", p->nsw) != VW2_OK))
         return est_refuse(why, whylen, "the %dx%dx%d row was refused by the store's writers", p->N1, p->N2, p->N3);
     if (p->T > 1 &&
@@ -2250,9 +2341,8 @@ static inline int est_put_rows_3d(vw2_store_t *st, const est_plan3d_t *p, char *
     {
         vw2_ilcol_key_t ck1 = ck;
         ck1.axis = 1;
-        if (est__put_col(st, &ck1, &p->col1, -1, 0))
-            return est_refuse(why, whylen, "the %dx%dx%d row's axis 1 was refused by the store's writers", p->N1, p->N2,
-                              p->N3);
+        if (est__put_col(st, &ck1, &p->col1, -1, 0, why, whylen))
+            return -1;
         if (est__put_child(st, &key, "rp_", &p->plane.rp, p->N3, VFFT_PLACEMENT_IN, why, whylen))
             return -1;
         if (p->col.tpc == 1 && est__put_child(st, &key, "tpc_", &p->tpcp, p->N1, VFFT_PLACEMENT_IN, why, whylen))
@@ -2548,8 +2638,9 @@ static inline int est_put_rows_rn(vw2_store_t *st, const est_planrn_t *p, char *
     est_shape_text(p->n, p->rank, 0, sh, sizeof sh);
     est__colkey_rn(&ck, p->rank, p->n);
     ck.nthreads = p->T > 1 ? p->T : 1;
-    if (est__put_col(st, &ck, &p->col, -1, p->nf != 2) || vw2_ilcol_tok_seti(st, &ck, "s", 1) != VW2_OK ||
-        vw2_ilcol_tok_seti(st, &ck, "nf", p->nf) != VW2_OK ||
+    if (est__put_col(st, &ck, &p->col, -1, p->nf != 2, why, whylen))
+        return -1;
+    if (vw2_ilcol_tok_seti(st, &ck, "s", 1) != VW2_OK || vw2_ilcol_tok_seti(st, &ck, "nf", p->nf) != VW2_OK ||
         (p->nf == 2 && vw2_ilcol_tok_seti(st, &ck, "nsw", p->nsw) != VW2_OK))
         return est_refuse(why, whylen, "the %s row was refused by the store's writers", sh);
     if (p->T > 1 &&

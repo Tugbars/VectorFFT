@@ -519,7 +519,7 @@ static inline int est_real(const est_machine_t *m, long long N, int c2r, int ip,
     if (est_is_pow2(N / 2) && N / 2 >= (1LL << 19))
     {
         int n1, n2;
-        if (!est_fs_split(N / 2, T > 1, &n1, &n2) || n1 % EST_ZFSR_TB || n2 % (2 * EST_ZFSR_TB))
+        if (!est_fs_split(N / 2, T, &n1, &n2) || n1 % EST_ZFSR_TB || n2 % (2 * EST_ZFSR_TB))
             return est_refuse(why, whylen, "real N = %lld: no zfsr split at T = %d (sketch 6)", N, T);
         snprintf(o->eng, sizeof o->eng, "zfsr");
         o->zfsr.n1 = n1;
@@ -1064,10 +1064,10 @@ static inline int est__preflight_real(const est_real_recipe_t *rc, const est_req
             if (rc->zrb.M < vfft_zrb_min_m(N))
                 return est_refuse(why, whylen, "zrb's M=%d is below (3N-1)/2 = %d at N=%d (zrb.h:59,87)", rc->zrb.M,
                                   vfft_zrb_min_m(N), N);
-            if (est__fs_preflight(rc->c.fs, n1, n2, why, whylen))
+            if (est__fs_preflight(rc->c.fs, n1, n2, 1, why, whylen))
                 return -1;
             //! The row of T holds the child of the inner plan at T (est__real_zr2c_prime_fs_t).
-            return (est__T(rq) > 1 && rc->c.fs_t[0]) ? est__fs_preflight(rc->c.fs_t, n1, n2, why, whylen) : 0;
+            return (est__T(rq) > 1 && rc->c.fs_t[0]) ? est__fs_preflight(rc->c.fs_t, n1, n2, est__T(rq), why, whylen) : 0;
         }
         h = _zrb_build_plan(c1, N, rc->zrb.M, &d); //! defined in il/real/odd_build.h
         break;
@@ -1078,7 +1078,7 @@ static inline int est__preflight_real(const est_real_recipe_t *rc, const est_req
             rc->zfsr.n2 % (2 * VFFT_ZFSR_TB))
             return est_refuse(why, whylen, "zfsr split %dx%d is outside the real four-step's band or law", rc->zfsr.n1,
                               rc->zfsr.n2);
-        return est__fs_preflight(rc->c.fs, rc->zfsr.n1, rc->zfsr.n2, why, whylen);
+        return est__fs_preflight(rc->c.fs, rc->zfsr.n1, rc->zfsr.n2, est__T(rq), why, whylen); //! the child at T
     case EST_ENG_ZR2C:
     {
         //! The steps of the create from a row (_zr2c_replay), up to the real plan.
@@ -1101,11 +1101,12 @@ static inline int est__preflight_real(const est_real_recipe_t *rc, const est_req
                 return est_refuse(why, whylen, "zr2c prime child at %d: its four-step inner %dx%d is not a %s inner of a "
                                   "prime cell (il_prime.h:249, 299-318)", N / 2, n1, n2,
                                   ch->prime.method == 1 ? "Rader" : "Bluestein");
-            if (est__fs_preflight(ch->fs, n1, n2, why, whylen))
+            //! The four-step child is at T; the four-step inner plan of the prime engine, at 1.
+            if (est__fs_preflight(ch->fs, n1, n2, ch->k1_il_route == VFFT_K1_IL_FS ? est__T(rq) : 1, why, whylen))
                 return -1;
             //! The row of T holds the four-step child of a child by the prime engine at T.
             return (ch->k1_il_route == VFFT_K1_IL_PRIME && est__T(rq) > 1 && ch->fs_t[0])
-                       ? est__fs_preflight(ch->fs_t, n1, n2, why, whylen) : 0;
+                       ? est__fs_preflight(ch->fs_t, n1, n2, est__T(rq), why, whylen) : 0;
         }
         if (ch->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N / 2))
             return est_refuse(why, whylen, "zr2c prime child at %d is not a prime cell", N / 2);

@@ -358,8 +358,12 @@ static inline int vfft_policy_il2d_blocks_race(int N1, long long N2, int T)
  * set of the L1 data cache. The buffers of the natural pass stand at a padded row pitch
  * (VFFT_IL2D_NAT_PITCH, il/rank2/il2d_col.h), which removes that crowding, and with it the
  * case for the long chains: the rule depends on that pitch. A chain of one stage always
- * takes part. Powers of two, lengths for the prime engine, real plans, 3D plans and
- * lane-major batches are not under the rule.
+ * takes part. Powers of two and lengths for the prime engine are not under the rule. It holds
+ * under the key of a 2D complex plan, which every plan built as one has: the plan of a 2D
+ * request and the copies of a batch of them, the plane child of a plan of rank 3 and above,
+ * the column of the real axis of a 2D real plan, and the 2D child of the four-step
+ * (_il2d_chain_cap in il/rank2/il2d_tier.h). The columns of a real plan, the axes of a plan
+ * of rank 3 and above, and lane-major batches have keys of their own, and are not under it.
  *
  * @param N1      the column length
  * @param T       the thread count

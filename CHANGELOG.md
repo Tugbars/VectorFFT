@@ -152,6 +152,12 @@ version can change how a function behaves, so compile your program again with ea
   runs the rows on one thread, such as 6 x 6 or 64 x 32: the plan returned by the create
   that measured them ran the rows on every thread. The plan saved in the wisdom was right,
   so later creates were not affected.
+- With `VFFT_FLAG_ESTIMATE`, `vfft_create()` timed candidates, for up to tens of seconds, and
+  then refused some transforms whose plan runs a long chain of factors over a column: 1D
+  complex transforms such as 220,555, 400,000 or 769,600 points, 2D complex transforms such as
+  625 x 64, 3D transforms such as 10 x 525 x 420 on several threads, and, on processors with a
+  32 KB L1 data cache, 2D and 3D transforms with sides such as 162, 270, 378 or 729. They are
+  now planned without timing anything.
 
 ## 0.9.0 beta (2026-11-25)
 

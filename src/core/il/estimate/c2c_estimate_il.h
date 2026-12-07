@@ -193,13 +193,15 @@ static inline int est__fs_row_recipe(const char *fs, est_recipe_t *rr)
 /*! The trial build of the child of a four-step. The child cannot be built without its nested
  *  create, but its two plans can be checked without one. The column chain of the 2D child,
  *  fs_chain, has to multiply to N1 and to resolve with the resolver of the 2D plans; else
- *  the 2D create races its column chains, or a Bluestein column (il/rank2/il2d_tier.h). Its
- *  row plan at N2 has to pass this trial build as the plan that it is: in place, in natural
- *  order, on one thread (il/rank1/k1_fourstep.h). Returns 0, or -1 with the reason. */
-static inline int est__fs_preflight(const char *fs, int n1, int n2, char *why, size_t whylen)
+ *  the 2D create races its column chains, or a Bluestein column (il/rank2/il2d_tier.h); and
+ *  it has no more stages than the door builds as written under the key of the child, whose
+ *  thread count is T (est_chain_cap). Its row plan at N2 has to pass this trial build as the
+ *  plan that it is: in place, in natural order, on one thread (il/rank1/k1_fourstep.h).
+ *  Returns 0, or -1 with the reason. */
+static inline int est__fs_preflight(const char *fs, int n1, int n2, int T, char *why, size_t whylen)
 {
     char v[96];
-    int R[8], m;
+    int R[8], m, cap;
     vfft_il2p_fn ff[8], fb[8];
     est_recipe_t rr;
     est_request_t q2;
@@ -210,6 +212,10 @@ static inline int est__fs_preflight(const char *fs, int n1, int n2, char *why, s
         return est_refuse(why, whylen, "the four-step's column chain fs_chain=%s does not resolve at N1 = %d "
                           "(il2d_cols.h:93-113): the 2D tier would race its column",
                           est__fs_get(fs, "fs_chain", v, sizeof v) ? v : "?", n1);
+    if (m > (cap = est_chain_cap(n1, T)))
+        return est_refuse(why, whylen, "the four-step's column chain fs_chain=%s has %d stages at N1 = %d, where the "
+                          "door builds at most %d as written under the key of the child at T = %d: the 2D tier would "
+                          "race its column", v, m, n1, cap, T);
     /* A chain with an odd radix is built from its row only when the row holds the result of
      * its race against a Bluestein column (fs_blu=0: the chain won); else the 2D create runs
      * that race (il/rank2/il2d_tier.h). A stage with several column forms is built from the
@@ -388,7 +394,7 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
                 wl > 32 || n1 % (R0 * wl) || !_il2d_resolve(rc->il_zt, sbn, ff, fb))
                 return est_refuse(why, whylen, "the super-band chain does not fit the split %dx%d", n1, n2);
         }
-        return est__fs_preflight(rc->fs, n1, n2, why, whylen);
+        return est__fs_preflight(rc->fs, n1, n2, T, why, whylen); //! the child at T (est_fs_route)
     }
     case VFFT_K1_IL_PRIME:
     {
@@ -413,10 +419,10 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
             if (!est__prime_inner_len_ok(N, rc->prime.method, (long)n1 * n2))
                 return est_refuse(why, whylen, "the four-step inner %dx%d is not a %s length at N = %d", n1, n2,
                                   rc->prime.method == 1 ? "Rader" : "Bluestein", N);
-            if (est__fs_preflight(rc->fs, n1, n2, why, whylen))
+            if (est__fs_preflight(rc->fs, n1, n2, 1, why, whylen))
                 return -1;
             //! At T > 1 also the child at T, which the row of T holds.
-            return T > 1 ? est__fs_preflight(rc->fs_t, n1, n2, why, whylen) : 0;
+            return T > 1 ? est__fs_preflight(rc->fs_t, n1, n2, T, why, whylen) : 0;
         }
         p = _ilprime_build_with(N, rc->prime.method == 1, &d);
         if (!p)

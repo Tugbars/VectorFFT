@@ -507,7 +507,8 @@ static inline int est_plan_rax_real(const est_machine_t *m, struct est_plan2dr_s
     est_request_t rq;
     if (p->c2r || p->ip || p->T > 1 || p->N1 < 4 || (p->N1 & 1) || !(p->N2 & 1))
         return est_refuse(why, whylen, "the real axis on N1 serves R2C out of place on one thread, even N1 >= 4, odd N2");
-    if (est_col_plan(m, p->N1 / 2, p->N2, 0, &p->rax_col, why, whylen))
+    //! Its key is that of a 2D complex plan of one thread (EST_ND_R_KEY1).
+    if (est_col_plan_r(m, p->N1 / 2, p->N2, 0, EST_ND_R_KEY1, &p->rax_col, why, whylen))
         return -1;
     /* The column at M has the key of a complex plan (il/rank2/il2d_real_axis.h: rank 2,
      * scrambled order, one thread), and its create offers the turned prime pass. So a
@@ -645,10 +646,10 @@ static inline int est_put_rows_2d_real(vw2_store_t *st, const est_plan2dr_t *p, 
         rk.rank = 2; rk.n0 = N1 / 2; rk.n1 = N2; rk.ord = VW2_ORD_SCR; rk.nthreads = 1;
         if (!(S = vfft_child_store_new()))
             return est_refuse(why, whylen, "out of memory");
-        if (est__put_col(&S->vw2, &rk, &p->rax_col, -1, 0))
+        if (est__put_col(&S->vw2, &rk, &p->rax_col, -1, 0, why, whylen))
         {
             vfft_child_store_free(S);
-            return est_refuse(why, whylen, "the real axis's column chain at %d was refused by the store's writers", N1 / 2);
+            return -1;
         }
         //! The 1D plan of the turned prime pass, on the row of the column itself (_il2d_tpc_build).
         if (p->rax_col.tpc == 1)
@@ -984,8 +985,8 @@ static inline int est_put_rows_3d_real(vw2_store_t *st, const est_plan3dr_t *p, 
     {
         est_col_t c0 = p->col;
         c0.tpc = -1;
-        if (est__put_col(st, &ck, &c0, -1, 0))
-            goto refused;
+        if (est__put_col(st, &ck, &c0, -1, 0, why, whylen))
+            return -1;
         if (p->col.tpc >= 0)
             EST_TOKI("tpc", p->col.tpc);
     }
@@ -1007,8 +1008,8 @@ static inline int est_put_rows_3d_real(vw2_store_t *st, const est_plan3dr_t *p, 
     {
         vw2_ilcol_key_t ck1 = ck;
         ck1.axis = 1;
-        if (est__put_col(st, &ck1, &p->col1, -1, 0))
-            goto refused;
+        if (est__put_col(st, &ck1, &p->col1, -1, 0, why, whylen))
+            return -1;
     }
     if (!(S = vfft_child_store_new()))
         return est_refuse(why, whylen, "out of memory");
