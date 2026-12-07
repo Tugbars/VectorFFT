@@ -741,6 +741,120 @@ static void _il2d_tpc_mt_phase(const vfft_ilcol_t *c, const vfft_real *src, vfft
     }
     thread_pool_run(T, _il2d_tpc_mt_tramp, a, sizeof a[0]); //! the caller runs a[0]
 }
+/*! Tells whether a column chain runs in natural order through the map of its last stage (the
+ *  field nat of the descriptor): where the pass is to leave the axis in natural order
+ *  (nat_req), on a chain of two stages or more, and not on a Bluestein, which leaves the axis
+ *  natural by construction. The build of the column pass and that of a candidate chain set nat
+ *  by it (_il2d_col_build, _il2d_chainst_build), and the estimate asks it of its recipe
+ *  (il/estimate/real_estimate_nd_il.h). */
+static inline int _il2d_col_nat_chain(int nat_req, int blu, int nst)
+{
+    return nat_req && !blu && nst >= 2;
+}
+/*! The facts of a column pass that decide how its threaded pass runs (_il2d_cols_mt_desc): the
+ *  threaded form and the chain. A built descriptor gives them (_il2d_cols_form_of); the
+ *  estimate gives them from its recipe, before anything is built
+ *  (il/estimate/real_estimate_nd_il.h). Both then ask _il2d_cols_mt_kind the same question. */
+typedef struct
+{
+    int natarm; //!< the threaded form: 0 plain, 1 the strips, 2 the tile
+    int nat;    //!< a natural chain (_il2d_col_nat_chain)
+    int nst;    //!< the stages of the chain
+    int R0, Rl; //!< its first and its last radix
+    int tile;   //!< the tile can run the chain (_il2d_col_tile_serves)
+    int blu;    //!< a Bluestein axis
+    int tpc;    //!< the turned prime pass
+    int wl;     //!< the band width in rows; 0: no bands
+} _il2d_cmt_form_t;
+//! The ways in which the threaded column pass runs, as _il2d_cols_mt_kind names them.
+enum
+{
+    _IL2D_CMT_SERIAL, //!< not threaded: the caller runs the serial pass
+    _IL2D_CMT_TPC,    //!< the turned prime pass, in its three phases
+    _IL2D_CMT_STRIPS, //!< the strips: one range of lanes for each worker
+    _IL2D_CMT_TILE,   //!< the tile: the sub-transforms of the first stage
+    _IL2D_CMT_BLOCKS, //!< a natural chain by stages, and its last stage by blocks
+    _IL2D_CMT_RANGES  //!< the bands, or one range of lanes for each worker on all T workers
+};
+/*! The workers of a pass that gives each worker its own lanes, one lane at least: the strips,
+ *  and the 1D plans of the turned prime pass. */
+static inline int _il2d_cols_lane_team(size_t rn, int T)
+{
+    return rn < (size_t)T ? (int)rn : T;
+}
+/*!
+ * @brief Tells how the threaded column pass of a form runs at T workers, and on how many.
+ *
+ * One definition for the pass itself (_il2d_cols_mt_desc) and for the estimate, which writes a
+ * threaded verdict only where the pass runs threaded, and checks the plan it built with it.
+ * Each form gives its work out in its own units, and below two workers the pass runs serial:
+ * @verbatim
+ *   the turned prime pass  its 1D plans, by lanes: min(T, lanes) workers
+ *   the strips (natarm 1)  ranges of lanes: min(T, lanes); on every chain but a Bluestein, a
+ *                          turned pass and a natural chain of one stage
+ *   the tile (natarm 2)    the sub-transforms of the first stage: min(T, R0), where the tile
+ *                          can run the chain and N1 / R0 is a multiple of the last radix
+ *   a natural chain        the blocks of its last stage: min(T, N1 / R_last)
+ *   else                   the bands, or the lanes of a pass without bands: all T workers,
+ *                          and only where every worker gets one unit; else serial
+ * @endverbatim
+ * A tile that cannot run falls to the walk of a natural chain, as the pass does. So a plain
+ * form (natarm 0) over fewer lanes than workers runs serial where the strips run the same
+ * work on min(T, lanes) workers.
+ *
+ * @param f     the form and the chain
+ * @param N1    the rows of the pass
+ * @param rn    its lanes (the row pitch of the plane)
+ * @param T     the workers
+ * @param team  receives the workers that run it; 1 where it runs serial
+ * @return one of _IL2D_CMT_*
+ */
+static inline int _il2d_cols_mt_kind(const _il2d_cmt_form_t *f, int N1, size_t rn, int T, int *team)
+{
+    const size_t units = f->wl <= 0 ? rn : (size_t)N1 / (size_t)f->wl;
+    int n;
+    *team = 1;
+    if (T < 2)
+        return _IL2D_CMT_SERIAL;
+    if (f->tpc)
+    {
+        n = _il2d_cols_lane_team(rn, T);
+        if (n < 2)
+            return _IL2D_CMT_SERIAL;
+        *team = n;
+        return _IL2D_CMT_TPC;
+    }
+    if (f->natarm == 1 && !f->blu && (!f->nat || f->nst >= 2))
+    {
+        n = _il2d_cols_lane_team(rn, T);
+        if (n < 2)
+            return _IL2D_CMT_SERIAL;
+        *team = n;
+        return _IL2D_CMT_STRIPS;
+    }
+    if (f->natarm == 2 && f->tile && f->R0 >= 2 && ((size_t)N1 / (size_t)f->R0) % (size_t)f->Rl == 0)
+    {
+        n = f->R0 < T ? f->R0 : T;
+        if (n >= 2)
+        {
+            *team = n;
+            return _IL2D_CMT_TILE;
+        }
+    }
+    if (f->nat)
+    {
+        const size_t nb = (size_t)N1 / (size_t)f->Rl;
+        n = nb < (size_t)T ? (int)nb : T;
+        if (n < 2 || f->nst < 2)
+            return _IL2D_CMT_SERIAL;
+        *team = n;
+        return _IL2D_CMT_BLOCKS;
+    }
+    if (units < (size_t)T)
+        return _IL2D_CMT_SERIAL; //! fewer bands or lanes than workers
+    *team = T;
+    return _IL2D_CMT_RANGES;
+}
 /*! Runs the turned prime pass on T threads, in its three phases. Returns 0, with nothing done,
  *  where fewer than two workers can run the plans, or the clones of the plan are too few. */
 static int _il2d_tpc_cols_mt(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst, size_t rn, int rev, int T)
@@ -748,7 +862,7 @@ static int _il2d_tpc_cols_mt(const vfft_ilcol_t *c, const vfft_real *src, vfft_r
     const size_t N = (size_t)c->N;
     int Tl;
     T = thread_pool_workers_for(T);
-    Tl = (size_t)T < rn ? T : (int)rn;               //! the workers of the plans: a lane each
+    Tl = _il2d_cols_lane_team(rn, T);                //! the workers of the plans: a lane each
     if (Tl < 2 || !c->tpcplan || c->tpcw_n < Tl - 1) //! the races run it before c->tpc is set
         return 0;
     _il2d_tpc_mt_phase(c, src, dst, rn, rev, 0, N, T);
@@ -1200,6 +1314,19 @@ static inline int _il2d_col_tile_serves(const vfft_ilcol_t *c)
 {
     return c->nat && c->nst >= 2 && !c->blu && !c->tpc && c->f[0] && c->b[0] && c->natscr;
 }
+//! The form and the chain of a built descriptor, as _il2d_cols_mt_kind reads them.
+static inline void _il2d_cols_form_of(const vfft_ilcol_t *c, _il2d_cmt_form_t *f)
+{
+    f->natarm = c->natarm;
+    f->nat = c->nat != 0;
+    f->nst = c->nst;
+    f->R0 = c->nst > 0 ? c->R[0] : 1;
+    f->Rl = c->nst > 0 ? c->R[c->nst - 1] : 1;
+    f->tile = _il2d_col_tile_serves(c);
+    f->blu = c->blu != 0;
+    f->tpc = c->tpc != 0;
+    f->wl = c->wl;
+}
 
 /*!
  * @brief The threaded column pass by a descriptor.
@@ -1208,7 +1335,8 @@ static inline int _il2d_col_tile_serves(const vfft_ilcol_t *c)
  * the chain race on several threads (_il2d_arm_chain_mt), so that the race times the pass
  * that the plan will run. The form follows the descriptor: the turned prime pass; the strips
  * (natarm = 1); the tile (natarm = 2); a natural chain by stages and blocks; else the bands,
- * or one range of columns for each worker where the pass has no bands.
+ * or one range of columns for each worker where the pass has no bands. Which of them runs,
+ * and on how many workers, is _il2d_cols_mt_kind's answer, which the estimate asks too.
  *
  * @param c        the descriptor
  * @param N1       the rows
@@ -1228,19 +1356,22 @@ static int _il2d_cols_mt_desc(const vfft_ilcol_t *c, int N1, const vfft_real *sr
     const int strip = (c->wl <= 0);
     size_t units = strip ? hp1 : ((size_t)N1 / (size_t)c->wl);
     _il2d_cmt_arg a[THREAD_POOL_MAX_DISPATCH];
-    int t;
+    _il2d_cmt_form_t fm;
+    int t, kind, team;
     /* T is the thread count that the plan holds. The pool bounds it by the workers that it has
      * now, and by the size of the argument array. */
     T = thread_pool_workers_for(T);
-    if (T >= 2 && c->tpc)
+    _il2d_cols_form_of(c, &fm);
+    kind = _il2d_cols_mt_kind(&fm, N1, hp1, T, &team);
+    if (kind == _IL2D_CMT_SERIAL)
+        return 0;
+    if (kind == _IL2D_CMT_TPC)
         return _il2d_tpc_cols_mt(c, src, dst, hp1, reverse, T); //! the threaded turned pass
     /* The strips (natarm = 1): every worker runs the whole chain over its columns. For every
      * chain but a Bluestein axis, a turned prime axis and a natural chain of one stage. */
-    if (T >= 2 && c->natarm == 1 && !c->blu && !c->tpc && (!c->nat || c->nst >= 2))
+    if (kind == _IL2D_CMT_STRIPS)
     {
-        const int Ts = hp1 < (size_t)T ? (int)hp1 : T;
-        if (Ts < 2)
-            return 0;
+        const int Ts = team;
         for (t = 0; t < Ts; t++)
         {
             a[t].c = c;
@@ -1266,13 +1397,11 @@ static int _il2d_cols_mt_desc(const vfft_ilcol_t *c, int N1, const vfft_real *sr
      * stage. Backward is the mirror. The plane crosses the cores once each way, where the
      * walk by stages crosses them at every stage: it is the threaded form of a long chain
      * over few lanes, as a lane-major batch of 8 has. */
-    if (T >= 2 && c->natarm == 2 && _il2d_col_tile_serves(c))
+    if (kind == _IL2D_CMT_TILE)
     {
-        const int R0 = c->R[0], Rl = c->R[c->nst - 1];
-        const size_t D0 = (size_t)N1 / (size_t)R0;
-        const int Tt = R0 < T ? R0 : T;
+        const int R0 = c->R[0];
+        const int Tt = team;
         vfft_real *scr = c->natscr;
-        if (R0 >= 2 && Tt >= 2 && D0 % (size_t)Rl == 0)
         {
             if (!reverse && !_il2d_stage_digits_mt(src, scr, N1, hp1, hp1, R0, c->L[0], c->f[0], c->tf[0], T))
                 _il2d_col_stages(src, scr, N1, hp1, 0, 1, c->R, c->L, c->f, c->tf, 0);
@@ -1297,7 +1426,7 @@ static int _il2d_cols_mt_desc(const vfft_ilcol_t *c, int N1, const vfft_real *sr
             return 1;
         }
     }
-    if (T >= 2 && c->nat)
+    if (kind == _IL2D_CMT_BLOCKS)
     {
         /* A natural chain by stages and blocks. Forward: the stages before the last one, each
          * split by its digits (stage 0 from the source into the scratch, the others in place
@@ -1307,11 +1436,9 @@ static int _il2d_cols_mt_desc(const vfft_ilcol_t *c, int N1, const vfft_real *sr
          * no bands here: the last stage moves rows across the bands. */
         const int Rl = c->R[c->nst - 1];
         const size_t nb = (size_t)N1 / (size_t)Rl;
-        const int Tb = nb < (size_t)T ? (int)nb : T;
+        const int Tb = team;
         vfft_real *scr = c->natscr;
         int s;
-        if (Tb < 2 || c->nst < 2)
-            return 0;
         if (!reverse)
         {
             for (s = 0; s < c->nst - 1; s++)
@@ -1356,8 +1483,7 @@ static int _il2d_cols_mt_desc(const vfft_ilcol_t *c, int N1, const vfft_real *sr
         }
         return 1;
     }
-    if (T < 2 || units < (size_t)T)
-        return 0; //! fewer bands or columns than workers
+    //! The bands or the lanes, on all T workers (_IL2D_CMT_RANGES: at least one unit each).
     /* Forward, the wide stages before the cut are done before any band: the legs of stage 0
      * span the whole plane. Backward, they run after the bands, in reverse. */
     if (!strip && !reverse && c->cut > 0)
@@ -5529,8 +5655,7 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
          * rank, and before the forms of that chain are set: to record the forms updates a
          * field, and needs the row. */
     }
-    if (chain_ok && !c->blu && il2d_bblu <= 0 && c->nst > 1 &&
-        nat_req)
+    if (chain_ok && il2d_bblu <= 0 && _il2d_col_nat_chain(nat_req, c->blu, c->nst))
     {
         /* Natural order (the field nat in il/rank2/il2d_col.h): the last stage is redirected,
          * by the caller of the kernels, for any chain. It is built before the race between
@@ -6805,6 +6930,7 @@ static void _il2d_chainst_free(_il2d_chainst_t *s)
 static int _il2d_chainst_build(int N1, int N2, const int *R, int nst, int nat_req, int T, const vfft_ilcol_t *prim,
                                _il2d_chainst_t *s)
 {
+    const int nat = _il2d_col_nat_chain(nat_req, 0, nst); //! a candidate chain is never a Bluestein
     memset(s, 0, sizeof *s);
     if (nst < 1 || nst > 8)
         return 0;
@@ -6817,8 +6943,8 @@ static int _il2d_chainst_build(int N1, int N2, const int *R, int nst, int nat_re
         memset(s, 0, sizeof *s);
         return 0;
     }
-    (void)_il2d_race_forms(N1, (size_t)N2, s->R, nst, s->f, s->b, s->forms, sizeof s->forms, 0, 1, nat_req && nst > 1, 0);
-    if (nat_req && nst > 1)
+    (void)_il2d_race_forms(N1, (size_t)N2, s->R, nst, s->f, s->b, s->forms, sizeof s->forms, 0, 1, nat, 0);
+    if (nat)
     {
         s->natperm = _il2d_nat_perm(s->R, nst, N1);
         s->natscr = prim->natscr;

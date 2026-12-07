@@ -446,6 +446,15 @@ typedef struct
     int len[VFFT_IL2D_POOL_MAX];
     int n;
 } est_pool_t;
+//! Lists them, all of them, as the create lists them for its races.
+static inline void est__pool_create(int N, est_pool_t *P)
+{
+    int cur[8], dropped = 0;
+    P->n = 0;
+    memset(cur, 0, sizeof cur);
+    if (N >= 2)
+        _il2d_enum_rec(N, 0, cur, P->c, P->len, &P->n, &dropped);
+}
 /*! Lists those of at most maxst stages: the chains that the door builds as written under the
  *  key of the row (est_chain_cap). A chain with a radix whose direct kernel spills is left out
  *  while another of them exists. That is a preference among the chains that the door builds,
@@ -453,11 +462,8 @@ typedef struct
  *  and t2c_ct in il/rank1/il2p.h), not the direct kernel. */
 static inline void est__pool_cap(int N, int maxst, est_pool_t *P)
 {
-    int cur[8], dropped = 0, i, j, k = 0, bad;
-    P->n = 0;
-    memset(cur, 0, sizeof cur);
-    if (N >= 2)
-        _il2d_enum_rec(N, 0, cur, P->c, P->len, &P->n, &dropped);
+    int i, j, k = 0, bad;
+    est__pool_create(N, P);
     //! The bound of the key.
     for (i = 0; i < P->n; i++)
     {
@@ -1825,8 +1831,9 @@ static inline int est__serial_2d_div(int N1, int N2, int T)
  *  callers) still keeps the small planes on one thread. */
 #define EST_ND_TPC_MT_LANES 2
 /*! Threads the plan p of one thread (est_plan_2d_rt) at T (EST_ND_MT_*): serial or threaded and,
- *  where it threads: the turned walk on few columns; blocks where the create would run the
- *  skewed pass serial; the tile on a tall plane; or strips, with the chain of a walk
+ *  where it threads: the turned walk on few columns; the plain column, on N1 as one stage where
+ *  the create has it, where the create would run the skewed pass serial; the tile on a tall
+ *  plane; or strips, with the chain of a walk
  *  without bands. A column through the turned prime pass threads in its own form (its
  *  turns by rows, and its plans by lanes through its copies), and then the rows by slabs
  *  (_il2d_c2c_mt in il/rank2/il2d_tier.h), from EST_ND_TPC_MT_LANES columns. T < 2 leaves
@@ -1872,13 +1879,18 @@ static inline void est_mt_2d(const est_machine_t *m, int T, est_plan2d_t *p)
             else
                 p->col = keep;
         }
-        //! The create runs this skewed pass serial: blocks, with N1 as one stage where it exists.
+        /* The create runs this skewed pass serial, so the threaded column runs plain (mtarm 0),
+         * with N1 as one stage where the create's chains have it: one stage, which is not
+         * natural, threads by bands or by ranges of lanes; a natural chain of two stages or
+         * more, by its stages and the blocks of its last one. The list is the create's own
+         * (est__pool_create), which its threaded chain race walks: it holds the radices whose
+         * direct kernel spills, such as 21, which est__pool leaves out. */
         if (p->csk && p->N2 % EST_ND_MT_CSK_COLS)
         {
             est_pool_t P;
             int R1[1] = { p->N1 };
             p->csk = 0;
-            est__pool(p->N1, &P);
+            est__pool_create(p->N1, &P);
             if (p->col.blu <= 0 && !p->col.rd_n && est__in_pool(&P, R1, 1))
             {
                 p->col.R[0] = p->N1;

@@ -18,7 +18,8 @@
  *                     (or tpc_c2r), with its 1D plan under tpc_
  *   the band          wl = 0, no bands. At T > 1 the threaded choices of the column, cmt,
  *                     mtarm and msw, by the rule of est_mt_2d: threaded above half of the
- *                     L1 cache, as strips at the width of est__msw_2d
+ *                     L1 cache, as strips at the width of est__msw_2d; only in a form that
+ *                     runs threaded at T (_il2d_cols_mt_kind)
  *   the row pass      rx: the rows kernel (lm) where it exists, else the plain row pass
  *                     (door); and rxs. At T > 1 the rows kernel only within half of the
  *                     L1 cache, and then on one thread (rxw)
@@ -229,6 +230,25 @@ static inline int est__real_tpc(int N, long long lanes, int T)
     return (T > 1 && lanes >= 8) || est__blu_m(N) > EST_REAL_TPC_BLU_M;
 }
 
+/*! The form and the chain of the threaded column of a recipe, as the create will read them from
+ *  the descriptor that it builds (_il2d_cols_form_of in il/rank2/il2d_tier.h). The column of a
+ *  real plane is asked in natural order, so the chain is natural by the rule of the build,
+ *  _il2d_col_nat_chain. The tile is left out: this estimate writes the plain column or the
+ *  strips (mtarm 0 or 1), never the tile (mtarm 2), whose facts only the built descriptor
+ *  has (_il2d_col_tile_serves). */
+static inline void est__cmt_form_real(const est_plan2dr_t *p, _il2d_cmt_form_t *f)
+{
+    memset(f, 0, sizeof *f);
+    f->natarm = p->mtarm;
+    f->blu = p->col.blu > 0;
+    f->tpc = p->col.tpc == 1;
+    f->nst = p->col.nst;
+    f->nat = _il2d_col_nat_chain(1, f->blu, p->col.nst);
+    f->R0 = p->col.nst > 0 ? p->col.R[0] : 1;
+    f->Rl = p->col.nst > 0 ? p->col.R[p->col.nst - 1] : 1;
+    f->wl = p->wl;
+}
+
 struct est_plan2dr_s;
 //! Defined below.
 static inline int est_plan_rax_real(const est_machine_t *m, struct est_plan2dr_s *p, char *why, size_t whylen);
@@ -349,8 +369,10 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
     if (p->T > 1 && N1 != 2 && bytes > m->l1d / 2)
     {
         /* When the threaded column runs plain. A Rader column of one stage on a plane above the
-         * L3 runs plain: the create walks one stage by ranges of lanes. (The smaller planes
-         * with a Rader column keep the strips, where the plain column is slower.) A chain of
+         * L3 runs plain: the create walks one stage by ranges of lanes, one range for each of
+         * the T workers, where the plane has as many lanes as threads (hp1 >= T); over fewer
+         * lanes the strips take its place (below). (The smaller planes with a Rader column
+         * keep the strips, where the plain column is slower.) A chain of
          * two stages or more takes the matched partition there, which splits a stage only by
          * its digits (_il2d_stage_digits_mt_x in il/rank2/il2d_tier.h): a first Rader stage
          * with fewer than T digits, N1 / p, would run on one thread. So such a chain keeps
@@ -361,9 +383,30 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
         const int onestage = p->col.blu > 0 || p->col.nst < 2;
         const int plain = p->col.blu > 0 ||
                           (onestage ? tallmt || (p->col.rd_n > 0 && m->l3 > 0 && bytes > (long long)m->l3) : tallplain);
+        _il2d_cmt_form_t f;
+        int team;
         p->cmt = 1;
         p->mtarm = plain ? 0 : 1; //! 0: the plain threaded column
         p->msw = plain ? 0 : est__msw_2d(m, N1, (int)hp1, p->T);
+        /* The verdict runs threaded only where its form gives two workers or more
+         * (_il2d_cols_mt_kind in il/rank2/il2d_tier.h, which the pass itself follows). The
+         * plain walk of a chain of one stage gives every one of the T workers a range of lanes,
+         * so over fewer lanes than threads, hp1 < T, it runs serial. The strips run the same
+         * work, the whole chain over a range of lanes, on min(T, hp1) workers: they take its
+         * place, each worker on its whole range (msw 0). A Bluestein column has no strips; over
+         * fewer lanes than threads it stays serial, and the verdict says so (cmt 0). */
+        est__cmt_form_real(p, &f);
+        if (_il2d_cols_mt_kind(&f, N1, (size_t)hp1, p->T, &team) == _IL2D_CMT_SERIAL)
+        {
+            f.natarm = 1;
+            if (_il2d_cols_mt_kind(&f, N1, (size_t)hp1, p->T, &team) != _IL2D_CMT_SERIAL)
+            {
+                p->mtarm = 1;
+                p->msw = 0;
+            }
+            else
+                p->cmt = p->mtarm = p->msw = 0;
+        }
     }
     p->rx[0] = p->rxs[0] = p->cx[0] = p->cxs[0] = 0;
     //! zrm_rows: at an odd N2, the rows on the one-kernel real transform, and no real axis.
@@ -394,12 +437,13 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
         }
         /* An odd N2 that the 1D real estimate gives to the one-kernel real transform: the rows
          * run on it, on one thread up to N2 = 19 (out of place, an odd prime from 13 keeps
-         * the real axis on N1, below), and at T > 1 from N2 = 7. On one thread the kernel is
-         * faster than the plain row pass up to 19, equal up to 31, and slower above; out of
-         * place it is faster than the real axis up to 11, and slower from 17. On threads it
-         * is faster from 7 on, because the plain rows of an odd N2 never thread
-         * (il/rank2/il2d_tier.h), and slower at 3 and 5. C2R takes the same rule, with the
-         * backward kernel; it has no real axis. */
+         * the real axis on N1, below), and at T > 1 at every such N2. On one thread the
+         * kernel is faster than the plain row pass up to 19, equal up to 31, and slower
+         * above; out of place it is faster than the real axis up to 11, and slower from 17.
+         * On threads the plain rows of an odd N2 never thread (il/rank2/il2d_tier.h), while
+         * the kernel's rows run on one thread where the plane is small (rxw, below: the plan
+         * of one thread, through the executor of a plan that never forks) and threaded above
+         * it. C2R takes the same rule, with the backward kernel; it has no real axis. */
         if (N2 & 1)
         {
             est_real_recipe_t z;
@@ -407,7 +451,7 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
             const int named = p->has_rxe ? !strcmp(p->rxe.eng, "zrm")
                                          : (N2 >= 3 && !est_real(m, N2, c2r, 0, 1, &z, w2, sizeof w2) && !strcmp(z.eng, "zrm"));
             const int keep_rax = !c2r && !ip && N1 >= 4 && !(N1 & 1) && N2 >= 13 && vfft_policy_is_prime(N2);
-            if (named && (p->T == 1 ? N2 <= 19 && !keep_rax : N2 >= 7))
+            if (named && (p->T > 1 || (N2 <= 19 && !keep_rax)))
             {
                 snprintf(p->rx, sizeof p->rx, "zrm");
                 zrm_rows = 1;
@@ -763,6 +807,16 @@ static inline int est__check_2d_real(const struct vfft_plan_s *h, const est_plan
         if ((c->colmt != 0) != (p->cmt != 0) || (p->cmt && (c->natarm != p->mtarm || c->msw != p->msw)))
             return !est_refuse(why, whylen, "the threaded column verdict is not the recipe's (cmt %d mtarm %d msw %d; "
                                "bound %d %d %d)", p->cmt, p->mtarm, p->msw, c->colmt, c->natarm, c->msw);
+        //! A threaded verdict whose pass runs serial is not the recipe's plan either.
+        if (p->cmt)
+        {
+            _il2d_cmt_form_t f;
+            int team;
+            _il2d_cols_form_of(c, &f);
+            if (_il2d_cols_mt_kind(&f, h->N, c->rn, p->T, &team) == _IL2D_CMT_SERIAL)
+                return !est_refuse(why, whylen, "the threaded column verdict (mtarm %d) runs serial at T=%d over %zu lanes",
+                                   c->natarm, p->T, c->rn);
+        }
     }
     if (!h->il2d_row || (p->odd != (h->il2d_oddn2 != 0)))
         return !est_refuse(why, whylen, "the row child at N2 = %d is not the recipe's", p->N2);
