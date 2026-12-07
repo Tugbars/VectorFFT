@@ -233,6 +233,34 @@ static int *_ilndr_neg_of(const int *nat, int N)
     return p;
 }
 
+/* When the pay-once structure (s=2) is open. It is one rule, in two halves, asked by the
+ * create of the column plans it built and by the estimate (il/estimate/real_estimate_nd_il.h)
+ * of the column plans of its recipe: so the estimate never writes a structure that the create
+ * drops, and writes the row of axis 1 wherever the create reads it. blu > 0 marks a Bluestein
+ * column and tpc > 0 a turned prime pass, in both: the estimate's -1 (not written) is "no". */
+
+/*! Whether axis 0 can carry the pay-once structure: a plain chain, neither a Bluestein column
+ *  nor a turned prime pass, that does not end in a stage without a kernel. The R2C forms in
+ *  place and by stages call the kernel of the last stage themselves, for the one permuting
+ *  write of the structure (_ilndr_axis0_leafoop_range, _ilndr_axis0_stage_range); a chain of
+ *  one Rader stage has no such kernel, its engine takes the place of it (_il2d_resolve in
+ *  il/rank2/il2d_cols.h). The create asks the rule for every form and both directions. Where
+ *  it holds, the create builds the chain of axis 1 from its row, or races it, whatever
+ *  structure the row holds. */
+static inline int _ilndr_payonce_ax0(int blu, int tpc, const int *R, int nst)
+{
+    return blu <= 0 && tpc <= 0 && nst >= 1 && !(nst == 1 && VFFT_IL2D_RADER_RADIX(R[0]));
+}
+/*! Whether axis 1 can run in the pay-once structure. The passes run it as plain stages on each
+ *  plane (_il2d_col_stages), and C2R writes the backward rows by the natural permutation of
+ *  that chain (_ilndr_rows_bwd_payonce). A Bluestein column and a turned prime pass have
+ *  neither, so the structure is not open over them; the child structure runs such an axis
+ *  inside the 2D plan of each plane. */
+static inline int _ilndr_payonce_ax1(int blu, int tpc)
+{
+    return blu <= 0 && tpc <= 0;
+}
+
 //! The R2C passes.
 
 /*! The planes [q_lo, q_hi) of the child structure: the 2D real plan, from each real plane to
@@ -1651,14 +1679,14 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
         }
     }
     /* The pay-once structure: the plain chain of axis 1 for each plane (chain1=, shared by the
-     * two directions). Its last stage of axis 0 is a kernel call, which a Rader chain of
-     * one stage does not have. */
-    payonce_ok = strips_ok && d->ax0.f[d->ax0.nst - 1] != NULL;
+     * two directions), over an axis 0 that can carry it (_ilndr_payonce_ax0). Axis 1 is built
+     * there, and the structure is open when axis 1 can run in it too (_ilndr_payonce_ax1). */
+    payonce_ok = strips_ok && _ilndr_payonce_ax0(d->ax0.blu, d->ax0.tpc, d->ax0.R, d->ax0.nst);
     if (payonce_ok)
     {
         forms1[0] = 0;
         if (_il2d_col_build(W, cfg, &key1, N2, (size_t)d->hp3, 0, &d->ax1, forms1, sizeof forms1,
-                            &bwl, &btf, &bro, &bcmt, &bcmtt, &bblu, NULL) && !d->ax1.blu && !d->ax1.tpc)
+                            &bwl, &btf, &bro, &bcmt, &bcmtt, &bblu, NULL) && _ilndr_payonce_ax1(d->ax1.blu, d->ax1.tpc))
         {
             d->ax1_on = 1;
             d->nat1 = _ilndr_nat_perm(d->ax1.R, d->ax1.nst, N2);

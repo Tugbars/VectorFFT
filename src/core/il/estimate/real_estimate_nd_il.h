@@ -800,8 +800,9 @@ typedef struct est_plan3dr_s
     //! [chain forms blu rd rdw tpc (_c2r)] Axis 0 at (N1, N2 (N3/2 + 1)): the scrambled pass.
     est_col_t col;
     est_recipe_t tpcp;   //!< [tpc_] N1, in place, natural order: with col.tpc == 1
-    int has_col1;        //!< the chain of axis 1 of the pay-once structure is written
+    int has_col1;        //!< the chain of axis 1 is written: the create builds axis 1 from it
     est_col_t col1;      //!< [chain1 forms1 blu1 rd1 rdw1] axis 1 at (N2, N3/2 + 1)
+    int payonce;         //!< the pay-once structure is open: axis 0 and axis 1 admit it
     //! [s nf nsw (_c2r)] One thread: the structure (1 child) and the form (1 in place, 2 strips).
     int s, nf, nsw;
     int wl;              //!< [wl_c2r] C2R, s = 3: the band width in planes
@@ -868,15 +869,23 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
             est__col_forms(p->col.R, k, p->col.forms, sizeof p->col.forms);
         }
     }
-    //! The pay-once structure exists for a plain chain whose last stage is one kernel call.
+    /* Axis 1, by the rule of the create (il/rank3/fftnd_real_il.h). The create builds the
+     * chain of axis 1 wherever axis 0 can carry the pay-once structure (_ilndr_payonce_ax0),
+     * whatever structure the row holds; so its row is written there, or the create would race
+     * it. The structure is open only where axis 1 can run in it too (_ilndr_payonce_ax1): not
+     * over a Bluestein axis 1, which the child structure runs. The create offers no turned
+     * prime pass on axis 1, so none is written. */
     {
-        const int plain = p->col.blu <= 0, rd1 = p->col.nst == 1 && p->col.rd_n > 0;
+        const int plain = p->col.blu <= 0;
         p->has_col1 = 0;
-        if (plain && !rd1 && !est_col_plan(m, N2, hpn, 0, &p->col1, why, whylen))
+        p->payonce = 0;
+        if (_ilndr_payonce_ax0(p->col.blu, p->col.tpc, p->col.R, p->col.nst) &&
+            !est_col_plan(m, N2, hpn, 0, &p->col1, why, whylen))
         {
             p->col1.tpc = -1;
             p->col1.wl = 0;
             p->has_col1 = 1;
+            p->payonce = _ilndr_payonce_ax1(p->col1.blu, p->col1.tpc);
         }
         why[0] = 0;
         p->s = 1;
@@ -891,7 +900,7 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
             p->nf = 2;
             p->nsw = vfft_policy_ilndr_strip_w(N1, (size_t)w0);
         }
-        if (c2r && ip && p->T == 1 && p->has_col1 && p->nf == 1)
+        if (c2r && ip && p->T == 1 && p->payonce && p->nf == 1)
             /* C2R in place, on one thread: the pay-once structure (s = 2), which the races
              * choose on every such volume, and which is faster. Out of place the gain is
              * mixed, and for R2C in place it is slower, so the child structure stays there. */
@@ -942,7 +951,7 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
                 est__col_forms(p->col.R, 1, p->col.forms, sizeof p->col.forms);
                 p->cmtf = 1;
             }
-            else if (!c2r && plain && p->col.rd_n == 0 && p->col.nst >= 2 && p->has_col1 && m->l3 > 0 &&
+            else if (!c2r && plain && p->col.rd_n == 0 && p->col.nst >= 2 && p->payonce && m->l3 > 0 &&
                      cube <= (double)m->l3 / 3)
             {
                 /* The pay-once structure by stages at T: R2C over a plain axis 0 of two stages

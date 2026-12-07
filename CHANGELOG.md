@@ -174,6 +174,9 @@ version can change how a function behaves, so compile your program again with ea
   (R2C, C2R) whose last extent is twice a prime above 262,144, such as 3 x 524,294, after
   timing candidates, and 1D real transforms whose half is a prime above 8,388,608, such as
   17,468,834 points. They are now planned.
+- With `VFFT_FLAG_ESTIMATE`, `vfft_create()` timed candidates and then refused some 3D real
+  transforms (R2C, C2R) whose second extent is computed with Bluestein's method, such as
+  25 x 19,963 x 2 on 8 threads. They are now planned without timing anything.
 
 ## 0.9.0 beta (2026-11-25)
 
