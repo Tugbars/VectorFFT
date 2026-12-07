@@ -1341,6 +1341,27 @@ static inline int vfft_policy_ilndr_ip_ok(const vfft_cfg_t *cfg, size_t howmany,
            cfg->n[0] >= 2 && cfg->n[1] >= 2 && cfg->n[2] >= 2;
 }
 /*!
+ * @brief Tells whether the plan of a request may choose its own row pitch
+ *        (VFFT_FLAG_OWN_PITCH).
+ *
+ * The flag is served on one in-place interleaved real transform of rank 2 or 3, the
+ * requests of vfft_policy_il2d_ip_ok and vfft_policy_ilndr_ip_ok: such a plan works in one
+ * buffer of padded rows, and the flag lets the plan name the pad. The measuring create
+ * admits the flag by this rule and refuses it on every other request (_vfft_create_outer,
+ * vfft.c); the estimate create of a 2D or 3D real transform admits it by the same rule
+ * (il/estimate/real_estimate_nd_il.h). The pitch itself is each planner's own choice: the
+ * measuring create builds at vfft_policy_il2d_ip_pitch, the estimate at the caller's pitch,
+ * N_last / 2 + 1 complex values.
+ *
+ * @param cfg       the request
+ * @param nthreads  the thread count of the plan; not read by the rules above
+ * @return 1 when the flag is served on the request
+ */
+static inline int vfft_policy_own_pitch_ok(const vfft_cfg_t *cfg, int nthreads)
+{
+    return cfg && (vfft_policy_il2d_ip_ok(cfg, nthreads) || vfft_policy_ilndr_ip_ok(cfg, cfg->howmany, nthreads));
+}
+/*!
  * @brief Tells whether a request is a contiguous batch of 3D real transforms that the library
  *        serves.
  *

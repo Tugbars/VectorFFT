@@ -5,7 +5,8 @@
  * @brief The estimate create of a real transform of rank 2 or 3 (VFFT_FLAG_ESTIMATE; R2C and
  *        C2R, natural order, either placement, any thread count; one transform, or a
  *        contiguous batch): the row of the real create is written from formulas into a
- *        private store, and the create builds from it with nothing measured.
+ *        private store, and the create builds from it with nothing measured. With
+ *        VFFT_FLAG_OWN_PITCH, one transform in place is planned at the caller's pitch.
  *
  * The row of a 2D real plan (il/wisdom/wisdom2_2d_il_reader.h). One row, t=r2c, is for both
  * directions; each direction has its choices under its own names, those of C2R with the
@@ -1284,6 +1285,7 @@ static vfft_plan _vfft_create_estimate_real_nd(const est_machine_t *m, const vff
 {
     char why[640];
     struct vfft_plan_s *h;
+    vfft_cfg_t tight;
     const int T = cfg->nthreads > 1 ? cfg->nthreads : 1, c2r = cfg->transform == VFFT_C2R;
     const int ip = cfg->placement == VFFT_INPLACE;
     //! _vfft_create_estimate sends a lane-major batch elsewhere before it comes here.
@@ -1293,11 +1295,27 @@ static vfft_plan _vfft_create_estimate_real_nd(const est_machine_t *m, const vff
                    "batch of them");
         return NULL;
     }
+    /* VFFT_FLAG_OWN_PITCH lets the plan choose the row pitch of its in-place buffer. It is served
+     * on the requests of vfft_policy_own_pitch_ok, the rule of the measuring create too. The
+     * formulas and the rows of this file are those of the caller's pitch, N_last / 2 + 1
+     * complex values, so that is the pitch that an estimate plan chooses: the request is
+     * planned as the in-place request at that pitch, which is the request without the flag,
+     * and vfft_info().stride reports the pitch from the plan, as for every in-place real plan.
+     * The flag is not passed on to the build: given it, the create pads the pitch where
+     * vfft_policy_il2d_ip_pitch says so, and at a padded pitch it reads the choices that
+     * depend on the pitch from tokens of their own (_p), which a recipe at the caller's pitch
+     * does not hold, so the create would measure them. */
     if (cfg->owned_buffers)
     {
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE plans a 2D or 3D real transform at the caller's pitch, not with "
-                   "VFFT_FLAG_OWN_PITCH (drop one of the two)");
-        return NULL;
+        if (!vfft_policy_own_pitch_ok(cfg, T))
+        {
+            _vfft_warn("vfft_create: VFFT_FLAG_OWN_PITCH is served for one in-place interleaved 2D or 3D real transform "
+                       "only (drop the flag)");
+            return NULL;
+        }
+        tight = *cfg;
+        tight.owned_buffers = 0;
+        cfg = &tight;
     }
     //! Two recipes, with that of one thread for the copies: allocated, and not on the stack.
     if (cfg->dims == 2)

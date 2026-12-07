@@ -137,6 +137,10 @@ version can change how a function behaves, so compile your program again with ea
 - With `VFFT_FLAG_ESTIMATE`, complex transforms (C2C) of rank 2 and 3 in `VFFT_ORDER_SCRAMBLED`
   are now planned as in natural order, which scrambled order allows, where they were refused.
   With the measuring planner they keep their scrambled plan.
+- With `VFFT_FLAG_ESTIMATE`, `VFFT_FLAG_OWN_PITCH` on an in-place 2D or 3D real transform is
+  now served, at the tight row pitch of 2 x (last extent / 2 + 1) values, where it was refused.
+  The measuring planner may still choose a wider pitch: an in-place 2 x 508 gets 510 values
+  from the estimate and 526 from the measuring planner.
 
 ### Fixed
 

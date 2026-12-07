@@ -1692,8 +1692,7 @@ static vfft_plan _vfft_create_outer(const vfft_cfg_t *cfg)
         return _vfft_create_inner(cfg);
     /* The plan is built at the pitch that the policy names for it. A nested create (the plane
      * child of a rank 3 plan) ends there: only the caller's own plan reports a pitch. */
-    if ((cfg->dims == 2 && vfft_policy_il2d_ip_ok(cfg, _vfft_plan_threads(cfg))) ||
-        (cfg->dims == 3 && vfft_policy_ilndr_ip_ok(cfg, cfg->howmany, _vfft_plan_threads(cfg))))
+    if (vfft_policy_own_pitch_ok(cfg, _vfft_plan_threads(cfg)))
     {
         struct vfft_plan_s *h = (struct vfft_plan_s *)_vfft_create_inner(cfg);
         size_t rows, pitch;
