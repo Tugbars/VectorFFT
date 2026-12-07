@@ -560,13 +560,13 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 il2d_rowt_f = il2d_rowt_b = NULL;
             if (il2d_row && il2d_bro == 2)
             {
-                if (il2d_rowb_f && !getenv("VFFT_IL2D_ROWOOP"))
+                if (il2d_rowb_f && !vfft_dev_switch("VFFT_IL2D_ROWOOP"))
                     il2d_rowb = 1;
                 else if (!il2d_rowb_f)
                     il2d_bro = -1;
             }
-            if (il2d_row && il2d_rowb_f && getenv("VFFT_IL2D_ROWOOP") &&
-                atoi(getenv("VFFT_IL2D_ROWOOP")) == 2)
+            if (il2d_row && il2d_rowb_f && vfft_dev_switch("VFFT_IL2D_ROWOOP") &&
+                atoi(vfft_dev_switch("VFFT_IL2D_ROWOOP")) == 2)
                 il2d_rowb = 1;
             /* The two passes of the row plan (ro=3): the two stages of the row plan, through the
              * forms of its four stage kernels that loop over rows: for each chunk of rows, one
@@ -591,13 +591,13 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             }
             if (il2d_row && il2d_bro == 3)
             {
-                if (il2d_rowb2_leaf_f && !getenv("VFFT_IL2D_ROWOOP"))
+                if (il2d_rowb2_leaf_f && !vfft_dev_switch("VFFT_IL2D_ROWOOP"))
                     il2d_rowb2 = 1;
                 else if (!il2d_rowb2_leaf_f)
                     il2d_bro = -1;
             }
-            if (il2d_row && il2d_rowb2_leaf_f && getenv("VFFT_IL2D_ROWOOP") &&
-                atoi(getenv("VFFT_IL2D_ROWOOP")) == 3)
+            if (il2d_row && il2d_rowb2_leaf_f && vfft_dev_switch("VFFT_IL2D_ROWOOP") &&
+                atoi(vfft_dev_switch("VFFT_IL2D_ROWOOP")) == 3)
                 il2d_rowb2 = 1;
             /* The turned form: the whole plane through the 1D engine. The row kernel stores its
              * results turned into a scratch of N2 x N1; the N2 columns run there as rows,
@@ -643,10 +643,10 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                         il2d_turn_plan = NULL;
                     }
                 }
-                if (il2d_turn_plan && !getenv("VFFT_IL2D_ROWOOP") &&
+                if (il2d_turn_plan && !vfft_dev_switch("VFFT_IL2D_ROWOOP") &&
                     vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "turn", 0) == 1)
                     il2d_turn = 1;
-                if (il2d_turn_plan && getenv("VFFT_IL2D_ROWOOP") && atoi(getenv("VFFT_IL2D_ROWOOP")) == 4)
+                if (il2d_turn_plan && vfft_dev_switch("VFFT_IL2D_ROWOOP") && atoi(vfft_dev_switch("VFFT_IL2D_ROWOOP")) == 4)
                     il2d_turn = 1;
             }
             /* The skewed form (csk): a column chain of one stage writes a scratch at the pitch
@@ -685,10 +685,10 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     oc.recalibrate = cfg->recalibrate;
                     il2d_csk_row = il2d_cskS ? _il2d_child_create(W, cfg, &oc, &il2d_cskS, &il2d_csk_due) : NULL;
                 }
-                if (il2d_csk_scr && !getenv("VFFT_IL2D_ROWOOP") && !getenv("VFFT_IL2D_CSK") &&
+                if (il2d_csk_scr && !vfft_dev_switch("VFFT_IL2D_ROWOOP") && !vfft_dev_switch("VFFT_IL2D_CSK") &&
                     vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "csk", 0) == 1)
                     il2d_csk = 1;
-                if (il2d_csk_scr && getenv("VFFT_IL2D_CSK") && atoi(getenv("VFFT_IL2D_CSK")) == 1)
+                if (il2d_csk_scr && vfft_dev_switch("VFFT_IL2D_CSK") && atoi(vfft_dev_switch("VFFT_IL2D_CSK")) == 1)
                     il2d_csk = 1;
             }
             /* The out-of-place row plan of the rows-first walk (il2d_rfw; _il2d_rfw_race_1t in
@@ -704,10 +704,10 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 int rw[3];
                 const int named = !cfg->recalibrate && vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rfw", 0) > 0;
                 //! No row yet: the race of the whole execute runs below, also for a row with ro=1.
-                const int cold = (il2d_bwl < 0 || il2d_bro < 0 || il2d_bro == 1) && !getenv("VFFT_IL2D_WL") &&
-                                 !getenv("VFFT_IL2D_CSK") && !getenv("VFFT_IL2D_ROWOOP") && !getenv("VFFT_IL2D_TFUSE");
-                const int pinned = getenv("VFFT_IL2D_RFW") && atoi(getenv("VFFT_IL2D_RFW")) > 0;
-                if (pinned || (!getenv("VFFT_IL2D_RFW") &&
+                const int cold = (il2d_bwl < 0 || il2d_bro < 0 || il2d_bro == 1) && !vfft_dev_switch("VFFT_IL2D_WL") &&
+                                 !vfft_dev_switch("VFFT_IL2D_CSK") && !vfft_dev_switch("VFFT_IL2D_ROWOOP") && !vfft_dev_switch("VFFT_IL2D_TFUSE");
+                const int pinned = vfft_dev_switch("VFFT_IL2D_RFW") && atoi(vfft_dev_switch("VFFT_IL2D_RFW")) > 0;
+                if (pinned || (!vfft_dev_switch("VFFT_IL2D_RFW") &&
                                (named || (cold && vfft_policy_il2d_rowsfirst_widths(N1, N2, il2d_T, rw, 3) > 0))))
                 {
                     vfft_cfg_t oc;
@@ -734,15 +734,15 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             if (il2d_rowb2_leaf_f)
             {
                 int kb = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rbk", 8);
-                if (getenv("VFFT_IL2D_RB2_KB") && atoi(getenv("VFFT_IL2D_RB2_KB")) > 0)
-                    kb = atoi(getenv("VFFT_IL2D_RB2_KB"));
+                if (vfft_dev_switch("VFFT_IL2D_RB2_KB") && atoi(vfft_dev_switch("VFFT_IL2D_RB2_KB")) > 0)
+                    kb = atoi(vfft_dev_switch("VFFT_IL2D_RB2_KB"));
                 il2d_rowb2_ch = (int)_il2d_rb2_rows(kb, (size_t)N2);
             }
             /* The width of a column tile from the environment, which goes before the store; the
              * sw= of the row, further down, is for a serial walk without bands. A value that is
              * 0, absent or invalid means no tile. */
             {
-                const char *wce = getenv("VFFT_IL2D_WC");
+                const char *wce = vfft_dev_switch("VFFT_IL2D_WC");
                 il2d_wc = (wce && atoi(wce) > 0 && atoi(wce) < N2)
                               ? atoi(wce)
                               : 0;
@@ -764,8 +764,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             //! Natural plans too: the natural banded walk (il/il_execute.h) uses wl, cut and tfuse.
             if (il2d_row && !il2d_blu)
             {
-                const char *we = getenv("VFFT_IL2D_WL");
-                const char *tfe = getenv("VFFT_IL2D_TFUSE");
+                const char *we = vfft_dev_switch("VFFT_IL2D_WL");
+                const char *tfe = vfft_dev_switch("VFFT_IL2D_TFUSE");
                 int wl = we ? atoi(we) : (il2d_bwl > 0 ? il2d_bwl : 0);
                 il2d_wl = 0;
                 il2d_cut = 0;
@@ -794,12 +794,12 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 }
                 /* The width of a column tile that the row holds, for a serial walk without bands;
                  * the environment goes before it. */
-                if (il2d_wl == 0 && il2d_bwl == 0 && !getenv("VFFT_IL2D_WC") && !getenv("VFFT_IL2D_WL") &&
+                if (il2d_wl == 0 && il2d_bwl == 0 && !vfft_dev_switch("VFFT_IL2D_WC") && !vfft_dev_switch("VFFT_IL2D_WL") &&
                     !cfg->recalibrate && W)
                     il2d_wc = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T,
                                                  "sw", 0);
-                if (il2d_wl > 0 && !il2d_nat && getenv("VFFT_IL2D_STAGED") &&
-                    atoi(getenv("VFFT_IL2D_STAGED")) == 1)
+                if (il2d_wl > 0 && !il2d_nat && vfft_dev_switch("VFFT_IL2D_STAGED") &&
+                    atoi(vfft_dev_switch("VFFT_IL2D_STAGED")) == 1)
                 {
                     /* The pad of the staged band: the smallest even pad for which the leg stride
                      * of every stage from the cut on, 16 D pitch bytes, and the stride of the last
@@ -1066,7 +1066,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
              * stay outside the walk. */
             if (il2d_row)
             {
-                const char *we = getenv("VFFT_IL2D_WL");
+                const char *we = vfft_dev_switch("VFFT_IL2D_WL");
                 const int wlv = we ? atoi(we)
                                    : (il2d_bwl > 0 ? il2d_bwl : 0);
                 il2d_wl = 0;
@@ -1241,8 +1241,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
      * stages are on the plan, above: it executes the plan. For a complex plan only: a real
      * plan has neither folded rows nor a way of the rows to race. */
     if (h->transform == VFFT_C2C && h->il2d_row && !il2d_blu &&
-        !getenv("VFFT_IL2D_WL") && !getenv("VFFT_IL2D_CSK") &&
-        !getenv("VFFT_IL2D_ROWOOP") && !getenv("VFFT_IL2D_TFUSE") &&
+        !vfft_dev_switch("VFFT_IL2D_WL") && !vfft_dev_switch("VFFT_IL2D_CSK") &&
+        !vfft_dev_switch("VFFT_IL2D_ROWOOP") && !vfft_dev_switch("VFFT_IL2D_TFUSE") &&
         (il2d_bwl < 0 || il2d_bro < 0))
     {
         /* On several threads: the clones of every form first, so that every candidate can run
@@ -1259,7 +1259,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         memset(&axw, 0, sizeof axw);
         il2d_axis_raced = 1;
         axmt = _il2d_axis_race(h, W, cfg, N1, N2, 0, &axw, &axns);
-        if (h->nthreads > 1 && axmt && !getenv("VFFT_IL2D_CHAIN") && !getenv("VFFT_IL2D_FORMS"))
+        if (h->nthreads > 1 && axmt && !vfft_dev_switch("VFFT_IL2D_CHAIN") && !vfft_dev_switch("VFFT_IL2D_FORMS"))
             /* The chain race on several threads: every other chain of the pool, in its threaded
              * forms on the whole transform, against this choice. A new chain is put on the
              * plan and recorded, with its forms in il2d_fm. */
@@ -1283,8 +1283,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
      * the turned form and the skewed form, each with one threaded walk. */
     if (h->transform == VFFT_C2C && h->il2d_row && h->nthreads > 1)
     {
-        const char *ce = getenv("VFFT_IL2D_NO_COLMT");
-        const char *ae = getenv("VFFT_IL2D_MTARM"); //! by hand: 0 blocks, 1 strips, 2 the tile
+        const char *ce = vfft_dev_switch("VFFT_IL2D_NO_COLMT");
+        const char *ae = vfft_dev_switch("VFFT_IL2D_MTARM"); //! by hand: 0 blocks, 1 strips, 2 the tile
         _il2d_c2c_build_clones(h, cfg, h->nthreads);
         _il2d_nat_sscr_build(&h->il2d_col, N1, N2, h->nthreads);
         if (ae)
@@ -1304,7 +1304,11 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             h->il2d_col.msw = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "msw", 0) : 0;
             h->il2d_col.natst = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "nls", 1) : 1;
         }
-        else
+        /* A replay takes the threading of its row; without one it refuses, and the plan, built
+         * serial, is destroyed by the replay. */
+        else if (!vfft_replay_refuse("the threading of the 2D row c2c n=%dx%d ord=%s T=%d: the row holds no threaded "
+                                     "choice at this thread count (cmt=)", N1, N2,
+                                     il2d_ord == VW2_ORD_SCR ? "scr" : "nat", h->nthreads))
             _il2d_c2c_mt_race(h, W, cfg, N1, N2);
     }
     else if (h->transform == VFFT_C2C && h->il2d_row && h->il2d_col.nat && h->il2d_col.natstage && W && !W->vw2_off_2d)
@@ -1326,13 +1330,13 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         /* VFFT_IL2D_RFW=w sets the strip width by hand (0: the walk that the plan has): it goes
          * before the store, and nothing is recorded. The other variables that set a walk (WL,
          * CSK, ROWOOP, TFUSE) keep the walk that they name. */
-        const char *re = getenv("VFFT_IL2D_RFW");
+        const char *re = vfft_dev_switch("VFFT_IL2D_RFW");
         if (re)
             _il2d_rfw_set(h, atoi(re));
         else if (il2d_axis_raced)
             _il2d_rfw_race_1t(h, W, cfg, N1, N2);
-        else if (!cfg->recalibrate && !getenv("VFFT_IL2D_WL") && !getenv("VFFT_IL2D_CSK") && !getenv("VFFT_IL2D_ROWOOP") &&
-                 !getenv("VFFT_IL2D_TFUSE"))
+        else if (!cfg->recalibrate && !vfft_dev_switch("VFFT_IL2D_WL") && !vfft_dev_switch("VFFT_IL2D_CSK") && !vfft_dev_switch("VFFT_IL2D_ROWOOP") &&
+                 !vfft_dev_switch("VFFT_IL2D_TFUSE"))
             _il2d_rfw_set(h, vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rfw", 0));
     }
     /* The final of the child plan (_il2d_child_final in il/rank2/il2d_tier.h). The form of the
@@ -1348,7 +1352,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     /* The forms of the stages go on the row of the chain here, as for a real plan below
      * (vw2_2d_forms_rebank): the build of the column pass raced them before the race of the
      * whole execute wrote the row. */
-    if (h->transform == VFFT_C2C && W && !W->vw2_off_2d && !getenv("VFFT_IL2D_FORMS") &&
+    if (h->transform == VFFT_C2C && W && !W->vw2_off_2d && !vfft_dev_switch("VFFT_IL2D_FORMS") &&
         vw2_2d_forms_rebank(&W->vw2, 0, N1, N2, il2d_fm, il2d_ord, il2d_T, 0))
         _vw2_persist(W, cfg);
     /* The race of the band width of a real plan. It runs only when the environment sets
@@ -1361,7 +1365,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
      * threaded column pass holds for an odd N2 too. */
     if ((h->transform == VFFT_R2C || h->transform == VFFT_C2R) &&
         h->il2d_row && !il2d_oddn2 && !il2d_blu && !il2d_nat &&
-        !getenv("VFFT_IL2D_CHAIN") && !getenv("VFFT_IL2D_WL") &&
+        !vfft_dev_switch("VFFT_IL2D_CHAIN") && !vfft_dev_switch("VFFT_IL2D_WL") &&
         il2d_bwl < 0)
     {
         //! It returns -1: the threading is left to the race of the threaded column pass below.
@@ -1375,7 +1379,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
      * pass, or a later plan) would race the forms again, and could run other kernels than
      * this plan: a threaded run would then differ from the serial one. */
     if ((h->transform == VFFT_R2C || h->transform == VFFT_C2R) &&
-        il2d_fm[0] && W && !W->vw2_off_2d && !getenv("VFFT_IL2D_FORMS"))
+        il2d_fm[0] && W && !W->vw2_off_2d && !vfft_dev_switch("VFFT_IL2D_FORMS"))
     {
         int ok = vw2_2d_forms_bank(&W->vw2, 1, N1, N2, il2d_fm, il2d_ord, il2d_T, il2d_ip);
         /* No row of the real plan yet: the race of the band width did not run (the width was
@@ -1407,7 +1411,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         /* A plan with a Bluestein axis races too. The threaded form goes with the choice: mtarm=
          * and msw= on the row, under the names of the direction and of the pitch. A row
          * without them races once more. */
-        const char *ce = getenv("VFFT_IL2D_NO_COLMT");
+        const char *ce = vfft_dev_switch("VFFT_IL2D_NO_COLMT");
         const int c2r = h->transform == VFFT_C2R;
         char tkb_a[16], tkb_w[16];
         const char *tk_mtarm = _il2d_tkp(h, c2r ? "mtarm_c2r" : "mtarm", tkb_a, sizeof tkb_a);

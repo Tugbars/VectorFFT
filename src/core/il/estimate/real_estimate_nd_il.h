@@ -763,6 +763,7 @@ static inline struct vfft_plan_s *est_build_real_2d(const est_plan2dr_t *p, cons
     vfft_env_init();
     _vfft_create_lock();
     _vfft_create_depth++;
+    vfft_replay_begin(); //! to the unlock: no developer switch, and nothing measured
     est__meter_read(&m0);
     if (!(S = vfft_child_store_new()))
     {
@@ -782,6 +783,7 @@ static inline struct vfft_plan_s *est_build_real_2d(const est_plan2dr_t *p, cons
         rep->status = EST_BUILT;
 out:
     vfft_child_store_free(S);
+    vfft_replay_end(NULL, 0);
     if (--_vfft_create_depth == 0)
         _vfft_scope_create_done();
     _vfft_create_unlock();
@@ -1093,6 +1095,7 @@ static inline struct vfft_plan_s *est_build_real_3d(const est_plan3dr_t *p, cons
     vfft_env_init();
     _vfft_create_lock();
     _vfft_create_depth++;
+    vfft_replay_begin(); //! to the unlock: no developer switch, and nothing measured
     est__meter_read(&m0);
     if (!(S = vfft_child_store_new()))
     {
@@ -1112,6 +1115,7 @@ static inline struct vfft_plan_s *est_build_real_3d(const est_plan3dr_t *p, cons
         rep->status = EST_BUILT;
 out:
     vfft_child_store_free(S);
+    vfft_replay_end(NULL, 0);
     if (--_vfft_create_depth == 0)
         _vfft_scope_create_done();
     _vfft_create_unlock();
@@ -1210,6 +1214,7 @@ static inline struct vfft_plan_s *est_build_real_ndb(const est_plan2dr_t *p2, co
     vfft_env_init();
     _vfft_create_lock();
     _vfft_create_depth++;
+    vfft_replay_begin(); //! to the unlock: no developer switch, and nothing measured
     est__meter_read(&m0);
     if (!(S = vfft_child_store_new()))
     {
@@ -1249,6 +1254,7 @@ static inline struct vfft_plan_s *est_build_real_ndb(const est_plan2dr_t *p2, co
         rep->status = EST_BUILT;
 out:
     vfft_child_store_free(S);
+    vfft_replay_end(NULL, 0);
     if (--_vfft_create_depth == 0)
         _vfft_scope_create_done();
     _vfft_create_unlock();

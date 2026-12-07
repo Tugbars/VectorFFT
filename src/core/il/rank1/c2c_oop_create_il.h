@@ -132,6 +132,12 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
          (ki->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N)) ||
          _k1fs_row_stale(W, N, scr_req, 0, _vfft_plan_threads(cfg), ki))) //! a four-step row without its child: stale
     {
+        if (vfft_replaying() && _k1_replay_refuse_row(N, scr_req, 0, _vfft_plan_threads(cfg), ki,
+                                  ki && _k1fs_row_stale(W, N, scr_req, 0, _vfft_plan_threads(cfg), ki)))
+        {
+            *stale = -1;
+            return NULL;
+        }
         const int lines = _k1_il_plan_race(W, cfg, N);
         //! Out of memory: refused with that reason.
         if (lines < 0)
@@ -206,7 +212,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     if ((ilr == VFFT_K1_IL_2P || ilr == VFFT_K1_IL_3P ||
          ilr == VFFT_K1_IL_2P_PURE))
     {
-        if (iR1 && !getenv("VFFT_NO_IL2P"))
+        if (iR1 && !vfft_dev_switch("VFFT_NO_IL2P"))
         {
             il2p = vfft_il2p_create(N, iR1, iR2);
             if (_k1_il2p_apply_kv(il2p, ki, &W->vw2, N, 0)) //! the row's kernel forms
@@ -217,7 +223,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     //! The three-stage chain: tried when no pair was built.
     vfft_il3p_plan_t *il3p = NULL;
     if ((ilr == VFFT_K1_IL_NONE || ilr == VFFT_K1_IL_CHAIN3) && !il2p &&
-        !getenv("VFFT_NO_IL2P") &&
+        !vfft_dev_switch("VFFT_NO_IL2P") &&
         cfg->layout == VFI_LAYOUT_IL)
     {
         int cR2, cA, cB;
@@ -242,7 +248,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     /* The flat chain. It is built only from a row: its chain, the kernel form of each stage,
      * its tile width, and the inner transform of a Rader stage. There is no default. */
     vfft_ilfd_plan_t *ilfd = NULL;
-    if (ilr == VFFT_K1_IL_FLAT && !il2p && !il3p && !getenv("VFFT_NO_IL2P") &&
+    if (ilr == VFFT_K1_IL_FLAT && !il2p && !il3p && !vfft_dev_switch("VFFT_NO_IL2P") &&
         cfg->layout == VFI_LAYOUT_IL && ki && ki->il_fl_n >= 2)
     {
         if (scr_req)
@@ -286,7 +292,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     /* ZTURN-T. It is built only from a row: its chain and its tile width. The order is the
      * row's: natural order and scrambled order are two different plans. */
     vfft_ztt_plan_t *ztt = NULL;
-    if (ilr == VFFT_K1_IL_ZTT && !il2p && !il3p && !ilfd && !getenv("VFFT_NO_IL2P") &&
+    if (ilr == VFFT_K1_IL_ZTT && !il2p && !il3p && !ilfd && !vfft_dev_switch("VFFT_NO_IL2P") &&
         cfg->layout == VFI_LAYOUT_IL && ki && ki->il_zt_n >= 2)
     {
         ztt = vfft_ztt_create_chain_ord(N, ki->il_zt, ki->il_zt_n, scr_req);
@@ -308,7 +314,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     /* The four-step: the row's split, with its 2D child plan rebuilt from the same row
      * (_k1fs_replay). */
     vfft_k1fs_plan_t *fs = NULL;
-    if (ilr == VFFT_K1_IL_FS && !il2p && !il3p && !ilfd && !ztt && !getenv("VFFT_NO_IL2P") &&
+    if (ilr == VFFT_K1_IL_FS && !il2p && !il3p && !ilfd && !ztt && !vfft_dev_switch("VFFT_NO_IL2P") &&
         cfg->layout == VFI_LAYOUT_IL && ki && ki->il_R1 > 0 && ki->il_R2 > 0 &&
         (long)ki->il_R1 * (long)ki->il_R2 == (long)N)
         fs = _k1fs_replay(W, cfg, N, scr_req, 0, ki);
@@ -322,7 +328,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     if ((ilr == VFFT_K1_IL_NONE || ilr == VFFT_K1_IL_PRIME) &&
         !il2p && !il3p && !ilfd && !ztt && !fs &&
         (N & (N - 1)) != 0 &&
-        !getenv("VFFT_NO_IL2P") &&
+        !vfft_dev_switch("VFFT_NO_IL2P") &&
         cfg->layout == VFI_LAYOUT_IL)
     {
         if (ilr == VFFT_K1_IL_PRIME && _k1pr_ctx.plan && _k1pr_ctx.N == N)
@@ -361,7 +367,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     }
     /* Did the stored row build as written? When the engine that was built is not the one that
      * the row names, the row is stale. */
-    if (il_banked && !getenv("VFFT_NO_IL2P"))
+    if (il_banked && !vfft_dev_switch("VFFT_NO_IL2P"))
     {
         int want = ki->k1_il_route;
         if (want == VFFT_K1_IL_2P || want == VFFT_K1_IL_3P)

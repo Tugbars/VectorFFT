@@ -219,7 +219,7 @@ static void _il2d_tf_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const 
                           int N1, int N2, int ord, int T)
 {
     const int c2r = h->transform == VFFT_C2R;
-    const char *log = getenv("VFFT_IL2D_LOG"), *e = getenv(c2r ? "VFFT_IL2D_TF_C2R" : "VFFT_IL2D_TF");
+    const char *log = getenv("VFFT_IL2D_LOG"), *e = vfft_dev_switch(c2r ? "VFFT_IL2D_TF_C2R" : "VFFT_IL2D_TF");
     char tkb[16];
     const char *tk = _il2d_tkp(h, c2r ? "tf_c2r" : "tf", tkb, sizeof tkb), *dn = c2r ? "c2r " : "";
     h->il2d_tf_on = 0;

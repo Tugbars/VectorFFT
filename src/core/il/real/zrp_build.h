@@ -188,7 +188,7 @@ static void _exec_zrm(struct vfft_plan_s *h, const double *sre, double *dre)
  *  out of the race, and -1 when it is not set. */
 static int _zrm_env(void)
 {
-    const char *e = getenv("VFFT_ZRM");
+    const char *e = vfft_dev_switch("VFFT_ZRM");
     if (!e || !e[0])
         return -1;
     return e[0] == '0' ? 0 : 1;
@@ -283,7 +283,7 @@ static int _zrb_ok(int N)
  *  the variable is not set. */
 static int _zrf_env(int *R, int *K, int *nomsz, int *tile, int *mt)
 {
-    const char *e = getenv("VFFT_ZRF");
+    const char *e = vfft_dev_switch("VFFT_ZRF");
     int n = 0;
     *K = 0; *nomsz = 0; *tile = 0; *mt = 0;
     if (!e || !e[0])
@@ -377,7 +377,7 @@ static void _exec_zfsr(struct vfft_plan_s *h, const double *sre, double *dre)
  *  it keeps the engine out of the race, and -1 when it is not set. */
 static int _zfsr_env(int *n1, int *n2)
 {
-    const char *e = getenv("VFFT_ZFSR");
+    const char *e = vfft_dev_switch("VFFT_ZFSR");
     int a = 0, b = 0;
     if (!e || !e[0])
         return -1;
@@ -819,6 +819,13 @@ static struct vfft_plan_s *_real_il_race(const vfft_cfg_t *cfg, int N, struct vf
     double *ref = (double *)vfft_aligned_alloc(xs * sizeof(double));
     const double *s0 = ip ? b : a; //! in place, a candidate runs on b
     *oom = 0;
+    //! A replay races no engine: the row of the length did not build (_real_il_build reads it).
+    if (vfft_replay_refuse("the 1D real row %s n=%d pl=%s T=%d: no engine of the row builds (the race of the real "
+                           "engines, _real_il_race)", c2r ? "c2r" : "r2c", N, ip ? "ip" : "oop", Tk))
+    {
+        vfft_aligned_free(a); vfft_aligned_free(b); vfft_aligned_free(ref);
+        return NULL;
+    }
     if (!a || !b || !ref)
     {
         vfft_aligned_free(a); vfft_aligned_free(b); vfft_aligned_free(ref);
@@ -1091,7 +1098,7 @@ static struct vfft_plan_s *_real_il_build(const vfft_cfg_t *cfg, int N,
     }
     //! Set by hand, a real pair: VFFT_ZRP=R1.R2[.f]. VFFT_ZRP=0 keeps the pairs out.
     {
-        const char *e = getenv("VFFT_ZRP");
+        const char *e = vfft_dev_switch("VFFT_ZRP");
         if (e && e[0])
         {
             int R1 = 0, R2 = 0, form = 0;
@@ -1108,7 +1115,7 @@ static struct vfft_plan_s *_real_il_build(const vfft_cfg_t *cfg, int N,
     }
     //! Set by hand, a real ZTURN-T: VFFT_ZTTR=chain/tile[/stk[/mt]].
     {
-        const char *e = getenv("VFFT_ZTTR");
+        const char *e = vfft_dev_switch("VFFT_ZTTR");
         if (e && e[0])
         {
             int chain[8], nf = 0, stk = 3, pmt = 0;

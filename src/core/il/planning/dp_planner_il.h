@@ -2307,6 +2307,10 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
                               vfft_il_cand_t *best, int verbose)
 {
     if (N > ctx->max_N) return 1e18;
+    /* A replay plans from its rows only: neither a measurement nor a result remembered from one
+     * (common/support/replay.h). */
+    if (vfft_replay_refuse("the 1D length N = %d: the create would rank its engines (vfft_il_dp_plan)", N))
+        return 1e18;
 
     vfft_il_dp_entry_t *e = _il_dp_lookup(ctx, N, ord);
     //! A remembered result is returned as it stands.

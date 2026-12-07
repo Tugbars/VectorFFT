@@ -314,15 +314,24 @@ static inline const char *est_shape_text(const int *n, int rank, size_t K, char 
     if (K) est_sb_add(&s, " x %zu", K);
     return b;
 }
-//! Writes the reason of a refusal into why, and returns -1.
+/*! Writes the reason of a refusal into why, and returns -1. In the build of a plan, which is a
+ *  replay (common/support/replay.h), an allocation that failed is the reason: the text names
+ *  it first, and what the place that refuses says follows in parentheses. A refusal that
+ *  quotes another one which already names it does not name it again. The text is formatted
+ *  apart first, so an argument may be why itself. */
 static inline int est_refuse(char *why, size_t whylen, const char *fmt, ...)
 {
     if (why && whylen)
     {
+        char msg[1024];
         va_list ap;
         va_start(ap, fmt);
-        vsnprintf(why, whylen, fmt, ap);
+        vsnprintf(msg, sizeof msg, fmt, ap);
         va_end(ap);
+        if (vfft_replay_out_of_memory() && !strstr(msg, vfft_replay_why()))
+            snprintf(why, whylen, "%s (%s)", vfft_replay_why(), msg);
+        else
+            snprintf(why, whylen, "%s", msg);
     }
     return -1;
 }

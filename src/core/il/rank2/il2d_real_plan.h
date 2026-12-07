@@ -918,7 +918,7 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
     }
     //! 1. The environment: it goes before the store, and nothing is recorded.
     {
-        const char *e = getenv(ev);
+        const char *e = vfft_dev_switch(ev);
         if (e && e[0])
         {
             char tok[96], sb[8];
@@ -1904,7 +1904,7 @@ static void _il2d_real_colplan_pick(struct vfft_plan_s *h, struct vfft_wisdom_s 
         nl = c2r ? vfft_il2p_col_leaf_bwd_forms(N1, lname) : vfft_il2p_col_leaf_forms(N1, lname);
     //! 1. The environment: it goes before the store, and nothing is recorded.
     {
-        const char *e = getenv(ev);
+        const char *e = vfft_dev_switch(ev);
         if (e && e[0])
         {
             const char *sl = strchr(e, '/');
@@ -2316,7 +2316,7 @@ static void _il2d_real_destroyplan_c2r(struct vfft_plan_s *h, struct vfft_wisdom
         return;
     //! 1. The environment: it goes before the store, and nothing is recorded.
     {
-        const char *e = getenv("VFFT_IL2D_CXD_C2R");
+        const char *e = vfft_dev_switch("VFFT_IL2D_CXD_C2R");
         if (e && e[0])
         {
             const char *sl = strchr(e, '/');

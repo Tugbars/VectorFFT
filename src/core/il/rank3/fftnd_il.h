@@ -1782,10 +1782,10 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
     const int usable_w = (W && !W->vw2_off_2d);
     const int nthr = _vfft_plan_threads(cfg);
     //! Set by hand, and then never recorded: the structure, the band width, the threading.
-    const char *pin = getenv("VFFT_ILND_ARM");
-    const char *wpin = getenv("VFFT_ILND_WL");
-    const char *mpin = getenv("VFFT_ILND_MT");
-    const char *ptpin = getenv("VFFT_ILND_PT"); //! with VFFT_ILND_MT=2: the plane team
+    const char *pin = vfft_dev_switch("VFFT_ILND_ARM");
+    const char *wpin = vfft_dev_switch("VFFT_ILND_WL");
+    const char *mpin = vfft_dev_switch("VFFT_ILND_MT");
+    const char *ptpin = vfft_dev_switch("VFFT_ILND_PT"); //! with VFFT_ILND_MT=2: the plane team
     /* In place, the same plan and the same row are used: every pass accepts src == dst. Axis 0
      * goes from src to dst; the bands and the structure run in place; the strips work column
      * by column; and the walk of natural order is in place by its nature. The output has the
@@ -1949,8 +1949,8 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
      * own: set by hand, else the row (nsw=), else the list of _ilnd_sw_pool. */
     if (nat)
     {
-        const char *fpin = getenv("VFFT_ILND_NF");
-        const char *spin = getenv("VFFT_ILND_SW");
+        const char *fpin = vfft_dev_switch("VFFT_ILND_NF");
+        const char *spin = vfft_dev_switch("VFFT_ILND_SW");
         int bnf = 0, i, sp[8], nsp;
         nsp = _ilnd_sw_pool(d, sp, 8);
         if (spin && atoi(spin) > 0 && nsp > 0)
@@ -2127,7 +2127,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                 banked = 1;
             if (nf_raced && vw2_ilnd_int_bank(&W->vw2, &key0, "nf", nf))
                 banked = 1;
-            if (nf == 2 && nsw > 1 && !getenv("VFFT_ILND_SW") && vw2_ilnd_int_bank(&W->vw2, &key0, "nsw", sw))
+            if (nf == 2 && nsw > 1 && !vfft_dev_switch("VFFT_ILND_SW") && vw2_ilnd_int_bank(&W->vw2, &key0, "nsw", sw))
                 banked = 1;
             //! The forms of the kernels of axis 0, which were raced before the row existed.
             if (vw2_ilcol_forms_rebank(&W->vw2, &key0, d->forms0))

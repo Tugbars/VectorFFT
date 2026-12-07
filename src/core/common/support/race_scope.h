@@ -82,6 +82,7 @@
 #include "common/support/cpu_cache.h"     // _vfft_cpuid
 #include "common/support/cpu_topology.h"  // the performance cores and the sibling CPUs
 #include "common/support/sibling_guard.h" // the guards, and the set of CPUs that this process may use
+#include "common/support/replay.h"        // a replay measures nothing: its clock reading enters no scope
 
 /*! What a scope reports. vfft_diagnostics.h repeats the two values as VFFT_MEASURE_CONTENDED
  *  and VFFT_MEASURE_UNPINNED. */
@@ -137,6 +138,10 @@ static _Thread_local struct
 } _vfs_last;
 
 long _vfft_scope_count = 0; //!< the scopes that this process has entered (vfft_measure_scopes)
+/*! The scopes that this thread has entered. A create counts its own scopes with it: a scope
+ *  that another thread enters meanwhile (vfft_measure_begin takes no create lock) is not the
+ *  create's. */
+static _Thread_local long _vfft_scope_count_thread;
 
 
 /*! Holds the sibling CPU of the measuring core for the scope, and returns once a guard sits
@@ -444,6 +449,7 @@ static int _vfs_enter(void)
         return _vfs.flags;
     _vfs.flags = 0;
     _vfft_scope_count++;
+    _vfft_scope_count_thread++;
     _vfs_proc_set_read();
     _vfs.lock_state = _vfs_lock_take(wait_ms);
     if (_vfs.lock_state == 0)
@@ -511,12 +517,20 @@ static void _vfs_leave(void)
     _vfs.flags = 0;
 }
 
-/*! Called before every reading of the clock. Inside a create that has not entered the scope
- *  yet, it enters it; the outermost vfft_create leaves it. That first reading is where a
- *  create starts to measure, and one line says so: a create that measures can take seconds,
- *  where one that finds its row returns at once. */
-static inline void _vfft_scope_touch(void)
+/*! Called before every reading of the clock, with the file and the line of the reading.
+ *  Inside a create that has not entered the scope yet, it enters it; the outermost vfft_create
+ *  leaves it. That first reading is where a create starts to measure, and one line says so: a
+ *  create that measures can take seconds, where one that finds its row returns at once.
+ *  In a replay (replay.h) nothing is entered: no lock, pin, priority or guard. The reading is
+ *  a refusal of the replay that names its place; the place should have refused before it. */
+static inline void _vfft_scope_touch(const char *file, int line)
 {
+    if (vfft_replaying())
+    {
+        vfft_replay_refuse("the create reached a measurement (a reading of the clock at %s:%d)",
+                           vfft_replay_place(file), line);
+        return;
+    }
     if (_vfft_create_depth > 0 && _vfs.depth == 0)
     {
         fprintf(stderr, "[measure] vfft_create is measuring this transform: seconds, up to minutes for the largest; "
@@ -545,9 +559,9 @@ static inline int _vfft_scope_nosave(void)
  * touch it first. A test that watches those readings defines VFFT_CLOCK_PROBE as an
  * expression to evaluate at each one, after the scope was touched. */
 #ifdef VFFT_CLOCK_PROBE
-#  define vfft_now_ns() (_vfft_scope_touch(), (void)(VFFT_CLOCK_PROBE), vfft_now_ns())
+#  define vfft_now_ns() (_vfft_scope_touch(__FILE__, __LINE__), (void)(VFFT_CLOCK_PROBE), vfft_now_ns())
 #else
-#  define vfft_now_ns() (_vfft_scope_touch(), vfft_now_ns())
+#  define vfft_now_ns() (_vfft_scope_touch(__FILE__, __LINE__), vfft_now_ns())
 #endif
 
 #endif // VFFT_SUPPORT_RACE_SCOPE_H

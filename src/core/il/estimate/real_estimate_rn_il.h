@@ -407,6 +407,7 @@ static inline struct vfft_plan_s *est_build_realn(const est_planrr_t *p, const e
     vfft_env_init();          /* the pre-flight's tables in the create's FP mode */
     _vfft_create_lock();      /* recursive: the pre-flight touches the create's process statics */
     _vfft_create_depth++;     /* the whole build inside a create: a clock read enters a scope */
+    vfft_replay_begin();      /* to the unlock: no developer switch, and nothing measured */
     est__meter_read(&m0);
     if (est__preflight_realn(p, why, whylen) || (batch && est__preflight_realn(q, why, whylen)))
         goto out;
@@ -445,6 +446,7 @@ static inline struct vfft_plan_s *est_build_realn(const est_planrr_t *p, const e
         rep->status = EST_BUILT;
 out:
     vfft_child_store_free(S);
+    vfft_replay_end(NULL, 0);
     if (--_vfft_create_depth == 0)
         _vfft_scope_create_done();   /* leave a scope a clock read entered */
     _vfft_create_unlock();

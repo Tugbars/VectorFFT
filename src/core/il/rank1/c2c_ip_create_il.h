@@ -83,7 +83,7 @@ static vfft_plan _c2c_ip_create_il(const vfft_cfg_t *cfg,
 
 
     //! The engine: read from the configuration's in-place row, or measured in place and recorded.
-    if (!getenv("VFFT_NO_NAT_ILP"))
+    if (!vfft_dev_switch("VFFT_NO_NAT_ILP"))
     {
         int stale = _k1_il_candidate(W, cfg, N, &il2, &il3, &ifd, &ztt, &fs, &ilp);
         //! Out of memory in the measurement: refused with that reason.

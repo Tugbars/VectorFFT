@@ -1232,6 +1232,7 @@ static inline struct vfft_plan_s *est_build_real(const est_real_recipe_t *rc, co
     vfft_env_init();      //! the floating-point mode of a create, for the trial build
     _vfft_create_lock();  //! recursive; the trial build uses the statics of a create
     _vfft_create_depth++; //! inside a create, a read of the clock enters a scope
+    vfft_replay_begin();  //! to the unlock: no developer switch, and nothing measured
     est__meter_read(&m0);
     if (!(P = vfft_child_store_new()))
     {
@@ -1288,6 +1289,7 @@ static inline struct vfft_plan_s *est_build_real(const est_real_recipe_t *rc, co
 out:
     vfft_child_store_free(S);
     vfft_child_store_free(P);
+    vfft_replay_end(NULL, 0);
     if (--_vfft_create_depth == 0)
         _vfft_scope_create_done(); //! leaves a scope that a read of the clock entered
     _vfft_create_unlock();

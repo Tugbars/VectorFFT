@@ -345,7 +345,7 @@ static struct vfft_plan_s *_zrb_build_plan(const vfft_cfg_t *cfg, int N, int M, 
  *  2048/2p:32.64), 0 when it keeps the engine out of the race, and -1 when it is not set. */
 static int _zrb_env(int *M, _ilprime_inner_desc_t *d)
 {
-    const char *e = getenv("VFFT_ZRB");
+    const char *e = vfft_dev_switch("VFFT_ZRB");
     char kind[8], shape[64], *end;
     const char *s;
     size_t n;
@@ -557,6 +557,11 @@ static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struc
     const int blue_ok = _zrb_ok(N) && benv != 0;
     const size_t xs = (size_t)N + 3;
     const size_t nchk = c2r ? (size_t)N : (size_t)N + 1; //! an odd N: (N+1)/2 bins, or N reals
+    //! A replay races no engine: the row of the length did not build (_real_il_odd_build reads it).
+    if (vfft_replay_refuse("the 1D real row %s n=%d pl=%s T=%d: no engine of the row builds (the race of the real "
+                           "engines of an odd length, _real_il_odd_race)", c2r ? "c2r" : "r2c", N, ip ? "ip" : "oop",
+                           Tk))
+        return NULL;
     double *a = (double *)vfft_aligned_alloc(xs * sizeof(double));
     double *b = (double *)vfft_aligned_alloc(xs * sizeof(double));
     double *ref = (double *)vfft_aligned_alloc(xs * sizeof(double));

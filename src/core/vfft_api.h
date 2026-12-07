@@ -33,8 +33,9 @@
  *     default, and VFFT_FLAG_EXHAUSTIVE is refused.
  *   - VFFT_FLAG_ESTIMATE plans by formulas (il/estimate/). It serves the interleaved layout
  *     only, measures nothing and opens no wisdom store. It is refused together with
- *     VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE, and while an environment variable that
- *     selects a choice of a plan is set.
+ *     VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE. The environment variables that select a
+ *     choice of a plan (VFFT_IL2D_WL, ...) steer the measuring creates only: an estimate
+ *     create reads none of them (common/support/replay.h).
  *   - A C2R plan may overwrite its input unless VFFT_FLAG_PRESERVE_INPUT is set. Every
  *     other plan keeps its input unless VFFT_FLAG_DESTROY_INPUT is set. The two flags
  *     together are refused.
@@ -92,6 +93,7 @@ static vfft_wisdom *_vfft_store_for_dir(const char *dir)
     snprintf(_vfft_api_stores[_vfft_api_nstores].path, sizeof _vfft_api_stores[0].path, "%s", dir);
     _vfft_api_stores[_vfft_api_nstores].w = w;
     _vfft_api_nstores++;
+    _vfft_store_loads_thread++;
     return w;
 }
 

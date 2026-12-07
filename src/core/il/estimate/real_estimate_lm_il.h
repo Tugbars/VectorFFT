@@ -436,6 +436,7 @@ static inline struct vfft_plan_s *est_build_lmr(const est_planlmr_t *p, const vf
     vfft_env_init();          /* env.h:96: the pre-flight's tables in the create's FP mode */
     _vfft_create_lock();      /* recursive: the pre-flight touches the create's process statics */
     _vfft_create_depth++;     /* the whole build inside a create: a clock read enters a scope */
+    vfft_replay_begin();      /* to the unlock: no developer switch, and nothing measured */
     est__meter_read(&m0);
     if (est__preflight_lmr(p, why, whylen))
         goto out;
@@ -457,6 +458,7 @@ static inline struct vfft_plan_s *est_build_lmr(const est_planlmr_t *p, const vf
         rep->status = EST_BUILT;
 out:
     vfft_child_store_free(S);
+    vfft_replay_end(NULL, 0);
     if (--_vfft_create_depth == 0)
         _vfft_scope_create_done();   /* race_scope.h: leave a scope a clock read entered */
     _vfft_create_unlock();

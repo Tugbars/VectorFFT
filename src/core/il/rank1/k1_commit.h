@@ -85,12 +85,12 @@ static int _k1_il3p_apply_kv(vfft_il3p_plan_t *p,
             bad = 1;
     }
     {
-        const char *e = getenv("VFFT_IL_KV");
+        const char *e = vfft_dev_switch("VFFT_IL_KV");
         if (e && e[0])
             vfft_il3p_apply_kv_forms(p, (int)strtol(e, NULL, 0));
     }
     {
-        const char *e = getenv("VFFT_IL_BKV");
+        const char *e = vfft_dev_switch("VFFT_IL_BKV");
         if (e && e[0])
             vfft_il3p_apply_kv_forms_bwd(p, (int)strtol(e, NULL, 0));
     }
@@ -137,12 +137,12 @@ static int _k1_il2p_apply_kv(vfft_il2p_plan_t *p,
     /* The environment last: it wins over the row. VFFT_IL_KV packs two form codes
      * (VFFT_IL_KV_PACK, il/rank1/il2p.h). */
     {
-        const char *e = getenv("VFFT_IL_KV");
+        const char *e = vfft_dev_switch("VFFT_IL_KV");
         if (e && e[0])
             vfft_il2p_apply_kv_forms(p, (int)strtol(e, NULL, 0));
     }
     {
-        const char *e = getenv("VFFT_IL_BKV");
+        const char *e = vfft_dev_switch("VFFT_IL_BKV");
         if (e && e[0])
             vfft_il2p_apply_kv_forms_bwd(p, (int)strtol(e, NULL, 0));
     }
@@ -480,7 +480,7 @@ static int _ilprime_inner_cands(int M, _ilprime_inner_desc_t *out, int max)
         dropped += sink.dropped;                      //! the planner's own limit, reported with ours
     }
 #endif
-    if (!getenv("VFFT_RD_ONE_LEVEL"))                 //! VFFT_RD_ONE_LEVEL: no Rader stage inside the prime engine
+    if (!vfft_dev_switch("VFFT_RD_ONE_LEVEL"))                 //! VFFT_RD_ONE_LEVEL: no Rader stage inside the prime engine
         n += _ilprime_fd_chains(M, out + n, max - n); //! the flat chains with a Rader stage
     //! The four-step, for a length above those of ZTURN-T: each of its splits is a candidate.
     if (vfft_k1fs_band_t(M, 1))
@@ -639,7 +639,7 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
 {
     int hint = 0;
     const int store = W && !W->vw2_off_oop;
-    const char *pin = getenv("VFFT_ILPR_METHOD");
+    const char *pin = vfft_dev_switch("VFFT_ILPR_METHOD");
     const int pin_m = (pin && pin[0] == 'r') ? 1 : (pin && pin[0] == 'b') ? 2 : 0; //! 1 Rader, 2 Bluestein
     const int bank = store && !pin_m;
     if (T < 1) T = 1;
@@ -717,7 +717,10 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
             //! A stored inner transform that does not build any more: the race below.
         }
     }
-    //! The race.
+    //! The race. A replay refuses here: no row of the prime engine builds.
+    if (vfft_replay_refuse("the prime engine at N = %d (T = %d): no row of its method and inner transform builds "
+                           "(il_prime=, _ilprime_create_banked)", N, T))
+        return NULL;
     {
         static _ilprime_cand_t cands[_ILPR_MAX_CANDS]; //! static: too large for the stack
         vfft_ilprime_plan_t *fin[_ILPR_MAX_CANDS / _ILPR_HEAT + 1];
@@ -1000,6 +1003,21 @@ static int _k1_il_plan_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int 
 {
     return _k1_il_plan_race_ex(W, cfg, N, 1);
 }
+/*! The refusal of a replay (common/support/replay.h) at a 1D length whose row the create does
+ *  not take: the key of the row and the first reason, in the order that the create tests them.
+ *  Called in a replay only (vfft_replaying); it returns 1, after which the caller refuses as it
+ *  does for want of memory. */
+static int _k1_replay_refuse_row(int N, int scr, int ip, int T, const vfft_oop_il_entry_t *ke,
+                                 int stale_fs)
+{
+    return vfft_replay_refuse("the 1D row c2c n=%d ord=%s pl=%s T=%d: %s", N, scr ? "scr" : "nat", ip ? "ip" : "oop", T,
+                              !ke                 ? "no row holds it"
+                              : !ke->il_kv_raced ? "its kernel forms were never measured (il_kv_raced)"
+                              : ke->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N)
+                                  ? "it names the prime engine where a chain serves N (vfft_policy_prime_cell)"
+                              : stale_fs ? "it names a four-step without its child plan (_k1fs_row_stale)"
+                                         : "the create measures it again");
+}
 static int _k1_il_lean_off = 0; //!< set for the second pass of a race that left out the prime engine
 static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int bank)
 {
@@ -1012,7 +1030,7 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
     struct vfft_wisdom_s *fsS;  //! the private store in which the four-step candidates plan their children
     vfft_cfg_t fscfg;
     vfft_il_dp_planes_t planes; //! the planner's planes, held from here until the work area takes them
-    if (!W || W->vw2_off_oop || N < 2 || getenv("VFFT_NO_K1PLAN"))
+    if (!W || W->vw2_off_oop || N < 2 || vfft_dev_switch("VFFT_NO_K1PLAN"))
         return 0;
     //! The policy says whether this length is measured at all (il/planning/policy_il.h).
     {
@@ -1026,6 +1044,10 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
      * does nothing. */
     if (_k1_il_dp_busy)
         return 0;
+    /* A replay races no engine: the caller named the row it did not take (_k1_replay_refuse_row),
+     * and this refusal stands where it did not. */
+    if (vfft_replay_refuse("the 1D length N = %d: no row of its engine that the create takes", N))
+        return -1;
     /* The planes first: out of memory refuses here, before anything is prepared, measured or
      * recorded. They are held apart from the work area until the nested creates below are
      * done; those use the work area as the last create left it. */
@@ -1270,7 +1292,7 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     if (fs_out) *fs_out = NULL;
     if (ilp_out) *ilp_out = NULL;
     //! VFFT_NO_IL2P switches this function off: no plan comes back.
-    if (getenv("VFFT_NO_IL2P"))
+    if (vfft_dev_switch("VFFT_NO_IL2P"))
         return 0;
     int iR1 = 0, iR2 = 0;
     int stale = 0;
@@ -1316,6 +1338,9 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
          (ke->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N)) ||
          _k1fs_row_stale(W, N, scr_req, ip_req, T, ke)))
     {
+        if (vfft_replaying() &&
+            _k1_replay_refuse_row(N, scr_req, ip_req, T, ke, ke && _k1fs_row_stale(W, N, scr_req, ip_req, T, ke)))
+            return -1;
         const int lines = _k1_il_plan_race(W, cfg, N);
         if (lines < 0)
             return -1; //! out of memory
@@ -1540,7 +1565,7 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     }
     //! Not known yet: the two orders are timed. VFFT_NO_T2B skips the race.
     if (ord_known < 0 && *il2p_out && !(ke && ke->il_R1) && iR1 != iR2 &&
-        !getenv("VFFT_NO_T2B"))
+        !vfft_dev_switch("VFFT_NO_T2B"))
     {
         vfft_il2p_plan_t *alt = vfft_il2p_create(N, iR2, iR1);
         int picked_swap = 0;
@@ -1636,7 +1661,7 @@ static void _ilfd_mt_replay_or_race(struct vfft_plan_s *h,
     const int T = h->nthreads;
     const int tw0 = p->tw;
     const vw2_rec_t *r = NULL;
-    const char *pin = getenv("VFFT_ILFD_MT");
+    const char *pin = vfft_dev_switch("VFFT_ILFD_MT");
     int mt_tw = 0;
     if (!p || T < 2)
         return;
@@ -1734,7 +1759,7 @@ static void _ztt_mt_replay_or_race(struct vfft_plan_s *h,
     const int ip = (h->placement == VFFT_INPLACE);
     const char *tok_v = "il_mt"; //! the field of the row that holds the threaded form
     const vw2_rec_t *r = NULL;
-    const char *pin = getenv("VFFT_ZTT_MT");
+    const char *pin = vfft_dev_switch("VFFT_ZTT_MT");
     if (!p || T < 2)
         return;
     //! The plan's own row: its order, its placement and its thread count are the key.
@@ -1948,7 +1973,7 @@ static void _k1fs_chain_str(const vfft_k1fs_plan_t *p, char *b, size_t n)
  */
 static int _k1fs_row_sb(struct vfft_wisdom_s *W, int N, int ip, int il_kv, int *chain, int *form)
 {
-    const char *e = getenv("VFFT_K1_FSSB");
+    const char *e = vfft_dev_switch("VFFT_K1_FSSB");
     *form = 0;
     if (e && *e) { const int n = _k1fs_parse_chain(e, chain); if (n >= 2) { *form = 1; return n; } }
     if (il_kv == 1 && W && !W->vw2_off_oop)
@@ -2409,6 +2434,10 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
     const int primeT = T > 1 && vfft_k1fs_prime_composite(N) && vfft_k1fs_band_t(N, T) && !vfft_k1fs_band_t(N, 1);
     if (T < 2 || !W || W->vw2_off_oop || (vfft_policy_prime_cell(N) && !primeT))
         return 0;
+    //! A replay races nothing: the row at T was not written.
+    if (vfft_replay_refuse("the 1D row c2c n=%d ord=nat pl=%s T=%d: no row holds it, and the create would race the "
+                           "threaded forms at T (_k1_il_t_race)", N, ip ? "ip" : "oop", T))
+        return -1;
     //! Step 1. The one-thread ranking: left by the last race of this length, or raced now.
     if (!(_k1_il_dp_ctx_ready && ctx->fam_N[0] == N && ctx->fam_ip[0] == ip && ctx->fam_role[0] == 0 && ctx->fam_n[0] > 0))
     {
@@ -2703,7 +2732,7 @@ static void _k1fs_mt_replay_or_race(struct vfft_plan_s *h,
     const char *tok_s = "il_mtsb";
     const vw2_rec_t *r = NULL;
     int n1[8], n2[8], ns, i;
-    if (!p || T < 2 || getenv("VFFT_K1_FS") || getenv("VFFT_K1_FSSB"))
+    if (!p || T < 2 || vfft_dev_switch("VFFT_K1_FS") || vfft_dev_switch("VFFT_K1_FSSB"))
         return;
     //! The plan's own row: its order, its placement and its thread count are the key.
     if (W && !W->vw2_off_oop)

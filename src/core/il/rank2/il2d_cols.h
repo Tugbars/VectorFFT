@@ -670,7 +670,7 @@ static void _il2d_col_pass(const vfft_real *src, vfft_real *dst, int N1,
 static int _il2d_env_chain(int N1, int *Rs, vfft_il2p_fn *ff,
                            vfft_il2p_fn *fb, int *nst)
 {
-    const char *ce = getenv("VFFT_IL2D_CHAIN");
+    const char *ce = vfft_dev_switch("VFFT_IL2D_CHAIN");
     const char *p;
     long prod = 1;
     int m = 0;

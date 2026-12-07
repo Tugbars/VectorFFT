@@ -539,6 +539,7 @@ static inline struct vfft_plan_s *est_build_lm(const est_planlm_t *p, const vfft
     vfft_env_init();      //! the floating-point mode of a create, for the trial build
     _vfft_create_lock();  //! recursive; the trial build uses the statics of a create
     _vfft_create_depth++; //! inside a create, a read of the clock enters a scope
+    vfft_replay_begin();  //! to the unlock: no developer switch, and nothing measured
     est__meter_read(&m0);
     if (est__preflight_lm(p, why, whylen))
         goto out;
@@ -560,6 +561,7 @@ static inline struct vfft_plan_s *est_build_lm(const est_planlm_t *p, const vfft
         rep->status = EST_BUILT;
 out:
     vfft_child_store_free(S);
+    vfft_replay_end(NULL, 0);
     if (--_vfft_create_depth == 0)
         _vfft_scope_create_done(); //! leaves a scope that a read of the clock entered
     _vfft_create_unlock();

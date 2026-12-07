@@ -8,7 +8,10 @@
  *   vfft_aligned_alloc(bytes)   aligned to 64 bytes (VFFT_ALIGNMENT, the only alignment that
  *                               the library asks for). bytes is rounded up to a multiple of
  *                               64, as the aligned_alloc of C11 requires; 0 bytes gives one
- *                               block of 64 bytes, never NULL. NULL means failure.
+ *                               block of 64 bytes, never NULL. NULL means failure. Each
+ *                               allocation call is a macro that passes the place of the call:
+ *                               in a replay (replay.h) a failure is the refusal of the replay,
+ *                               which names the size and that place.
  *   vfft_aligned_calloc(n, s)   the same block for n x s bytes, zeroed; NULL when n x s
  *                               overflows or memory runs out
  *   vfft_aligned_free(p)        releases it; NULL does nothing
@@ -39,10 +42,12 @@
 #include <windows.h>
 #endif
 
+#include "common/support/replay.h" // an allocation that fails in a replay is its refusal
+
 #define VFFT_ALIGNMENT 64 //!< 64 in the AVX2 build too: vfft_memory.h says why
 
-//! Allocates memory aligned to 64 bytes; NULL on failure.
-static inline void *vfft_aligned_alloc(size_t bytes)
+//! Allocates memory aligned to 64 bytes from the heap; NULL on failure.
+static inline void *_vfft_aligned_alloc_heap(size_t bytes)
 {
 #if defined(_WIN32)
     void *raw;
@@ -67,17 +72,35 @@ static inline void *vfft_aligned_alloc(size_t bytes)
 #endif
 }
 
+/*! Allocates memory aligned to 64 bytes; NULL on failure. file and line are the place of the
+ *  call, which the macro vfft_aligned_alloc passes: in a replay (replay.h) a failure is the
+ *  refusal of the replay, and the refusal names the size and the place. */
+static inline void *vfft_aligned_alloc_at(size_t bytes, const char *file, int line)
+{
+    void *p = _vfft_aligned_alloc_heap(bytes);
+    if (!p)
+        vfft_replay_oom(bytes, file, line);
+    return p;
+}
+//! Allocates memory aligned to 64 bytes (vfft_aligned_alloc_at), with the place of the call.
+#define vfft_aligned_alloc(bytes) vfft_aligned_alloc_at((bytes), __FILE__, __LINE__)
+
 //! Allocates n x size zeroed bytes, aligned to 64 bytes; NULL on overflow or failure.
-static inline void *vfft_aligned_calloc(size_t n, size_t size)
+static inline void *vfft_aligned_calloc_at(size_t n, size_t size, const char *file, int line)
 {
     void *p;
     if (size && n > SIZE_MAX / size)
+    {
+        vfft_replay_oom(SIZE_MAX, file, line); //! n x size does not fit in a size_t
         return NULL;
-    p = vfft_aligned_alloc(n * size);
+    }
+    p = vfft_aligned_alloc_at(n * size, file, line);
     if (p)
         memset(p, 0, n * size);
     return p;
 }
+//! Allocates n x size zeroed bytes (vfft_aligned_calloc_at), with the place of the call.
+#define vfft_aligned_calloc(n, size) vfft_aligned_calloc_at((n), (size), __FILE__, __LINE__)
 
 //! Releases memory of vfft_aligned_alloc; NULL does nothing.
 static inline void vfft_aligned_free(void *p)
@@ -118,14 +141,19 @@ static inline void vfft_aligned_free(void *p)
 #define VFFT_APART_BYTES 4096 //!< a multiple of VFFT_ALIGNMENT
 
 //! Allocates a buffer with VFFT_APART_BYTES of unused memory on each side; NULL on failure.
-static inline void *vfft_apart_alloc(size_t bytes)
+static inline void *vfft_apart_alloc_at(size_t bytes, const char *file, int line)
 {
     char *raw;
     if (bytes > SIZE_MAX - 2 * (size_t)VFFT_APART_BYTES)
+    {
+        vfft_replay_oom(SIZE_MAX, file, line); //! the size and the unused memory do not fit
         return NULL;
-    raw = (char *)vfft_aligned_alloc(bytes + 2 * (size_t)VFFT_APART_BYTES);
+    }
+    raw = (char *)vfft_aligned_alloc_at(bytes + 2 * (size_t)VFFT_APART_BYTES, file, line);
     return raw ? raw + VFFT_APART_BYTES : NULL;
 }
+//! Allocates a buffer apart (vfft_apart_alloc_at), with the place of the call.
+#define vfft_apart_alloc(bytes) vfft_apart_alloc_at((bytes), __FILE__, __LINE__)
 
 //! Releases a buffer of vfft_apart_alloc or of vfft_apart_slots_alloc; NULL does nothing.
 static inline void vfft_apart_free(void *p)
@@ -142,16 +170,20 @@ static inline size_t vfft_apart_stride(size_t bytes)
 }
 
 //! Allocates n slots of `bytes` in one block; NULL on overflow or failure.
-static inline void *vfft_apart_slots_alloc(size_t n, size_t bytes)
+static inline void *vfft_apart_slots_alloc_at(size_t n, size_t bytes, const char *file, int line)
 {
     size_t stride;
-    if (bytes > SIZE_MAX - VFFT_ALIGNMENT - 2 * (size_t)VFFT_APART_BYTES) //! the rounding and the gap
+    if (bytes > SIZE_MAX - VFFT_ALIGNMENT - 2 * (size_t)VFFT_APART_BYTES || //! the rounding and the gap
+        (n && vfft_apart_stride(bytes) > SIZE_MAX / n))
+    {
+        vfft_replay_oom(SIZE_MAX, file, line); //! n slots do not fit in a size_t
         return NULL;
+    }
     stride = vfft_apart_stride(bytes);
-    if (n && stride > SIZE_MAX / n)
-        return NULL;
-    return vfft_apart_alloc(n * stride);
+    return vfft_apart_alloc_at(n * stride, file, line);
 }
+//! Allocates n slots apart (vfft_apart_slots_alloc_at), with the place of the call.
+#define vfft_apart_slots_alloc(n, bytes) vfft_apart_slots_alloc_at((n), (bytes), __FILE__, __LINE__)
 
 //! Returns slot t of a block of vfft_apart_slots_alloc.
 static inline void *vfft_apart_slot(void *base, size_t t, size_t bytes)

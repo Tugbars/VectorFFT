@@ -94,7 +94,7 @@ static void _il2d_cxp_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
                            int N1, int N2, int ord, int T)
 {
     const size_t hp1 = (size_t)N2 / 2 + 1, Pc = vfft_policy_il2d_cxp_pitch(hp1);
-    const char *log = getenv("VFFT_IL2D_LOG"), *e = getenv("VFFT_IL2D_CXP_C2R");
+    const char *log = getenv("VFFT_IL2D_LOG"), *e = vfft_dev_switch("VFFT_IL2D_CXP_C2R");
     h->il2d_rscr_P = h->il2d_col.rn; //! the pitch of the plane: hp1, or the plan's own
     if (!_il2d_cxp_admits(h, cfg))
         return;
@@ -282,7 +282,7 @@ static void _il2d_rcsk_arm_skew(void *v)
 static void _il2d_rcsk_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                             int N1, int N2, int ord, int T)
 {
-    const char *log = getenv("VFFT_IL2D_LOG"), *e = getenv("VFFT_IL2D_RCSK");
+    const char *log = getenv("VFFT_IL2D_LOG"), *e = vfft_dev_switch("VFFT_IL2D_RCSK");
     h->il2d_rcsk_on = 0;
     if (!_il2d_rcsk_admits(h, cfg))
         return;

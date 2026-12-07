@@ -521,6 +521,11 @@ static void _bundle_load(struct vfft_wisdom_s *W)
 //! The library's own wisdom bundle: opened on first use and kept for the life of the process.
 static struct vfft_wisdom_s _def;
 static int _def_loaded = 0;
+/*! The wisdom stores that this thread has loaded: the library's own, and those of directories
+ *  (_vfft_store_for_dir in vfft_api.h). A create counts its own loads with it: the first
+ *  vfft_wisdom_folder or vfft_wisdom_report of another thread loads the library's store
+ *  without the create lock, and that load is not the create's. */
+static _Thread_local int _vfft_store_loads_thread;
 static struct vfft_wisdom_s *_default_wisdom(void)
 {
     if (!_def_loaded)
@@ -529,6 +534,7 @@ static struct vfft_wisdom_s *_default_wisdom(void)
         _bundle_paths(&_def, getenv("VFFT_WISDOM_DIR"));
         _bundle_load(&_def);
         _def_loaded = 1;
+        _vfft_store_loads_thread++;
     }
     return &_def;
 }
@@ -883,7 +889,7 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
     const int T = h->nthreads;
     const int ip = (cfg->placement == VFFT_INPLACE);
     const int lg = getenv("VFFT_TCMT_VERBOSE") || getenv("VFFT_TCMT_LOG");
-    const char *pin = getenv("VFFT_TCMT");
+    const char *pin = vfft_dev_switch("VFFT_TCMT");
     const char *tn = _vfft_tname(h->transform);
     h->tc_mt = 0;
     if (h->tcbw_n == 0)
@@ -1441,7 +1447,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
              *
              * When the first plan runs a threaded form, the calling thread's share of the
              * batch needs a serial plan as well: tcb0. */
-            if (h->nthreads > 1 && !getenv("VFFT_NO_TCMT"))
+            if (h->nthreads > 1 && !vfft_dev_switch("VFFT_NO_TCMT"))
             {
                 const int thr = _tc_threaded_form(inner);
                 int nw = h->nthreads - 1;
@@ -1766,6 +1772,10 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
         _vfft_warn("vfft_create: NULL config");
         return NULL;
     }
+    /* Inside a replay that has refused (common/support/replay.h), the outcome is settled: a
+     * nested create builds nothing more. */
+    if (vfft_replay_refused())
+        return NULL;
     c = *cfg;
     _vfft_create_lock();
     //! The outermost create decides whether winners are saved.

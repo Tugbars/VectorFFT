@@ -827,7 +827,7 @@ static int _zr2c_bank(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N,
     vw2_zr2c_child_t ch;
     if (!W || W->vw2_off_oop || !h->zr2c_kid)
         return -1;
-    if (h->zr2c_kid->c.route == VFFT_K1_IL_PRIME && getenv("VFFT_ILPR_METHOD"))
+    if (h->zr2c_kid->c.route == VFFT_K1_IL_PRIME && vfft_dev_switch("VFFT_ILPR_METHOD"))
         return -1;
     _zr2c_child_of_kid(&ch, h->zr2c_kid);
     return vw2_real_il_bank_zr2c(&W->vw2, N, cfg->transform == VFFT_C2R, cfg->placement == VFFT_INPLACE,
@@ -1103,7 +1103,7 @@ static struct vfft_plan_s *_zr2c_build(const vfft_cfg_t *cfg, int N,
     _zr2c_race_W = (W && !W->vw2_off_oop) ? W : NULL;
     //! 1. Set by hand (VFFT_ZR2C_ROUTE): it comes before the row, and is never recorded.
     {
-        const char *e = getenv("VFFT_ZR2C_ROUTE");
+        const char *e = vfft_dev_switch("VFFT_ZR2C_ROUTE");
         if (e && e[0])
             return _zr2c_build_route(cfg, N, atoi(e) != 0, NULL, NULL, NULL);
     }
@@ -1118,7 +1118,11 @@ static struct vfft_plan_s *_zr2c_build(const vfft_cfg_t *cfg, int N,
             return h;
     }
 
-    //! 3. The race.
+    //! 3. The race. A replay refuses here: the row of the route did not build.
+    if (vfft_replay_refuse("the 1D real row %s n=%d pl=%s T=%d: its route through the complex child (route=, zr2c) "
+                           "does not build from the row", cfg->transform == VFFT_C2R ? "c2r" : "r2c", N,
+                           cfg->placement == VFFT_INPLACE ? "ip" : "oop", _vfft_plan_threads(cfg)))
+        return NULL;
     _vfft_create_race_count++; //! counted: this create measures
     vfft_il_cand_t c0, c1;
     _zr2c_prime_t p0, p1, pc;  //! pc: the plan of the prime engine, raced once for both placements

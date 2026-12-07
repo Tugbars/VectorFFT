@@ -422,7 +422,7 @@ static void _il2d_rax_arm_rax(void *v)
 static void _il2d_rax_plan(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                            int N1, int N2, int ord, int T)
 {
-    const char *log = getenv("VFFT_IL2D_LOG"), *e = getenv("VFFT_IL2D_RAXIS");
+    const char *log = getenv("VFFT_IL2D_LOG"), *e = vfft_dev_switch("VFFT_IL2D_RAXIS");
     h->il2d_rax_on = 0;
     if (!_il2d_rax_admits(h, cfg))
         return;

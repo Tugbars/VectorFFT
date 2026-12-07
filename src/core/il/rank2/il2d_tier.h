@@ -2905,7 +2905,7 @@ static int _il2d_race_widths(int N1, size_t N2, int nst, const int *Ls, int *wlc
             wlc[nwl++] = w;
     }
     {
-        const char *e = getenv("VFFT_IL2D_WL");
+        const char *e = vfft_dev_switch("VFFT_IL2D_WL");
         if (e)
         {
             const int w = atoi(e);
@@ -2967,6 +2967,9 @@ static int _il2d_race_reps_ns(void (*run)(void *), void *ctx, double grow, doubl
 {
     double t0, est;
     int reps, cap = 4096;
+    //! A replay runs and times no candidate: the place that called should have refused before.
+    if (vfft_replay_refuse("the create sized a race of a column pass (_il2d_race_reps_ns)"))
+        return 1;
     run(ctx);
     t0 = vfft_now_ns();
     run(ctx);
@@ -3424,6 +3427,15 @@ static int _il2d_blu_m_chain(int M, int *Rs, int *nst, char *forms,
         _il2d_enum_rec(M, 0, cur, cand, lens, &ncand, &dropped);
         if (ncand < 1)
             return 0;
+        //! A replay takes the chain of M that its row hands over, or refuses before the race.
+        if (ncand > 1 && vfft_replaying())
+        {
+            char kb[224];
+            vw2_ilcol_key_text(key, kb, sizeof kb);
+            vfft_replay_refuse("the Bluestein of the column pass of %s: no chain of its convolution M = %d on the row "
+                               "that this build reads (blu=%d chain=)", kb, M, M);
+            return -1;
+        }
         //! The chain of M runs without bands; an enumerator that drops candidates warns itself.
         win = (ncand > 1) ? _il2d_race_chains(M, N2, ncand, cand, lens, &bns, 0, /*banded=*/0, NULL, 1, NULL, 0) : 0;
         if (win == VFFT_IL2D_RACE_OOM)
@@ -4256,7 +4268,7 @@ static int _il2d_nat_sscr_build(vfft_ilcol_t *c, int N1, size_t N2, int T)
     /* VFFT_IL2D_DENSE is read once, here: workers that call getenv at the start of every phase
      * would queue on the lock of the C runtime on the environment. */
     {
-        const char *dpin = getenv("VFFT_IL2D_DENSE");
+        const char *dpin = vfft_dev_switch("VFFT_IL2D_DENSE");
         c->natdense = !(dpin && atoi(dpin) == 0);
     }
     return 1;
@@ -4334,7 +4346,7 @@ static int _il2d_real_sscr_build(vfft_ilcol_t *c, int N1, size_t rn, int T)
     c->natswcap = swcap;
     //! VFFT_IL2D_DENSE is read once, here: an execute calls no getenv.
     {
-        const char *dpin = getenv("VFFT_IL2D_DENSE");
+        const char *dpin = vfft_dev_switch("VFFT_IL2D_DENSE");
         c->natdense = !(dpin && atoi(dpin) == 0);
     }
     return 1;
@@ -4687,7 +4699,7 @@ static void _il2d_forms_serve_key(struct vfft_wisdom_s *W,
                                   vfft_il2p_fn *ff, vfft_il2p_fn *fb,
                                   char *forms, size_t fsz, int T, int nat)
 {
-    const char *pin = getenv("VFFT_IL2D_FORMS");
+    const char *pin = vfft_dev_switch("VFFT_IL2D_FORMS");
     /* The half-store forms of the last stage are candidates for the 2D R2C plan only: its
      * column pass runs in place at the pitch of the half-spectrum plane, and the last stage
      * is the one that stores to the plane. A C2R plan keeps its own list: its backward last
@@ -4785,7 +4797,7 @@ static int _il2d_tpc_admits(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
 static int _il2d_tpc_meets_rader(const vw2_ilcol_key_t *key, const vfft_ilcol_t *c)
 {
     if (!(c->nst >= 1 && VFFT_IL2D_RADER_RADIX(c->R[0]) && c->rd0 && _il2d_tpc_key_admits(key) &&
-          !getenv("VFFT_IL2D_TPC")))
+          !vfft_dev_switch("VFFT_IL2D_TPC")))
         return 0;
     return c->nst == 1 || (key->lm && c->nat && c->lmsw >= 0);
 }
@@ -5066,7 +5078,7 @@ static void _il2d_tpc_blu_arm(const vfft_ilcol_t *c, vfft_real *z, vfft_real *zo
 static void _il2d_tpc_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                            const vw2_ilcol_key_t *key, vfft_ilcol_t *c, int N, size_t rn)
 {
-    const char *pin = getenv("VFFT_IL2D_TPC");
+    const char *pin = vfft_dev_switch("VFFT_IL2D_TPC");
     const int Tc = key->nthreads;            //! the thread count of the plan
     const int rev = _il2d_tpc_rev(key, cfg); //! each direction times its own pass
     const size_t T = (size_t)N * rn;
@@ -5140,7 +5152,7 @@ static void _il2d_tpc_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
 static void _il2d_tpc_replay(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                              const vw2_ilcol_key_t *key, vfft_ilcol_t *c, int N, size_t rn)
 {
-    const char *pin = getenv("VFFT_IL2D_TPC");
+    const char *pin = vfft_dev_switch("VFFT_IL2D_TPC");
     char tkb[16];
     int want;
     if (!_il2d_tpc_admits(key, c))
@@ -5282,6 +5294,9 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         c->lmmsw = 0;
     }
     int chain_ok = 0;
+    /* Why the row was not taken, for the refusal of a replay: 0 no row, 1 its chain does not
+     * build at N, 2 the rule of the long chains takes it out. */
+    int row_why = 0, row_nst = 0;
     {
         /* The chain, in order: the environment; the chain on the row; the race over the whole
          * pool of factorizations. The race times the column pass alone: the chain changes
@@ -5294,7 +5309,12 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                                    &c->nst, &il2d_bwl,
                                    &il2d_btf, &il2d_bro,
                                    &il2d_bcmt,
-                                   &il2d_bcmtt, &il2d_bblu) &&
+                                   &il2d_bcmtt, &il2d_bblu))
+        {
+            row_why = 1;
+            row_nst = c->nst;
+        }
+        if (row_why == 1 &&
             _il2d_chain_prod(c->R, c->nst) ==
                 (il2d_bblu > 0 ? il2d_bblu : N) &&
             _il2d_resolve(c->R, c->nst, c->f, c->b))
@@ -5307,6 +5327,7 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             if (il2d_bblu <= 0 && c->nst > _il2d_chain_cap(key, N))
             {
                 chain_ok = 0;
+                row_why = 2;
                 il2d_bwl = il2d_btf = il2d_bro = il2d_bcmt = il2d_bcmtt = -1;
             }
         }
@@ -5336,6 +5357,21 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                         cm++;
                     }
                 ncand = cm;
+            }
+            /* A replay takes the chain of its row, or refuses here, before the race. */
+            if (ncand >= 1 && vfft_replaying())
+            {
+                char kb[224];
+                vw2_ilcol_key_text(key, kb, sizeof kb);
+                if (row_why == 2)
+                    vfft_replay_refuse("the column chain of %s: the row holds a chain of %d stages, which the rule "
+                                       "of the long chains takes out (vfft_policy_il2d_chain_races at N = %d, T = %d, "
+                                       "the fewest %d)", kb, row_nst, N, key->nthreads, _il2d_chain_fewest(N));
+                else
+                    vfft_replay_refuse("the column chain of %s: %s", kb,
+                                       row_why ? "the chain of the row does not build at this N" : "no row holds it");
+                _il2d_col_free(c);
+                return 0;
             }
             /* One candidate is still a race: it is timed and recorded, so that the plan has a
              * row for its forms and its widths. */
@@ -5571,7 +5607,7 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         }
         _il2d_col_rd0_race(W, cfg, key, c, N, rn, key->nthreads);
     }
-    if (chain_ok && !c->blu && !getenv("VFFT_IL2D_CHAIN"))
+    if (chain_ok && !c->blu && !vfft_dev_switch("VFFT_IL2D_CHAIN"))
     {
         /* The chain of N against the Bluestein. In scrambled order the two leave the axis in
          * different orders, each consistent with itself: the chain in the scrambled order of
@@ -5586,7 +5622,7 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
          * (vfft_policy_il2d_blu_races). VFFT_IL2D_BLU=1 still takes the Bluestein for any
          * chain with an odd radix. */
         int hasodd = 0, s3;
-        const char *be = getenv("VFFT_IL2D_BLU");
+        const char *be = vfft_dev_switch("VFFT_IL2D_BLU");
         for (s3 = 0; s3 < c->nst; s3++)
             if (c->R[s3] & 1)
                 hasodd = 1;
@@ -6366,7 +6402,7 @@ static int _il2d_axis_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W,
     /* VFFT_IL2D_WL=w sets the band width by hand (0: no bands): the race keeps that one
      * candidate. A width that is not among the candidates is ignored. */
     {
-        const char *e = getenv("VFFT_IL2D_WL");
+        const char *e = vfft_dev_switch("VFFT_IL2D_WL");
         if (e)
         {
             const int w = atoi(e);

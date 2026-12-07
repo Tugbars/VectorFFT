@@ -29,16 +29,24 @@
  * as a nested create, so that it saves nothing. It builds the plan from the rows, binds the
  * executor and holds the pool, as for any plan from a stored row. The store of the caller is
  * not opened (with the flag, vfft_create opens no directory), and the store of the library
- * is not loaded, because the request names its store.
+ * is not loaded, because the request names its store. The whole build, from the trial build
+ * to the end of the create, is a replay (common/support/replay.h): no developer switch of the
+ * environment is read; where the create would drop a row of the recipe and race, it refuses
+ * there, before it reads the clock, with the key of the row and the rule (the outcome
+ * EST_DIVERGED); and an allocation that fails is a refusal that names it (EST_NOPLAN), never
+ * a smaller plan or a race for one.
  *
- * 4. Nothing measured. Four things are read before the trial build and after the create:
- * the count of the creates that raced (_vfft_create_race_count); the count of the
- * measurement scopes that were entered (vfft_measure_scopes: the whole build runs inside a
- * create, so any read of the clock enters one); the count of the rows of the private
- * store; and whether the store of the library was loaded (_def_loaded) or the store of a
- * directory opened (_vfft_api_nstores). On any change, the plan is destroyed and the create
- * refuses. A row that the create recorded again under its key without measuring
- * (il/rank1/k1_commit.h, il/rank2/il2d_tier.h) is compared with the row that was written:
+ * 4. Nothing measured. Four things are read before the trial build and after the create, as
+ * the proof: the count of the creates that raced (_vfft_create_race_count: only a create
+ * races, and the build holds the create lock); the count of the measurement scopes that this
+ * thread entered (_vfft_scope_count_thread); the count of the rows of the private store; and
+ * the count of the wisdom stores that this thread loaded, the library's own or that of a
+ * directory (_vfft_store_loads_thread). They count what this create did: another thread that
+ * enters a scope (vfft_measure_begin) or loads the store of the library first
+ * (vfft_wisdom_folder, vfft_wisdom_report) takes no create lock, and is not counted. On any
+ * change, the plan is destroyed and the create refuses. A row that the create recorded again
+ * under its key without measuring (il/rank1/k1_commit.h, il/rank2/il2d_tier.h) is compared
+ * with the row that was written:
  * another content means that the plan is not that of the recipe, and it is destroyed and
  * refused too.
  *
@@ -77,7 +85,11 @@ enum
     EST_NOPLAN = 4,   //!< the create built no plan, and measured nothing
     /*! The create recorded a row of the recipe again with another content, without measuring:
      *  the plan is not that of the recipe, and is destroyed. */
-    EST_REWRITTEN = 5
+    EST_REWRITTEN = 5,
+    /*! The create would not take a row of the recipe as it is written, and refused there,
+     *  having measured nothing (common/support/replay.h). A refusal after which something was
+     *  measured is EST_MEASURED. */
+    EST_DIVERGED = 6
 };
 
 //! What the checks of a build saw.
@@ -604,24 +616,27 @@ static inline int est__snap_same(const est__snap_t *s, int n, const vw2_rec_t *r
 
 //! The create and its checks.
 
-/*! What the checks read: the creates that raced, the scopes entered, whether the store of
- *  the library is loaded, and the count of the directory stores that are open. */
-typedef struct { long races, scopes; int def_loaded, nstores; } est__meter_t;
+/*! What the checks read: the creates that raced, the scopes that this thread entered, and the
+ *  wisdom stores that this thread loaded. The races are counted for the process, and are still
+ *  this create's: a race runs inside a create only, and the build holds the create lock. */
+typedef struct { long races, scopes; int loads; } est__meter_t;
 //! Reads them.
 static inline void est__meter_read(est__meter_t *m)
 {
     m->races = _vfft_create_race_count;
-    m->scopes = vfft_measure_scopes();
-    m->def_loaded = _def_loaded;
-    m->nstores = _vfft_api_nstores;
+    m->scopes = _vfft_scope_count_thread;
+    m->loads = _vfft_store_loads_thread;
 }
 
-/*! The create on the rows in S. It runs inside a create (_vfft_create_depth >= 1, which the
- *  caller sets). The rows of S are marked as not new, and copied as they were written. The
- *  ordinary create of the library runs on S with wisdom_write = 0. Then the checks are read
- *  against m0, which was read before the trial build. Returns the plan, or NULL with
- *  rep->status and the reason. The caller frees S: a plan keeps no
- *  pointer to it (il/wisdom/wisdom2_child.h). */
+/*! The create on the rows in S. It runs inside the build, which holds the create lock, raised
+ *  _vfft_create_depth and started the replay (common/support/replay.h) before m0 was read. The
+ *  rows of S are marked as not new, and copied as they were written. The ordinary create of
+ *  the library runs on S with wisdom_write = 0: a row that it would not take is a refusal
+ *  (EST_DIVERGED) before anything is measured, an allocation that fails is a refusal of memory
+ *  (EST_NOPLAN), and no developer switch is read. Then the checks are read against m0: they
+ *  stay as the proof, and the refusal says "measured nothing" only when they saw nothing.
+ *  Returns the plan, or NULL with rep->status and the reason. The caller frees S: a plan keeps
+ *  no pointer to it (il/wisdom/wisdom2_child.h). */
 static inline struct vfft_plan_s *est__replay(struct vfft_wisdom_s *S, const vfft_cfg_t *cfg, const est__meter_t *m0,
                                               est_build_report_t *rep, char *why, size_t whylen)
 {
@@ -629,7 +644,8 @@ static inline struct vfft_plan_s *est__replay(struct vfft_wisdom_s *S, const vff
     struct vfft_plan_s *h;
     est__snap_t *snap;
     est__meter_t m1;
-    int i;
+    char did[160];
+    int i, pre, measured;
     vw2_disown(&S->vw2);
     rep->rows_before = S->vw2.nrec;
     if (!(snap = est__snap_take(&S->vw2)))
@@ -642,6 +658,7 @@ static inline struct vfft_plan_s *est__replay(struct vfft_wisdom_s *S, const vff
     c.wisdom_write = 0;
     c.recalibrate = 0;
     _vfft_err_buf[0] = 0;
+    pre = vfft_replay_refused(); //! the trial build refused: the create then builds nothing
     h = (struct vfft_plan_s *)_vfft_create_cfg(&c);
     est__meter_read(&m1);
     rep->races = m1.races - m0->races;
@@ -657,13 +674,31 @@ static inline struct vfft_plan_s *est__replay(struct vfft_wisdom_s *S, const vff
             rep->changed += !same;
         }
     est__snap_free(snap, rep->rows_before);
-    if (rep->races || rep->scopes || rep->rows_after != rep->rows_before)
+    measured = rep->races || rep->scopes || rep->rows_after != rep->rows_before || m1.loads != m0->loads;
+    if (measured)
+        snprintf(did, sizeof did, "the create measured (races %ld, measuring scopes %ld, rows %d -> %d, wisdom "
+                 "stores loaded %d)", rep->races, rep->scopes, rep->rows_before, rep->rows_after, m1.loads - m0->loads);
+    else
+        snprintf(did, sizeof did, "measured nothing");
+    if (vfft_replay_out_of_memory())
+    {
+        rep->status = measured ? EST_MEASURED : EST_NOPLAN;
+        est_refuse(why, whylen, "in %s%s%s, and %s", pre ? "the trial build of the recipe" : "the door's build of "
+                   "the recipe", _vfft_err_buf[0] ? ": " : "", _vfft_err_buf, did);
+    }
+    else if (vfft_replay_refused())
+    {
+        rep->status = measured ? EST_MEASURED : EST_DIVERGED;
+        est_refuse(why, whylen, "%s does not take the recipe as written: %s, and %s",
+                   pre ? "the trial build" : "the door", vfft_replay_why(), did);
+    }
+    else if (rep->races || rep->scopes || rep->rows_after != rep->rows_before)
     {
         rep->status = EST_MEASURED;
         est_refuse(why, whylen, "the create measured (races %ld, measuring scopes %ld, rows %d -> %d): the recipe did "
                    "not replay as written", rep->races, rep->scopes, rep->rows_before, rep->rows_after);
     }
-    else if (m1.def_loaded != m0->def_loaded || m1.nstores != m0->nstores)
+    else if (m1.loads != m0->loads)
     {
         rep->status = EST_MEASURED;
         est_refuse(why, whylen, "the create opened a wisdom store: estimate reads none");
@@ -731,6 +766,7 @@ static inline struct vfft_plan_s *est_build_c2c(const est_recipe_t *rc, const es
     vfft_env_init();      //! the floating-point mode of a create, for the trial build
     _vfft_create_lock();  //! recursive; the trial build uses the statics of a create
     _vfft_create_depth++; //! inside a create, a read of the clock enters a scope
+    vfft_replay_begin();  //! to the unlock: no developer switch, and nothing measured
     est__meter_read(&m0);
     if (est__preflight(rc, rq, why, whylen))
         goto out;
@@ -775,6 +811,7 @@ static inline struct vfft_plan_s *est_build_c2c(const est_recipe_t *rc, const es
         rep->status = EST_BUILT;
 out:
     vfft_child_store_free(S);
+    vfft_replay_end(NULL, 0);
     if (--_vfft_create_depth == 0)
         _vfft_scope_create_done(); //! leaves a scope that a read of the clock entered
     _vfft_create_unlock();
@@ -794,71 +831,12 @@ out:
 // The real transforms of rank 4 to 7.
 #include "il/estimate/real_estimate_rn_il.h"
 
-//! The guard on the environment.
-
-/*! The variables that steer a plan which the estimate builds. A create that reads one of them
- *  takes, drops or races again what the row says. So an estimate create refuses while any
- *  of them is set (est_env_steers: one pass of getenv at a create, never at an execute).
- *  Each is read on a path that an estimate create runs:
- *  @verbatim
- *    the 1D complex creates   VFFT_NO_IL2P, VFFT_NO_ILBLK, VFFT_NO_T2B, VFFT_IL_KV and
- *                             VFFT_IL_BKV, VFFT_ILFD_NO_MSZ / _NO_GL / _NO_GORD / _NO_GEN2,
- *                             VFFT_ILFD_MT and VFFT_ZTT_MT, VFFT_K1_FS and VFFT_K1_FSSB,
- *                             VFFT_ILPR_METHOD, VFFT_RD_ONE_LEVEL, VFFT_NO_K1PLAN,
- *                             VFFT_NO_NAT_ILP
- *    the 2D create            (also inside a 1D four-step) VFFT_IL2D_CHAIN, _FORMS, _BLU,
- *                             _TPC, _WL, _TFUSE, _WC, _ROWOOP, _CSK, _RB2_KB, _STAGED,
- *                             _NO_COLMT, _MTARM
- *    the create of rank 3     VFFT_ILND_ARM, _WL, _NF, _SW; at T > 1 also _MT and _PT,
- *                             which replace the threaded choice of the row
- *    the batches at T > 1     VFFT_NO_TCMT (no copies) and VFFT_TCMT (sets the way of a 1D
- *                             batch over its row); VFFT_PQ_NO_MT (sets the way of the
- *                             queue over its row)
- *    the 1D real creates      VFFT_ZRM, VFFT_ZRF, VFFT_ZFSR, VFFT_ZRP, VFFT_ZTTR, VFFT_ZRB,
- *                             VFFT_ZR2C_ROUTE
- *    the 2D real create       VFFT_IL2D_RX / _RX_C2R, VFFT_IL2D_CX / _CX_C2R,
- *                             VFFT_IL2D_CXD_C2R, VFFT_IL2D_RAXIS, VFFT_IL2D_TF / _TF_C2R,
- *                             VFFT_IL2D_CXP_C2R, VFFT_IL2D_RCSK
- *    the real create, rank 3  VFFT_ILNDR_ARM, _NF, _SW, _WL; at T > 1 also _MT and _PT
- *  @endverbatim
- *  Not in the list: the variables that only log (VFFT_IL2D_LOG, VFFT_NAT_LOG, VFFT_ILPR_LOG,
- *  VFFT_IL_DP_VERBOSE, VFFT_RACE_LOG, VFFT_TCMT_LOG, VFFT_TCMT_VERBOSE, VFFT_VERBOSE and the
- *  like); those that profile an execute (VFFT_IL2D_PHASES, VFFT_ILND_PROF); those of the
- *  stores (VFFT_WISDOM_DIR, VFFT_WISDOM_WRITE: the estimate opens none); those of the split
- *  library, whose requests the flag refuses; VFFT_ZRBL of the real Bluestein over lanes,
- *  which no estimate create reaches (a lane-major real batch goes to the column create of
- *  il/estimate/real_estimate_lm_il.h, and a contiguous one is the wrapper over one
- *  transform); those that no estimate create or execute reads (VFFT_IL2D_DENSE); and
- *  VFFT_HIGHN_PLAN, which is read inside a race only. */
-static const char *const est_env_names[] = {
-    "VFFT_NO_IL2P", "VFFT_NO_ILBLK", "VFFT_NO_T2B", "VFFT_IL_KV", "VFFT_IL_BKV", "VFFT_ILFD_NO_MSZ",
-    "VFFT_ILFD_NO_GL", "VFFT_ILFD_NO_GORD", "VFFT_ILFD_NO_GEN2", "VFFT_ILFD_MT", "VFFT_ZTT_MT", "VFFT_K1_FS",
-    "VFFT_K1_FSSB", "VFFT_ILPR_METHOD", "VFFT_RD_ONE_LEVEL", "VFFT_NO_K1PLAN", "VFFT_NO_NAT_ILP",
-    "VFFT_IL2D_CHAIN", "VFFT_IL2D_FORMS", "VFFT_IL2D_BLU", "VFFT_IL2D_TPC", "VFFT_IL2D_WL", "VFFT_IL2D_TFUSE",
-    "VFFT_IL2D_WC", "VFFT_IL2D_ROWOOP", "VFFT_IL2D_CSK", "VFFT_IL2D_RB2_KB", "VFFT_IL2D_STAGED",
-    "VFFT_IL2D_NO_COLMT", "VFFT_IL2D_MTARM",
-    "VFFT_ILND_ARM", "VFFT_ILND_WL", "VFFT_ILND_NF", "VFFT_ILND_SW", "VFFT_ILND_MT", "VFFT_ILND_PT",
-    "VFFT_NO_TCMT", "VFFT_TCMT", "VFFT_PQ_NO_MT",
-    "VFFT_ZRM", "VFFT_ZRP", "VFFT_ZTTR", "VFFT_ZFSR", "VFFT_ZRF", "VFFT_ZRB", "VFFT_ZR2C_ROUTE",
-    "VFFT_IL2D_RX", "VFFT_IL2D_RX_C2R", "VFFT_IL2D_CX", "VFFT_IL2D_CX_C2R", "VFFT_IL2D_CXD_C2R", "VFFT_IL2D_RAXIS",
-    "VFFT_IL2D_TF", "VFFT_IL2D_TF_C2R", "VFFT_IL2D_CXP_C2R", "VFFT_IL2D_RCSK",
-    "VFFT_ILNDR_ARM", "VFFT_ILNDR_NF", "VFFT_ILNDR_SW", "VFFT_ILNDR_WL", "VFFT_ILNDR_MT", "VFFT_ILNDR_PT",
-};
-/*! Returns the first of those variables that is set in the environment of the process, or
- *  NULL when none is. */
-static inline const char *est_env_steers(void)
-{
-    int i;
-    for (i = 0; i < EST_NELEM(est_env_names); i++)
-        if (getenv(est_env_names[i]))
-            return est_env_names[i];
-    return NULL;
-}
-
-/*! The estimate create of vfft_create (VFFT_FLAG_ESTIMATE): the guard on the environment,
- *  the facts of this machine, the request, the recipe and the build. Every request but one
- *  1D complex transform, or a contiguous batch of them, goes to the create of its own
- *  file. Returns NULL with the reason in the error record (vfft_error). */
+/*! The estimate create of vfft_create (VFFT_FLAG_ESTIMATE): the facts of this machine, the
+ *  request, the recipe and the build. Every request but one 1D complex transform, or a
+ *  contiguous batch of them, goes to the create of its own file. The developer switches of
+ *  the environment steer measuring creates only: the build replays its rows with none of them
+ *  read (common/support/replay.h). Returns NULL with the reason in the error record
+ *  (vfft_error). */
 static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
 {
     est_machine_t m;
@@ -866,13 +844,6 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
     est_recipe_t rc;
     char why[640];
     struct vfft_plan_s *h;
-    const char *env = est_env_steers();
-    if (env)
-    {
-        _vfft_warn("vfft_create: VFFT_FLAG_ESTIMATE: the developer switch %s is set; estimate refuses while a "
-                   "plan-steering switch is set (unset it: estimate plans from formulas only)", env);
-        return NULL;
-    }
     if (_vfft_nthreads_refused(cfg)) //! the limit of the thread count, as the measuring create
         return NULL;
 #ifndef VFFT_FLOAT

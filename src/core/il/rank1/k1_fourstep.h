@@ -86,7 +86,7 @@ static int _il2d_col_chains(int N1);
  *  is not a split of N is ignored. Returns 1 when a split was read. */
 static int _k1fs_pin(int N, int *n1, int *n2)
 {
-    const char *e = getenv("VFFT_K1_FS");
+    const char *e = vfft_dev_switch("VFFT_K1_FS");
     int a = 0, b = 0;
     if (!e || sscanf(e, "%dx%d", &a, &b) != 2) return 0;
     if (a < 4 || b < 4 || (long)a * (long)b != (long)N) return 0;

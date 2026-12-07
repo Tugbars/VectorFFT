@@ -1540,7 +1540,7 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
     const int ip = (cfg->placement == VFFT_INPLACE); //! in place: its own row and race
     const int usable_w = (W && !W->vw2_off_2d);
     const char *log = getenv("VFFT_IL2D_LOG");
-    const char *apin = getenv("VFFT_ILNDR_ARM"), *fpin = getenv("VFFT_ILNDR_NF"), *wpin = getenv("VFFT_ILNDR_SW"), *bpin = getenv("VFFT_ILNDR_WL");
+    const char *apin = vfft_dev_switch("VFFT_ILNDR_ARM"), *fpin = vfft_dev_switch("VFFT_ILNDR_NF"), *wpin = vfft_dev_switch("VFFT_ILNDR_SW"), *bpin = vfft_dev_switch("VFFT_ILNDR_WL");
     //! The names of the tokens: a plan at its own pitch (ip = 2) has a set of its own, with _p.
     char tkb_s[16], tkb_nf[16], tkb_nsw[16], tkb_wl[16];
     const char *tk_s = tkb_s, *tk_nf = tkb_nf, *tk_nsw = tkb_nsw, *tk_wl = tkb_wl;
@@ -1759,7 +1759,7 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
             //! The threading on the row of this thread count, which is read again below.
             if (nthr > 1)
             {
-                const char *mpin = getenv("VFFT_ILNDR_MT");
+                const char *mpin = vfft_dev_switch("VFFT_ILNDR_MT");
                 char tb[24];
                 int bm = -1, bs = -1, has = 0;
                 if (mpin && mpin[0])
@@ -1990,7 +1990,7 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
     d->mt = 0; d->mts = arm; d->mtf = nf; d->mtcut = cut; d->mtwl = wl; d->ptw = 0;
     if (nthr > 1)
     {
-        const char *mpin = getenv("VFFT_ILNDR_MT"), *ppin = getenv("VFFT_ILNDR_PT");
+        const char *mpin = vfft_dev_switch("VFFT_ILNDR_MT"), *ppin = vfft_dev_switch("VFFT_ILNDR_PT");
         //! The names of the tokens; a plan at its own pitch has the set with _p.
         char tkb_cmt[20], tkb_cmts[20], tkb_cmtf[20], tkb_cmtw[20], tkb_cmtp[20], tkb_cmtt[20];
         const char *tk_cmt = tkb_cmt, *tk_cmts = tkb_cmts, *tk_cmtf = tkb_cmtf, *tk_cmtw = tkb_cmtw, *tk_cmtp = tkb_cmtp;

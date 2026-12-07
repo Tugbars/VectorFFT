@@ -129,6 +129,11 @@ version can change how a function behaves, so compile your program again with ea
 - `vfft_execute()` and `vfftf_execute()` take their input as `void *in` (it was
   `const void *in`): a C2R plan may write into it. A `const` input buffer now needs a
   writable copy.
+- With `VFFT_FLAG_ESTIMATE`, a create whose plan cannot be built as the formulas wrote it now
+  refuses at once and times nothing, where it timed candidates first, for up to tens of
+  seconds. The `VFFT_*` environment variables that steer the measuring planner no longer make
+  such a create refuse: it ignores them. When memory runs out during such a create, it refuses
+  and `vfft_error()` names the allocation that failed.
 
 ### Fixed
 
@@ -158,6 +163,9 @@ version can change how a function behaves, so compile your program again with ea
   625 x 64, 3D transforms such as 10 x 525 x 420 on several threads, and, on processors with a
   32 KB L1 data cache, 2D and 3D transforms with sides such as 162, 270, 378 or 729. They are
   now planned without timing anything.
+- With `VFFT_FLAG_ESTIMATE`, `vfft_create()` could refuse a transform it serves when another
+  thread called `vfft_measure_begin()`, or loaded the wisdom for the first time, during the
+  create.
 
 ## 0.9.0 beta (2026-11-25)
 

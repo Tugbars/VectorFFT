@@ -23,7 +23,8 @@
  *
  * In the code, a candidate is an "arm".
  *
- * It needs the clock (common/support/race_timing.h) and libc, and keeps no state of its own.
+ * It needs the clock (common/support/race_timing.h), the replay (common/support/replay.h) and
+ * libc, and keeps no state of its own.
  */
 #ifndef VFFT_SUPPORT_RACE_H
 #define VFFT_SUPPORT_RACE_H
@@ -32,6 +33,7 @@
 
 #include <string.h>
 #include "common/support/race_timing.h" // vfft_now_ns: the clock
+#include "common/support/replay.h"      // a replay times nothing
 
 #define VFFT_RACE_MAX_ARMS 160  //!< the most candidates in one race; the forms of a 2D plan come to 140
 #define VFFT_RACE_MAX_ROUNDS 96 //!< the most samples of one candidate
@@ -137,22 +139,37 @@ extern long _vfft_create_race_count;
  * positions in the rounds that alternate. That is what makes their numbers comparable. The
  * numbers of two separate timing loops are not.
  *
+ * In a replay (common/support/replay.h) no candidate runs and nothing is timed: the race is
+ * a refusal of the replay that names the candidates and the place of the call. Every time in
+ * ns is the same, so the first candidate, or the standing choice, stays; the plan that the
+ * create goes on to build is refused when the replay ends.
+ *
  * @param p     the protocol
  * @param arms  the candidates
  * @param n     how many there are, 1 to VFFT_RACE_MAX_ARMS
  * @param ns    out: for each candidate, the time of one run in nanoseconds
+ * @param file  the file of the call (vfft_race_run passes it)
+ * @param line  the line of the call
  * @return the candidate with the smallest time, the first on a tie; -1 when the protocol is
  *         malformed (nothing was timed, and ns is untouched). A caller with a standing
  *         choice applies vfft_race_beats to ns and ignores the return value.
  */
-static int vfft_race_run(const vfft_race_proto_t *p, const vfft_race_arm_t *arms,
-                         int n, double *ns)
+static int vfft_race_run_at(const vfft_race_proto_t *p, const vfft_race_arm_t *arms,
+                            int n, double *ns, const char *file, int line)
 {
     double s[VFFT_RACE_MAX_ARMS][VFFT_RACE_MAX_ROUNDS];
     int reps = p->reps < 1 ? 1 : p->reps;
     if (n < 1 || n > VFFT_RACE_MAX_ARMS || p->rounds < 1 ||
         p->rounds > VFFT_RACE_MAX_ROUNDS)
         return -1;
+    if (vfft_replaying())
+    {
+        vfft_replay_refuse("the create reached a race (%d candidates, the first %s, at %s:%d)", n,
+                           arms[0].name ? arms[0].name : "?", vfft_replay_place(file), line);
+        for (int a = 0; a < n; a++)
+            ns[a] = 1.0;
+        return 0;
+    }
     _vfft_create_race_count++;   //! a race runs: this create measures
     if (getenv("VFFT_RACE_LOG")) //! VFFT_RACE_LOG names every race that runs
     {
@@ -196,6 +213,9 @@ static int vfft_race_run(const vfft_race_proto_t *p, const vfft_race_arm_t *arms
     }
     return best;
 }
+
+//! Times n candidates (vfft_race_run_at), with the place of the call.
+#define vfft_race_run(p, arms, n, ns) vfft_race_run_at((p), (arms), (n), (ns), __FILE__, __LINE__)
 
 /*! The margin of a race that has a standing choice: 3 percent. A challenger replaces what
  *  stands only when it is faster by more than the margin. Two forms within the noise of the

@@ -976,7 +976,7 @@ static inline vfft_il2p_fn vfft_il2p_n1_bwd_v_fn(int R, int variant, int count_o
  *  backward forms overrides it. */
 static inline void vfft_il2p_apply_blocked_default_bwd(vfft_il2p_plan_t *p)
 {
-    if (!p || getenv("VFFT_NO_ILBLK")) return;
+    if (!p || vfft_dev_switch("VFFT_NO_ILBLK")) return;
     if (p->R1 >= 32) {
         vfft_il2p_fn t = vfft_il2p_t2t_bwd_v_fn(p->R1, 2, 1); //! 4 x 8
         if (!t) t = vfft_il2p_t2t_bwd_v_fn(p->R1, 1, 1);      //! 2 x 16
@@ -996,7 +996,7 @@ static inline void vfft_il2p_apply_blocked_default_bwd(vfft_il2p_plan_t *p)
  *  and times nothing. The forms of a row (il_kv) override it, after the create. */
 static inline void vfft_il2p_apply_blocked_default(vfft_il2p_plan_t *p)
 {
-    if (!p || getenv("VFFT_NO_ILBLK")) return;
+    if (!p || vfft_dev_switch("VFFT_NO_ILBLK")) return;
     if (p->R1 >= 32) {
         vfft_il2p_fn m = vfft_il2p_mid_v_fn(p->R1, 2, 1);  //! 4 x 8
         if (!m) m = vfft_il2p_mid_v_fn(p->R1, 1, 1);       //! 2 x 16
@@ -1622,7 +1622,7 @@ static inline vfft_il3p_plan_t *vfft_il3p_create(int N, int R2, int A, int B)
     /* The blocked kernels are installed at radix 32 and above in every place, by the rule of
      * the pair (vfft_il2p_apply_blocked_default): the rule is about a kernel, not about an
      * engine. The forms of a row override it (vfft_il3p_apply_kv_forms). */
-    if (!getenv("VFFT_NO_ILBLK")) {
+    if (!vfft_dev_switch("VFFT_NO_ILBLK")) {
         if (R2 >= 32) {
             vfft_il2p_fn bl = vfft_il2p_leaf_v_fn(R2, 2, 1);    //! 4 x 8
             vfft_il2p_fn nb2 = vfft_il2p_n1_bwd_v_fn(R2, 2, 1); //! the backward kernel of radix R2

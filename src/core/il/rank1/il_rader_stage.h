@@ -460,7 +460,7 @@ static int _ilrd_build_inner(vfft_ilrd_t *rd, int depth, const int *req, int nre
     } else if (!_ilrd_pick_chain(M, rd->Rs, &rd->nst, &nestp)) return 0;
     if (nestp) {
         if (depth >= 1) return 0;                  //! one level of nesting only
-        if (getenv("VFFT_RD_ONE_LEVEL")) return 0; //! for an experiment: no nested Rader stage
+        if (vfft_dev_switch("VFFT_RD_ONE_LEVEL")) return 0; //! for an experiment: no nested Rader stage
         /* Stage 0 is the nested Rader stage, over the work buffer: its legs are
          * (M / nestp) x W apart, it has that many columns and one block, and it takes no
          * twiddle of the flat chain. */

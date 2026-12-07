@@ -303,11 +303,11 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                 p->fz[s] = vfft_il2p_msz_fn(R[s]);
                 p->fzb[s] = vfft_il2p_msz_bwd_fn(R[s]);
                 p->fzbt[s] = vfft_il2p_mszt_bwd_fn(R[s]);
-                p->msz[s] = !getenv("VFFT_ILFD_NO_MSZ");
+                p->msz[s] = !vfft_dev_switch("VFFT_ILFD_NO_MSZ");
             }
             p->tail[s] = 0;
             if (D <= (size_t)VFFT_ILFD_TAIL_D) {
-                if (vfft_il2p_t2csg_fn(R[s]) && !getenv("VFFT_ILFD_NO_GEN2")) p->tail[s] = 2;
+                if (vfft_il2p_t2csg_fn(R[s]) && !vfft_dev_switch("VFFT_ILFD_NO_GEN2")) p->tail[s] = 2;
                 else if (vfft_il2p_t2cs_fn(R[s])) p->tail[s] = 1;
             }
             if (p->tail[s] == 2) {
@@ -325,7 +325,7 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                 p->t2nb[s] = nbase;
                 p->fcs[s] = vfft_il2p_t2csg_fn(R[s]);
                 p->fgl[s] = vfft_il2p_t2csgn_fn(R[s]);
-                p->gl[s] = (p->fgl[s] != 0) && !getenv("VFFT_ILFD_NO_GL");
+                p->gl[s] = (p->fgl[s] != 0) && !vfft_dev_switch("VFFT_ILFD_NO_GL");
                 p->fcsb[s] = vfft_il2p_t2csg_bwd_fn(R[s]);
                 p->fglb[s] = p->fgl[s] ? vfft_il2p_t2csgn_bwd_fn(R[s]) : 0;
                 if (!p->fcsb[s] || (p->fgl[s] && !p->fglb[s])) p->bwd_ok = 0;
@@ -480,7 +480,7 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
             for (n = 1; n <= (size_t)N; n++) pos[n] += pos[n - 1];
             for (g = 0; g < ngrp; g++) p->gorder[pos[p->natbase[g * G]]] = g;
             free(pos);
-            p->gord = !getenv("VFFT_ILFD_NO_GORD");
+            p->gord = !vfft_dev_switch("VFFT_ILFD_NO_GORD");
         }
     }
     /* The work plane: every execute walks it stage after stage, and the copies of a row plan

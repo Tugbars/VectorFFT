@@ -284,7 +284,7 @@ static void _pq_mt_replay_or_race(struct vfft_plan_s *h,
 {
     vw2_key_t k;
     char sb[96];
-    const int pin = getenv("VFFT_PQ_NO_MT") != NULL;
+    const int pin = vfft_dev_switch("VFFT_PQ_NO_MT") != NULL;
     double ns;
     _pq_row_key(h, cfg, &k);
     if (W && !pin && !cfg->recalibrate)
@@ -329,7 +329,7 @@ static double _pq_mt_race(struct vfft_plan_s *h)
     int r;
     size_t i;
     char shp[96];
-    const char *ce = getenv("VFFT_PQ_NO_MT");
+    const char *ce = vfft_dev_switch("VFFT_PQ_NO_MT");
     //! VFFT_PQ_NO_MT sets the way: 1 the loop, 0 the queue, 2 the groups. No race runs.
     if (ce)
     {

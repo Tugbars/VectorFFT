@@ -645,6 +645,7 @@ static int _lm_race_nat(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vf
     vfft_real *z, *zo, *seed = NULL;
     _il2d_ip_reset_t rs;
     int wid[7], nw, na = 0, i, best = 0, bsw, need_sw, need_mt, mta[9], mtw[9], nmt;
+    int drop_arm = -1, drop_msw = 0; //! a threaded form of the row that does not run here: for the refusal of a replay
     size_t q;
     c->wc = 0; c->colmt = 0; c->natarm = 0; c->msw = 0;
     (void)_lmtx_scr_build(c, N, K, workers);
@@ -686,6 +687,8 @@ static int _lm_race_nat(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vf
         c->msw = (c->colmt && c->natarm == 1) ? vw2_ilcol_tok_geti(&W->vw2, key, "msw", 0) : 0;
         if (c->colmt && !_lmtx_mt_engages(c, c->natarm, workers))
         {
+            drop_arm = c->natarm;
+            drop_msw = c->msw;
             c->colmt = 0;
             c->natarm = 0;
             c->msw = 0;
@@ -696,6 +699,20 @@ static int _lm_race_nat(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vf
     {
         _lm_sscr_settle(h);
         return 0;
+    }
+    /* A replay takes the forms of its row, or refuses here, before the race. */
+    if (vfft_replaying())
+    {
+        char kb[224];
+        vw2_ilcol_key_text(key, kb, sizeof kb);
+        if (drop_arm >= 0)
+            vfft_replay_refuse("the transposed pass of %s: the threaded form of the row (mtarm=%d msw=%d) does not run "
+                               "on %d workers with the scratch that this plan builds (_lmtx_mt_engages)", kb, drop_arm,
+                               drop_msw, workers);
+        else
+            vfft_replay_refuse("the transposed pass of %s: the row holds no %s", kb,
+                               need_sw ? "serial form (sw=)" : "threaded choice at this thread count (cmt=, mtarm=, msw=)");
+        return -1;
     }
     z = (vfft_real *)vfft_aligned_alloc((PN + 8) * sizeof(vfft_real));
     zo = ip ? z : (vfft_real *)vfft_aligned_alloc((PN + 8) * sizeof(vfft_real));
@@ -853,7 +870,8 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
      * each worker), and the threaded column pass runs that form before any other. Its
      * threaded candidate is the one named "threaded": it has no tile and no strips. */
     need_mt = workers >= 2 && !(usable && bcmt >= 0);
-    if (workers >= 2 && !need_mt && bcmt > 0 && vw2_ilcol_tok_geti(&W->vw2, key, "mtarm", 0) == 2)
+    const int tile_dropped = workers >= 2 && !need_mt && bcmt > 0 && vw2_ilcol_tok_geti(&W->vw2, key, "mtarm", 0) == 2;
+    if (tile_dropped)
         need_mt = 1; //! the tile on the row is a form of a natural chain: raced again
     //! The threaded form of the row, at this thread count.
     if (workers >= 2 && !need_mt)
@@ -877,6 +895,18 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
             fprintf(stderr, "[lm] %d x %zu T=%d %s: the chain race's serial form sw=%d, no race here\n", N, K, T,
                     h->placement == VFFT_INPLACE ? "ip" : "oop", c->wc);
         return 0;
+    }
+    /* A replay takes the forms of its row, or refuses here, before the race. */
+    if (vfft_replaying())
+    {
+        char kb[224];
+        vw2_ilcol_key_text(key, kb, sizeof kb);
+        vfft_replay_refuse("the lane pass of %s: %s", kb,
+                           tile_dropped ? "the row names the tile (mtarm=2), a form of a natural chain, which this "
+                                          "chain does not run"
+                           : need_sw   ? "the row holds no serial tile (sw=)"
+                                       : "the row holds no threaded choice at this thread count (cmt=)");
+        return -1;
     }
     z = (vfft_real *)vfft_aligned_alloc((PN + 8) * sizeof(vfft_real));
     zo = ip ? z : (vfft_real *)vfft_aligned_alloc((PN + 8) * sizeof(vfft_real));

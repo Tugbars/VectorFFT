@@ -127,6 +127,20 @@ static inline void vw2__ilcol_key(const vw2_ilcol_key_t *ck, vw2_key_t *k)
         k->pl = VW2_PL_IP; //! the in-place real plan has a row of its own
 }
 
+/*! Writes the key of the row of a column pass as text, with the axis where it is not the first:
+ *  what a refusal of a replay names (common/support/replay.h). */
+static inline void vw2_ilcol_key_text(const vw2_ilcol_key_t *ck, char *out, size_t cap)
+{
+    vw2_key_t k;
+    char kb[192];
+    vw2__ilcol_key(ck, &k);
+    vw2__key_format(&k, kb, sizeof kb);
+    if (ck->axis > 0)
+        snprintf(out, cap, "%s (axis %d)", kb, ck->axis);
+    else
+        snprintf(out, cap, "%s", kb);
+}
+
 /*! Reads one integer token of the row, by its plain name, which gets the suffix of the axis
  *  as the chain tokens do; dflt when the row or the token is absent. tpc=, the turned prime
  *  pass, is read this way, as is any choice of an axis that is not written with the chain. */
