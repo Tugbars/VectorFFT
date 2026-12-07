@@ -358,9 +358,10 @@ static int _ilprime_inner_from_desc(int M, _ilprime_inner_t *in, void *v)
 /*!
  * @brief Lists the flat chains with a Rader stage for a length M.
  *
- * They exist where M has exactly one prime factor above the radices of the flat chain. That
- * prime becomes a Rader stage, placed first, or second after a single factor 2. This is what
- * an inner transform at N - 1 = 2 x 3 x 683 needs.
+ * They exist where a chain of M can hold a Rader stage (_ilrd_chain_prime): M has exactly one
+ * prime factor above the radices of the flat chain, once, and the engine can build its
+ * stage. That prime becomes a Rader stage, placed first, or second after a single factor 2.
+ * This is what an inner transform at N - 1 = 2 x 3 x 683 needs.
  *
  * @param M    the length
  * @param out  receives the descriptions
@@ -371,10 +372,9 @@ static int _ilprime_fd_chains(int M, _ilprime_inner_desc_t *out, int max)
 {
     vfft_chain_engine_t e;
     vfft_chain_t *sets;
-    int cur[VFFT_CHAIN_MAX_K], ord[32], ns = 0, over = 0, i, j, n = 0, big = 0, nbig = 0, m = M, q = 2, np;
-    while ((long)q * q <= m) { if (m % q == 0) { if (q > VFFT_ILRD_POOL_MAX) { big = q; nbig++; } while (m % q == 0) m /= q; } q++; }
-    if (m > VFFT_ILRD_POOL_MAX) { big = m; nbig++; }
-    if (nbig != 1 || (M / big) % big == 0 || max <= 0) return 0;
+    int cur[VFFT_CHAIN_MAX_K], ord[32], ns = 0, over = 0, i, j, n = 0, np;
+    const int big = _ilrd_chain_prime(M);
+    if (!big || big == M || max <= 0) return 0;
     memset(&e, 0, sizeof e);
     e.pool = _il_dp_flat_pool;
     np = (int)(sizeof _il_dp_flat_pool / sizeof _il_dp_flat_pool[0]);

@@ -137,8 +137,9 @@ typedef struct est_recipe_s
     struct
     {
         int method;             //!< [eng=rader|bluestein] 1 Rader, 2 Bluestein
-        char in_kind[8];        //!< [in] 2p, 3p, ztt or fs
-        char in_shape[64];      //!< [in_sh] R1.R2, R2.A.B, a chain of ZTURN-T, or N1.N2
+        char in_kind[8];        //!< [in] 2p, 3p, ztt, fs or fd
+        //! [in_sh] R1.R2, R2.A.B, a chain of ZTURN-T, N1.N2, or the flat chain with its Rader stage
+        char in_shape[64];
         int in_tw;              //!< [in_tw] the tile width of an inner ZTURN-T; 0: no tiles
     } prime;
     /*! [tcmt] The row of the batch itself (eng=tcb, q=K, nthreads=T): a batch on T threads
@@ -855,27 +856,32 @@ static inline int est_flat_chain(long long N, int *c)
     k = est_merge10(c, k);
     return k < 2 ? 0 : k;
 }
-/*! The flat chain with a Rader stage. It is for a composite N with one prime factor p above
- *  47, which appears once, whose p - 1 has no prime factor above 47, and whose rest N / p is
- *  at least the lane count. Such an N runs as a flat chain with the Rader stage p
- *  (il/rank1/il_rader_stage.h) as its first stage, or as its second stage after a lone 2
- *  when N = 2 (mod 4); the rest is the flat chain above. Natural order only, in either
- *  placement: a Rader stage cannot run in scrambled order. The races of the planner choose
- *  the flat chain at almost every such N, in both placements, and the prime engine is
- *  slower there. The stage vectorizes along its N / p columns, never along p - 1, and it
- *  needs two vectors of them: N / p >= VFFT_IL_VW. Returns 0 when N is not of this kind. */
-static inline int est_rader_flat_chain(long long N, int *c)
+/*! The flat chain with a Rader stage, for a composite N. It exists where a chain of N can
+ *  hold a Rader stage, by the rule of the engine (_ilrd_chain_prime in
+ *  il/rank1/il_rader_stage.h): N has one prime factor p above 47, which appears once, and
+ *  the engine builds the stage of p, whose inner chain at p - 1 may hold one nested Rader
+ *  stage. Such an N runs as a flat chain with the Rader stage p as its first stage, or as
+ *  its second stage after a lone 2 when N = 2 (mod 4); the rest is the flat chain above.
+ *  Natural order only, in either placement: a Rader stage cannot run in scrambled order.
+ *
+ *  pref asks for the form that the races of the planner choose where other engines serve N
+ *  too: p - 1 has no prime factor above 47, and the rest N / p is at least the lane count.
+ *  The races choose the flat chain at almost every such N, in both placements, and the prime
+ *  engine is slower there. The stage vectorizes along its N / p columns, never along p - 1,
+ *  and it needs two vectors of them: N / p >= VFFT_IL_VW. Without pref, every chain that the
+ *  engine builds: where no other engine serves N, a nested stage or a stage of few columns is
+ *  still a plan. Returns 0 when N has no such chain. */
+static inline int est_rader_flat_chain(long long N, int *c, int pref)
 {
-    const long long p = est_lpf(N), rest = N / p;
+    const long long p = _ilrd_chain_prime((int)N), rest = p ? N / p : 0;
     int r[64], k, i, j = 0;
-    if (p == N || p <= VFFT_POLICY_CHAIN_MAX_PRIME || rest < VFFT_IL_VW || rest % p == 0 ||
-        est_lpf(rest) > VFFT_POLICY_CHAIN_MAX_PRIME || est_lpf(p - 1) > VFFT_POLICY_CHAIN_MAX_PRIME)
+    if (!p || p == N || (pref && (rest < VFFT_IL_VW || est_lpf(p - 1) > VFFT_POLICY_CHAIN_MAX_PRIME)))
         return 0;
     k = est_flat_chain(rest, r);
     //! A rest of one stage.
     if (!k)
     {
-        if (!(rest == 4 || rest == 8 || rest == 16 ||
+        if (!(rest == 2 || rest == 4 || rest == 8 || rest == 16 ||
               (rest % 2 && rest <= VFFT_POLICY_CHAIN_MAX_PRIME && (vfft_policy_is_prime((int)rest) || rest == 9))))
             return 0;
         r[0] = (int)rest;
@@ -1493,16 +1499,32 @@ static inline int est_inner_ztt(const est_machine_t *m, long long M, est_inner_t
 /*! The inner plan of Rader's method at M = N - 1: a pair, when M <= 4096 has one; else
  *  ZTURN-T; else the default three-stage chain (vfft_il3p_default_chain in
  *  il/rank1/il2p.h; the prime engine has it up to 4096, il/rank1/k1_commit.h); else the
- *  four-step, where it exists. Returns 1 when found, 0 when there is none,
- *  and -1 when refused. */
+ *  four-step, where it exists; else the flat chain with a Rader stage, where a chain of M
+ *  holds one (est_rader_flat_chain, in any form that the engine builds). The flat chain is
+ *  the inner kind fd, in natural order (_ilprime_inner_from_desc in il/rank1/k1_commit.h);
+ *  its Rader stage chooses its own inner chain.
+ *
+ *  Rader's method reaches the four-step and the flat chain here only at N > 2^23, where
+ *  Bluestein's inner would pass its limit (est_prime_route), so M is far past the L3. The
+ *  four-step comes first by rule, and no measurement of the two inner plans has set that
+ *  order yet: the four-step crosses memory a fixed few times, with its columns and rows in
+ *  the cache, where the flat chain crosses it once for each stage and its Rader stage runs a
+ *  convolution of p - 1 points over its columns, and the races of the planner chose the
+ *  four-step over that flat chain at the only three lengths where both were measured, whole
+ *  transforms near 2^19, 2^20 and 2^21. The flat chain serves the lengths that the four-step
+ *  cannot split. Bluestein's method asks here at a smooth M of its own (est_prime_route),
+ *  which may be short; a smooth M has no flat chain with a Rader stage. Returns 1 when found,
+ *  0 when there is none, and -1 when refused. */
 static inline int est_rader_inner(const est_machine_t *m, long long M, est_inner_t *in, char *fs, size_t cap,
                                   char *why, size_t whylen)
 {
-    int c[3];
+    int c[VFFT_ILFD_MAX_K], k, r;
     if (M <= 4096 && est_inner_pair(M, &c[0], &c[1])) { est_inner_set(in, "2p", c, 2, 0, 0); return 1; }
     if (est_inner_ztt(m, M, in)) return 1;
     if (M <= 4096 && vfft_il3p_default_chain((int)M, &c[0], &c[1], &c[2])) { est_inner_set(in, "3p", c, 3, 0, 0); return 1; }
-    return est_inner_fs(m, M, in, fs, cap, why, whylen);
+    if ((r = est_inner_fs(m, M, in, fs, cap, why, whylen)) != 0) return r;
+    if ((k = est_rader_flat_chain(M, c, 0)) > 0) { est_inner_set(in, "fd", c, k, 0, 0); return 1; }
+    return 0;
 }
 /*! Tells whether an inner plan exists at M = N - 1 for the second case of Rader's method: a
  *  pair or the default three-stage chain up to 4096, or a length of ZTURN-T. */
@@ -1567,10 +1589,11 @@ static inline int est_inner_fs_child_t(const est_machine_t *m, const char *shape
  *  prime and one of these holds: N - 1 is a length of ZTURN-T in this build; the largest
  *  prime factor of N - 1 is at most 23, N <= L1d / 16, and N - 1 has an inner plan; or the
  *  M of Bluestein's method would exceed the limit of the inner plans (N > 2^23), and N - 1
- *  has a split of the four-step. Otherwise Bluestein's method is taken, and refused when
- *  its M exceeds that limit. The row of the engine says il_route=prime il_kv=0; the row of
- *  the method holds the inner plan, which records no kernel forms. At T > 1, il_mt on the
- *  row of the engine is the threaded form of the inner plan. */
+ *  has a split of the four-step or a flat chain with a Rader stage (_ilrd_chain_prime).
+ *  Otherwise Bluestein's method is taken, and refused when its M exceeds that limit: every
+ *  M of Bluestein's method is at least 2N - 1. The row of the engine says il_route=prime
+ *  il_kv=0; the row of the method holds the inner plan, which records no kernel forms. At
+ *  T > 1, il_mt on the row of the engine is the threaded form of the inner plan. */
 static inline int est_prime_route(const est_machine_t *m, long long N, int T, est_recipe_t *o, char *why,
                                   size_t whylen)
 {
@@ -1584,9 +1607,15 @@ static inline int est_prime_route(const est_machine_t *m, long long N, int T, es
         if (est_ztt_len(Mr)) rader = 1;
         else if (est_lpf(Mr) <= 23 && N <= m->l1d / 16 && est_rader_inner_exists(Mr)) rader = 1;
         else if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N &&
-                 (est_fs_split(Mr, 1, &n1, &n2) || (vfft_k1fs_prime_composite((int)Mr) && vfft_k1fs_band_t((int)Mr, 1))))
-            rader = 1; //! an N - 1 with a large prime factor splits with a prime side
+                 (est_fs_split(Mr, 1, &n1, &n2) || (vfft_k1fs_prime_composite((int)Mr) && vfft_k1fs_band_t((int)Mr, 1)) ||
+                  _ilrd_chain_prime((int)Mr)))
+            rader = 1; //! a long N - 1 splits, with a prime side or not, or holds a Rader stage
     }
+    if (!rader && 2 * N - 1 > VFFT_POLICY_INNER_MAX_N)
+        return est_refuse(why, whylen, "N = %lld %s; Bluestein's inner (at least 2N - 1 = %lld) passes %d", N,
+                          vfft_policy_is_prime((int)N) ? "is prime and Rader has no inner at N - 1 within these rules"
+                                                       : "is not prime, so Rader does not apply",
+                          2 * N - 1, VFFT_POLICY_INNER_MAX_N);
     if (rader)
     {
         M = (int)(N - 1);
@@ -1646,17 +1675,39 @@ inner_done:
 
 //! The 1D complex transform.
 
+/*! Tells whether the child of zr2c at n has the flat chain among its engines: the list of the
+ *  policy (vfft_policy_pool) for the cell of the planner of one transform (vfft_il_dp_cell in
+ *  il/planning/dp_planner_il.h), with which the real create plans that child. */
+static inline int est__child_flat(long long n)
+{
+    vfft_cell_t cell;
+    vfft_il_dp_cell((int)n, 0, &cell);
+    return vfft_policy_admits(&cell, VFFT_FAM_FLAT);
+}
+
 /*! The recipe of a 1D complex transform. The first test that holds decides the engine; T > 1
  *  keeps it, and adds the threaded form. scr: scrambled order. ip: in place. T: the thread
- *  count. Returns 0, or -1 with the reason in why. */
-static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, int T, est_recipe_t *o,
-                          char *why, size_t whylen)
+ *  count. Returns 0, or -1 with the reason in why.
+ *
+ *  child: the transform is the child of zr2c, at N/2 of a real transform. The real create
+ *  plans that child through the planner of one transform (_zr2c_kid_race in
+ *  il/real/zr2c_build.h), whose list of engines (vfft_policy_pool) has no limit of length and
+ *  no test of vfft_policy_prime_cell_unservable; those two belong to the race of a complex
+ *  request (vfft_policy_races). So where a complex request has no engine for one of those two
+ *  reasons, the child still has the flat chain where that list holds it (est__child_flat):
+ *  with the Rader stage of its prime factor above the radices first (est_rader_flat_chain in
+ *  any form), or of the radices alone. A power of two above 2^24 has no engine in the list. */
+static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip, int T, int child, est_recipe_t *o,
+                           char *why, size_t whylen)
 {
     int c[64], k, tw = 0, R1, R2, c3[3];
     memset(o, 0, sizeof *o);
-    //! 1. The limit of the planner (il/rank1/k1_fourstep_band.h).
-    if (N < 2 || N > VFFT_K1FS_MAX_N)
-        return est_refuse(why, whylen, "N = %lld is outside 2..%d", N, VFFT_K1FS_MAX_N);
+    /* 1. The reach of the engines. Above 2^24 the four-step, the race and every inner plan of
+     * the prime engine end (il/rank1/k1_fourstep_band.h, vfft_policy_races,
+     * VFFT_POLICY_INNER_MAX_N): a complex request is served there by the prime engine alone,
+     * at a prime N, which the create builds without a race (il/rank1/c2c_oop_create_il.h). */
+    if (N < 2 || (N > VFFT_K1FS_MAX_N && !child && !vfft_policy_is_prime((int)N)))
+        return est_refuse(why, whylen, "N = %lld is outside 2..%d and is not prime", N, VFFT_K1FS_MAX_N);
     //! 2. The one-kernel transform, when N has no pair, or N <= 10.
     if (est_in(est_n1_list, EST_NELEM(est_n1_list), N) && !est_radix_spills((int)N) && (!est_pair_shape(N, &R1, &R2) || N <= 10))
     {
@@ -1678,7 +1729,7 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
          * applies where the measuring planner refuses (vfft_policy_prime_cell_unservable),
          * so both planning methods serve the same lengths. */
         if (!scr && (N <= VFFT_ZTT_MAX_N || (vfft_k1fs_band_t((int)N, 1) && !vfft_policy_prime_cell_unservable((int)N))) &&
-            (k = est_rader_flat_chain(N, c)) > 0)
+            (k = est_rader_flat_chain(N, c, 1)) > 0)
             goto flat_chain;
         /* The four-step with a prime side. A composite that splits takes the four-step with
          * the prime on one side, where the Rader stage of the flat chain does not serve it:
@@ -1690,8 +1741,12 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
             vfft_k1fs_band_t((int)N, T) && est_fs_route_prime(m, N, T, o, why, whylen) == 0)
             return 0;
         if (vfft_policy_prime_cell_unservable((int)N))
+        {
+            if (child && !scr && est__child_flat(N) && (k = est_rader_flat_chain(N, c, 0)) > 0)
+                goto flat_chain;
             return est_refuse(why, whylen, "N = %lld has a prime factor above %d and is not prime: its Bluestein "
                               "inner (2N - 1) passes %d", N, VFFT_POLICY_CHAIN_MAX_PRIME, VFFT_POLICY_INNER_MAX_N);
+        }
         return est_prime_route(m, N, T, o, why, whylen);
     }
     //! 4. A power of two.
@@ -1736,7 +1791,10 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
          * is still faster than the flat chain. */
         if (vfft_k1fs_band((int)N) && est_fs_split(N, 1, &R1, &R2))
             return est_fs_route(m, N, scr, T, o, why, whylen);
-        //! The Bluestein that the create builds without a race (il/rank1/c2c_oop_create_il.h).
+        /* The Bluestein that the create builds without a race (il/rank1/c2c_oop_create_il.h).
+         * Past the limit of its inner plans, the child of zr2c still has the flat chain. */
+        if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N && child && !scr && est__child_flat(N) && (k = est_flat_chain(N, c)) > 0)
+            goto flat_chain;
         if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N)
             return est_refuse(why, whylen, "N = %lld has no four-step split (no divisor pair with both sides in "
                               "%d..%d) and its Bluestein inner (2N - 1) passes %d", N, VFFT_K1FS_SIDE_MIN,
@@ -1820,6 +1878,12 @@ ztt:
         }
     }
     return 0;
+}
+//! The recipe of a 1D complex transform of its own (est__c2c, not the child of zr2c).
+static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, int T, est_recipe_t *o,
+                          char *why, size_t whylen)
+{
+    return est__c2c(m, N, scr, ip, T, 0, o, why, whylen);
 }
 
 //! A contiguous batch on T threads.

@@ -177,6 +177,11 @@ version can change how a function behaves, so compile your program again with ea
 - With `VFFT_FLAG_ESTIMATE`, `vfft_create()` timed candidates and then refused some 3D real
   transforms (R2C, C2R) whose second extent is computed with Bluestein's method, such as
   25 x 19,963 x 2 on 8 threads. They are now planned without timing anything.
+- With `VFFT_FLAG_ESTIMATE`, `vfft_create()` refused 1D complex transforms of prime lengths
+  above 8,388,608 points that Bluestein's method cannot reach, such as 10,429,337 or
+  16,777,421, and some real transforms of more than 16,777,216 points, such as 16,777,804,
+  which the measuring planner served. They are now planned. Plans that run a step of Rader's
+  method on several threads now keep its work memory only for the threads that run it.
 
 ## 0.9.0 beta (2026-11-25)
 

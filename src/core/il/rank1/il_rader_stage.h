@@ -143,7 +143,7 @@ static int _ilrd_closing_ok(int r)
 static int _ilrd_largest_prime_factor(int n)
 {
     int p = 2, m = 1;
-    while ((long)p * p <= n) {
+    while ((long long)p * p <= n) {
         while (n % p == 0) { m = p; n /= p; }
         p++;
     }
@@ -672,7 +672,9 @@ static void _ilrd_col0_run(const void *v, const vfft_real *src, size_t spitch, v
     if (nr) _ilrd_window_runs(rd, runs, nr, bwd, slot);
 }
 /*! Tells whether stage 0 of a column chain can be a Rader stage for the prime p: p is above
- *  the kernels, and p - 1 has an inner chain, with at most one level of nesting. */
+ *  the kernels, and p - 1 has an inner chain, with at most one level of nesting. A Rader
+ *  stage in any other place is built by the same rule (_ilrd_create without a requested
+ *  chain), so this is also the test of the stage of a flat chain (_ilrd_chain_prime). */
 static int _ilrd_col0_ok(int p)
 {
     int Rs[VFFT_ILRD_MAX_NST], nst = 0, nestp = 0;
@@ -683,6 +685,27 @@ static int _ilrd_col0_ok(int p)
         if (!_ilrd_pick_chain(nestp - 1, R2, &n2, &q2) || q2) return 0;
     }
     return 1;
+}
+/*!
+ * @brief Gives the prime that a chain of length L takes as its Rader stage.
+ *
+ * A length whose part above the kernel radices is one prime p, once, has chains with p as a
+ * Rader stage and the kernel radices of L / p beside it (vfft_policy_il2d_rader_prime). The
+ * stage exists only where the engine can build it (_ilrd_col0_ok). The lists of chains that
+ * hold a Rader stage ask this rule: the column chains of a 2D plan (_il2d_enum_rec_w in
+ * il/rank2/il2d_cols.h, through _il2d_rd0_prime_hook), the flat chains of one transform
+ * (_il_dp_flat_search in il/planning/dp_planner_il.h), the flat chains that are the inner
+ * transform of the prime engine (_ilprime_fd_chains in il/rank1/k1_commit.h), and the
+ * estimate's flat chains (est_rader_flat_chain and est_prime_route in
+ * il/estimate/estimate_il.h).
+ *
+ * @param L  the length of the chain
+ * @return the prime p, or 0 when no chain of L can hold a Rader stage
+ */
+static int _ilrd_chain_prime(int L)
+{
+    const int p = vfft_policy_il2d_rader_prime(L);
+    return (p && _ilrd_col0_ok(p)) ? p : 0;
 }
 /*! Builds the Rader stage for stage 0 of a column chain, over a plane of N1 rows of rn
  *  elements, with T work buffers: the calling thread and T - 1 workers. The inner chain and
@@ -988,14 +1011,19 @@ static void _ilrd_run_hook_fn(const vfft_ilfd_plan_t *p, const vfft_ilfd_call_t 
 }
 //! For il/rank1/il_flatdit_mt.h: returns the width of a window of a stage.
 static size_t _ilrd_width_hook_fn(const void *rd) { return rd ? ((const vfft_ilrd_t *)rd)->W : 1; }
-//! For il/rank1/il_flatdit_mt.h: allocates the work buffers of T threads for every Rader stage.
+/*! For il/rank1/il_flatdit_mt.h: allocates, for every Rader stage, the work buffers of the
+ *  workers that run it at T threads (vfft_ilfd_mt_stage_busy). A stage with fewer windows
+ *  than threads runs on one worker for each window, and the other workers never touch it:
+ *  a buffer for each of them would be (p + 1) x W complex elements that no run uses. */
 static int _ilrd_mt_hook_fn(vfft_ilfd_plan_t *p, int T)
 {
     int s, k;
     for (s = 0; s < p->K; s++)
-        if (p->rd[s])
-            for (k = 1; k < T; k++)
+        if (p->rd[s]) {
+            const int busy = vfft_ilfd_mt_stage_busy(p, s, T);
+            for (k = 1; k < busy; k++)
                 if (!_ilrd_slot((vfft_ilrd_t *)p->rd[s], k)) return 0;
+        }
     return 1;
 }
 
@@ -1013,6 +1041,7 @@ static size_t (*_ilfd_rd_width_hook)(const void *) = _ilrd_width_hook_fn;
 static void (*_il2d_rd0_hook)(const void *, const vfft_real *, size_t, vfft_real *, size_t, size_t, size_t,
                               size_t, size_t, size_t) = _ilrd_col0_run;
 static int (*_il2d_rd0_ok_hook)(int) = _ilrd_col0_ok;
+static int (*_il2d_rd0_prime_hook)(int) = _ilrd_chain_prime;
 static void (*_il2d_rd0_free_hook)(void *) = _ilrd_free_hook_fn;
 static void *(*_il2d_rd0_tag_hook)(int, int, int) = _ilrd_col0_tag_fn;
 

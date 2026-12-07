@@ -92,7 +92,7 @@ static inline int vfft_k1fs_prime_composite(int N)
         return 0;     //! every factor is a chain radix
     if (small)
         return 1;     //! a chain radix times larger factors
-    for (p = VFFT_K1FS_CHAIN_MAX_PRIME + 2; (long)p * p <= (long)m; p += 2)
+    for (p = VFFT_K1FS_CHAIN_MAX_PRIME + 2; (long long)p * p <= m; p += 2)
         if (m % p == 0)
             return 1; //! two factors above the chain radices
     return 0;         //! N is prime

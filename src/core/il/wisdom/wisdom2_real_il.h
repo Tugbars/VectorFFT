@@ -489,7 +489,7 @@ typedef struct
     int  zt[7], zt_n;     //!< il_ztt: the chain of ZTURN-T; il_sb: the super-band chain
     int  kv, bkv;         //!< il_kv: the forward forms; il_bkv: the backward forms
     int  pm;              //!< il_prime: 1 Rader, 2 Bluestein; the prime engine only
-    char pin[8];          //!< il_prime_in: the kind of the inner plan: 2p, 3p, ztt
+    char pin[8];          //!< il_prime_in: the kind of the inner plan: 2p, 3p, ztt, fs or fd
     char psh[64];         //!< il_prime_sh: its shape
     int  ptw;             //!< il_prime_tw: its tile; 0 = none
     int  mt;              //!< il_mt: the threaded form of the child

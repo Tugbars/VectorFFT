@@ -76,6 +76,7 @@ static int _il2d_build_tables(int N1, int nst, const int *Rs, int *Ls,
 static void (*_il2d_rd0_hook)(const void *tab, const vfft_real *src, size_t spitch, vfft_real *dst,
                               size_t dpitch, size_t sk, size_t dk, size_t w, size_t d0, size_t nd);
 static int (*_il2d_rd0_ok_hook)(int p);       //!< 1 = the engine serves the prime p
+static int (*_il2d_rd0_prime_hook)(int L);    //!< the prime that a chain of L takes as its Rader stage, or 0
 static void (*_il2d_rd0_free_hook)(void *rd); //!< frees an engine
 /*! Returns a direction tag for a set of tables whose stage 0 is the prime p at N1: a small
  *  block (vfft_aligned_alloc) that names the engine which the column builder attached for
@@ -254,12 +255,12 @@ static int _il2d_col_chains(int N1)
 static void _il2d_enum_rec_w(int L, int depth, int *cur, int (*out)[8], int *lens, int *n, int *dropped,
                              int warn)
 {
-    /* The chains with a Rader stage. An N1 whose part above the kernels is one prime p
-     * (il/planning/policy_il.h) takes p as stage 0, the Rader stage, with the chains of
-     * N1 / p after it, or the chain [p] alone for a prime N1, where the engine can build p.
-     * No kernel radix holds p, so such an N1 has no other chain than these. */
-    const int rp = depth == 0 ? vfft_policy_il2d_rader_prime(L) : 0;
-    if (rp && _il2d_rd0_ok_hook && _il2d_rd0_ok_hook(rp))
+    /* The chains with a Rader stage. An N1 whose part above the kernels is one prime p, where
+     * the engine can build p (_ilrd_chain_prime in il/rank1/il_rader_stage.h), takes p as
+     * stage 0, the Rader stage, with the chains of N1 / p after it, or the chain [p] alone
+     * for a prime N1. No kernel radix holds p, so such an N1 has no other chain than these. */
+    const int rp = (depth == 0 && _il2d_rd0_prime_hook) ? _il2d_rd0_prime_hook(L) : 0;
+    if (rp)
     {
         cur[0] = rp;
         if (L == rp)

@@ -168,7 +168,7 @@ static inline int vfft_policy_is_prime(int N)
     int d;
     if (N < 2) return 0;
     if (N % 2 == 0) return N == 2;
-    for (d = 3; (long)d * d <= N; d += 2)
+    for (d = 3; (long long)d * d <= N; d += 2)
         if (N % d == 0) return 0;
     return 1;
 }
@@ -185,7 +185,7 @@ static inline int vfft_policy_rough47(int n)
 static inline int vfft_policy_rough47_is_prime(int r)
 {
     int q;
-    for (q = 53; (long)q * q <= r; q += 2)
+    for (q = 53; (long long)q * q <= r; q += 2)
         if (r % q == 0) return 0;
     return 1;
 }

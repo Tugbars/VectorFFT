@@ -1605,17 +1605,13 @@ static int _il_dp_flat_search(vfft_il_dp_context_t *ctx, int N, int scr, vfft_il
     e.npool = (int)(sizeof _il_dp_flat_pool / sizeof _il_dp_flat_pool[0]);
     e.lead2 = 1;
     e.leadp = 0;
-    /* A prime factor above the radices takes the first stage, as a Rader stage. With two such
-     * factors, or with the factor twice, there is no flat chain: a Rader stage in a later
-     * place is slower than the prime engine. */
-    {
-        int m = N, q = 2, big = 0, nbig = 0;
-        while ((long)q * q <= m) { if (m % q == 0) { if (q > VFFT_ILRD_POOL_MAX) { big = q; nbig++; } while (m % q == 0) m /= q; } q++; }
-        if (m > VFFT_ILRD_POOL_MAX) { big = m; nbig++; }
-        if (nbig == 1 && (N / big) % big != 0) e.leadp = big;
-        else if (nbig >= 1) return 0;
-        if (scr && e.leadp) return 0; //! a Rader stage exists for natural order only
-    }
+    /* A prime factor above the radices takes the first stage, as a Rader stage, where the
+     * engine can build that stage (_ilrd_chain_prime). With two such factors, or with the
+     * factor twice, there is no flat chain: a Rader stage in a later place is slower than the
+     * prime engine. */
+    e.leadp = _ilrd_chain_prime(N);
+    if (!e.leadp && vfft_policy_prime_cell(N)) return 0;
+    if (scr && e.leadp) return 0; //! a Rader stage exists for natural order only
     e.heat = _il_dp_flat_heat;
     e.hctx = &hc;
     e.budget = VFFT_IL_DP_FLAT_HEAT_BYTES;
@@ -2018,6 +2014,21 @@ static void _il_dp_enumerate_chain3(int N, vfft_il_cand_sink_t *s)
 }
 
 
+/*! The cell that the planner asks the policy with: one transform of N, at one thread, in
+ *  the interleaved layout, in scrambled order when scr is 1. Every caller of the planner gets
+ *  the engines of this cell, whatever its request: so does the child of zr2c, which the real
+ *  create plans here (_zr2c_kid_race in il/real/zr2c_build.h), and which the estimate gives
+ *  the same engines (est__child_flat in il/estimate/estimate_il.h). */
+static inline void vfft_il_dp_cell(int N, int scr, vfft_cell_t *cell)
+{
+    memset(cell, 0, sizeof *cell);
+    cell->N = N;
+    cell->K = 1;
+    cell->rank = 1;
+    cell->T = 1;
+    cell->layout = VW2_LAY_IL;
+    cell->ord = scr ? VW2_ORD_SCR : VW2_ORD_NAT;
+}
 /*!
  * @brief Lists every candidate of a length in one order.
  *
@@ -2036,13 +2047,7 @@ static void _il_dp_enumerate(int N, int ord, vfft_il_cand_sink_t *s)
     vfft_fam_t pool[VFFT_FAM_NFAM];
     vfft_cell_t cell;
     int np, i;
-    memset(&cell, 0, sizeof cell);
-    cell.N = N;
-    cell.K = 1;
-    cell.rank = 1;
-    cell.T = 1;
-    cell.layout = VW2_LAY_IL;
-    cell.ord = scr ? VW2_ORD_SCR : VW2_ORD_NAT;
+    vfft_il_dp_cell(N, scr, &cell);
     np = vfft_policy_pool(&cell, pool, VFFT_FAM_NFAM);
     for (i = 0; i < np && i < VFFT_FAM_NFAM; i++)
         switch (pool[i])

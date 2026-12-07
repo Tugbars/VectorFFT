@@ -129,6 +129,25 @@ static inline void _ilfd_unit_rec(const vfft_ilfd_plan_t *p, int s, int leaf,
     *nunits = src->nb; *cnt = 4;
 }
 
+/*! The number of workers that run a stage of nunits units at T threads. The ranges of
+ *  _ilfd_mt_chunk_list split the units evenly: every worker has some while nunits >= T, and
+ *  below that nunits workers have one unit each and the others none. */
+static inline int _ilfd_mt_busy(size_t nunits, int T)
+{
+    return nunits < (size_t)T ? (int)nunits : T;
+}
+/*! The number of workers that run stage s of the plan at T threads. A Rader stage needs a
+ *  work buffer for each of them, and no more (_ilrd_mt_hook_fn in il/rank1/il_rader_stage.h). */
+static inline int vfft_ilfd_mt_stage_busy(const vfft_ilfd_plan_t *p, int s, int T)
+{
+    vfft_ilfd_call_t wide, unit;
+    size_t nunits = 0;
+    int cnt = 0;
+    _ilfd_bind_stage_dir(p, s, 0, &wide);
+    _ilfd_unit_rec(p, s, s == 0, &wide, &unit, &nunits, &cnt);
+    return _ilfd_mt_busy(nunits, T);
+}
+
 /*! Builds the records of all the workers for one list: for each stage, the record of one unit
  *  with the range of each worker in its count field. `transposed` selects the list of the
  *  backward transform of scrambled order; the last record of that list is the backward
@@ -168,10 +187,15 @@ static inline void _ilfd_mt_chunk_list(const vfft_ilfd_plan_t *p, int T, int tra
             case 3: r->c.ngrp = hi - lo; break;
             default: r->c.nb = hi - lo; break;
             }
-            if (unit.op == _ILFD_RD) { //! a Rader stage: the worker's buffer and columns
+            if (unit.op == _ILFD_RD) {
+                /* A Rader stage: the worker's columns, and its work buffer. The stage has a
+                 * buffer for each worker that runs it, numbered from 0 to _ilfd_mt_busy - 1:
+                 * with at least T windows every worker runs, and takes its own number; with
+                 * fewer, each running worker has one window, and takes the number of that
+                 * window, lo. */
                 const size_t W = _ilfd_rd_width_hook ? _ilfd_rd_width_hook(unit.rd) : 1;
                 const size_t c0 = lo * W, c1 = (hi * W < unit.count) ? hi * W : unit.count;
-                r->c.rdslot = w;
+                r->c.rdslot = nunits < (size_t)T ? (int)lo : w;
                 r->t = c0;
                 r->c.count = c1 > c0 ? c1 - c0 : 0;
                 r->on = (c1 > c0);

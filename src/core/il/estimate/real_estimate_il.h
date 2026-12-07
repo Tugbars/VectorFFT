@@ -488,8 +488,8 @@ static inline int est_real(const est_machine_t *m, long long N, int c2r, int ip,
         }
         return 0;
     }
-    //! An even N.
-    if (N / 2 > VFFT_K1FS_MAX_N) return est_refuse(why, whylen, "real N = %lld: N/2 > 2^24 (sketch 6)", N);
+    /* An even N. Each engine below has its own range; above N/2 = 2^24 only zr2c has one,
+     * with the reach of its child (est__c2c with child). */
     //! 1. The one-kernel real transform.
     if (N <= 16 && est_in(est_rn1_list, EST_NELEM(est_rn1_list), N))
     {
@@ -604,18 +604,18 @@ static inline int est_real(const est_machine_t *m, long long N, int c2r, int ip,
 }
 
 /*! The recipe of zr2c at an even N. The child is the complex plan of the estimate at N/2, in
- *  natural order, on one thread. The placement of the child: in place for a plan in place,
- *  and for C2R from N = 1024; else out of place. At T > 1 the recipe is completed as the plan
- *  at T (est__real_at_T). It is the last step of est_real, and also the engine of a batch
- *  whose transforms need copies that the chosen engine cannot give (est_plan_real,
- *  est_plan_2d_real). It clears o first. */
+ *  natural order, on one thread, with the reach of the child of zr2c (est__c2c). The
+ *  placement of the child: in place for a plan in place, and for C2R from N = 1024; else out
+ *  of place. At T > 1 the recipe is completed as the plan at T (est__real_at_T). It is the
+ *  last step of est_real, and also the engine of a batch whose transforms need copies that
+ *  the chosen engine cannot give (est_plan_real, est_plan_2d_real). It clears o first. */
 static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, int ip, int T, est_real_recipe_t *o,
                                  char *why, size_t whylen)
 {
     memset(o, 0, sizeof *o);
     {
         const int route = ip || (c2r && N >= 1024);
-        if (est_c2c(m, N / 2, 0, route, 1, &o->c, why, whylen) != 0) return -1;
+        if (est__c2c(m, N / 2, 0, route, 1, 1, &o->c, why, whylen) != 0) return -1;
         snprintf(o->eng, sizeof o->eng, "zr2c");
         o->zr2c.route = route;
         /* A C2R child that is a pair is mirrored: its two radices change places, and both form
@@ -691,7 +691,7 @@ static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, 
      * four-step child of one thread is several times slower there. */
     if (vfft_k1fs_band_t(n, T) &&
         (o->c.k1_il_route == VFFT_K1_IL_FS || !vfft_k1fs_band_t(n, 1)) &&
-        est_c2c(m, n, 0, o->zr2c.route, T, &t, w2, sizeof w2) == 0 && t.k1_il_route == VFFT_K1_IL_FS && t.il_mt > 0)
+        est__c2c(m, n, 0, o->zr2c.route, T, 1, &t, w2, sizeof w2) == 0 && t.k1_il_route == VFFT_K1_IL_FS && t.il_mt > 0)
     {
         o->c = t;
         o->zr2c.fold_mt = 1;
@@ -699,7 +699,7 @@ static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, 
     }
     if (o->c.k1_il_route != VFFT_K1_IL_ZTT && o->c.k1_il_route != VFFT_K1_IL_FLAT)
         return;
-    if (est_c2c(m, N / 2, 0, o->zr2c.route, T, &t, w2, sizeof w2) == 0 && t.k1_il_route == o->c.k1_il_route &&
+    if (est__c2c(m, N / 2, 0, o->zr2c.route, T, 1, &t, w2, sizeof w2) == 0 && t.k1_il_route == o->c.k1_il_route &&
         t.il_mt > 0)
     {
         o->c.il_mt = t.il_mt;
