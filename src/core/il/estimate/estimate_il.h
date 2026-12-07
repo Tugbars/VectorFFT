@@ -1732,14 +1732,32 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
             (k = est_rader_flat_chain(N, c, 1)) > 0)
             goto flat_chain;
         /* The four-step with a prime side. A composite that splits takes the four-step with
-         * the prime on one side, where the Rader stage of the flat chain does not serve it:
-         * above VFFT_K1FS_MIN_N at any T, and above VFFT_K1FS_PRIME_MIN_N when threaded. It
-         * is much faster than Bluestein's method on the whole length, and more so on
-         * several threads. A split whose child cannot be written leaves the prime engine on
-         * the whole length, which is the next test. */
-        if (!scr && vfft_k1fs_prime_composite((int)N) && (N > VFFT_K1FS_MIN_N || (T > 1 && N > VFFT_K1FS_PRIME_MIN_N)) &&
-            vfft_k1fs_band_t((int)N, T) && est_fs_route_prime(m, N, T, o, why, whylen) == 0)
-            return 0;
+         * the prime on one side, where the Rader stage of the flat chain does not serve it,
+         * and where the measuring planner chooses the engine among the splits: the band of
+         * the four-step (vfft_k1fs_band_t) at the thread count of that choice. It is much
+         * faster than Bluestein's method on the whole length, and more so on several threads.
+         *
+         * Natural order chooses its engine at the T of the plan: the four-step serves above
+         * VFFT_K1FS_MIN_N at any T, and above VFFT_K1FS_PRIME_MIN_N when threaded
+         * (_k1_il_t_race in il/rank1/k1_commit.h). Scrambled order chooses it on one thread at
+         * every T: the create copies the row of one thread to T and measures only the split of
+         * its four-step there, never the engine (il/rank1/c2c_oop_create_il.h). So in
+         * scrambled order the band is that of one thread: the four-step above VFFT_K1FS_MIN_N,
+         * the prime engine on the whole length below it, at any T. The flat chain of scrambled
+         * order has no Rader stage, so for such a length the four-step is its only engine
+         * besides the prime engine.
+         *
+         * A split whose child cannot be written leaves the prime engine on the whole length,
+         * which is the next test. Above half of VFFT_POLICY_INNER_MAX_N that engine has no
+         * Bluestein inner: the four-step is the only engine of the length, and its reason is
+         * the reason of the refusal. */
+        if (vfft_k1fs_prime_composite((int)N) && vfft_k1fs_band_t((int)N, scr ? 1 : T))
+        {
+            if (est_fs_route_prime(m, N, T, o, why, whylen) == 0)
+                return 0;
+            if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N)
+                return -1;
+        }
         if (vfft_policy_prime_cell_unservable((int)N))
         {
             if (child && !scr && est__child_flat(N) && (k = est_rader_flat_chain(N, c, 0)) > 0)
