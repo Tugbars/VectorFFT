@@ -1133,7 +1133,7 @@ static inline int est__fs_role_rows(const est_machine_t *m, int N, int placement
     est_request_t rq;
     struct vfft_wisdom_s *S;
     int i;
-    if (est_c2c(m, N, 0, placement == VFFT_PLACEMENT_IN, 1, &row, why, whylen) != 0)
+    if (est_c2c(m, N, 0, placement == VFFT_PLACEMENT_IN, 1, 1, &row, why, whylen) != 0)
         return -1;
     memset(&rq, 0, sizeof rq);
     rq.N = N;

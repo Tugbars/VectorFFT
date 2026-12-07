@@ -130,5 +130,17 @@ static inline int vfft_k1fs_band_t(int N, int T)
         return 0;
     return vfft_k1fs_prime_composite(N) && vfft_k1fs_has_prime_pair(N);
 }
+/*! Tells whether the four-step with a prime side serves N at T threads and not on one
+ *  thread: a composite with a prime factor above the chain radices that has a split, from
+ *  VFFT_K1FS_PRIME_MIN_N to VFFT_K1FS_MIN_N, on several threads. On one thread an engine over
+ *  the whole length serves such a length, so the plan of one thread never holds the split.
+ *  A plan for T threads chooses between that engine and the split again: the complex create
+ *  measures both at T (_k1_il_t_race in il/rank1/k1_commit.h), the real create gives its
+ *  half-length child the same choice (il/real/zrp_build.h), and the estimate takes the split
+ *  first where one transform runs on the T threads (est_c2c in il/estimate/estimate_il.h). */
+static inline int vfft_k1fs_prime_t_only(int N, int T)
+{
+    return T > 1 && vfft_k1fs_prime_composite(N) && vfft_k1fs_band_t(N, T) && !vfft_k1fs_band_t(N, 1);
+}
 
 #endif // VFFT_K1_FOURSTEP_BAND_H

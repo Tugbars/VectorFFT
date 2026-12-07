@@ -29,9 +29,17 @@
  * is built, the estimate create runs the constructors of the engines on the recipe: a
  * recipe that a change of the kernel lists has broken is refused there, and never raced.
  *
- * A request for T > 1 threads keeps the engine of one thread, and adds its threaded form.
- * The rules of the threaded forms follow the rows that races record at 8 threads, and they
- * are used at every T > 1.
+ * A request for T > 1 threads, where one transform runs on the T threads, takes its engine
+ * among those that use the threads, as the create's choice at T does (_k1_il_t_race in
+ * il/rank1/k1_commit.h): an engine that has no threaded form is passed over where the
+ * transform runs threaded, and a length that the four-step with a prime side serves at T
+ * only takes that four-step (est_c2c). A batch that hands whole transforms to the threads
+ * (est_batch_whole) runs each transform in the serial form of a copy of the plan, and takes
+ * its engine by the tests of one thread; the one exception is a length that the four-step
+ * serves at T only and that has no flat chain with a Rader stage, which takes the four-step
+ * at T. The four-step has no copies (est_c2c_copies), so that batch runs all the threads on
+ * each transform. The rules of the threaded forms follow the rows that races record at 8
+ * threads, and they are used at every T > 1.
  *
  * vfft.c reaches this file after the interleaved engines, the planner of one transform, the
  * four-step, and the writers of the rows of the store (vw2_oop_bank_k1_il,
@@ -1221,7 +1229,7 @@ static inline int est_fs_wl(const est_machine_t *m, const int *c, int nst, long 
 //! The tokens of the row of a 1D complex plan.
 
 //! Defined below.
-static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, int T, est_recipe_t *o,
+static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, int T, int tt, est_recipe_t *o,
                           char *why, size_t whylen);
 /*! The four-step with a prime side: defined in il/estimate/estimate_nd_il.h, beside the Rader
  *  stage of the 2D estimate, which it uses. */
@@ -1309,7 +1317,7 @@ static inline int est_fs_far(const est_machine_t *m, long long N, int *N1, int *
         int wl, cut = 0;
         if (N % d || e < VFFT_K1FS_SIDE_MIN || e > VFFT_K1FS_SIDE_MAX || e % 16 || vfft_policy_prime_cell((int)e)) continue;
         if (!(nst = est_fs_col_chain25(d, c, 1, est_fs_cap(d, 1)))) continue;
-        if (est_c2c(m, e, 0, 1, 1, &row, why, sizeof why) != 0 || row.k1_il_route != VFFT_K1_IL_ZTT) continue;
+        if (est_c2c(m, e, 0, 1, 1, 1, &row, why, sizeof why) != 0 || row.k1_il_route != VFFT_K1_IL_ZTT) continue;
         for (i = 0, big = 0; i < nst; i++)
             if (c[i] > big) big = c[i];
         if (big > EST_FS_COL_RADIX_MAX || !(wl = est_fs_wl(m, c, nst, d, e))) continue;
@@ -1348,7 +1356,7 @@ static inline int est__fs_child(const est_machine_t *m, int N1, int N2, int T, i
     nst = est_fs_col_chain25(N1, c, c25, est_fs_cap(N1, T));
     if (!nst) return est_refuse(why, whylen, "the four-step %dx%d has no column chain at %d", N1, N2, N1);
     wl = est_fs_wl(m, c, nst, N1, N2);
-    if (est_c2c(m, N2, 0, 1, 1, &row, why, whylen) != 0) return -1;
+    if (est_c2c(m, N2, 0, 1, 1, 1, &row, why, whylen) != 0) return -1;
     est_sb_init(&s, fs, cap);
     est_sb_add(&s, "fs_chain=");
     est_sb_chain(&s, c, nst);
@@ -1685,9 +1693,23 @@ static inline int est__child_flat(long long n)
     return vfft_policy_admits(&cell, VFFT_FAM_FLAT);
 }
 
-/*! The recipe of a 1D complex transform. The first test that holds decides the engine; T > 1
- *  keeps it, and adds the threaded form. scr: scrambled order. ip: in place. T: the thread
- *  count. Returns 0, or -1 with the reason in why.
+/*! The recipe of a 1D complex transform. The first test that holds decides the engine, and
+ *  T > 1 adds its threaded form. scr: scrambled order. ip: in place. T: the thread count of
+ *  the plan, which keys its row, sets the threaded form, and decides whether the four-step
+ *  with a prime side serves the length (step 3). tt: the threads that run one transform: T,
+ *  or 1 for a batch whose threads take whole transforms (est_batch_whole).
+ *
+ *  Where tt > 1, in natural order, two tests come before those of one thread, because the
+ *  create makes its choice at T again (_k1_il_t_race in il/rank1/k1_commit.h): a length that
+ *  the four-step with a prime side serves at T only takes it ahead of the flat chain with a
+ *  Rader stage (step 3), and a length that runs threaded (est_serial) takes the flat chain
+ *  before the pair and the three-stage chain, which have no threaded form (step 7).
+ *
+ *  Where tt = 1 the tests are those of one thread, with one exception: a length that the
+ *  four-step serves at T only, and that has no flat chain with a Rader stage, takes the
+ *  four-step at T rather than the prime engine over the whole length. That plan has no
+ *  copies (est_c2c_copies), so its batch runs all the threads on each transform. Returns 0,
+ *  or -1 with the reason in why.
  *
  *  child: the transform is the child of zr2c, at N/2 of a real transform. The real create
  *  plans that child through the planner of one transform (_zr2c_kid_race in
@@ -1697,8 +1719,8 @@ static inline int est__child_flat(long long n)
  *  reasons, the child still has the flat chain where that list holds it (est__child_flat):
  *  with the Rader stage of its prime factor above the radices first (est_rader_flat_chain in
  *  any form), or of the radices alone. A power of two above 2^24 has no engine in the list. */
-static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip, int T, int child, est_recipe_t *o,
-                           char *why, size_t whylen)
+static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip, int T, int tt, int child,
+                           est_recipe_t *o, char *why, size_t whylen)
 {
     int c[64], k, tw = 0, R1, R2, c3[3];
     memset(o, 0, sizeof *o);
@@ -1727,35 +1749,59 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
          * convolution of p - 1 of the Rader stage; Bluestein's method is two transforms of
          * M >= 2N - 1, with its chirp and its pointwise passes over M. The rule never
          * applies where the measuring planner refuses (vfft_policy_prime_cell_unservable),
-         * so both planning methods serve the same lengths. */
-        if (!scr && (N <= VFFT_ZTT_MAX_N || (vfft_k1fs_band_t((int)N, 1) && !vfft_policy_prime_cell_unservable((int)N))) &&
-            (k = est_rader_flat_chain(N, c, 1)) > 0)
+         * so both planning methods serve the same lengths. rader is its number of stages,
+         * or 0 where it does not apply. */
+        const int rader =
+            (!scr && (N <= VFFT_ZTT_MAX_N || (vfft_k1fs_band_t((int)N, 1) && !vfft_policy_prime_cell_unservable((int)N))))
+                ? est_rader_flat_chain(N, c, 1)
+                : 0;
+        /* The four-step with a prime side, for a length that it serves at T threads only
+         * (vfft_k1fs_prime_t_only, from VFFT_K1FS_PRIME_MIN_N to VFFT_K1FS_MIN_N): T, the
+         * thread count of the plan, decides whether the length is in that class, and tt
+         * decides the order. The split is offered at T because it is what scales with the
+         * threads (il/rank1/k1_fourstep_band.h): its rows and its columns are independent
+         * transforms that the threads share, and the prime stays inside one short side. The
+         * engine of one thread there, the flat chain with a Rader stage, passes over all of N
+         * at every stage, and its threaded forms share each stage among the threads; the
+         * create measures both at T (_k1_il_t_race). So where one transform runs on the T
+         * threads (tt > 1), the split comes first. Where each transform of a batch runs on
+         * one thread (tt = 1), the flat chain with a Rader stage comes first, and the split
+         * serves the lengths that have none. A split whose child cannot be written leaves the
+         * tests below. */
+        if (!scr && vfft_k1fs_prime_t_only((int)N, T) && (tt > 1 || !rader) &&
+            est_fs_route_prime(m, N, T, o, why, whylen) == 0)
+            return 0;
+        if (rader > 0)
+        {
+            k = rader;
             goto flat_chain;
-        /* The four-step with a prime side. A composite that splits takes the four-step with
-         * the prime on one side, where the Rader stage of the flat chain does not serve it,
-         * and where the measuring planner chooses the engine among the splits: the band of
-         * the four-step (vfft_k1fs_band_t) at the thread count of that choice. It is much
-         * faster than Bluestein's method on the whole length, and more so on several threads.
+        }
+        /* The four-step with a prime side above VFFT_K1FS_MIN_N, at any T. A composite that
+         * splits takes the four-step with the prime on one side, where the Rader stage of the
+         * flat chain does not serve it, and where the measuring planner chooses the engine
+         * among the splits: the band of the four-step (vfft_k1fs_band_t) at the thread count
+         * of that choice. It is much faster than Bluestein's method on the whole length, and
+         * more so on several threads.
          *
-         * Natural order chooses its engine at the T of the plan: the four-step serves above
-         * VFFT_K1FS_MIN_N at any T, and above VFFT_K1FS_PRIME_MIN_N when threaded
-         * (_k1_il_t_race in il/rank1/k1_commit.h). Scrambled order chooses it on one thread at
-         * every T: the create copies the row of one thread to T and measures only the split of
-         * its four-step there, never the engine (il/rank1/c2c_oop_create_il.h). So in
-         * scrambled order the band is that of one thread: the four-step above VFFT_K1FS_MIN_N,
-         * the prime engine on the whole length below it, at any T. The flat chain of scrambled
-         * order has no Rader stage, so for such a length the four-step is its only engine
-         * besides the prime engine.
+         * Natural order chooses its engine at the T of the plan (_k1_il_t_race in
+         * il/rank1/k1_commit.h; the lengths that the four-step serves at T only are the test
+         * above). Scrambled order chooses it on one thread at every T: the create copies the
+         * row of one thread to T and measures only the split of its four-step there, never
+         * the engine (il/rank1/c2c_oop_create_il.h). So in scrambled order the band is that of
+         * one thread: the four-step above VFFT_K1FS_MIN_N, the prime engine on the whole
+         * length below it, at any T. The flat chain of scrambled order has no Rader stage, so
+         * for such a length the four-step is its only engine besides the prime engine.
          *
          * A split whose child cannot be written leaves the prime engine on the whole length,
          * which is the next test. Above half of VFFT_POLICY_INNER_MAX_N that engine has no
-         * Bluestein inner: the four-step is the only engine of the length, and its reason is
-         * the reason of the refusal. */
-        if (vfft_k1fs_prime_composite((int)N) && vfft_k1fs_band_t((int)N, scr ? 1 : T))
+         * Bluestein inner: for a transform of its own the four-step is then the only engine
+         * of the length, and its reason is the reason of the refusal. The child of zr2c still
+         * has the flat chain there (est__child_flat, below). */
+        if (N > VFFT_K1FS_MIN_N && vfft_k1fs_prime_composite((int)N) && vfft_k1fs_band_t((int)N, scr ? 1 : T))
         {
             if (est_fs_route_prime(m, N, T, o, why, whylen) == 0)
                 return 0;
-            if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N)
+            if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N && !child)
                 return -1;
         }
         if (vfft_policy_prime_cell_unservable((int)N))
@@ -1819,7 +1865,16 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
                               VFFT_K1FS_SIDE_MAX, VFFT_POLICY_INNER_MAX_N);
         return est_prime_route(m, N, T, o, why, whylen);
     }
-    //! 7. A pair.
+    /* 7. On several threads, where the transform runs threaded (est_serial), the flat chain.
+     * The pair and the three-stage chain, the next tests, have no threaded form: on T
+     * threads they run as on one, and the create's choice at T measures them that way
+     * against the threaded forms of the others (_k1t_build in il/rank1/k1_commit.h). Their
+     * passes on one core make the time of the whole transform, where the flat chain shares
+     * each stage among the threads (il/rank1/il_flatdit_mt.h). In scrambled order the create
+     * keeps the engine of one thread at T, and so does this test. */
+    if (!scr && tt > 1 && !est_serial(m, N) && (k = est_flat_chain(N, c)) > 0)
+        goto flat_chain;
+    //! 8. A pair.
     if (est_pair_shape(N, &R1, &R2))
     {
         o->k1_il_route = VFFT_K1_IL_2P_PURE;
@@ -1829,7 +1884,7 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
         o->il_bkv = est_nib_bwd(R1, 0) | est_nib_bwd(R2, 1) << 4;
         return 0;
     }
-    /* 8. A three-stage chain. il_kv is A | B << 4 | first pass << 8. il_bkv holds the first
+    /* 9. A three-stage chain. il_kv is A | B << 4 | first pass << 8. il_bkv holds the first
      * pass only: the backward form of a later stage is refused (il/rank1/il2p.h). il_pair is
      * (A B).R2, as the planner records it. */
     if (est_chain3_shape(N, c3))
@@ -1842,7 +1897,7 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
         o->il_bkv = est_nib_bwd(c3[0], 1) << 8;
         return 0;
     }
-    //! 9. The flat chain.
+    //! 10. The flat chain.
     k = est_flat_chain(N, c);
     if (!k) return est_refuse(why, whylen, "N = %lld: no flat chain of at most %d stages", N, VFFT_ILFD_MAX_K);
 flat_chain:
@@ -1898,10 +1953,10 @@ ztt:
     return 0;
 }
 //! The recipe of a 1D complex transform of its own (est__c2c, not the child of zr2c).
-static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, int T, est_recipe_t *o,
+static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, int T, int tt, est_recipe_t *o,
                           char *why, size_t whylen)
 {
-    return est__c2c(m, N, scr, ip, T, 0, o, why, whylen);
+    return est__c2c(m, N, scr, ip, T, tt, 0, o, why, whylen);
 }
 
 //! A contiguous batch on T threads.
@@ -1957,7 +2012,7 @@ static inline int est_c2c_copies(const est_recipe_t *rc)
 static inline int est_plan_1d(const est_machine_t *m, const est_request_t *rq, est_recipe_t *out, char *why,
                               size_t whylen)
 {
-    int T;
+    int T, whole;
     char dummy[1];
     if (!why || !whylen) { why = dummy; whylen = sizeof dummy; }
     why[0] = 0;
@@ -1974,12 +2029,19 @@ static inline int est_plan_1d(const est_machine_t *m, const est_request_t *rq, e
     if (rq->placement != VFFT_PLACEMENT_OUT && rq->placement != VFFT_PLACEMENT_IN)
         return est_refuse(why, whylen, "placement %d is neither out of place nor in place", rq->placement);
     T = rq->nthreads > 1 ? rq->nthreads : 1;
-    if (est_c2c(m, rq->N, rq->order == VFFT_ORDER_SCRAMBLED, rq->placement == VFFT_PLACEMENT_IN, T, out, why, whylen) != 0)
+    /* A batch on T threads that hands whole transforms to the threads (est_batch_whole) runs
+     * each transform on one thread, in the serial form of a copy of the plan (_tc_slab_role
+     * in vfft.c), so its engine is chosen by the tests of one thread (tt = 1). A plan that
+     * has no copies (est_c2c_copies) runs all the threads on each transform instead, and its
+     * tcmt stays 0. */
+    whole = rq->howmany > 1 && T > 1 && est_batch_whole(m, 16 * (size_t)rq->N, rq->howmany, T);
+    if (est_c2c(m, rq->N, rq->order == VFFT_ORDER_SCRAMBLED, rq->placement == VFFT_PLACEMENT_IN, T, whole ? 1 : T, out,
+                why, whylen) != 0)
         return -1;
     if (T == 1 && out->k1_il_route == VFFT_K1_IL_FLAT)
         est_rader_window(rq->N, out);
     if (rq->howmany > 1 && T > 1 && est_c2c_copies(out))
-        out->tcmt = est_batch_whole(m, 16 * (size_t)rq->N, rq->howmany, T);
+        out->tcmt = whole;
     return 0;
 }
 

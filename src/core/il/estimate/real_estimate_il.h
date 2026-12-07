@@ -615,7 +615,7 @@ static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, i
     memset(o, 0, sizeof *o);
     {
         const int route = ip || (c2r && N >= 1024);
-        if (est__c2c(m, N / 2, 0, route, 1, 1, &o->c, why, whylen) != 0) return -1;
+        if (est__c2c(m, N / 2, 0, route, 1, 1, 1, &o->c, why, whylen) != 0) return -1;
         snprintf(o->eng, sizeof o->eng, "zr2c");
         o->zr2c.route = route;
         /* A C2R child that is a pair is mirrored: its two radices change places, and both form
@@ -669,7 +669,7 @@ static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, i
  *  il/real/zrp_build.h). A threaded fold beside a serial child is much slower: the output
  *  of a threaded child lies in the caches of the workers, and not in that of the caller. A
  *  child by ZTURN-T or by the flat chain takes the threaded form of the complex estimate at
- *  N/2 and T (est_c2c keeps the engine of one thread, and adds the form), and the fold
+ *  N/2 and T (est_c2c keeps these two engines at T, and adds the form), and the fold
  *  threads with it. A four-step child takes the four-step of the complex estimate at N/2
  *  and T (see inside). This is for one transform only: the whole transforms of a batch,
  *  and the rows of a 2D real plan, run copies of one thread (_tc_slab_role), and the rule
@@ -686,12 +686,11 @@ static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, 
      * its threaded split as il_mt, and its child at T (est_fs_route; est_fs_route_prime for a
      * prime side). It is what the threaded candidates of the create build: zr2c+mt races the
      * splits at T where the child of one thread is the four-step already, and zr2c+fs where
-     * N/2 splits at T only (a prime side below VFFT_K1FS_MIN_N; the race of the child on
-     * one thread has no four-step there, il/real/zrp_build.h). The fold threads with it. A
-     * four-step child of one thread is several times slower there. */
-    if (vfft_k1fs_band_t(n, T) &&
-        (o->c.k1_il_route == VFFT_K1_IL_FS || !vfft_k1fs_band_t(n, 1)) &&
-        est__c2c(m, n, 0, o->zr2c.route, T, 1, &t, w2, sizeof w2) == 0 && t.k1_il_route == VFFT_K1_IL_FS && t.il_mt > 0)
+     * N/2 splits at T only (vfft_k1fs_prime_t_only: a prime side below VFFT_K1FS_MIN_N; the
+     * race of the child on one thread has no four-step there, il/real/zrp_build.h). The fold
+     * threads with it. A four-step child of one thread is several times slower there. */
+    if ((o->c.k1_il_route == VFFT_K1_IL_FS ? vfft_k1fs_band_t(n, T) : vfft_k1fs_prime_t_only(n, T)) &&
+        est__c2c(m, n, 0, o->zr2c.route, T, T, 1, &t, w2, sizeof w2) == 0 && t.k1_il_route == VFFT_K1_IL_FS && t.il_mt > 0)
     {
         o->c = t;
         o->zr2c.fold_mt = 1;
@@ -699,7 +698,7 @@ static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, 
     }
     if (o->c.k1_il_route != VFFT_K1_IL_ZTT && o->c.k1_il_route != VFFT_K1_IL_FLAT)
         return;
-    if (est__c2c(m, N / 2, 0, o->zr2c.route, T, 1, &t, w2, sizeof w2) == 0 && t.k1_il_route == o->c.k1_il_route &&
+    if (est__c2c(m, N / 2, 0, o->zr2c.route, T, T, 1, &t, w2, sizeof w2) == 0 && t.k1_il_route == o->c.k1_il_route &&
         t.il_mt > 0)
     {
         o->c.il_mt = t.il_mt;

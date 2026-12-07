@@ -916,13 +916,15 @@ static struct vfft_plan_s *_real_il_race(const vfft_cfg_t *cfg, int N, struct vf
             hall[nall++] = hzm;
         }
         /* The prime sides at T. Where N/2 splits with a prime side at T only
-         * (_zr2c_prime_t_band in il/real/zr2c_build.h): the child that the four-step builds
-         * for T, in the placement of the winner on one thread, with the fold on the threads.
-         * It races below, in its role, against zr2c+mt, whose child of the whole length
-         * runs in its threaded form. The complex create (_k1_il_t_race in
-         * il/rank1/k1_commit.h) does the same: it races the four-step at T against the plan
-         * of the whole length. */
-        if (zroute >= 0 && Tk > 1 && N >= 64 && _zr2c_prime_t_band(N / 2, Tk))
+         * (vfft_k1fs_prime_t_only in il/rank1/k1_fourstep_band.h): the child that the
+         * four-step builds for T, in the placement of the winner on one thread, with the fold
+         * on the threads. The race of the child runs on one thread, where the four-step is not
+         * offered, so zr2c and zr2c+mt hold a child of the whole length there, threaded in its
+         * own form; this candidate races below, in its role, against zr2c+mt. The complex
+         * create (_k1_il_t_race in il/rank1/k1_commit.h) does the same: it races the
+         * four-step at T against the plan of the whole length. Above VFFT_K1FS_MIN_N the race
+         * on one thread includes the four-step, and zr2c+mt races its splits at T. */
+        if (zroute >= 0 && Tk > 1 && N >= 64 && vfft_k1fs_prime_t_only(N / 2, Tk))
         {
             struct vfft_plan_s *hzf = _zr2c_build_fs_t(cfg, N, zroute, Tk, W);
             if (hzf)

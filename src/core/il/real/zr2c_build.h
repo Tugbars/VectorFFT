@@ -1023,18 +1023,6 @@ static int _zr2c_kid_mt_race(struct vfft_plan_s *h, const vfft_cfg_t *cfg, int T
     return 0;
 }
 
-/*! Tells whether N/2 is in the range where the four-step with a prime side exists at T threads
- *  and not on one thread: a composite with a prime factor above the radices of the chains,
- *  which splits with a prime side, between VFFT_K1FS_PRIME_MIN_N and VFFT_K1FS_MIN_N. There
- *  the complex create races the four-step at T (_k1_il_t_race in il/rank1/k1_commit.h). The
- *  race of the child runs on one thread, where the four-step is not offered, so zr2c and
- *  zr2c+mt keep a child of the whole length there, threaded in its own form. Above
- *  VFFT_K1FS_MIN_N the race on one thread includes the four-step, and its splits
- *  at T are raced by zr2c+mt. */
-static inline int _zr2c_prime_t_band(int n, int T)
-{
-    return T > 1 && vfft_k1fs_prime_composite(n) && vfft_k1fs_band_t(n, T) && !vfft_k1fs_band_t(n, 1);
-}
 /*! Builds the real plan whose child is the four-step built for T threads, in one placement of
  *  the child. It is the race of the splits of the threaded complex create: every split of
  *  N/2 is built for T on one private store, into which the rows of its row plans are copied

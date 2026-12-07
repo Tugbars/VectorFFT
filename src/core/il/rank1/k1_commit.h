@@ -1171,8 +1171,7 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
         const int ip_req = (cfg->placement == VFFT_INPLACE);
         const int scr_req = (vfft_policy_ord_k1(cfg, N, ip_req) == VW2_ORD_SCR);
         const int Tq = _vfft_plan_threads(cfg);
-        const int primeT = Tq > 1 && !scr_req && vfft_k1fs_prime_composite(N) && vfft_k1fs_band_t(N, Tq) &&
-                           !vfft_k1fs_band_t(N, 1);
+        const int primeT = !scr_req && vfft_k1fs_prime_t_only(N, Tq);
         if (!primeT && !(vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, 1, &pe) &&
                          pe.k1_il_route == VFFT_K1_IL_PRIME))
             _k1pr_release();
@@ -2456,11 +2455,12 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
     int have_prime = 0;
     /* One class of lengths with a large prime factor takes part with two candidates of its
      * own: a composite that the four-step serves at T and not on one thread (the lengths from
-     * VFFT_K1FS_PRIME_MIN_N to VFFT_K1FS_MIN_N). Its four-step, over all splits at T, and its
-     * prime engine at T are measured against the threaded forms of the one-thread candidates.
-     * Every other length of the prime engine keeps its own choice at T: the race of splits
-     * above VFFT_K1FS_MIN_N, and the prime engine's own race at T for a prime. */
-    const int primeT = T > 1 && vfft_k1fs_prime_composite(N) && vfft_k1fs_band_t(N, T) && !vfft_k1fs_band_t(N, 1);
+     * VFFT_K1FS_PRIME_MIN_N to VFFT_K1FS_MIN_N, vfft_k1fs_prime_t_only). Its four-step, over
+     * all splits at T, and its prime engine at T are measured against the threaded forms of
+     * the one-thread candidates. Every other length of the prime engine keeps its own choice
+     * at T: the race of splits above VFFT_K1FS_MIN_N, and the prime engine's own race at T
+     * for a prime. */
+    const int primeT = vfft_k1fs_prime_t_only(N, T);
     if (T < 2 || !W || W->vw2_off_oop || (vfft_policy_prime_cell(N) && !primeT))
         return 0;
     //! A replay races nothing: the row at T was not written.
