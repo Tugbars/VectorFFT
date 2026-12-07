@@ -361,9 +361,14 @@ static int _lmtx_mt(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst,
 }
 /*! Builds the strip scratch of the transposed pass: one block for each worker, one at one
  *  thread, of N rows, each row sized for the widest strip that the forms of the plan take
- *  and the L2 holds: the widest of the list for one thread, the whole plane as one strip,
- *  the range of a worker on T threads. Returns 1 when it is built or was there; 0 when no width
- *  fits, or memory ran out. */
+ *  and the L2 holds: the widest of the list for one thread (the serial dense strips,
+ *  _lmtx_widths), the whole plane as one strip, and on T threads the widest of the list at
+ *  T (the dense lanes in strips, _lmtx_mt_forms; the estimate picks its strip width from the
+ *  same list, est__msw_2d) and the range of a worker. Every width of the two lists is at
+ *  least 8 lanes and keeps a strip of N rows within the L2, so a block sized for one of
+ *  them, with the cache line that each of its rows carries more (_il2d_scr_cap), is at most
+ *  half again the L2. Returns 1 when it is built or was there; 0 when no width fits, or
+ *  memory ran out. */
 static int _lmtx_scr_build(vfft_ilcol_t *c, int N, size_t K, int T)
 {
     int lad[6], nl, k, swcap = 0, t;
@@ -375,12 +380,16 @@ static int _lmtx_scr_build(vfft_ilcol_t *c, int N, size_t K, int T)
         if (lad[k] > swcap) swcap = lad[k];
     if (K >= 2 && vfft_policy_fits_l2_lanes((size_t)N, K) && K > (size_t)swcap)
         swcap = (int)K; //! the whole plane as one dense strip
-    //! The range of a worker of the dense lanes.
     if (Tb > 1)
     {
         int Tl;
         size_t grain, ng;
         const size_t per = _lmtx_lane_cut(K, Tb, &Tl, &grain, &ng);
+        //! The dense lanes in strips: every width of the list at T.
+        nl = _il2d_sw_ladder(N, K, Tb, lad, 6);
+        for (k = 0; k < nl; k++)
+            if (lad[k] > swcap) swcap = lad[k];
+        //! The range of a worker of the dense lanes.
         if (Tl >= 2 && vfft_policy_fits_l2_lanes((size_t)N, per) && per > (size_t)swcap)
             swcap = (int)per;
     }

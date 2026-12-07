@@ -166,6 +166,10 @@ version can change how a function behaves, so compile your program again with ea
 - With `VFFT_FLAG_ESTIMATE`, `vfft_create()` could refuse a transform it serves when another
   thread called `vfft_measure_begin()`, or loaded the wisdom for the first time, during the
   create.
+- With `VFFT_FLAG_ESTIMATE`, on several threads, `vfft_create()` timed candidates and then
+  refused some lane-major batches, such as 2 transforms of 1,000 x 1,000 on 6 threads, and some
+  contiguous real batches of rank 4 to 7. They are now planned without timing anything. The
+  measuring planner now also times the wider forms these batches can run in on several threads.
 
 ## 0.9.0 beta (2026-11-25)
 
