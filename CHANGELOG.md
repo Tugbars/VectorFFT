@@ -170,6 +170,10 @@ version can change how a function behaves, so compile your program again with ea
   refused some lane-major batches, such as 2 transforms of 1,000 x 1,000 on 6 threads, and some
   contiguous real batches of rank 4 to 7. They are now planned without timing anything. The
   measuring planner now also times the wider forms these batches can run in on several threads.
+- With `VFFT_FLAG_ESTIMATE`, on several threads, `vfft_create()` refused 2D real transforms
+  (R2C, C2R) whose last extent is twice a prime above 262,144, such as 3 x 524,294, after
+  timing candidates, and 1D real transforms whose half is a prime above 8,388,608, such as
+  17,468,834 points. They are now planned.
 
 ## 0.9.0 beta (2026-11-25)
 

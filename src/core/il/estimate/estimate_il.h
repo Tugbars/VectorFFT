@@ -1540,6 +1540,27 @@ static inline int est_inner_mt(const est_machine_t *m, const est_inner_t *in, lo
     if (T <= 1 || !in->ztt || est_serial(m, Nc)) return 0;
     return (in->tw > 0 && M / in->tw >= 2) ? 2 : 1;
 }
+/*! The child at T of a four-step inner plan of the split shape "s1.s2": the inner plan of the
+ *  prime engine, of a child by that engine, or of the real Bluestein. The create builds such
+ *  an inner plan at the T of the plan that holds it, and reads the rows of its child under the
+ *  keys of that T (_ilprime_create_banked in il/rank1/k1_commit.h; _zr2c_kid_build in
+ *  il/real/zr2c_build.h; il/real/odd_build.h). So the row of T holds that child at T, as the
+ *  row of T of a four-step plan does (est_fs_route): the child of the four-step with a prime
+ *  side where s1 s2 has a prime factor above the chain radices, as on one thread
+ *  (est_inner_fs), else that of the four-step. fs_t is empty at T < 2. Returns 0, or -1 with
+ *  the reason. */
+static inline int est_inner_fs_child_t(const est_machine_t *m, const char *shape, int T, char *fs_t, size_t cap,
+                                       char *why, size_t whylen)
+{
+    int s1, s2;
+    fs_t[0] = 0;
+    if (T < 2)
+        return 0;
+    if (sscanf(shape, "%d.%d", &s1, &s2) != 2)
+        return est_refuse(why, whylen, "the four-step inner %s is not a split", shape);
+    return vfft_k1fs_prime_composite(s1 * s2) ? est__fs_child_prime(m, s1, s2, T, fs_t, cap, why, whylen)
+                                              : est_fs_child(m, s1, s2, T, fs_t, cap, why, whylen);
+}
 /*! The recipe of the prime engine. It also serves the Bluestein that the create builds
  *  without a race, for an N above the limit of ZTURN-T with small prime factors only and no
  *  split of the four-step (il/rank1/c2c_oop_create_il.h). Rader's method is taken when N is
@@ -1619,19 +1640,8 @@ inner_done:
     o->prime.in_tw = in.tw;
     o->il_mt = est_inner_mt(m, &in, M > N ? M : N, M, T);
     o->fs_t[0] = 0;
-    /* A four-step inner plan of the row of T is built at T, with the rows of its child under
-     * the keys of T. So the child is written at T too, as on the row of T of
-     * a four-step plan (est_fs_route). */
-    if (T > 1 && !strcmp(in.kind, "fs"))
-    {
-        int s1, s2;
-        if (sscanf(in.shape, "%d.%d", &s1, &s2) != 2)
-            return est_refuse(why, whylen, "the four-step inner %s is not a split", in.shape);
-        if ((vfft_k1fs_prime_composite(s1 * s2) ? est__fs_child_prime(m, s1, s2, T, o->fs_t, sizeof o->fs_t, why, whylen)
-                                                : est_fs_child(m, s1, s2, T, o->fs_t, sizeof o->fs_t, why, whylen)) != 0)
-            return -1;
-    }
-    return 0;
+    //! A four-step inner plan of the row of T is built at T: its child at T.
+    return strcmp(in.kind, "fs") ? 0 : est_inner_fs_child_t(m, in.shape, T, o->fs_t, sizeof o->fs_t, why, whylen);
 }
 
 //! The 1D complex transform.

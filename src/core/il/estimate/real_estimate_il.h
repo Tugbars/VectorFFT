@@ -384,6 +384,29 @@ static inline int est_zrb(const est_machine_t *m, long long N, est_real_recipe_t
 static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, int ip, int T, est_real_recipe_t *o,
                                  char *why, size_t whylen);
 
+/*! Completes a real recipe as the plan of one transform at T, as the create builds that plan.
+ *  The create builds the real plan at the T of the request; the batch wrapper (vfft.c) builds
+ *  the plan of one transform of a contiguous batch at the T of the batch, and the row batch of
+ *  a 2D real plan is such a batch. A plan at T builds a four-step inner plan at its T, with the
+ *  child of that inner plan from the row under the keys of T: the inner plan of a child by the
+ *  prime engine (_zr2c_kid_build in il/real/zr2c_build.h) and that of the real Bluestein
+ *  (_zrb_sweep and _real_il_odd_build in il/real/odd_build.h). So the row of T holds that
+ *  child at T (fs_t, by est_inner_fs_child_t, the rule of the complex prime engine). The
+ *  threaded form of the child of zr2c stays that of the recipe. est_real ends with this step
+ *  for both engines, so every recipe that it gives at T, whoever asks for it, is the plan that
+ *  the create builds at T. fs_t is empty when no child at T is written. Returns 0, or -1 with
+ *  the reason. */
+static inline int est__real_at_T(const est_machine_t *m, est_real_recipe_t *o, int T, char *why, size_t whylen)
+{
+    const char *shape = NULL;
+    o->c.fs_t[0] = 0;
+    if (!strcmp(o->eng, "zr2c") && o->c.k1_il_route == VFFT_K1_IL_PRIME && !strcmp(o->c.prime.in_kind, "fs"))
+        shape = o->c.prime.in_shape;
+    else if (!strcmp(o->eng, "zrb") && !strcmp(o->zrb.kind, "fs"))
+        shape = o->zrb.shape;
+    return shape ? est_inner_fs_child_t(m, shape, T, o->c.fs_t, sizeof o->c.fs_t, why, whylen) : 0;
+}
+
 /*! The recipe of a 1D real transform. The create chooses its engines by the parity of N
  *  (il/real/real_create_il.h); an even N is planned as the complex N/2. c2r: the direction.
  *  ip: in place. T: the thread count. Returns 0, or -1 with the reason. */
@@ -426,7 +449,7 @@ static inline int est_real(const est_machine_t *m, long long N, int c2r, int ip,
                 in.tw = o->zrb.tw;
                 o->zrb.mt = est_inner_mt(m, &in, o->zrb.M, o->zrb.M, T);
             }
-            return 0;
+            return est__real_at_T(m, o, T, why, whylen);
         }
         k = est_zrf_chain(N, c);
         if (!k) return est_refuse(why, whylen, "real N = %lld: no zrf chain of 2..10 stages (sketch 6)", N);
@@ -582,9 +605,10 @@ static inline int est_real(const est_machine_t *m, long long N, int c2r, int ip,
 
 /*! The recipe of zr2c at an even N. The child is the complex plan of the estimate at N/2, in
  *  natural order, on one thread. The placement of the child: in place for a plan in place,
- *  and for C2R from N = 1024; else out of place. It is the last step of est_real, and also
- *  the engine of the rows of a 2D real plan where its batch needs copies that the chosen
- *  engine cannot give (est_plan_2d_real). It clears o first. */
+ *  and for C2R from N = 1024; else out of place. At T > 1 the recipe is completed as the plan
+ *  at T (est__real_at_T). It is the last step of est_real, and also the engine of a batch
+ *  whose transforms need copies that the chosen engine cannot give (est_plan_real,
+ *  est_plan_2d_real). It clears o first. */
 static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, int ip, int T, est_real_recipe_t *o,
                                  char *why, size_t whylen)
 {
@@ -637,35 +661,8 @@ static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, i
                     o->c.il_mt = est_inner_mt(m, &in, M, M, T);
             }
         }
-        return 0;
+        return est__real_at_T(m, o, T, why, whylen);
     }
-}
-
-/*! The four-step inner plan of a child by the prime engine, at T. The real plan at T > 1
- *  builds that inner plan at its T, with the child of the inner plan from the row under the
- *  keys of that T (_zr2c_kid_build in il/real/zr2c_build.h), as the row of T of the complex
- *  prime engine holds it (fs_t in est_prime_route). This holds for any batch: the plan of
- *  one transform of a batch is the create of that row at T. The threaded form of the child
- *  stays that of the recipe (0, for one thread). The same is done for a four-step inner
- *  plan of the real Bluestein, which is built at the T of its row in the same way
- *  (_zrb_sweep and _real_il_odd_build in il/real/odd_build.h), with its child on the zrb
- *  row of T. fs_t is empty when no child at T is written. */
-static inline void est__real_zr2c_prime_fs_t(const est_machine_t *m, est_real_recipe_t *o, int T)
-{
-    int s1, s2;
-    char w2[16];
-    const char *shape = NULL;
-    o->c.fs_t[0] = 0;
-    if (T < 2)
-        return;
-    if (!strcmp(o->eng, "zr2c") && o->c.k1_il_route == VFFT_K1_IL_PRIME && !strcmp(o->c.prime.in_kind, "fs"))
-        shape = o->c.prime.in_shape;
-    else if (!strcmp(o->eng, "zrb") && !strcmp(o->zrb.kind, "fs"))
-        shape = o->zrb.shape;
-    if (!shape || sscanf(shape, "%d.%d", &s1, &s2) != 2)
-        return;
-    if (est_fs_child(m, s1, s2, T, o->c.fs_t, sizeof o->c.fs_t, w2, sizeof w2) != 0)
-        o->c.fs_t[0] = 0;
 }
 /*! The threaded child of one transform. The threaded zr2c of the create is one candidate: the
  *  fold on the threads, and the child in its threaded form at T (zr2c+mt in
@@ -716,7 +713,7 @@ static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, 
  *  _tc_inner_mt_safe holds). Every real engine has them, except: the real four-step, whose
  *  team threads on the pool; the real ZTURN-T in place, whose plan owns one scratch plane
  *  beside the array of the caller (il/real/zttr.h); and a plan whose four-step inner plan
- *  is built at T (fs_t, est__real_zr2c_prime_fs_t: that of the real Bluestein, and that of
+ *  is built at T (fs_t, est__real_at_T: that of the real Bluestein, and that of
  *  a child by the prime engine), because that inner plan threads on the pool and has no
  *  serial form to switch to (_ilprime_inner_threads in il/rank1/il_prime.h). */
 static inline int est__real_copies(const est_real_recipe_t *rc, int ip)
@@ -799,10 +796,9 @@ static inline int est_plan_real(const est_machine_t *m, const est_request_t *rq,
         return -1;
     if (rq->howmany <= 1 && T > 1)
         est__real_zr2c_child_mt(m, rq->N, out, T);
-    /* At every batch size: the plan of one transform is the create of the row at T. It is done
-     * before the way of the batch is chosen: a four-step inner plan built at T has no copies. */
-    if (T > 1)
-        est__real_zr2c_prime_fs_t(m, out, T);
+    /* At every batch size the plan of one transform is the create of the row at T, which
+     * est_real gives completed (est__real_at_T): so the way of the batch below sees a four-step
+     * inner plan built at T, which has no copies. */
     if (rq->howmany > 1 && T > 1)
     {
         const int ip = rq->placement == VFFT_PLACEMENT_IN;
@@ -812,8 +808,7 @@ static inline int est_plan_real(const est_machine_t *m, const est_request_t *rq,
          * its batch would run serially, which is much slower. Such a batch takes zr2c, as the
          * rows of a 2D real plan do (est_plan_2d_real). */
         if (ip && !strcmp(out->eng, "zttr") &&
-            !est__real_zr2c(m, rq->N, rq->transform == VFFT_C2R, 1, T, &zr, why, whylen) &&
-            (est__real_zr2c_prime_fs_t(m, &zr, T), est__real_copies(&zr, ip)) &&
+            !est__real_zr2c(m, rq->N, rq->transform == VFFT_C2R, 1, T, &zr, why, whylen) && est__real_copies(&zr, ip) &&
             est__real_batch_whole(m, &zr, rq->N, rq->howmany))
         {
             *out = zr;
@@ -947,7 +942,7 @@ static inline int est_put_rows_real(vw2_store_t *st, const est_real_recipe_t *rc
                                  rc->zrb.mt, 0.0) != VW2_OK) goto real;
         /* The child of a four-step inner plan goes on the zrb row (il/real/odd_build.h). At
          * T > 1 it is the child at T, because the inner plan is built at the T
-         * of the row (est__real_zr2c_prime_fs_t). */
+         * of the row (est__real_at_T). */
         if (!strcmp(rc->zrb.kind, "fs"))
         {
             vw2_key_t rk;
@@ -1066,7 +1061,7 @@ static inline int est__preflight_real(const est_real_recipe_t *rc, const est_req
                                   vfft_zrb_min_m(N), N);
             if (est__fs_preflight(rc->c.fs, n1, n2, 1, why, whylen))
                 return -1;
-            //! The row of T holds the child of the inner plan at T (est__real_zr2c_prime_fs_t).
+            //! The row of T holds the child of the inner plan at T (est__real_at_T).
             return (est__T(rq) > 1 && rc->c.fs_t[0]) ? est__fs_preflight(rc->c.fs_t, n1, n2, est__T(rq), why, whylen) : 0;
         }
         h = _zrb_build_plan(c1, N, rc->zrb.M, &d); //! defined in il/real/odd_build.h
