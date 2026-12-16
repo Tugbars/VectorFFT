@@ -123,6 +123,11 @@ version can change how a function behaves, so compile your program again with ea
   and real lengths of twice those. Every thread now moves its own part of the data while it
   computes, where one thread copied all of it first. In place and out of place, with the
   measuring planner and with `VFFT_FLAG_ESTIMATE`.
+- With `VFFT_FLAG_ESTIMATE`, on several threads: 1D complex transforms (C2C) of prime lengths
+  from about 131,072 points up, such as 178,021, 685,621 or 2,335,637, and 1D real transforms
+  (R2C, C2R) of prime lengths from about 175,000 points up and of twice a prime from about
+  262,144 points up. The steps around their inner transform now run on every thread, where one
+  thread did them.
 
 ### Changed: adjust your program
 

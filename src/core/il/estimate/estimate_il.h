@@ -1559,15 +1559,25 @@ static inline int est_blue_inner(const est_machine_t *m, long long M, est_inner_
     if (M <= VFFT_ZTT_MAX_N) return est_inner_ztt(m, M, in);
     return est_inner_fs(m, M, in, fs, cap, why, whylen);
 }
-/*! The threaded form of an inner ZTURN-T: serial while 16 Nc <= 2 L1d; else by tiles (2) when
- *  the inner plan has tiles, at least 2 in its length M; else by blocks (1). No other inner
- *  plan has a threaded form (il/rank1/il_prime_mt.h). The prime engine passes the larger of
- *  N and its inner length M as Nc, because the inner transform is the work that the threads
- *  share: a Bluestein length whose N is within the bound, and whose M is not, gains from
- *  its threads, while an M within the bound loses with them. */
+/*! The threaded form of an inner plan (il/rank1/il_prime_mt.h, il/real/zrb_mt.h).
+ *
+ *  A four-step: form 1. It is built at the T of the plan and runs on the threads by itself;
+ *  the form gives the threads the passes around it too. Those passes cross both work planes,
+ *  which at the lengths of a four-step lie beyond the L2, so on one thread they would take as
+ *  long as the transforms themselves.
+ *
+ *  ZTURN-T: serial while 16 Nc <= 2 L1d; else by tiles (2) when the inner plan has tiles, at
+ *  least 2 in its length M; else by blocks (1). The prime engine passes the larger of N and
+ *  its inner length M as Nc, because the inner transform is the work that the threads share:
+ *  a Bluestein length whose N is within the bound, and whose M is not, gains from its
+ *  threads, while an M within the bound loses with them.
+ *
+ *  No other inner plan has a threaded form. */
 static inline int est_inner_mt(const est_machine_t *m, const est_inner_t *in, long long Nc, long long M, int T)
 {
-    if (T <= 1 || !in->ztt || est_serial(m, Nc)) return 0;
+    if (T <= 1) return 0;
+    if (!strcmp(in->kind, "fs")) return 1;
+    if (!in->ztt || est_serial(m, Nc)) return 0;
     return (in->tw > 0 && M / in->tw >= 2) ? 2 : 1;
 }
 /*! The child at T of a four-step inner plan of the split shape "s1.s2": the inner plan of the

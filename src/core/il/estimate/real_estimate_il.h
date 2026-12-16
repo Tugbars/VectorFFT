@@ -431,21 +431,25 @@ static inline int est_real(const est_machine_t *m, long long N, int c2r, int ip,
                 return est_refuse(why, whylen, "real N = %lld: zrb's (3N - 1)/2 passes 2^24 (sketch 6)", N);
             if (est_zrb(m, N, o, why, whylen)) return -1;
             /* The threaded form: the rule of the complex prime engine, with the bound read at
-             * the length M of the convolution (est_inner_mt). An inner plan without tiles (of
-             * the odd range) takes the first of the tile widths 1024, 2048 and 512 that is
+             * the length M of the convolution (est_inner_mt). An inner ZTURN-T without tiles
+             * (of the odd range) takes the first of the tile widths 1024, 2048 and 512 that is
              * allowed, so that it runs by tiles, which is the faster form. */
-            if (T > 1 && !strcmp(o->zrb.kind, "ztt") && !est_serial(m, o->zrb.M))
+            if (T > 1)
             {
                 static const int tiles[3] = { 1024, 2048, 512 };
                 est_inner_t in;
                 int zc[16], t;
-                //! The chain of the inner plan, read from its shape.
-                const int nz = est_chain_read(o->zrb.shape, zc, 16);
-                for (t = 0; t < 3 && !o->zrb.tw; t++)
-                    if (o->zrb.M / tiles[t] >= 2 && est_ztt_tile_ok(o->zrb.M, zc, nz, tiles[t], 1))
-                        o->zrb.tw = tiles[t];
                 memset(&in, 0, sizeof in);
-                in.ztt = 1;
+                snprintf(in.kind, sizeof in.kind, "%s", o->zrb.kind);
+                in.ztt = !strcmp(in.kind, "ztt");
+                if (in.ztt && !est_serial(m, o->zrb.M))
+                {
+                    //! The chain of the inner plan, read from its shape.
+                    const int nz = est_chain_read(o->zrb.shape, zc, 16);
+                    for (t = 0; t < 3 && !o->zrb.tw; t++)
+                        if (o->zrb.M / tiles[t] >= 2 && est_ztt_tile_ok(o->zrb.M, zc, nz, tiles[t], 1))
+                            o->zrb.tw = tiles[t];
+                }
                 in.tw = o->zrb.tw;
                 o->zrb.mt = est_inner_mt(m, &in, o->zrb.M, o->zrb.M, T);
             }
@@ -645,8 +649,9 @@ static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, i
             {
                 int sc[16];
                 const int ns = est_chain_read(o->c.prime.in_shape, sc, 16);
+                snprintf(in.kind, sizeof in.kind, "%s", o->c.prime.in_kind);
                 in.tw = o->c.prime.in_tw;
-                in.ztt = !strcmp(o->c.prime.in_kind, "ztt");
+                in.ztt = !strcmp(in.kind, "ztt");
                 //! M is the product of the shape of the inner plan (_ilprime_desc_len).
                 M = est_prod(sc, ns);
             }
