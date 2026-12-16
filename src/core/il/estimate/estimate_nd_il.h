@@ -1110,7 +1110,7 @@ static inline int est__rader(est_col_t *c, int p)
  *     (fs_chain=p.<the rest>, with its inner chain fs_rd and its window fs_rdw by the rule
  *     of est__rader), and fs_blu=0;
  *   - the walk without bands wherever a Rader stage starts the chain, which is what the
- *     races choose;
+ *     races choose; else the bands of est_fs_wl, which share out evenly over the threads;
  *   - the switches as est__fs_child writes them;
  *   - the row plan at N2: the plan of this estimate for N2 in natural order, in place, on
  *     one thread, as the rows that est_put_rows writes for it (the row of the method of the
@@ -1183,14 +1183,19 @@ static inline int est__fs_prime_col_chain(int N1, int T, int *c)
  *  b[*j]. The door takes from a row any split of its list (vfft_k1fs_splits: the most
  *  balanced first; on a tie the smaller column side), and builds the child of that row as
  *  written only where its column chain is within the door's bound under the key of the child
- *  (_il2d_chain_cap in il/rank2/il2d_tier.h). So the split is the first of the list whose
- *  column side has such a chain (est__fs_prime_col_chain). With none, it is the first of the
- *  list, whose child then names the reason. Returns the count of splits in the list; 0 when it
- *  is empty. */
+ *  (_il2d_chain_cap in il/rank2/il2d_tier.h). On several threads the split is the one with
+ *  the prime on a side of its own (vfft_k1fs_prime_split, always in the list). On one
+ *  thread, and where that column side has no such chain, it is the first of the list whose
+ *  column side has one (est__fs_prime_col_chain). With none, it is the first of the list, whose
+ *  child then names the reason. Returns the count of splits in the list; 0 when it is empty. */
 static inline int est__fs_prime_split(long long N, int T, int *a, int *b, int *j)
 {
-    int c[8];
+    int c[8], n1, n2;
     const int ns = vfft_k1fs_splits((int)N, a, b, VFFT_K1FS_MAX_SPLITS);
+    if (T > 1 && vfft_k1fs_prime_split((int)N, &n1, &n2) && est__fs_prime_col_chain(n1, T, c))
+        for (*j = 0; *j < ns; ++*j)
+            if (a[*j] == n1)
+                return ns;
     for (*j = 0; *j < ns; ++*j)
         if (est__fs_prime_col_chain(a[*j], T, c))
             return ns;
@@ -1218,7 +1223,7 @@ static inline int est__fs_child_prime(const est_machine_t *m, int N1, int N2, in
         if (est__rader(&col, p) != 0 || col.rd_n < 1)
             return est_refuse(why, whylen, "the four-step %dx%d: no Rader inner at %d", N1, N2, p - 1);
     }
-    wl = p ? 0 : est_fs_wl(m, c, nst, N1, N2);
+    wl = p ? 0 : est_fs_wl(m, c, nst, N1, N2, T);
     est_sb_init(&s, fs, cap);
     est_sb_add(&s, "fs_chain=");
     est_sb_chain(&s, c, nst);
@@ -1249,11 +1254,9 @@ static inline int est__fs_child_prime(const est_machine_t *m, int N1, int N2, in
         return est_refuse(why, whylen, "the four-step %dx%d: its child's tokens pass %u bytes", N1, N2, (unsigned)cap);
     return 0;
 }
-/*! The recipe of the four-step with a prime side (the third test of est_c2c). The split is
- *  that of est__fs_prime_split for the child at the T of the plan. The splits of one length
- *  differ little, against the large gain over the plan of the whole length. The same split is
- *  taken at every T (il_mt at T > 1), with the child at the T of the plan. o is written only
- *  when the child can be written. */
+/*! The recipe of the four-step with a prime side (the third test of est_c2c): the split of
+ *  est__fs_prime_split at the T of the plan (il_mt at T > 1), with its child at that T. o is
+ *  written only when the child can be written. */
 static inline int est_fs_route_prime(const est_machine_t *m, long long N, int T, est_recipe_t *o, char *why,
                                      size_t whylen)
 {

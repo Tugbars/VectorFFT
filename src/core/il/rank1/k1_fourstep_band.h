@@ -72,6 +72,17 @@ static inline int vfft_k1fs_band(int N)
 #define VFFT_K1FS_PSIDE_MIN 4
 #define VFFT_K1FS_PSIDE_ROW_MAX 262144
 #define VFFT_K1FS_PRIME_MIN_N 4096
+/*! The least number of columns over which the prime of such a length is better in the column
+ *  side than in the rows. A Rader stage works on several columns side by side in the vector
+ *  registers, and the threads share the columns: with fewer, its vectors are not full. Over 17
+ *  or 19 columns it is not better: the rows would each be one prime kernel on one transform,
+ *  where the other split runs that kernel on many columns side by side. */
+#define VFFT_K1FS_PSIDE_COLS 16
+//! Tells whether m columns are enough for the prime of such a length in the column side.
+static inline int vfft_k1fs_pside_cols_ok(int m)
+{
+    return m >= VFFT_K1FS_PSIDE_COLS && m != 17 && m != 19;
+}
 /*! The largest prime radix of the chain kernels: VFFT_POLICY_CHAIN_MAX_PRIME of
  *  il/planning/policy_il.h, repeated here because this file includes nothing. */
 #define VFFT_K1FS_CHAIN_MAX_PRIME 47

@@ -128,6 +128,11 @@ version can change how a function behaves, so compile your program again with ea
   (R2C, C2R) of prime lengths from about 175,000 points up and of twice a prime from about
   262,144 points up. The steps around their inner transform now run on every thread, where one
   thread did them.
+- On several threads: 1D complex transforms (C2C) of some composite lengths from 4,096 points
+  up with a prime factor above 47, such as 4,122, 13,362 or 84,281, and 1D real transforms
+  (R2C, C2R) of twice such a length. With `VFFT_FLAG_ESTIMATE` the length is now divided so
+  that the prime factor stands alone where that serves it better, and so that the threads
+  finish together. The measuring planner now always times that division too.
 
 ### Changed: adjust your program
 

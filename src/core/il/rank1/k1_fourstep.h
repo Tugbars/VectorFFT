@@ -78,6 +78,7 @@ static long _il2d_chain_prod(const int *Rs, int m);
 static void _il2d_enum_rec(int L, int depth, int *cur, int (*out)[8], int *lens, int *n, int *dropped);
 static void _il2d_enum_rec_body(int L, int depth, int *cur, int (*out)[8], int *lens, int *n, int *dropped);
 static int _il2d_col_chains(int N1);
+static int _ilrd_col0_fast(int p); //!< il/rank1/il_rader_stage.h
 
 #include "k1_fourstep_band.h" // which lengths the four-step serves, and the sides of its splits
 
@@ -114,6 +115,65 @@ static int _k1fs_row_servable(int N2)
         return N2 <= VFFT_K1FS_PSIDE_ROW_MAX && vfft_policy_k1_direct_cell(&c) && !vfft_policy_prime_cell_unservable(N2);
     return vfft_policy_races(&c);
 }
+/*! Gives the factor that stands beside the prime p in the column side of p m: 1 where a row of m
+ *  points fits the L1, or where no factor makes one fit; else the least factor of 3 or more
+ *  that does. It becomes the other stages of the column chain. hi bounds the column side, and
+ *  l1 is the count of points that the L1 holds. */
+static int _k1fs_beside_prime(int p, int m, int hi, long l1)
+{
+    int k;
+    if (m <= l1) return 1;
+    for (k = 3; (long)p * k <= hi && m / k >= VFFT_K1FS_PSIDE_COLS; k++)
+        if (m % k == 0 && m / k <= l1 && _k1fs_col_chainable(p * k) && _k1fs_row_servable(m / k)) return k;
+    return 1;
+}
+/*!
+ * @brief Gives the split that serves a length with a prime factor above the chain radices best
+ *        on several threads: the prime on a side of its own.
+ *
+ * In the column side, a Rader stage transforms many columns side by side in the vector
+ * registers. In the rows, every row of a prime length is a 1D plan of the prime engine, one
+ * transform at a time. So the prime is the whole column side where its Rader stage is fast
+ * (_ilrd_col0_fast) and has enough columns (vfft_k1fs_pside_cols_ok); a factor stands beside it
+ * only to bring long rows into the L1 (_k1fs_beside_prime). Else it is the whole row side: a
+ * factor beside it would only make each of those row transforms longer. Of two such primes,
+ * the larger one is placed first. Where the smaller one is the column side and the rows would
+ * not fit the L1, the larger one is the whole row side, for the same reason. A length of three
+ * such primes or more has no split of this kind where its rows would not fit the L1: one side
+ * must hold two of them, which only a short row does well.
+ *
+ * @param N   the length
+ * @param n1  receives the column side
+ * @param n2  receives the row side
+ * @return 1, or 0 when N has no such split
+ */
+static int vfft_k1fs_prime_split(int N, int *n1, int *n2)
+{
+    const long l1 = vfft_cpu_l1d_bytes() / (long)(2 * sizeof(vfft_real));
+    int P[8], np = 0, m = N, d, lo, hi, pass, i;
+    if (!vfft_k1fs_prime_composite(N)) return 0;
+    for (d = 2; (long)d * d <= (long)m; d++)
+        for (; m % d == 0; m /= d)
+            if (d > VFFT_K1FS_CHAIN_MAX_PRIME && (!np || P[np - 1] != d) && np < 8) P[np++] = d;
+    if (m > VFFT_K1FS_CHAIN_MAX_PRIME && (!np || P[np - 1] != m) && np < 8) P[np++] = m;
+    vfft_k1fs_prime_col_range(N, &lo, &hi);
+    for (pass = 0; pass < 2; pass++) //! first the column side, then the row side
+        for (i = np - 1; i >= 0; i--)
+        {
+            int a, b;
+            if (!pass && (!vfft_k1fs_pside_cols_ok(N / P[i]) || !_ilrd_col0_fast(P[i]))) continue;
+            if (!pass && i < np - 1 && N / P[i] > l1) break; //! the larger prime is the whole row side
+            a = pass ? N / P[i] : P[i] * _k1fs_beside_prime(P[i], N / P[i], hi, l1);
+            b = N / a;
+            if (a < lo || a > hi || b < VFFT_K1FS_PSIDE_MIN || b > VFFT_K1FS_PSIDE_ROW_MAX) continue;
+            if (!pass && b > l1 && vfft_policy_rough47(b) > 1) continue; //! long rows with such a prime in them
+            if (!_k1fs_col_chainable(a) || !_k1fs_row_servable(b)) continue;
+            *n1 = a;
+            *n2 = b;
+            return 1;
+        }
+    return 0;
+}
 /*!
  * @brief Lists the splits N1 x N2 of a length.
  *
@@ -122,7 +182,8 @@ static int _k1fs_row_servable(int N2)
  * VFFT_K1FS_SIDE_MAX whose column side has a chain and whose row side the 1D create serves;
  * of those, the VFFT_K1FS_MAX_SPLITS most balanced, the most balanced first. A composite
  * length with a prime factor above the chain radices takes the ranges of sides that
- * il/rank1/k1_fourstep_band.h gives for it.
+ * il/rank1/k1_fourstep_band.h gives for it, and its list always holds the split of
+ * vfft_k1fs_prime_split, in the place of the least balanced one where it has to.
  *
  * @param N    the length
  * @param n1   receives the column sides
@@ -181,6 +242,15 @@ static int vfft_k1fs_splits(int N, int *n1, int *n2, int max)
                 n1[i] = n1[i - 1]; n2[i] = n2[i - 1]; bal[i] = bal[i - 1];
             }
             n1[i] = d; n2[i] = e; bal[i] = b;
+        }
+        if (prime && n == cap && vfft_k1fs_prime_split(N, &lo, &hi))
+        {
+            for (i = 0; i < n && n1[i] != lo; i++) ;
+            if (i == n)
+            {
+                n1[n - 1] = lo;
+                n2[n - 1] = hi;
+            }
         }
         return n;
     }

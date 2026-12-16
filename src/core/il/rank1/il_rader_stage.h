@@ -686,6 +686,15 @@ static int _ilrd_col0_ok(int p)
     }
     return 1;
 }
+/*! Tells whether a Rader stage for the prime p runs a column at full speed. Its convolution has
+ *  p - 1 points: they factor over the kernels, so that no second Rader stage is nested in it,
+ *  and one column of them fits the work buffer. */
+static int _ilrd_col0_fast(int p)
+{
+    int Rs[VFFT_ILRD_MAX_NST], nst = 0, nestp = 0;
+    return p > VFFT_ILRD_POOL_MAX && p - 1 <= VFFT_ILRD_SCR_COMPLEX && vfft_is_prime(p) &&
+           _ilrd_pick_chain(p - 1, Rs, &nst, &nestp) && !nestp;
+}
 /*!
  * @brief Gives the prime that a chain of length L takes as its Rader stage.
  *

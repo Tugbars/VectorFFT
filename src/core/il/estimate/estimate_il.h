@@ -1207,19 +1207,28 @@ static inline int est_fs_split(long long N, int T, int *N1, int *N2)
     *N2 = b2;
     return 1;
 }
-/*! fs_wl, the band width: the widest span w < N1 of a column stage with 16 w N2 <= L2. It is
+/*! Tells whether nb bands share out evenly over T threads. A thread takes whole bands, so the
+ *  pass lasts as long as the largest share, ceil(nb / T) bands, and the other threads wait. It
+ *  is even where at most an eighth of the threads' time is lost; always on one thread. */
+static inline int est__bands_even(long long nb, int T)
+{
+    return T < 2 || 8 * nb >= 7 * T * ((nb + T - 1) / T);
+}
+/*! fs_wl, the band width: the widest span w < N1 of a column stage with 16 w N2 <= L2 whose
+ *  N1 / w bands share out evenly over T threads (est__bands_even). It is
  *  the L2 condition of a 2D plan (il/rank2/il2d_tier.h; vfft_policy_fits_l2 in
  *  common/policy/policy_cache.h) on the spans of the chain, which are the products of its
  *  last stages from stage 1 on (il/rank2/il2d_cols.h), with w >= 8
  *  (vfft_policy_il2d_band_ok in il/planning/policy_il.h). Returns 0
  *  when no span qualifies. */
-static inline int est_fs_wl(const est_machine_t *m, const int *c, int nst, long long N1, long long N2)
+static inline int est_fs_wl(const est_machine_t *m, const int *c, int nst, long long N1, long long N2, int T)
 {
     long long L = N1, best = 0;
     int s;
     for (s = 0; s < nst; s++)
     {
-        if (s >= 1 && L >= 8 && L < N1 && m->l2 > 0 && 16LL * L * N2 <= (long long)m->l2 && L > best)
+        if (s >= 1 && L >= 8 && L < N1 && m->l2 > 0 && 16LL * L * N2 <= (long long)m->l2 && L > best &&
+            est__bands_even(N1 / L, T))
             best = L;
         L /= c[s];
     }
@@ -1298,7 +1307,7 @@ static inline int est_fs_far(const est_machine_t *m, long long N, int *N1, int *
     if (est_is_pow2(N) || (m->l3 > 0 && 16LL * N <= (long long)m->l3)) return 0;
     if ((nst = est_fs_col_chain(*N1, c, 1)))
     {
-        const int wl = est_fs_wl(m, c, nst, *N1, *N2);
+        const int wl = est_fs_wl(m, c, nst, *N1, *N2, 1);
         long long L = *N1;
         int bandbig = 0;
         for (i = 0; i < nst; i++)
@@ -1320,7 +1329,7 @@ static inline int est_fs_far(const est_machine_t *m, long long N, int *N1, int *
         if (est_c2c(m, e, 0, 1, 1, 1, &row, why, sizeof why) != 0 || row.k1_il_route != VFFT_K1_IL_ZTT) continue;
         for (i = 0, big = 0; i < nst; i++)
             if (c[i] > big) big = c[i];
-        if (big > EST_FS_COL_RADIX_MAX || !(wl = est_fs_wl(m, c, nst, d, e))) continue;
+        if (big > EST_FS_COL_RADIX_MAX || !(wl = est_fs_wl(m, c, nst, d, e, 1))) continue;
         while (L != wl && cut < nst) L /= c[cut++];
         if (cut < bcut || (cut == bcut && (nst < bnst || (nst == bnst && e > b2))))
         {
@@ -1355,7 +1364,7 @@ static inline int est__fs_child(const est_machine_t *m, int N1, int N2, int T, i
     int c[8], nst, wl;
     nst = est_fs_col_chain25(N1, c, c25, est_fs_cap(N1, T));
     if (!nst) return est_refuse(why, whylen, "the four-step %dx%d has no column chain at %d", N1, N2, N1);
-    wl = est_fs_wl(m, c, nst, N1, N2);
+    wl = est_fs_wl(m, c, nst, N1, N2, 1);
     if (est_c2c(m, N2, 0, 1, 1, 1, &row, why, whylen) != 0) return -1;
     est_sb_init(&s, fs, cap);
     est_sb_add(&s, "fs_chain=");
