@@ -297,6 +297,11 @@ static int _k1fs_borrow_rows(struct vfft_wisdom_s *S, const struct vfft_wisdom_s
  *  from it (_k1fs_child_row_store). */
 static const struct vfft_wisdom_s *_k1fs_rowsrc = NULL;
 static int _k1fs_rowsrc_n1 = 0, _k1fs_rowsrc_n2 = 0;
+//! Tells whether the 2D create of N1 x N2 that runs now is that of a four-step's child.
+static int _k1fs_child_is(int N1, int N2)
+{
+    return N1 == _k1fs_rowsrc_n1 && N2 == _k1fs_rowsrc_n2;
+}
 /*! Makes a private store with the rows for the row plan of a child of N1 x N2, from the store
  *  that the four-step named: the 1D rows of length N2 in it, or else the rows that a 2D row
  *  of N1 x N2 in it carries for its row plan. Returns NULL when there are none. */
@@ -305,7 +310,7 @@ static struct vfft_wisdom_s *_k1fs_child_row_store(int N1, int N2)
     const struct vfft_wisdom_s *W = _k1fs_rowsrc;
     struct vfft_wisdom_s *S;
     int i, n = 0;
-    if (!W || N1 != _k1fs_rowsrc_n1 || N2 != _k1fs_rowsrc_n2)
+    if (!W || !_k1fs_child_is(N1, N2))
         return NULL;
     S = _k1fs_store_new();
     if (!S)

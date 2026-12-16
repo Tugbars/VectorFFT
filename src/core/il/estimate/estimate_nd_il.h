@@ -1115,31 +1115,25 @@ static inline int est__rader(est_col_t *c, int p)
  *   - the row plan at N2: the plan of this estimate for N2 in natural order, in place, on
  *     one thread, as the rows that est_put_rows writes for it (the row of the method of the
  *     prime engine among them), as rp_ tokens under fs_rp_ (vfft_child_row_update in
- *     il/wisdom/wisdom2_child.h);
- *   - where N1 has a one-kernel transform, the create also builds the row plan of the
- *     skewed pass, N2 out of place, whatever the order and the choice of the skewed pass
- *     are (il/rank2/fft2d_create_il.h). It goes under fs_csk_ in the same way, as
- *     est_plan_2d_r writes it for a 2D request (has_csk). Without it, that plan would race
- *     inside the create.
+ *     il/wisdom/wisdom2_child.h).
  */
 
-/*! Writes one 1D child of that 2D child: N, in natural order, on one thread, in the placement
- *  given. Its rows are made by est_put_rows in a store of their own, and written as the 2D
- *  row holds a child in a role: fs_<role>k<i>=<key>, and fs_<role><i>_<token>=<value>. */
-static inline int est__fs_role_rows(const est_machine_t *m, int N, int placement, const char *role, est_sb_t *s,
-                                    char *why, size_t whylen)
+/*! Writes the row plan of that 2D child: N, in natural order, in place, on one thread. Its
+ *  rows are made by est_put_rows in a store of their own, and written as the 2D row holds
+ *  them: fs_rp_k<i>=<key>, and fs_rp_<i>_<token>=<value>. */
+static inline int est__fs_role_rows(const est_machine_t *m, int N, est_sb_t *s, char *why, size_t whylen)
 {
     est_recipe_t row;
     est_request_t rq;
     struct vfft_wisdom_s *S;
     int i;
-    if (est_c2c(m, N, 0, placement == VFFT_PLACEMENT_IN, 1, 1, &row, why, whylen) != 0)
+    if (est_c2c(m, N, 0, 1, 1, 1, &row, why, whylen) != 0)
         return -1;
     memset(&rq, 0, sizeof rq);
     rq.N = N;
     rq.transform = VFFT_C2C;
     rq.order = VFFT_ORDER_NATURAL;
-    rq.placement = placement;
+    rq.placement = VFFT_PLACEMENT_IN;
     rq.nthreads = 1;
     if (!(S = vfft_child_store_new()))
         return est_refuse(why, whylen, "out of memory");
@@ -1157,10 +1151,10 @@ static inline int est__fs_role_rows(const est_machine_t *m, int N, int placement
         vw2__key_format(&r->key, kb, sizeof kb);
         for (j = 0; kb[j]; j++)
             if (kb[j] == ' ') kb[j] = ',';
-        est_sb_add(s, " fs_%sk%d=%s", role, i + 1, kb);
+        est_sb_add(s, " fs_rp_k%d=%s", i + 1, kb);
         for (t = 0; t < r->ntok; t++)
             if (r->tok[t].sect == 1)
-                est_sb_add(s, " fs_%s%d_%s=%s", role, i + 1, r->tok[t].name, r->tok[t].val);
+                est_sb_add(s, " fs_rp_%d_%s=%s", i + 1, r->tok[t].name, r->tok[t].val);
     }
     vfft_child_store_free(S);
     return 0;
@@ -1249,12 +1243,7 @@ static inline int est__fs_child_prime(const est_machine_t *m, int N1, int N2, in
     est_sb_add(&s, " fs_wl=%d fs_tf=%d fs_ro=0 fs_sw=0 fs_rbk=8 fs_turn=0 fs_csk=0", wl, wl > 0);
     if (T > 1)
         est_sb_add(&s, " fs_cmt=1 fs_mtarm=%d fs_msw=%d", wl == 0, wl == 0 ? 128 : 0);
-    /* The row plan at N2; and the row plan of the skewed pass, where the create builds one
-     * (there is no Bluestein column here). */
-    if (est__fs_role_rows(m, N2, VFFT_PLACEMENT_IN, "rp_", &s, why, whylen) != 0)
-        return -1;
-    if (vfft_k1_mono_ilc_fn(N1, 0) && vfft_k1_mono_ilc_fn(N1, 1) &&
-        est__fs_role_rows(m, N2, VFFT_PLACEMENT_OUT, "csk_", &s, why, whylen) != 0)
+    if (est__fs_role_rows(m, N2, &s, why, whylen) != 0) //! the row plan at N2
         return -1;
     if (s.len >= cap)
         return est_refuse(why, whylen, "the four-step %dx%d: its child's tokens pass %u bytes", N1, N2, (unsigned)cap);

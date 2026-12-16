@@ -654,9 +654,15 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
              * 1D plan of N2 (for a call for each row from the scratch; the row kernel and the
              * two passes need none), are built whenever N1 has a kernel that is the whole
              * column pass. The race of the whole execute decides, together with the ways of
-             * the rows; the choice is recorded as csk=1, and VFFT_IL2D_CSK=1 sets it by hand. */
-            il2d_csk_f = vfft_k1_mono_ilc_fn(N1, 0);
-            il2d_csk_b = vfft_k1_mono_ilc_fn(N1, 1);
+             * the rows; the choice is recorded as csk=1, and VFFT_IL2D_CSK=1 sets it by hand.
+             * The child of a four-step has no such form: the four-step multiplies by its
+             * twiddles between the columns and the rows, in the row order of the column chain,
+             * and this form has no place for them and leaves the rows in natural order. */
+            if (!_k1fs_child_is(N1, N2))
+            {
+                il2d_csk_f = vfft_k1_mono_ilc_fn(N1, 0);
+                il2d_csk_b = vfft_k1_mono_ilc_fn(N1, 1);
+            }
             if (!il2d_csk_f || !il2d_csk_b)
                 il2d_csk_f = il2d_csk_b = NULL;
             /* It has a column stage of its own, the kernel of radix N1, which is natural by
