@@ -140,6 +140,10 @@ version can change how a function behaves, so compile your program again with ea
 - With `VFFT_FLAG_ESTIMATE`, on several threads: 1D real transforms (R2C, C2R) of many even
   lengths, such as 24,682, 36,120 or 41,850: the complex transform of half the length inside
   them now runs on every thread, where it ran on one.
+- With `VFFT_FLAG_ESTIMATE`, on several threads: 2D real transforms (R2C, C2R) whose column
+  length is a prime that Rader's method serves, with few columns per thread, such as
+  1,987 x 10, 2,503 x 4 or 7,027 x 8, or at some larger primes, such as 28,687, with any number
+  of columns: the columns now run through the 1D plan of their length, one after the other.
 
 ### Changed: adjust your program
 

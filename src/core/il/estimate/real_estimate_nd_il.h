@@ -230,6 +230,26 @@ static inline int est__real_tpc(int N, long long lanes, int T)
     return (T > 1 && lanes >= 8) || est__blu_m(N) > EST_REAL_TPC_BLU_M;
 }
 
+/*! Tells whether a column that is one Rader stage (a first axis of the prime N) takes the turned
+ *  prime pass on T threads instead. The Rader stage transforms its lanes side by side in the
+ *  vector registers, and every worker repeats the passes of the stage over its own lanes. The
+ *  turned pass has the 1D plan of N on one lane at a time, over data that is contiguous.
+ *
+ *   - While a worker has few lanes, EST_REAL_TPC_LANES or less, they do not fill the vectors
+ *     of a window of the stage (EST_REAL_RD_W lanes), and the turned pass is the faster one.
+ *   - Over more lanes the stage is the faster one, with one exception. Where N - 1 has a prime
+ *     factor q above the chain radices, the stage nests a second Rader stage of q points in its
+ *     convolution. Once the q points of one window exceed the L1 cache, the turned pass, whose
+ *     1D plan of N needs no such nesting, is the faster one at any count of lanes. */
+#define EST_REAL_TPC_LANES 3
+#define EST_REAL_RD_W 8
+static inline int est__real_tpc_prime(const est_machine_t *m, int N, long long lanes, int T)
+{
+    return T > 1 && lanes >= 2 && vfft_policy_c2c_1d_served(N) &&
+           (lanes <= (long long)EST_REAL_TPC_LANES * T ||
+            16LL * EST_REAL_RD_W * vfft_policy_rough47(N - 1) > (long long)m->l1d);
+}
+
 /*! The form and the chain of the threaded column of a recipe, as the create will read them from
  *  the descriptor that it builds (_il2d_cols_form_of in il/rank2/il2d_tier.h). The column of a
  *  real plane is asked in natural order, so the chain is natural by the rule of the build,
@@ -285,6 +305,20 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
      * create offers the pass on the first axis of a real plane, and races it for each
      * direction (_il2d_tpc_admits and _il2d_tpc_tok in il/rank2/il2d_tier.h). */
     p->col.tpc = p->col.blu > 0 ? est__real_tpc(N1, hp1, p->T) : -1;
+    /* A prime column that has a Rader stage, where the column runs threaded (the bound of the
+     * threaded column, below): the turned prime pass by est__real_tpc_prime. The row then says
+     * what the race of the create records when that pass wins against the stage: a Bluestein
+     * column, whose place the pass takes (_il2d_tpc_meets_rader). */
+    if (p->T > 1 && bytes > m->l1d / 2 && p->col.nst == 1 && p->col.rd_n > 0 && est__real_tpc_prime(m, N1, hp1, p->T))
+    {
+        est_col_t turned = p->col;
+        if (!est__col_blu(m, &turned, why, whylen))
+        {
+            p->col = turned;
+            p->col.tpc = 1;
+        }
+        why[0] = 0;
+    }
     if (p->col.tpc == 1 &&
         est__child_1d(m, N1, VFFT_PLACEMENT_IN, &p->tpcp, "the turned prime pass", why, whylen))
         return -1;
@@ -293,7 +327,7 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
      * it is faster there. On one thread the window of 32 stays. */
     if (T > 1 && p->col.rd_n > 0)
     {
-        size_t W = 8;
+        size_t W = EST_REAL_RD_W;
         const size_t ncol = (size_t)(N1 / p->col.R[0]) * (size_t)hp1;
         if (W > ncol)
             W = ncol & ~(size_t)1;
