@@ -118,6 +118,11 @@ version can change how a function behaves, so compile your program again with ea
   columns in the order that keeps the columns its neighbour has finished out of its way, so the
   row pass that follows no longer waits on them. With the measuring planner and with
   `VFFT_FLAG_ESTIMATE`.
+- 1D backward transforms, complex (C2C) and real (C2R), on several threads, at many long
+  lengths with a prime factor above 47: complex lengths such as 103,875, 131,070 or 262,143,
+  and real lengths of twice those. Every thread now moves its own part of the data while it
+  computes, where one thread copied all of it first. In place and out of place, with the
+  measuring planner and with `VFFT_FLAG_ESTIMATE`.
 
 ### Changed: adjust your program
 
@@ -149,6 +154,10 @@ version can change how a function behaves, so compile your program again with ea
   now served, at the tight row pitch of 2 x (last extent / 2 + 1) values, where it was refused.
   The measuring planner may still choose a wider pitch: an in-place 2 x 508 gets 510 values
   from the estimate and 526 from the measuring planner.
+- On Windows, the library's DLL, or a DLL that contains the library, stays in memory until the
+  program ends once a plan for several threads has been created in it: `FreeLibrary()` still
+  succeeds, but the file of the DLL cannot be replaced while the program runs. On Linux,
+  `dlclose()` ends the library's threads and unloads it.
 
 ### Fixed
 
@@ -208,6 +217,25 @@ version can change how a function behaves, so compile your program again with ea
   (R2C, C2R) of rank 2 to 7 whose last extent is odd, from 174,765 to 11,184,811, and whose
   rows are computed with Bluestein's method, such as 2 x 2 x 219,201. They are now planned
   without timing anything.
+- Plans on several threads in a process that may use only some of the machine's CPUs, such as a
+  job limited to CPUs 8 to 15: the library placed its threads from the machine's first core on,
+  also on CPUs that the process may not use. That could make executes many times slower, and a
+  create by the measuring planner could run for minutes without finishing. The threads now run
+  on the CPUs that the process may use, one on each core first.
+- Plans with more threads than the processor has physical cores, such as 16 threads on 8 cores:
+  the threads past the number of cores had no CPU of their own, and executes took many times
+  longer. Each thread now has its own logical CPU, as long as the process has one for it. On
+  Linux, on processors that number the two logical CPUs of a core far apart, such as 0 and 8,
+  a plan with more than half as many threads as cores put two threads on some cores and left
+  others idle; each core now gets one thread before any gets a second.
+- When the system refused to start a thread, because of a limit on the threads or the memory of
+  the process, a program with a plan for several threads hung. `vfft_create()` now refuses such
+  a plan, and `vfft_error()` says how many threads the system started.
+- On Linux, in a child process made with `fork()` after its parent had created a plan for
+  several threads, the first execute on several threads never returned. The child now starts
+  threads of its own.
+- A program crashed when it unloaded the library, or the DLL or shared object that contains it,
+  while a plan for several threads was alive.
 
 ## 0.9.0 beta (2026-11-25)
 
