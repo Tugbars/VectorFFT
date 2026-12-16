@@ -976,14 +976,12 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
                     size_t b0;
                     /* The child plan of a four-step, backward: its rows carry the conjugate
                      * twiddle between the two passes and must run before every column stage.
-                     * Rows that are not fused run here, on the destination. Fused rows run
-                     * first in their band, below. */
+                     * Rows that are not fused run here, from the source to the destination.
+                     * Fused rows run first in their band, below. */
                     const int hookb = (h->il2d_fs_tw != NULL) && !fwd;
                     if (hookb && !h->il2d_col.tfuse)
                     {
-                        if (dre != sre)
-                            memcpy(dre, sre, 2 * (size_t)h->N * rn * sizeof(vfft_real));
-                        _il2d_rows_exec(h, 0, dir, dre, rn, rn, 0, 1, (size_t)h->N);
+                        _il2d_fs_rows_bwd(h, 0, sre, dre, rn, 0, (size_t)h->N);
                         sre = dre;
                     }
                     if (fwd && cut > 0)
@@ -1045,12 +1043,11 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
                     return;
                 }
                 /* The child plan of a four-step, backward, without bands: the twiddled rows
-                 * first, then the column pass reversed in place on the destination. */
+                 * first, from the source to the destination, then the column pass reversed in
+                 * place there. */
                 if (h->il2d_fs_tw && !fwd)
                 {
-                    if (dre != sre)
-                        memcpy(dre, sre, 2 * (size_t)h->N * rn * sizeof(vfft_real));
-                    _il2d_rows_exec(h, 0, dir, dre, rn, rn, 0, 1, (size_t)h->N);
+                    _il2d_fs_rows_bwd(h, 0, sre, dre, rn, 0, (size_t)h->N);
                     _il2d_col_pass(dre, dre, h->N, rn, wc, h->il2d_col.nst,
                                    h->il2d_col.R, h->il2d_col.L, h->il2d_col.b,
                                    h->il2d_col.tb, 1);

@@ -1678,8 +1678,9 @@ static void _il2d_rows_exec(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
  *  rows are then the move, as in the skewed form and in the rows-first walk. The row kernel
  *  and the two passes read and write at their own pitches. The loop over the rows runs the
  *  out-of-place 1D plan (il2d_csk_row) when in is not out, and the row plan in place
- *  otherwise. The twiddle of a four-step goes only on a run in place: its child plan never
- *  takes a form that moves the rows. */
+ *  otherwise. The twiddle of a four-step goes on the rows in `out`. Forward it comes before the
+ *  transform, so the run has to be in place. Backward it follows the transform, so the row
+ *  kernel and the two passes may move the rows (_il2d_fs_rows_bwd). */
 static void _il2d_rows_exec2(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
                              const vfft_real *in, size_t pin, vfft_real *out, size_t pout,
                              size_t rn, size_t p0, size_t pstep, size_t nrows)
@@ -1768,6 +1769,39 @@ static void _il2d_rows_exec2(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
     //! A call for each row, in place: the row plan, or the clone of the worker.
     for (i = 0; i < nrows; i++)
         _il2d_row_exec_t(h, tid, dir, base + 2 * i * pitch, rn, p0 + i * pstep);
+}
+/*!
+ * @brief Runs rows of the backward of a four-step, from the source plane to the destination.
+ *
+ * The conjugated twiddle between the two passes goes on the transformed rows, so these rows
+ * come before every column stage. Out of place they are the first pass over the plane, and so
+ * they are the move. The row kernel and the two passes read one plane and write the other. The
+ * row plan runs in place, so the loop over the rows moves each row just before its transform,
+ * which then finds it in the cache. A copy of the whole plane ahead of the rows would be one
+ * more pass over the memory, on one thread.
+ *
+ * @param h    the child plan of the four-step
+ * @param tid  the worker: 0 runs the row plan, and t > 0 its clone
+ * @param src  the source plane
+ * @param dst  the destination plane; equal to src in place
+ * @param rn   the length of a row, and the row pitch of both planes, in complex values
+ * @param lo   the first row
+ * @param hi   the row after the last one
+ */
+static void _il2d_fs_rows_bwd(struct vfft_plan_s *h, int tid, const vfft_real *src, vfft_real *dst,
+                              size_t rn, size_t lo, size_t hi)
+{
+    size_t r;
+    if (src == dst || h->il2d_rowb || h->il2d_rowb2)
+    {
+        _il2d_rows_exec2(h, tid, VFFT_BACKWARD, src + 2 * lo * rn, rn, dst + 2 * lo * rn, rn, rn, lo, 1, hi - lo);
+        return;
+    }
+    for (r = lo; r < hi; r++)
+    {
+        memcpy(dst + 2 * r * rn, src + 2 * r * rn, 2 * rn * sizeof(vfft_real));
+        _il2d_row_exec_t(h, tid, VFFT_BACKWARD, dst + 2 * r * rn, rn, r);
+    }
 }
 
 /* The row pitch of the scratch of the skewed form, in complex values: N2 + 8, so that the R
@@ -2237,6 +2271,9 @@ static void _il2d_c2c_mt_tramp(void *v)
         _il2d_turn_back_range(h->il2d_turn_scr, VFFT_IL2D_TURN_PITCH((size_t)h->N), a->dst,
                               rn, a->lo, a->hi);
         break;
+    case 14: //! the rows [lo, hi) of the backward of a four-step, from the source to the destination
+        _il2d_fs_rows_bwd(h, a->tid, a->src, a->dst, rn, a->lo, a->hi);
+        break;
     default: //! a range of rows, on the destination plane
         _il2d_rows_exec(h, a->tid, a->dir, a->dst + 2 * a->lo * rn, rn, rn, a->lo, 1, a->hi - a->lo);
     }
@@ -2564,12 +2601,11 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
                                      h->il2d_col.tf, 0);
             }
         /* The backward of a four-step: the rows, with their conjugated twiddle, before any
-         * column stage. They run on the destination, which the plane is moved to first. */
+         * column stage. They run from the source to the destination, and the bands then run
+         * there. */
         if (h->il2d_fs_tw && !fwd && !h->il2d_col.tfuse)
         {
-            if (dre != sre)
-                memcpy(dre, sre, 2 * (size_t)h->N * rn * sizeof(vfft_real));
-            _il2d_c2c_mt_phase(h, dre, dre, dir, fwd, 2, (size_t)h->N, T);
+            _il2d_c2c_mt_phase(h, sre, dre, dir, fwd, 14, (size_t)h->N, T);
             sre = dre;
         }
         if (phlog)
@@ -2601,7 +2637,8 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
     }
     /* No bands: strips of columns, and then ranges of rows. The rows follow the column pass in
      * both directions, as in the serial walk; the two passes commute. The backward of a
-     * four-step runs its rows, with their twiddle, first. */
+     * four-step runs its rows, with their twiddle, first: they run from the source to the
+     * destination, and the columns then run in place there. */
     {
         const int Ts = rn < (size_t)T ? (int)rn : T;
         const int Tr = (size_t)h->N < (size_t)T ? h->N : T;
@@ -2609,9 +2646,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
             return 0;
         if (h->il2d_fs_tw && !fwd)
         {
-            if (dre != sre)
-                memcpy(dre, sre, 2 * (size_t)h->N * rn * sizeof(vfft_real));
-            _il2d_c2c_mt_phase(h, dre, dre, dir, fwd, 2, (size_t)h->N, Tr);
+            _il2d_c2c_mt_phase(h, sre, dre, dir, fwd, 14, (size_t)h->N, Tr);
             if (Ts >= 2)
                 _il2d_c2c_mt_phase(h, dre, dre, dir, fwd, 1, rn, Ts);
             else
