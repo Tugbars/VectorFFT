@@ -236,6 +236,13 @@ version can change how a function behaves, so compile your program again with ea
   threads of its own.
 - A program crashed when it unloaded the library, or the DLL or shared object that contains it,
   while a plan for several threads was alive.
+- `vfft_info()` and `vfftf_info()` gave in `cores` the performance cores of the whole machine,
+  also to a process that may use only some of them, such as one in a container or a cluster job
+  limited to certain CPUs, or one with a CPU affinity set. A program that took its thread count
+  from `cores`, or used the DFTI interface with its default count, could then run more threads
+  than it had CPUs, which made it many times slower. `cores` now counts the performance cores
+  that the process may use. A limit on CPU time, such as that of `docker run --cpus`, does not
+  change it.
 
 ## 0.9.0 beta (2026-11-25)
 

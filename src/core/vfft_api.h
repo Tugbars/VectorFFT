@@ -704,7 +704,7 @@ static int _vfft_info_checked(vfft_plan p, vfft_info_t *out);
  * @brief Reports the buffer sizes, the stride, the thread count and the engine of a plan.
  *
  * The CPU check comes first, as in vfft_create. With p NULL it reports what does not depend
- * on a plan: the version, the alignment and the number of cores.
+ * on a plan: the version, the alignment and the number of cores that the process may use.
  *
  * @param p    the plan, or NULL
  * @param out  the report to fill
@@ -729,8 +729,7 @@ __attribute__((noinline)) static int _vfft_info_checked(vfft_plan p, vfft_info_t
     memset(out, 0, sizeof *out);
     out->version = VFFT_VERSION_STRING;
     out->alignment = (size_t)VFFT_ALIGNMENT;
-    //! The performance cores; every core on a CPU without efficiency cores.
-    out->cores = vfft_topology()->n_p > 0 ? vfft_topology()->n_p : 1;
+    out->cores = _vfs_cores(); //! the performance cores that the process may use
     out->route = "-";
     if (!h)
         return 0;

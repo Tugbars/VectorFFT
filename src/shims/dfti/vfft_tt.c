@@ -5,8 +5,8 @@
  *
  * init writes ipar and dpar[0]; commit checks them and creates the handle: one VectorFFT plan of the
  * transform, planned by VectorFFT's estimate (VFFT_FLAG_ESTIMATE: nothing is measured and no wisdom is
- * read or written) on the machine's performance cores; forward and backward run it in place on the
- * part of f the transform reads, then apply MKL's scale as their own pass over those values:
+ * read or written) on the performance cores that the process may use; forward and backward run it in
+ * place on the part of f the transform reads, then apply MKL's scale as their own pass over those values:
  *
  *   MKL's transform       VectorFFT's plan    on         forward        backward
  *   sine (n)              VFFT_DST1 of n - 1  f[1..n-1]  DST-I / n      DST-I / 2

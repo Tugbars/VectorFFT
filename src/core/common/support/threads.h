@@ -429,17 +429,6 @@ static int _thread_pool_caller_pinned_cpu(void) {
     return -1;
 #endif
 }
-/*! Tells whether a worker may be pinned to logical CPU c: the process may use it. On Linux
- *  the CPUs of the process are read from the affinity of one thread (_vfs_proc_set_read). One
- *  CPU alone is what a program gives to that thread, and says nothing about the others. */
-static int _thread_pool_may_use(int c) {
-#if defined(__linux__)
-    _vfs_proc_set_read();
-    if (_vfs_proc_set_state == 1 && CPU_COUNT(&_vfs_proc_set) == 1)
-        return 1;
-#endif
-    return _vfs_allowed(c);
-}
 //! The stride of the walk below: VFFT_PIN_STRIDE, else what the CPU reports, else 2.
 static int _thread_pool_pin_stride(void) {
     const char *e = getenv("VFFT_PIN_STRIDE");
@@ -478,7 +467,7 @@ static void _thread_pool_places_fill(void) {
                     if (p == c || (!others && (known ? t->core[p] == t->core[c] : p / stride == c / stride)))
                         break;
                 }
-                if (i == n && _thread_pool_may_use(c))
+                if (i == n && _vfs_allowed(c))
                     _thread_pool_places[n++] = c;
             }
     _thread_pool_nplaces = n;

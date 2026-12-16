@@ -442,7 +442,7 @@ static void statuses(void)
     CHECK(DftiGetValue(h, DFTI_LENGTHS, &v) == 0 && v == 64, "S: LENGTHS");
     CHECK(DftiGetValue(h, DFTI_FORWARD_SCALE, &dv) == 0 && dv == 1.0, "S: FORWARD_SCALE");
     CHECK(DftiGetValue(h, DFTI_THREAD_LIMIT, &v) == 0 && v == 0, "S: THREAD_LIMIT before commit reads %ld", (long)v);
-    /* the default THREAD_LIMIT commits plans on the machine's performance cores */
+    /* the default THREAD_LIMIT commits plans on the performance cores that the process may use */
     CHECK(DftiCommitDescriptor(h) == 0, "S: commit 64 at the default THREAD_LIMIT");
     CHECK(DftiGetValue(h, DFTI_COMMIT_STATUS, &iv) == 0 && iv == DFTI_COMMITTED, "S: COMMITTED");
     CHECK(DftiGetValue(h, DFTI_THREAD_LIMIT, &v) == 0 && v == in.cores, "S: THREAD_LIMIT 0 reads back %ld after commit, not the %d cores", (long)v, in.cores);

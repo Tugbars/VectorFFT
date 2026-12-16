@@ -638,7 +638,7 @@ static int vd_real_forms(const struct DFTI_DESCRIPTOR *d, vd_form_t *f)
 }
 
 /* the plans' thread count: the limit set; else one when the program declared its own threads,
- * else the machine's performance cores */
+ * else the performance cores that the process may use */
 static int vd_threads(const struct DFTI_DESCRIPTOR *d)
 {
     vfft_info_t in;

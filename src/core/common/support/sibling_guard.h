@@ -50,8 +50,8 @@
  * (common/support/README.md).
  *
  * Also here, because the scope and the pool both read it: the set that this process may run
- * on (_vfs_allowed). The file stands alone: threads.h includes it, and so does every program
- * that includes threads.h.
+ * on (_vfs_allowed), and the number of cores in it (_vfs_cores). The file stands alone:
+ * threads.h includes it, and so does every program that includes threads.h.
  */
 #ifndef VFFT_SUPPORT_SIBLING_GUARD_H
 #define VFFT_SUPPORT_SIBLING_GUARD_H
@@ -167,27 +167,67 @@ static inline int _vfft_guard_in_vm(void)
  * narrows the mask of a thread (the scope pins the measuring thread, a worker pins itself).
  * So on Linux the set is read once, from the first thread that reaches the pinning code of
  * the library, before anything is pinned (race_scope.h, the pool sites of vfft.c, the
- * guards of the pool). vfft_measure_confine replaces it. */
-#if defined(__linux__)
+ * guards of the pool). vfft_measure_confine replaces it.
+ *
+ * On Linux a mask of one core has two meanings. Whoever started the process may have confined
+ * it to that core, or the program has pinned this one thread there, which says nothing about
+ * its other threads. The mask at the load of the library tells them apart: a program that is
+ * linked with the library has run none of its own code by then. */
+#if defined(_WIN32)
+/*! Returns the set of the process. Windows gives an empty one for a process with threads in
+ *  more than one processor group: every CPU counts then. */
+static inline unsigned long long _vfs_process_mask(void)
+{
+    DWORD_PTR pm = 0, sm = 0;
+    return GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm) && pm ? (unsigned long long)pm : ~0ull;
+}
+#elif defined(__linux__)
 static cpu_set_t _vfs_proc_set;
 static int _vfs_proc_set_state; //!< 0 = not read, 1 = read, -1 = it cannot be read
+static cpu_set_t _vfs_load_set; //!< the mask when the library was loaded
+static int _vfs_load_set_ok;    //!< 1 = that mask was read
+//! Reads the mask when the library is loaded.
+__attribute__((constructor)) static void _vfs_load_set_read(void)
+{
+    _vfs_load_set_ok = (sched_getaffinity(0, sizeof _vfs_load_set, &_vfs_load_set) == 0);
+}
+//! Tells whether the CPUs of s are all on one physical core.
+static inline int _vfs_one_core(const cpu_set_t *s)
+{
+    const vfft_topology_t *t = vfft_topology();
+    int c, core = -1, cores = 0;
+    for (c = 0; c < CPU_SETSIZE && cores < 2; c++)
+        if (CPU_ISSET(c, s))
+        {
+            const int k = c < t->ncpu ? t->core[c] : VFFT_TOPO_MAX_CPU + c; //! a CPU past the table: a core of its own
+            cores += !cores || k != core;
+            core = k;
+        }
+    return cores == 1;
+}
+//! Reads into s the set as it is now, by the rule above. Returns 0 when it cannot be read.
+static inline int _vfs_set_now(cpu_set_t *s)
+{
+    if (sched_getaffinity(0, sizeof *s, s) != 0)
+        return 0;
+    if (_vfs_load_set_ok && _vfs_one_core(s))
+        *s = _vfs_load_set;
+    return 1;
+}
 #endif
 //! Reads the set, once. Only Linux has something to read.
 static inline void _vfs_proc_set_read(void)
 {
 #if defined(__linux__)
     if (_vfs_proc_set_state == 0)
-        _vfs_proc_set_state = (sched_getaffinity(0, sizeof _vfs_proc_set, &_vfs_proc_set) == 0) ? 1 : -1;
+        _vfs_proc_set_state = _vfs_set_now(&_vfs_proc_set) ? 1 : -1;
 #endif
 }
 //! Returns 1 when a thread of this process may run on logical CPU c.
 static inline int _vfs_allowed(int c)
 {
 #if defined(_WIN32)
-    DWORD_PTR pm = 0, sm = 0;
-    if (c < 0 || c >= 64) return 0;
-    if (!GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm)) return 1;
-    return (int)((pm >> c) & 1);
+    return c >= 0 && c < 64 && ((_vfs_process_mask() >> c) & 1);
 #elif defined(__linux__)
     if (c < 0 || c >= CPU_SETSIZE) return 0;
     _vfs_proc_set_read();
@@ -196,6 +236,50 @@ static inline int _vfs_allowed(int c)
     (void)c;
     return 0;
 #endif
+}
+/*!
+ * @brief Returns how many cores this process has for a plan: its performance cores.
+ *
+ * A core counts when the process may use one of its logical CPUs. The kinds are not added up,
+ * because every thread of a plan has an equal share, and all wait for the slowest. A process
+ * that may use no performance core gets the number of its efficiency cores.
+ *
+ * On Linux the question does not settle the set (_vfs_proc_set): a program may ask first, and
+ * confine itself before its first plan.
+ *
+ * @return at least 1
+ */
+static inline int _vfs_cores(void)
+{
+    const vfft_topology_t *t = vfft_topology();
+    unsigned char counted[VFFT_TOPO_MAX_CPU];
+    int c, kind, n = 0;
+#if defined(_WIN32)
+    const unsigned long long set = _vfs_process_mask();
+#elif defined(__linux__)
+    cpu_set_t set = _vfs_proc_set;
+    const int known = _vfs_proc_set_state == 1 || _vfs_set_now(&set);
+#endif
+    for (kind = 1; kind >= 0 && !n; kind--) //! 1 the performance cores, 0 the others
+    {
+        memset(counted, 0, sizeof counted);
+        for (c = 0; c < t->ncpu; c++)
+        {
+            const int k = t->core[c];
+            if (k < 0 || t->pcore[c] != kind || counted[k])
+                continue;
+#if defined(_WIN32)
+            if (c >= 64 || !((set >> c) & 1))
+                continue;
+#elif defined(__linux__)
+            if (known && !CPU_ISSET(c, &set))
+                continue;
+#endif
+            counted[k] = 1;
+            n++;
+        }
+    }
+    return n ? n : 1;
 }
 
 //! @}
