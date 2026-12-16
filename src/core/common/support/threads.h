@@ -36,6 +36,11 @@
  *                   sleep, and wakes it when it wakes. A measurement scope that uses the
  *                   pool holds every guard to its end (_thread_pool_scope_hold;
  *                   common/support/race_scope.h).
+ *   the end         The workers run in the library's code, so that code stays in memory as
+ *                   long as they live: _thread_pool_keep_code on Windows, and on Linux
+ *                   _thread_pool_unload, which ends them first.
+ *   a fork          The child of a fork has none of the threads. It starts with an empty
+ *                   pool (_thread_pool_fork_child).
  * @endverbatim
  * The engines share their work through thread_pool_workers_for and thread_pool_run.
  */
@@ -581,8 +586,8 @@ static inline void thread_pool_caller_release(thread_pool_pin_t *p)
     p->state = 0;
 }
 
-//! Starts worker i. The caller holds the lock.
-static void _thread_pool_start(int i) {
+//! Starts worker i. The caller holds the lock. Returns 1, or 0 when the system gives no thread.
+static int _thread_pool_start(int i) {
     _thread_pool_worker_t *w = &_thread_pool_slots[i];
     w->done = 1; //! no work yet
     w->shutdown = 0;
@@ -593,16 +598,25 @@ static void _thread_pool_start(int i) {
     w->core_id = i + 1 < _thread_pool_nplaces ? _thread_pool_places[i + 1] : -1; //! past the last place: no pin
     //! Its guards are set by thread_pool_ensure, once all the new workers have their places.
     w->guard[0] = w->guard[1] = -1;
-    _vfft_guard_bar(w->core_id);          //! no guard may share the CPU of a worker
 #ifdef _WIN32
     if (!w->ev) w->ev = CreateEvent(NULL, FALSE, FALSE, NULL);
-    w->thread = CreateThread(NULL, 0, _thread_pool_worker_func, w, 0, NULL);
+    w->thread = w->ev ? CreateThread(NULL, 0, _thread_pool_worker_func, w, 0, NULL) : NULL;
+    if (!w->thread)
+        return 0;
 #elif defined(__linux__)
     pthread_mutex_init(&w->mu, NULL);
     pthread_cond_init(&w->cv, NULL);
     w->wake = 0;
-    pthread_create(&w->thread, NULL, _thread_pool_worker_func, w);
+    if (pthread_create(&w->thread, NULL, _thread_pool_worker_func, w) != 0) {
+        pthread_mutex_destroy(&w->mu);
+        pthread_cond_destroy(&w->cv);
+        return 0;
+    }
+#else
+    return 0;
 #endif
+    _vfft_guard_bar(w->core_id); //! no guard may share the CPU of a worker
+    return 1;
 }
 
 //! Stops and joins every worker. The caller holds the lock, and nothing needs the workers.
@@ -629,6 +643,39 @@ static void _thread_pool_destroy(void) {
     _thread_pool_reserved_cpu = -1; //! a new pool reads the places again
 }
 
+#ifdef _WIN32
+/*! Keeps the module that holds this code, a DLL or the program, in memory until the program
+ *  ends. A FreeLibrary would otherwise take the code away from under the workers. They cannot be
+ *  ended there: a thread that ends needs the lock that FreeLibrary holds. */
+static void _thread_pool_keep_code(void) {
+    HMODULE m;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                       (LPCSTR)(void *)_thread_pool_slots, &m);
+}
+#elif defined(__linux__)
+//! Ends the workers before their code leaves memory: at a dlclose, and at the end of the program.
+__attribute__((destructor)) static void _thread_pool_unload(void) {
+    _thread_pool_lock();
+    if (_thread_pool_nworkers > 0)
+        _thread_pool_destroy();
+    _thread_pool_unlock();
+}
+/*! Before a fork: takes the locks of the pool, so that no hand-out runs while the memory is
+ *  copied. The two functions after it run in the parent and in the child. */
+static inline void _thread_pool_fork_before(void) { _thread_pool_lock(); _vfft_guard_lock(); }
+static inline void _thread_pool_fork_parent(void) { _vfft_guard_unlock(); _thread_pool_unlock(); }
+/*! In the child, which has only the thread that called fork: no worker and no guard is left,
+ *  and the locks are made new, because the owner of a lock is a thread of the parent. The
+ *  plans live on, and the next threaded execute or create starts workers for them. */
+static inline void _thread_pool_fork_child(void) {
+    static const pthread_mutex_t fresh = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+    _vfft_guard_forget();
+    _thread_pool_nworkers = 0;
+    _thread_pool_reserved_cpu = -1;
+    _thread_pool_cs = fresh;
+}
+#endif
+
 //! Sets how many workers are needed: those of the largest count with a live plan.
 static void _thread_pool_recount(void) {
     int need = 0;
@@ -639,7 +686,9 @@ static void _thread_pool_recount(void) {
 
 /*! Makes n - 1 workers alive and counted as needed, until the next release counts again. A
  *  create calls it for its races at T, and so does the execute path. It never pins the
- *  caller, and never ends or moves a worker: the pool only grows here. */
+ *  caller, and never ends or moves a worker: the pool only grows here. Where the system gives
+ *  fewer threads, the pool has those: a create refuses then (_vfft_nthreads_refused in
+ *  vfft.c), and an execute runs on them. */
 static void thread_pool_ensure(int n) {
     if (n > THREAD_POOL_MAX_DISPATCH) n = THREAD_POOL_MAX_DISPATCH;
     if (n - 1 <= _thread_pool_nworkers && n - 1 <= _thread_pool_needed)
@@ -648,28 +697,33 @@ static void thread_pool_ensure(int n) {
     if (n - 1 > _thread_pool_nworkers) {
         const int first = (_thread_pool_nworkers == 0);
         unsigned long long busy = 0; //! the CPUs that the threads of the pool use: no guard goes there
-        if (first) {                 //! the first growth fixes the places for the life of the pool
-            _thread_pool_places_fill();
+        int alive = _thread_pool_nworkers;
+        if (first)
+            _thread_pool_places_fill(); //! the first growth fixes the places for the life of the pool
+        while (alive < n - 1 && _thread_pool_start(alive))
+            alive++;
+        if (first && alive) {
             _thread_pool_reserved_cpu = _thread_pool_nplaces ? _thread_pool_places[0] : -1;
+#ifdef _WIN32
+            _thread_pool_keep_code();
+#endif
         }
-        for (int i = _thread_pool_nworkers; i < n - 1; i++)
-            _thread_pool_start(i);
         /* The guards (common/support/sibling_guard.h): the sibling CPU of the core of each new
          * worker, held while that worker is awake; and at the first growth the sibling CPU of
          * the caller's core, held while worker 0 is awake. */
         if (_thread_pool_reserved_cpu >= 0 && _thread_pool_reserved_cpu < 64)
             busy |= 1ull << _thread_pool_reserved_cpu;
-        for (int i = 0; i < n - 1; i++)
+        for (int i = 0; i < alive; i++)
             if (_thread_pool_slots[i].core_id >= 0 && _thread_pool_slots[i].core_id < 64)
                 busy |= 1ull << _thread_pool_slots[i].core_id;
-        for (int i = _thread_pool_nworkers; i < n - 1; i++)
+        for (int i = _thread_pool_nworkers; i < alive; i++)
             if (_thread_pool_slots[i].core_id >= 0)
                 _thread_pool_slots[i].guard[0] = _vfft_guard_pool_add(_thread_pool_slots[i].core_id,
                                                                       &_thread_pool_slots[i].parked, busy);
-        if (first)
+        if (first && alive)
             _thread_pool_slots[0].guard[1] = _vfft_guard_pool_add(_thread_pool_reserved_cpu,
                                                                   &_thread_pool_slots[0].parked, busy);
-        _thread_pool_nworkers = n - 1;
+        _thread_pool_nworkers = alive;
     }
     if (n - 1 > _thread_pool_needed)
         _thread_pool_store(&_thread_pool_needed, n - 1);

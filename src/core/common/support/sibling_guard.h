@@ -644,6 +644,16 @@ static inline void _vfft_guard_pool_drop(void)
     }
     _vfft_guard_unlock();
 }
+#if defined(__linux__)
+/*! Forgets every guard, in the child of a fork: their threads stayed in the parent
+ *  (_thread_pool_fork_child in threads.h). */
+static inline void _vfft_guard_forget(void)
+{
+    memset(_vfft_guards, 0, sizeof _vfft_guards);
+    _vfft_guard_hold = _vfft_guard_suppress = 0;
+    pthread_mutex_init(&_vfft_guard_cs, NULL); //! the parent's thread had locked it
+}
+#endif
 //! Returns the guards of the pool that hold a sibling CPU now, for vfft_measure_describe.
 static inline int _vfft_guard_pool_count(void)
 {

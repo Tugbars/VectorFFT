@@ -186,6 +186,9 @@ long vfft_zrb_mt_passes(void) { return _vfft_zrb_mt_count; }
 //! @}
 
 static void _vfft_pool_arm(int n); //!< defined below
+#if defined(__linux__)
+static void _vfft_fork_watch(void); //!< defined beside the create lock
+#endif
 /*!
  * @brief A test entry for ZTURN-T on several threads.
  *
@@ -289,6 +292,10 @@ static void _vfft_pool_arm(int n)
      * (thread_pool_plan_retain), and not here. */
     if (n > 1)
     {
+#if defined(__linux__)
+        static pthread_once_t watched = PTHREAD_ONCE_INIT;
+        pthread_once(&watched, _vfft_fork_watch);
+#endif
         _vfs_proc_set_read(); //! Linux: the CPUs of the process, read before the workers pin
         thread_pool_ensure(n);
     }
@@ -1200,7 +1207,8 @@ static vfft_plan _vfft_k1_bind_exec(vfft_plan hp); //!< il/il_execute.h: stores 
 /*! Returns 1 when the thread count of a request is refused, with the reason recorded. The pool
  *  pins one worker to each logical CPU and hands work to at most THREAD_POOL_MAX_DISPATCH
  *  workers, so a larger count would have no core to run on and no measured form. Such a
- *  count is refused, and never lowered, whether the plan is measured or estimated. */
+ *  count is refused, and never lowered, whether the plan is measured or estimated. The pool
+ *  grows to the count here, and a count for which the system gives no threads is refused too. */
 static int _vfft_nthreads_refused(const vfft_cfg_t *cfg)
 {
     if (cfg->nthreads < 0 || cfg->nthreads > _thread_pool_ncpu() || cfg->nthreads > THREAD_POOL_MAX_DISPATCH)
@@ -1213,6 +1221,14 @@ static int _vfft_nthreads_refused(const vfft_cfg_t *cfg)
                    _thread_pool_ncpu(), THREAD_POOL_MAX_DISPATCH);
         return 1;
     }
+    _vfft_pool_arm(cfg->nthreads); //! grows the pool, never shrinks it
+    if (cfg->nthreads > _thread_pool_nworkers + 1)
+    {
+        _vfft_warn("vfft_create: nthreads=%d: the system started only %d of the %d worker threads (a limit on "
+                   "the threads or the memory of this process) -- ask for fewer threads",
+                   cfg->nthreads, _thread_pool_nworkers, cfg->nthreads - 1);
+        return 1;
+    }
     return 0;
 }
 /*!
@@ -1221,12 +1237,11 @@ static int _vfft_nthreads_refused(const vfft_cfg_t *cfg)
  * In order:
  * @verbatim
  *   1. Every field of the request is range-checked, and every combination that no code
- *      serves is refused with its reason.
+ *      serves is refused with its reason. The thread pool grows to the count of the request.
  *   2. A contiguous batch of 1D interleaved transforms is built here: a wrapper around the
  *      plan of one transform, its clones, and its way of using the threads.
  *   3. The batch geometries and the in-place real requests that are not served are refused.
- *   4. The thread pool grows to the count of the request, and the wisdom store is chosen:
- *      the one that the request names, or the library's own.
+ *   4. The wisdom store is chosen: the one that the request names, or the library's own.
  *   5. The request goes to the create of its kind. A lane-major real batch, a real transform
  *      of rank 4 to 7, a 1D real transform and a real-to-real transform have creates of
  *      their own. Every other request goes by its layout: interleaved (il/il_create.h) or
@@ -1370,7 +1385,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    _vfft_tname(cfg->transform));
         return NULL;
     }
-    if (_vfft_nthreads_refused(cfg)) //! the bound on the thread count
+    if (_vfft_nthreads_refused(cfg)) //! the bound on the thread count; it grows the pool
         return NULL;
     /* A lane-major batch of 1D real transforms is served where the policy admits it
      * (vfft_policy_batch_lane_major). Elsewhere it is refused, and the message names the
@@ -1593,8 +1608,6 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                    _vfft_tname(cfg->transform));
         return NULL;
     }
-    if (cfg->nthreads > 0)
-        _vfft_pool_arm(cfg->nthreads); //! grows the pool, never shrinks it
     struct vfft_wisdom_s *W = cfg->wisdom ? cfg->wisdom : _default_wisdom();
 
     //! The real-to-real transforms are 1D.
@@ -1751,6 +1764,32 @@ static void _vfft_create_unlock(void) { LeaveCriticalSection(&_vfft_create_cs); 
 static pthread_mutex_t _vfft_create_cs = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static void _vfft_create_lock(void) { pthread_mutex_lock(&_vfft_create_cs); }
 static void _vfft_create_unlock(void) { pthread_mutex_unlock(&_vfft_create_cs); }
+/* A fork copies the memory of the process and only the thread that calls it. The child would
+ * wait for ever for a worker, or for a lock, that another thread held. So a fork waits for a
+ * create and for a hand-out that run on other threads, and the child gets an empty pool and
+ * new locks (_thread_pool_fork_child in common/support/threads.h). The locks are taken in the
+ * order that a create takes them. */
+static void _vfft_fork_before(void)
+{
+    _vfft_create_lock();
+    _thread_pool_fork_before();
+}
+static void _vfft_fork_parent(void)
+{
+    _thread_pool_fork_parent();
+    _vfft_create_unlock();
+}
+static void _vfft_fork_child(void)
+{
+    static const pthread_mutex_t fresh = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+    _thread_pool_fork_child();
+    _vfft_create_cs = fresh;
+}
+//! Asks the system for the three calls above; once in a process, before its first worker starts.
+static void _vfft_fork_watch(void)
+{
+    pthread_atfork(_vfft_fork_before, _vfft_fork_parent, _vfft_fork_child);
+}
 #else
 static void _vfft_create_lock(void) {}
 static void _vfft_create_unlock(void) {}
