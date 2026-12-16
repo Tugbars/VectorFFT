@@ -968,9 +968,14 @@ static inline void est_rader_window(long long N, est_recipe_t *o)
     o->il_rdw = (int)W;
 }
 /*! The kernel forms of the stages of a flat chain: t on every middle stage; the last stage t
- *  at K = 2, and otherwise n, or o in natural order from K = 5. Every radix of the chains has
- *  the kernel t2csgn that such a last stage runs (il/rank1/il_flatdit.h). */
-static inline void est_flat_forms(int K, int scr, char *f, size_t cap)
+ *  at K = 2, and otherwise n, or o in natural order from K = 5 and on every threaded plan.
+ *  Every radix of the chains has the kernel t2csgn that such a last stage runs
+ *  (il/rank1/il_flatdit.h).
+ *
+ *  Why o on threads: n runs the groups in the sequence of the blocks, whose natural positions
+ *  lie all over the output, so the workers write into the same cache lines. o runs them in the
+ *  sequence of those positions, so each worker writes a part of the output of its own. */
+static inline void est_flat_forms(int K, int scr, int threaded, char *f, size_t cap)
 {
     est_sb_t s;
     int i;
@@ -978,7 +983,7 @@ static inline void est_flat_forms(int K, int scr, char *f, size_t cap)
     if (K < 2) return;
     if (K == 2) { est_sb_add(&s, "t"); return; }
     for (i = 0; i < K - 2; i++) est_sb_add(&s, "t.");
-    est_sb_add(&s, "%s", (!scr && K >= 5) ? "o" : "n");
+    est_sb_add(&s, "%s", (!scr && (K >= 5 || threaded)) ? "o" : "n");
 }
 /*! The tile width of a flat chain. No tiles while 16 N <= 2 L1d. Otherwise: the widest block
  *  span R_s D_s of a stage s in [1, K - 2] whose runs are long enough (D_s >
@@ -1923,7 +1928,7 @@ flat_chain:
     o->k1_il_route = VFFT_K1_IL_FLAT;
     memcpy(o->il_fl, c, sizeof(int) * (size_t)k);
     o->il_fl_n = k;
-    est_flat_forms(k, scr, o->il_flf, sizeof o->il_flf);
+    est_flat_forms(k, scr, T > 1 && !est_serial(m, N), o->il_flf, sizeof o->il_flf);
     o->il_tw = est_flat_tw(m, N, c, k, T);
     o->il_kv = 0;
     if (T > 1 && !est_serial(m, N)) //! by tiles at the tile width, else by blocks

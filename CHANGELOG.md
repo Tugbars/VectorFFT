@@ -133,6 +133,10 @@ version can change how a function behaves, so compile your program again with ea
   (R2C, C2R) of twice such a length. With `VFFT_FLAG_ESTIMATE` the length is now divided so
   that the prime factor stands alone where that serves it better, and so that the threads
   finish together. The measuring planner now always times that division too.
+- With `VFFT_FLAG_ESTIMATE`, on several threads: 1D complex transforms (C2C) of many lengths
+  from a few thousand points up without a prime factor above 47, such as 6,699, 7,752 or
+  162,811: each thread now writes a part of the output of its own, where several threads wrote
+  into the same cache lines.
 
 ### Changed: adjust your program
 
