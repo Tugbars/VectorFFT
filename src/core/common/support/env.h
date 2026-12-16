@@ -114,9 +114,9 @@ static inline void vfft_env_restore(unsigned int saved_mxcsr)
 /* The release: one number for the library, for its CMake package (project() in
  * CMakeLists.txt) and for the guides. */
 #define VFFT_VERSION_MAJOR 0
-#define VFFT_VERSION_MINOR 9
+#define VFFT_VERSION_MINOR 95
 #define VFFT_VERSION_PATCH 0
-#define VFFT_VERSION_STRING "0.9.0"
+#define VFFT_VERSION_STRING "0.95.0"
 
 #include "build_isa.h" // VFFT_ISA_NAME: the instruction set of the build
 
