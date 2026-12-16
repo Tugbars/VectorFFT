@@ -135,7 +135,8 @@ version can change how a function behaves, so compile your program again with ea
   finish together. The measuring planner now always times that division too.
 - With `VFFT_FLAG_ESTIMATE`, on several threads: 1D complex transforms (C2C) of many lengths
   from a few thousand points up without a prime factor above 47, such as 6,699, 7,752 or
-  162,811: each thread now writes a part of the output of its own, where several threads wrote
+  162,811, and 1D real transforms (R2C, C2R) of twice such a length, such as 13,090, 31,122 or
+  56,848: each thread now writes a part of the output of its own, where several threads wrote
   into the same cache lines.
 - With `VFFT_FLAG_ESTIMATE`, on several threads: 1D real transforms (R2C, C2R) of many even
   lengths, such as 24,682, 36,120 or 41,850: the complex transform of half the length inside

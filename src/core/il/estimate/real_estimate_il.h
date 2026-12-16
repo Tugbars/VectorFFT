@@ -674,12 +674,13 @@ static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, i
  *  il/real/zrp_build.h). A threaded fold beside a serial child is much slower: the output
  *  of a threaded child lies in the caches of the workers, and not in that of the caller. A
  *  child by ZTURN-T or by the flat chain takes the threaded form of the complex estimate at
- *  N/2 and T (est_c2c keeps these two engines at T, and adds the form), and the fold
- *  threads with it. A four-step child takes the four-step of the complex estimate at N/2
- *  and T, and a three-stage chain its threaded flat chain (see inside). This is for one
- *  transform only: the whole transforms of a batch,
- *  and the rows of a 2D real plan, run copies of one thread (_tc_slab_role), and the rule
- *  of the batch reads the recipe as it was before (est__real_threads_own). */
+ *  N/2 and T (est_c2c keeps these two engines and their chain at T, and adds the form), and
+ *  the fold threads with it. The flat chain takes the kernel forms of its stages at T too,
+ *  because its last stage has another form on threads (est_flat_forms). A four-step child
+ *  takes the four-step of the complex estimate at N/2 and T, and a three-stage chain its
+ *  threaded flat chain (see inside). This is for one transform only: the whole transforms of
+ *  a batch, and the rows of a 2D real plan, run copies of one thread (_tc_slab_role), and the
+ *  rule of the batch reads the recipe as it was before (est__real_threads_own). */
 static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, int c2r, est_real_recipe_t *o, int T)
 {
     est_recipe_t t;
@@ -725,6 +726,7 @@ static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, 
     {
         o->c.il_mt = t.il_mt;
         o->c.il_mt_tw = t.il_mt_tw;
+        memcpy(o->c.il_flf, t.il_flf, sizeof o->c.il_flf);
         o->zr2c.fold_mt = 1;
     }
 }
