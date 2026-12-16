@@ -676,10 +676,11 @@ static inline int est__real_zr2c(const est_machine_t *m, long long N, int c2r, i
  *  child by ZTURN-T or by the flat chain takes the threaded form of the complex estimate at
  *  N/2 and T (est_c2c keeps these two engines at T, and adds the form), and the fold
  *  threads with it. A four-step child takes the four-step of the complex estimate at N/2
- *  and T (see inside). This is for one transform only: the whole transforms of a batch,
+ *  and T, and a three-stage chain its threaded flat chain (see inside). This is for one
+ *  transform only: the whole transforms of a batch,
  *  and the rows of a 2D real plan, run copies of one thread (_tc_slab_role), and the rule
  *  of the batch reads the recipe as it was before (est__real_threads_own). */
-static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, est_real_recipe_t *o, int T)
+static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, int c2r, est_real_recipe_t *o, int T)
 {
     est_recipe_t t;
     char w2[16];
@@ -699,6 +700,22 @@ static inline void est__real_zr2c_child_mt(const est_machine_t *m, long long N, 
     {
         o->c = t;
         o->zr2c.fold_mt = 1;
+        return;
+    }
+    /* The three-stage chain at T. It has no threaded form, so on several threads the complex
+     * estimate takes the flat chain in its place (step 7 of est__c2c), and so does the child.
+     * C2R gains from it wherever the complex transform runs threaded. R2C, whose child of one
+     * thread is the faster of the two, gains there from four threads on. On two and three,
+     * the other threads take over too little of a short child to pay for the hand-outs, so its
+     * complex data must exceed three L1 caches, where the bound of est_serial is two. */
+    if (o->c.k1_il_route == VFFT_K1_IL_CHAIN3)
+    {
+        if ((c2r || T >= 4 || 16LL * n > 3LL * m->l1d) &&
+            est__c2c(m, n, 0, o->zr2c.route, T, T, 1, &t, w2, sizeof w2) == 0 && t.k1_il_route == VFFT_K1_IL_FLAT && t.il_mt > 0)
+        {
+            o->c = t;
+            o->zr2c.fold_mt = 1;
+        }
         return;
     }
     if (o->c.k1_il_route != VFFT_K1_IL_ZTT && o->c.k1_il_route != VFFT_K1_IL_FLAT)
@@ -799,7 +816,7 @@ static inline int est_plan_real(const est_machine_t *m, const est_request_t *rq,
     if (est_real(m, rq->N, rq->transform == VFFT_C2R, rq->placement == VFFT_PLACEMENT_IN, T, out, why, whylen))
         return -1;
     if (rq->howmany <= 1 && T > 1)
-        est__real_zr2c_child_mt(m, rq->N, out, T);
+        est__real_zr2c_child_mt(m, rq->N, rq->transform == VFFT_C2R, out, T);
     /* At every batch size the plan of one transform is the create of the row at T, which
      * est_real gives completed (est__real_at_T): so the way of the batch below sees a four-step
      * inner plan built at T, which has no copies. */
