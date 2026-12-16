@@ -230,6 +230,7 @@ static int probe(const char *W, int N)
     cfg.transform = VFFT_C2C; cfg.placement = g_ip ? VFFT_PLACEMENT_IN : VFFT_PLACEMENT_OUT;
     cfg.rank = 1; cfg.n[0] = N; cfg.howmany = K; cfg.order = VFFT_ORDER_NATURAL;
     cfg.layout = VFFT_LAYOUT_INTERLEAVED; cfg.nthreads = 1; cfg.wisdom_dir = W;
+    cfg.flags = VFFT_FLAG_PATIENT; /* the plans of W; without the flag the estimate plans, and W is not read */
     h = vfft_create(&cfg);
     if (h && g_ip)
     {   /* in place: the forward on a copy of x, then the backward on that */
@@ -470,6 +471,7 @@ static int probe2(const char *W, int N1, int N2)
     cfg.transform = VFFT_C2C; cfg.placement = VFFT_PLACEMENT_OUT;
     cfg.rank = 2; cfg.n[0] = N1; cfg.n[1] = N2; cfg.howmany = 1; cfg.order = VFFT_ORDER_NATURAL;
     cfg.layout = VFFT_LAYOUT_INTERLEAVED; cfg.nthreads = 1; cfg.wisdom_dir = W;
+    cfg.flags = VFFT_FLAG_PATIENT; /* the plans of W; without the flag the estimate plans, and W is not read */
     h = vfft_create(&cfg);
     if (h)
     {
@@ -585,6 +587,7 @@ static int probe3(const char *W, int N1, int N2, int N3)
     cfg.transform = VFFT_C2C; cfg.placement = VFFT_PLACEMENT_OUT;
     cfg.rank = 3; cfg.n[0] = N1; cfg.n[1] = N2; cfg.n[2] = N3; cfg.howmany = 1; cfg.order = VFFT_ORDER_NATURAL;
     cfg.layout = VFFT_LAYOUT_INTERLEAVED; cfg.nthreads = 1; cfg.wisdom_dir = W;
+    cfg.flags = VFFT_FLAG_PATIENT; /* the plans of W; without the flag the estimate plans, and W is not read */
     h = vfft_create(&cfg);
     if (h)
     {

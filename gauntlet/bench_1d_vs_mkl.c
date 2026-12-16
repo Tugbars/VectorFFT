@@ -235,6 +235,9 @@ static int g_mt = 1;
  * every create of the cell takes the flag, its helper plans too (a batch cell's one-transform plan for the
  * loop arm, a c2r mirror), and the comparator's arms run as always. Not with --f32 (FP32 has no estimate). */
 static int g_est = 0;
+/* The flag of the planner whose plans a cell times: the estimate's with --est, else the measuring planner's, which
+ * a create without a flag does not take: that one is planned by the estimate. */
+static unsigned bench_planner(void) { return g_est ? VFFT_FLAG_ESTIMATE : VFFT_FLAG_PATIENT; }
 /* ════════════════════════════════════════════════════════════════════════
  * K=1 SCRAMBLED-cascade cells (kind-4 oop_wisdom lines) — FRONT-DOOR path.
  *
@@ -864,8 +867,7 @@ static void run_k1z_cell(int N, const vfft_oop_wisdom_entry_t *ze,
     cfg.layout = VFFT_LAYOUT_INTERLEAVED; /* k1z cells run the committed z contract */
     cfg.nthreads = g_k1noop_mt ? g_mt : 1;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan */
+    cfg.flags |= bench_planner();   /* --est: the estimate's plan */
     vfft_plan h = vfft_create(&cfg);
     if (!h)
     {
@@ -2021,8 +2023,7 @@ static void run_real_cell(const real_geo_t *g, FILE *out, int cool_ms, int flip)
     cfg.order = VFFT_ORDER_NATURAL;   /* a real spectrum is natural */
     cfg.nthreads = g_k1noop_mt ? g_mt : 1;   /* --mt: the plan's thread snapshot; the comparator gets the same T */
     cfg.wisdom_dir = W;   /* wisdom_write 0: a bench never banks */
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan */
+    cfg.flags |= bench_planner();   /* --est: the estimate's plan */
     vfft_plan h = vfft_create(&cfg);
     if (!h)
     {
@@ -2450,8 +2451,7 @@ static void run_dst_cell(int N, FILE *out, int cool_ms, int flip)
     cfg.order = VFFT_ORDER_NATURAL;
     cfg.nthreads = g_k1noop_mt ? g_mt : 1;   /* --mt: the plan's thread snapshot; the comparator gets the same T */
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan */
+    cfg.flags |= bench_planner();   /* --est: the estimate's plan */
     vfft_plan h = vfft_create(&cfg);
     if (!h)
     {
@@ -2903,8 +2903,7 @@ static void run_k2z_cell(int N1, int N2, int N3, FILE *out, int cool_ms, int fli
     cfg.layout = VFFT_LAYOUT_INTERLEAVED;
     cfg.nthreads = T;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan */
+    cfg.flags |= bench_planner();   /* --est: the estimate's plan */
     vfft_plan h = vfft_create(&cfg);
     if (!h)
     {
@@ -3248,8 +3247,7 @@ static void run_kzb_cell(int N, int K, FILE *out, int cool_ms, int flip)
     cfg.batch = VFFT_BATCH_LANE_MAJOR;
     cfg.nthreads = T;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: this plan and the loop arm's one-transform plan */
+    cfg.flags |= bench_planner();   /* --est: this plan and the loop arm's one-transform plan */
     vfft_plan h = vfft_create(&cfg);
     if (!h)
     {
@@ -3591,8 +3589,7 @@ static void run_lm2d_cell(int nd, const int *n, int K, FILE *out, int cool_ms, i
     cfg.batch = VFFT_BATCH_LANE_MAJOR;   /* explicit: the batch door of the rank */
     cfg.nthreads = T;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: this plan and the loop arm's one-plane plan */
+    cfg.flags |= bench_planner();   /* --est: this plan and the loop arm's one-plane plan */
     h = vfft_create(&cfg);
     if (!h)
     {
@@ -3785,8 +3782,7 @@ static void run_tcb_cell(int nd, const int *n, int K, FILE *out, int cool_ms, in
     cfg.batch = VFFT_BATCH_CONTIGUOUS;   /* explicit: the geometry under test */
     cfg.nthreads = T;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan */
+    cfg.flags |= bench_planner();   /* --est: the estimate's plan */
     h = vfft_create(&cfg);
     if (!h)
     {
@@ -4054,8 +4050,7 @@ static void run_lm2dr_cell(int N1, int N2, int K, int c2r, FILE *out, int cool_m
     cfg.batch = VFFT_BATCH_LANE_MAJOR;   /* the named geometry: the 2D real batch door */
     cfg.nthreads = T;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: this plan and the one-plane plans of the loop */
+    cfg.flags |= bench_planner();   /* --est: this plan and the one-plane plans of the loop */
     h = vfft_create(&cfg);
     if (!h)
     {
@@ -4361,8 +4356,7 @@ static void run_lm3dr_cell(int nd, const int *n, int K, int c2r, FILE *out, int 
     cfg.batch = VFFT_BATCH_LANE_MAJOR;   /* the named geometry: the real batch door of the rank */
     cfg.nthreads = T;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: this plan and the volume queue's */
+    cfg.flags |= bench_planner();   /* --est: this plan and the volume queue's */
     h = vfft_create(&cfg);
     if (!h)
     {
@@ -4528,8 +4522,7 @@ static void run_tcndr_cell(int nd, const int *n, int K, int c2r, FILE *out, int 
     cfg.batch = VFFT_BATCH_CONTIGUOUS;   /* explicit: the geometry under test */
     cfg.nthreads = T;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan */
+    cfg.flags |= bench_planner();   /* --est: the estimate's plan */
     h = vfft_create(&cfg);
     if (!h)
     {
@@ -4768,8 +4761,7 @@ static void run_kzbr_cell(int N, int K, int c2r, FILE *out, int cool_ms, int fli
     cfg.batch = VFFT_BATCH_LANE_MAJOR;   /* the real batch's DEFAULT is lane-major too; said explicitly here */
     cfg.nthreads = T;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: this plan and the loop arm's one-transform plan */
+    cfg.flags |= bench_planner();   /* --est: this plan and the loop arm's one-transform plan */
     h = vfft_create(&cfg);
     if (!h)
     {
@@ -5049,8 +5041,7 @@ static void run_ilmt_cell(int N, int K, FILE *out, int cool_ms, int flip)
     cfg.batch = VFFT_BATCH_CONTIGUOUS; /* explicit: the axis
                                                        * under test */
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plans, at T and at one thread */
+    cfg.flags |= bench_planner();   /* --est: the estimate's plans, at T and at one thread */
     /* Create the MT handle FIRST (mt_c2c_gate discipline: an MT-first create
      * is what exposed the 2026-07-06 lazily-built-shared-state race). The ST
      * create below leaves the pool as the MT create grew it: a create only
@@ -5255,8 +5246,7 @@ static void run_2dreal_cell(int N1, int N2, int rounds, const char *W)
      * (the tier's contract). */
     c.transform = VFFT_R2C;
     c.layout = VFFT_LAYOUT_INTERLEAVED;
-    if (g_est)
-        c.flags |= VFFT_FLAG_ESTIMATE;   /* --est: this plan and its c2r mirror below */
+    c.flags |= bench_planner();   /* --est: this plan and its c2r mirror below */
     pn = vfft_create(&c);
     if (pn)
         vfft_execute(pn, VFFT_FORWARD, x, zn);
@@ -5480,8 +5470,7 @@ static void run_2dil_cell(int N1, int N2, int rounds, const char *W)
         /* benches never mutate the store */
         cfg.layout = VFFT_LAYOUT_INTERLEAVED;
         cfg.order = VFFT_ORDER_NATURAL;     /* the interleaved tier's own */
-        if (g_est)
-            cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plans (both creates) */
+        cfg.flags |= bench_planner();   /* --est: the estimate's plans (both creates) */
         hi = vfft_create(&cfg);
         /* O-native: same caller contract, native tier opted in for THIS
          * create only. Engagement is verified below, not assumed. */
@@ -5723,8 +5712,7 @@ static void run_3dil_cell(int N1, int N2, int N3, int rounds, const char *W, int
         cfg.wisdom_dir = W;
         /* benches never mutate the store */
         cfg.layout = VFFT_LAYOUT_INTERLEAVED;
-        if (g_est)
-            cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan */
+        cfg.flags |= bench_planner();   /* --est: the estimate's plan */
         hn = vfft_create(&cfg);
     }
     have[0] = (hn != NULL);
@@ -6001,8 +5989,7 @@ static void zr_fd_arm(zr_arm_t *a, int N, const char *W, int is_c2r, int ip,
     cfg.wisdom_dir = W;
     /* cfg.order left 0: real spectra are natural by definition.
      * cfg.wisdom_write left 0: A BENCH NEVER BANKS. */
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan (refused while a route pin is set) */
+    cfg.flags |= bench_planner();   /* --est: the estimate's plan (refused while a route pin is set) */
     p = vfft_create(&cfg);
     if (!p) return;                        /* built stays 0 -> named sentinel */
     a->built = 1;
@@ -6163,8 +6150,7 @@ static void run_zr2c_cell(int N, FILE *out, int cool_ms, int flip)
     cfg.layout = VFFT_LAYOUT_INTERLEAVED;
     cfg.nthreads = 1;
     cfg.wisdom_dir = W;
-    if (g_est)
-        cfg.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan */
+    cfg.flags |= bench_planner();   /* --est: the estimate's plan */
     vfft_plan h = vfft_create(&cfg);
     if (!h)
     {
@@ -6329,8 +6315,7 @@ static void run_zr2c_cell(int N, FILE *out, int cool_ms, int flip)
         ncf.layout = VFFT_LAYOUT_INTERLEAVED;
         ncf.nthreads = 1;
         ncf.wisdom_dir = W;
-        if (g_est)
-            ncf.flags |= VFFT_FLAG_ESTIMATE;   /* --est: the estimate's plan */
+        ncf.flags |= bench_planner();   /* --est: the estimate's plan */
         vfft_plan hn = vfft_create(&ncf);
         if (hn)
         {

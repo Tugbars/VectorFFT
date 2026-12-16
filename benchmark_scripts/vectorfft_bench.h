@@ -23,7 +23,7 @@
  *   VFFT_FLAG_ESTIMATE. So the bench times exactly the estimate's plan. The worker of each instruction set writes
  *   and checks that instruction set's plans (the library compiled into it is that instruction set's).
  *
- *   THE PLANNER (--plans planned; double or single precision): the library's default planning, which measures.
+ *   THE PLANNER (--plans planned; double or single precision): the library's measuring planner (VFFT_FLAG_PATIENT).
  *   The store is this machine's own wisdom folder, the one the library itself serves from (vfft_wisdom_folder():
  *   src/wisdom/<CPU>/). Each cell is planned first with the gauntlet's planning tool (recal_1d_probe, as
  *   gauntlet.py's calibrate stage runs it): a cell this machine planned before is read back at once, a new one is
@@ -234,6 +234,7 @@ static int vs_check_cell(const vs_cell_t *c, int ip, const char *store, char *wh
     vfft_config_t a, e;
     vs_config(c, ip, &a);
     a.wisdom_dir = store;
+    a.flags = VFFT_FLAG_PATIENT; /* the planner that reads the store */
     vs_config(c, ip, &e);
     e.flags = VFFT_FLAG_ESTIMATE;
     const long r0 = vs_clock_reads;

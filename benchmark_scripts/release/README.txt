@@ -57,10 +57,11 @@ Plans
 -----
 "Estimate plans": VectorFFT plans from formulas (the lengths and this machine's caches),
 nothing measured, the same plans every run.
-"The planner's plans": VectorFFT's default planning, which measures. A transform planned
-on this machine before is read back at once from wisdom/ beside the programs (it holds the
-plans of the CPUs the project has measured); a new one is measured first and saved there,
-so the next run is quick.
+They are the library's default.
+"The planner's plans": VectorFFT's planning by measuring (VFFT_FLAG_PATIENT). A transform
+planned on this machine before is read back at once from wisdom/ beside the programs (it
+holds the plans of the CPUs the project has measured); a new one is measured first and
+saved there, so the next run is quick.
 
 Requirements
 ------------

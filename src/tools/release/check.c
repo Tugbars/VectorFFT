@@ -222,7 +222,7 @@ int main(void)
     printf("  cores             %d\n", lib.cores);
     threads = lib.cores >= 4 ? 4 : (lib.cores > 0 ? lib.cores : 1);
 
-    printf("FP64, planned by the estimate (nothing is measured)\n");
+    printf("FP64, planned by the estimate (the default; nothing is measured)\n");
     complex_check("1D complex, 1024 points", 1024, 1, 1, VFFT_FLAG_ESTIMATE);
     complex_check("1D complex, 1000 points", 1000, 1, 1, VFFT_FLAG_ESTIMATE);
     complex_check("1D complex, 65536 points, on threads", 65536, 1, threads, VFFT_FLAG_ESTIMATE);
@@ -230,8 +230,8 @@ int main(void)
     real_check("1D real, 1024 points, forward and back", 1024, VFFT_FLAG_ESTIMATE);
 
     printf("FP64, planned by measuring (seconds the first time, then read from wisdom)\n");
-    complex_check("1D complex, 256 points", 256, 1, 1, 0);
-    real_check("1D real, 256 points, forward and back", 256, 0);
+    complex_check("1D complex, 256 points", 256, 1, 1, VFFT_FLAG_PATIENT);
+    real_check("1D real, 256 points, forward and back", 256, VFFT_FLAG_PATIENT);
 
 #ifdef CHECK_FLOAT
     printf("FP32, planned by measuring\n");

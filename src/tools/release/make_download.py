@@ -74,8 +74,9 @@ def readme(ver, with_float):
         + ("put <this folder> on PATH" if WINDOWS else "-Wl,-rpath,<this folder>") + ".",
         "",
         "3. Keep these together: %s and the folder wisdom." % lib,
-        "   wisdom holds the plans measured on your CPU. The first use of a transform is measured for seconds",
-        "   and saved there; after that it is read at once. Put this folder where you can write.",
+        "   wisdom is for plans that are measured: with VFFT_FLAG_PATIENT, the split layout" + (", FP32." if with_float else "."),
+        "   Such a plan is measured the first time, for seconds, and saved there; after that it is read at",
+        "   once. Put this folder where you can write. The default plans need no wisdom.",
         "",
         "In this folder",
         "  vfft.h              the header your program includes",
@@ -88,7 +89,7 @@ def readme(ver, with_float):
         lines.append("  vfftf.h             the FP32 (float) functions: 1D complex, power-of-two lengths")
     lines += [
         "  vfft_diagnostics.h  extra facts for logs and tests; not needed to compute a transform",
-        "  wisdom              the plans, one folder for each CPU",
+        "  wisdom              the measured plans, one folder for each CPU",
         "  check.c, " + ("check.bat, check.exe" if WINDOWS else "check.sh") + "   the check of step 1",
         "",
         "This is a beta: when you replace these files with a newer version, compile your program again.",
