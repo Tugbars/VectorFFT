@@ -44,8 +44,8 @@
  * in the role of the transform (il/real/real_role.h): every candidate is timed as one whole
  * DCT-I or DST-I (the pass that extends, the candidate, the pass that takes), and the
  * fastest whole transform wins. The plan is the same for both placements, so one row is used
- * for both. Under VFFT_FLAG_ESTIMATE the real transform is planned by formulas: nothing is
- * measured, and no store is read or written.
+ * for both. That is the measuring planner. Under the estimate (vfft_api.h) the real transform
+ * is planned by formulas: nothing is measured, and no store is read or written.
  *
  * vfft.c includes it after il/real/dst.h, and before vfft_create.
  */
@@ -68,7 +68,7 @@ typedef struct vfft_type1_s
     int L;                   //!< the real transform's: 2 (N - 1) for DCT-I, 2 (N + 1) for DST-I
     int sine;                //!< 1: DST-I; 0: DCT-I
     struct vfft_plan_s *r2c; //!< the R2C of L, out of place; NULL at the length that needs none
-    struct vfft_wisdom_s *S; //!< its private store, never saved; NULL under VFFT_FLAG_ESTIMATE
+    struct vfft_wisdom_s *S; //!< its private store, never saved; NULL under the estimate
     double *E;               //!< L doubles: the extended input
     double *W;               //!< L + 2 doubles: its half spectrum
 } vfft_type1_t;
@@ -269,7 +269,7 @@ static void _vfft_type1_destroy(vfft_type1_t *d)
 }
 
 /*! Creates the plan of a VFFT_DCT1 or VFFT_DST1 request: 1D, one transform. est = 1
- *  (VFFT_FLAG_ESTIMATE): the real transform is planned by formulas, nothing is measured, and
+ *  (the estimate): the real transform is planned by formulas, nothing is measured, and
  *  W is not used. est = 0: it is a child plan on the row of the transform in W. Returns
  *  NULL, with a warning, when the request is refused. */
 static vfft_plan _vfft_create_type1_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, int est)

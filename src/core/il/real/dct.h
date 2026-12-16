@@ -53,8 +53,9 @@
  * row. The races of the child run in the role of the DCT (il/real/real_role.h): every
  * candidate is timed as one whole DCT (the reorder pass, the candidate, the rotation pass),
  * and the fastest whole DCT wins. The plan is the same for both placements, so one row is
- * used for both; a plan of either kind reads both rows. Under VFFT_FLAG_ESTIMATE the two
- * transforms are planned by formulas: nothing is measured, and no store is read or written.
+ * used for both; a plan of either kind reads both rows. That is the measuring planner. Under
+ * the estimate (vfft_api.h) the two transforms are planned by formulas: nothing is measured,
+ * and no store is read or written.
  *
  * vfft.c includes it after il/real/dst.h (the plan and its tables), and before vfft_create.
  */
@@ -340,7 +341,7 @@ static struct vfft_plan_s *_dct_child(const vfft_cfg_t *cfg, struct vfft_wisdom_
 }
 
 /*! Creates the plan of a VFFT_DCT2 or VFFT_DCT3 request: 1D, one transform. est = 1
- *  (VFFT_FLAG_ESTIMATE): the two real transforms are planned by formulas, nothing is
+ *  (the estimate): the two real transforms are planned by formulas, nothing is
  *  measured, and W is not used. est = 0: each is a child plan on the row of the DCT in W.
  *  Returns NULL, with a warning, when the request is refused. */
 static vfft_plan _vfft_create_dct_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, int est)

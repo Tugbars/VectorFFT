@@ -18,8 +18,10 @@
  * and vfft_error() says why. The configuration struct, the flags and the
  * directions are vfft.h's; the data is complex float pairs (re, im).
  *
- * FP32 has its own wisdom: wisdom2f_oop.txt in the same store directory as
- * the FP64 shards. Neither precision reads the other's file.
+ * vfftf_create() plans by measuring, with or without VFFT_FLAG_PATIENT; it
+ * refuses VFFT_FLAG_ESTIMATE. FP32 has its own wisdom: wisdom2f_oop.txt in the
+ * same store directory as the FP64 shards. Neither precision reads the other's
+ * file.
  *
  * The library carries FP32 only when it was built with VFFT_ENABLE_FLOAT
  * (CMake option, OFF by default).

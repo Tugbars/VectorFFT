@@ -52,8 +52,8 @@
  * in the role of the DST (il/real/real_role.h): every candidate is timed as one whole DST
  * (the reorder pass, the candidate, the rotation pass), and the fastest whole DST wins. The
  * plan is the same for both placements, so one row is used for both; a plan of either kind
- * reads both rows. Under VFFT_FLAG_ESTIMATE the two transforms are planned by formulas:
- * nothing is measured, and no store is read or written.
+ * reads both rows. That is the measuring planner. Under the estimate (vfft_api.h) the two
+ * transforms are planned by formulas: nothing is measured, and no store is read or written.
  *
  * vfft.c includes it after il/real/real_create_il.h, and before vfft_create.
  */
@@ -74,7 +74,7 @@ typedef struct vfft_dst_s
     int N;
     struct vfft_plan_s *r2c, *c2r; //!< the real transforms of N, out of place; NULL at N = 1
     /*! Their private stores, that of the R2C and that of the C2R; they are never saved. NULL
-     *  under VFFT_FLAG_ESTIMATE, and at N = 1. */
+     *  under the estimate, and at N = 1. */
     struct vfft_wisdom_s *S2, *S3;
     double *W;                     //!< N + 2 doubles: the half spectrum
     double *V;                     //!< N doubles: the reordered reals
@@ -385,7 +385,7 @@ static struct vfft_plan_s *_dst_child(const vfft_cfg_t *cfg, struct vfft_wisdom_
 }
 
 /*! Creates the plan of a VFFT_DST2 or VFFT_DST3 request: 1D, one transform. est = 1
- *  (VFFT_FLAG_ESTIMATE): the two real transforms are planned by formulas, nothing is
+ *  (the estimate): the two real transforms are planned by formulas, nothing is
  *  measured, and W is not used. est = 0: each is a child plan on the row of the DST in W.
  *  Returns NULL, with a warning, when the request is refused. */
 static vfft_plan _vfft_create_dst_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, int est)

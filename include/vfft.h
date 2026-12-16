@@ -15,11 +15,13 @@
  *
  * A cell is served natively or refused: vfft_create() returns NULL and
  * vfft_error() says why. Nothing converts a layout, reorders a spectrum or
- * falls back silently. A create that misses wisdom measures the cell's
- * candidates and saves the winner before it returns (VFFT_FLAG_ESTIMATE
- * plans from formulas instead and measures nothing); execute is pure (no
- * allocation, no measurement, no decision). Which transforms are served: the
- * User Guide, how-to-use/VectorFFT-Guide.html, chapters 6 to 8 and 18.
+ * falls back silently. A create plans by formulas and measures nothing (the
+ * estimate), unless VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE asks for the
+ * measuring planner, which also plans every SPLIT request: such a create
+ * serves the cell from wisdom, or measures its candidates and saves the winner
+ * before it returns. execute is pure (no allocation, no measurement, no
+ * decision). Which transforms are served: the User Guide,
+ * how-to-use/VectorFFT-Guide.html, chapters 6 to 8 and 18.
  */
 #ifndef VFFT_H
 #define VFFT_H
@@ -168,12 +170,14 @@ extern "C"
   /** @brief vfft_config_t.flags: the planner's policy and the plan's permissions. */
   enum
   {
-    VFFT_FLAG_PATIENT = 1u << 0,       /**< names the default: a create without
-                                            VFFT_FLAG_ESTIMATE plans PATIENT (wisdom, and the
-                                            wide sweep on a wisdom miss) */
+    VFFT_FLAG_PATIENT = 1u << 0,       /**< plan by measuring: the winner from wisdom, or on a
+                                            wisdom miss the wide sweep, whose winner is saved.
+                                            The SPLIT layout and vfftf_create() plan this way
+                                            without the flag too */
     VFFT_FLAG_EXHAUSTIVE = 1u << 1,    /**< not served: vfft_create() refuses it */
-    VFFT_FLAG_RECALIBRATE = 1u << 2,   /**< measure this cell again, even on a wisdom hit or
-                                            after this process measured it, and save the winner */
+    VFFT_FLAG_RECALIBRATE = 1u << 2,   /**< plan by measuring, and measure this cell again, even
+                                            on a wisdom hit or after this process measured it;
+                                            the winner is saved */
     VFFT_FLAG_DESTROY_INPUT = 1u << 3, /**< an out-of-place plan may overwrite its input
                                             (a VFFT_C2R plan's default) */
     VFFT_FLAG_OWN_PITCH = 1u << 4,     /**< the plan may choose its row pitch (an in-place
@@ -183,24 +187,18 @@ extern "C"
                                             (a create that opens a wisdom store or measures
                                             prints its [wisdom2] and [measure] lines whatever
                                             the flags: the User Guide, Section 11.4) */
-    VFFT_FLAG_ESTIMATE = 1u << 6       /**< plan by formulas from the lengths, the thread
-                                            and batch count, and this machine's caches and
-                                            vector width: nothing is measured at create,
-                                            no wisdom is read or written, and wisdom_dir is
-                                            not opened. INTERLEAVED, any nthreads, either
-                                            placement. VFFT_C2C: 1D in any order, rank 2
-                                            to 7 in natural order. VFFT_R2C and VFFT_C2R:
-                                            rank 1 to 7 in natural order (at rank 2 and
-                                            3 not with VFFT_FLAG_OWN_PITCH). One transform
-                                            or a batch of them (howmany > 1), contiguous or
-                                            lane-major. VFFT_DCT1 to VFFT_DCT4 and VFFT_DST1
-                                            to VFFT_DST4: the real transforms inside them
-                                            planned this way.
-                                            vfft_create() refuses the flag on any
-                                            other request, with VFFT_FLAG_PATIENT or
-                                            VFFT_FLAG_RECALIBRATE, and while an environment
-                                            variable that steers a plan (VFFT_IL2D_WL, ...)
-                                            is set */,
+    VFFT_FLAG_ESTIMATE = 1u << 6       /**< names the default of vfft_create() for every request
+                                            but a SPLIT one: plan by formulas from the lengths,
+                                            the thread and batch count, and this machine's
+                                            caches and vector width. Nothing is measured at
+                                            create, no wisdom is read or written, and wisdom_dir
+                                            is not opened. It plans every transform that the
+                                            INTERLEAVED layout serves, and VFFT_DCT1 to
+                                            VFFT_DCT4 and VFFT_DST1 to VFFT_DST4 through the
+                                            transforms inside them. The environment variables
+                                            that steer a plan (VFFT_IL2D_WL, ...) are not read.
+                                            vfft_create() refuses the flag on a SPLIT request,
+                                            and with VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE */,
     VFFT_FLAG_PRESERVE_INPUT = 1u << 7 /**< an out-of-place VFFT_C2R plan keeps its input,
                                             which it otherwise may overwrite; the other
                                             transforms keep theirs anyway, and in place the
@@ -214,14 +212,13 @@ extern "C"
    * @brief The data contract vfft_create() commits to.
    *
    * A zeroed struct with n[0] set is one 1D C2C transform of n[0] points,
-   * interleaved, out of place, natural order, one thread, served from the
-   * library's wisdom store.
+   * interleaved, out of place, natural order, one thread, planned by formulas.
    */
   typedef struct
   {
     vfft_transform_t transform;
-    int rank;                   /**< 0 or 1 = 1D; 2 to 7 (VFFT_C2C: every rank; the real
-                                     transforms: ranks 1 to 3) */
+    int rank;                   /**< 0 or 1 = 1D; 2 to 7 (VFFT_R2C and VFFT_C2R: out of
+                                     place from rank 4 up; real-to-real: 1D only) */
     int n[7];                   /**< the extents; the last axis is contiguous */
     size_t howmany;             /**< the batch count K; 0 or 1 = one transform */
     vfft_layout_t layout;
@@ -230,10 +227,10 @@ extern "C"
     vfft_batch_t batch;
     int nthreads;               /**< the threads the plan runs on, the caller's included;
                                      0 or 1 = one. Every threaded decision is made at
-                                     this count (measured, or by formulas under
-                                     VFFT_FLAG_ESTIMATE). */
+                                     this count, by formulas or by measuring. */
     unsigned flags;             /**< VFFT_FLAG_* */
-    const char *wisdom_dir;     /**< a wisdom store directory; NULL = the library's own: the
+    const char *wisdom_dir;     /**< the measuring planner's store (the estimate opens none):
+                                     a wisdom store directory; NULL = the library's own: the
                                      directory VFFT_WISDOM_DIR names, else this CPU's folder
                                      in the library's wisdom folder (a shared library looks
                                      for a folder named wisdom beside its own file first,
@@ -251,11 +248,12 @@ extern "C"
   /**
    * @brief Commit a configuration to one plan.
    *
-   * Validates the contract, serves the cell's verdict from wisdom or measures
-   * its candidates on a miss (seconds at a small cell, minutes at the
-   * largest) and saves the winner (VFFT_FLAG_ESTIMATE: planned from formulas
-   * instead, nothing measured or saved), then builds the plan: kernels, tables,
-   * scratch and threads are bound here. The plan owns what it allocated.
+   * Validates the contract and plans the cell, then builds the plan: kernels,
+   * tables, scratch and threads are bound here. The cell is planned by formulas,
+   * with nothing measured or saved; with VFFT_FLAG_PATIENT or
+   * VFFT_FLAG_RECALIBRATE, and for a SPLIT request, it is served from wisdom, or
+   * its candidates are measured on a miss (seconds at a small cell, minutes at
+   * the largest) and the winner is saved. The plan owns what it allocated.
    * Creates take turns on one lock and may run beside executes. A create
    * leaves flush-to-zero and denormals-are-zero enabled on the calling thread,
    * the mode every kernel runs in.

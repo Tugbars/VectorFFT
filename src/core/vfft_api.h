@@ -34,18 +34,17 @@
  *   - Two planners: the estimate (il/estimate/) plans by formulas, measures nothing and
  *     opens no wisdom store; the measuring planner (vfft.c) serves a stored choice or
  *     measures. Which one plans a request is decided once, on this configuration, by
- *     _vfft_api_estimates: the estimate plans every interleaved C2C, R2C and C2R request,
- *     and the measuring planner the real-to-real transforms (the DHT among them, which
- *     neither planner serves), the split layout and the float library. VFFT_FLAG_PATIENT
- *     and VFFT_FLAG_RECALIBRATE select the measuring planner; VFFT_FLAG_ESTIMATE selects
- *     the estimate, which then also plans DCT-I to DCT-IV and DST-I to DST-IV.
- *     VFFT_FLAG_ESTIMATE beside either of the other two is refused, and so is
- *     VFFT_FLAG_EXHAUSTIVE. A request that the estimate refuses is never planned by
- *     measuring in its place. The estimate's own refusals start with EST_WARN_PREFIX,
- *     whether the estimate was named or taken by default; a check that it shares with the
- *     measuring planner (the thread count, the wisdom_dir name, the creates of the DCT and
- *     the DST) keeps the text of that check. The environment variables that select a
- *     choice of a plan (VFFT_IL2D_WL, ...) steer the measuring planner only: an estimate
+ *     _vfft_api_estimates: the estimate plans every interleaved C2C, R2C and C2R request
+ *     and DCT-I to DCT-IV and DST-I to DST-IV, and the measuring planner the split layout
+ *     and the float library (and it refuses the DHT, which neither planner serves).
+ *     VFFT_FLAG_PATIENT and VFFT_FLAG_RECALIBRATE select the measuring planner;
+ *     VFFT_FLAG_ESTIMATE selects the estimate. VFFT_FLAG_ESTIMATE beside either of the other
+ *     two is refused, and so is VFFT_FLAG_EXHAUSTIVE. A request that the estimate refuses is
+ *     never planned by measuring in its place. The estimate's own refusals start with
+ *     EST_WARN_PREFIX, whether the estimate was named or taken by default; a check that it
+ *     shares with the measuring planner (the thread count, the wisdom_dir name, the creates of
+ *     the DCT and the DST) keeps the text of that check. The environment variables that select
+ *     a choice of a plan (VFFT_IL2D_WL, ...) steer the measuring planner only: an estimate
  *     create reads none of them (common/support/replay.h).
  *   - Scrambled order is served where vfft_policy_scr_ok says (il/planning/policy_il.h),
  *     whichever way the request is planned. The estimate plans a request of rank 2 or 3 that
@@ -203,6 +202,8 @@ static int _vfft_api_estimates(const vfft_config_t *p)
         return 1;
     if (p->flags & (VFFT_FLAG_PATIENT | VFFT_FLAG_RECALIBRATE))
         return 0;
+    if (_VFFT_IS_R2R_SERVED(p->transform)) //! it takes no layout, so the field is not read
+        return 1;
     return (p->transform == VFFT_C2C || p->transform == VFFT_R2C || p->transform == VFFT_C2R) &&
            p->layout == VFFT_LAYOUT_INTERLEAVED;
 #endif
@@ -317,11 +318,11 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     }
     /* What the estimate plans: C2C, R2C and C2R at ranks 1 to 7 and the eight real-to-real
      * transforms, interleaved. Any other request that goes to the estimate is refused here;
-     * it is never planned by measuring in its place. The transform, rank and layout tests
-     * below fire only where the flag is named: a request without it goes to the estimate
-     * only when it is an interleaved C2C, R2C or C2R. The order is checked where the
-     * estimate plans (_vfft_create_estimate), by the rule that the measuring create reads
-     * too. */
+     * it is never planned by measuring in its place. The transform and layout tests below
+     * fire only where the flag is named: a request without it goes to the estimate only when
+     * it is one of those. The layout field of a real-to-real transform is not read, and its
+     * create refuses a rank above 1. The order is checked where the estimate plans
+     * (_vfft_create_estimate), by the rule that the measuring create reads too. */
     est = _vfft_api_estimates(p);
     if (est)
     {
@@ -332,13 +333,7 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
                        "to VFFT_DST4 only, not VFFT_%s", _vfft_tname(p->transform));
             return 0;
         }
-        if (p->rank > 3 && p->transform != VFFT_C2C && p->transform != VFFT_R2C && p->transform != VFFT_C2R)
-        {
-            _vfft_warn(EST_WARN_PREFIX "it plans ranks 1 to 3, and VFFT_C2C, VFFT_R2C and VFFT_C2R at ranks 4 to 7, "
-                       "not rank %d VFFT_%s", p->rank, _vfft_tname(p->transform));
-            return 0;
-        }
-        if (p->layout != VFFT_LAYOUT_INTERLEAVED)
+        if (p->layout != VFFT_LAYOUT_INTERLEAVED && !_VFFT_IS_R2R_SERVED(p->transform))
         {
             _vfft_warn(EST_WARN_PREFIX "it plans the INTERLEAVED layout only, not SPLIT (without VFFT_FLAG_ESTIMATE "
                        "a SPLIT request goes to the measuring planner)");

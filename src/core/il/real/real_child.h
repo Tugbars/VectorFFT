@@ -15,8 +15,8 @@
  * real-to-real transform, the two passes with the candidate between them, and the fastest
  * whole transform wins. A real-to-real create never reads or writes an R2C or a C2R row.
  *
- * Under VFFT_FLAG_ESTIMATE the transform is planned by formulas: nothing is measured, and no
- * store is read or written.
+ * That is the measuring planner. Under the estimate (vfft_api.h) the transform is planned by
+ * formulas: nothing is measured, and no store is read or written.
  */
 #ifndef VFFT_IL_REAL_CHILD_H
 #define VFFT_IL_REAL_CHILD_H

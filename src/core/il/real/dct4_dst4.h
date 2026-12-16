@@ -83,9 +83,9 @@
  * transform (il/real/real_child.h, il/real/real_role.h): every candidate is timed as one
  * whole transform, the passes with the candidate between them. The C2C of an even N races on
  * its private store as any 1D complex child plan does, like the row plan of a 2D plan. The
- * plan is the same for both placements, so one row is used for both. Under
- * VFFT_FLAG_ESTIMATE the inner transform is planned by formulas: nothing is measured, and no
- * store is read or written.
+ * plan is the same for both placements, so one row is used for both. That is the measuring
+ * planner. Under the estimate (vfft_api.h) the inner transform is planned by formulas: nothing
+ * is measured, and no store is read or written.
  *
  * vfft.c includes it after il/real/real_create_il.h, and before vfft_create.
  */
@@ -108,7 +108,7 @@ typedef struct vfft_type4_s
     /*! The inner transform, out of place: the C2C of N/2 at an even N, the R2C of N at an odd
      *  N. NULL at N = 1 and at N = 2. */
     struct vfft_plan_s *fft;
-    /*! Its private store, which is never saved. NULL under VFFT_FLAG_ESTIMATE, and where there
+    /*! Its private store, which is never saved. NULL under the estimate, and where there
      *  is no inner transform. */
     struct vfft_wisdom_s *S;
     double *W;       //!< N + 2 doubles: the output of the inner transform
@@ -441,7 +441,7 @@ static struct vfft_plan_s *_t4_c2c_child(const vfft_cfg_t *cfg, struct vfft_wisd
 }
 
 /*! Creates the plan of a VFFT_DCT4 or VFFT_DST4 request: 1D, one transform. est = 1
- *  (VFFT_FLAG_ESTIMATE): the inner transform is planned by formulas, nothing is measured,
+ *  (the estimate): the inner transform is planned by formulas, nothing is measured,
  *  and W is not used. est = 0: it is a child plan on the row of the transform in W. Returns
  *  NULL, with a warning, when the request is refused. */
 static vfft_plan _vfft_create_type4_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, int est)
