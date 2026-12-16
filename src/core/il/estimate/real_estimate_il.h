@@ -1113,7 +1113,7 @@ static inline int est__preflight_real(const est_real_recipe_t *rc, const est_req
                 return est_refuse(why, whylen, "zr2c four-step child at %d is outside the band", N / 2);
             if (ch->k1_il_route == VFFT_K1_IL_PRIME &&
                 (!vfft_policy_prime_cell(N / 2) || (ch->prime.method == 1 && !vfft_policy_is_prime(N / 2)) ||
-                 !vfft_k1fs_band_t(n1 * n2, 1) || !est__prime_inner_len_ok(N / 2, ch->prime.method, (long)n1 * n2)))
+                 !vfft_k1fs_inner_band(n1 * n2) || !est__prime_inner_len_ok(N / 2, ch->prime.method, (long)n1 * n2)))
                 return est_refuse(why, whylen, "zr2c prime child at %d: its four-step inner %dx%d is not a %s inner of a "
                                   "prime cell (il_prime.h:249, 299-318)", N / 2, n1, n2,
                                   ch->prime.method == 1 ? "Rader" : "Bluestein");

@@ -144,6 +144,10 @@ version can change how a function behaves, so compile your program again with ea
   length is a prime that Rader's method serves, with few columns per thread, such as
   1,987 x 10, 2,503 x 4 or 7,027 x 8, or at some larger primes, such as 28,687, with any number
   of columns: the columns now run through the 1D plan of their length, one after the other.
+- With `VFFT_FLAG_ESTIMATE`, on one thread or several: 1D complex transforms (C2C) of some
+  prime lengths between 8,388,608 and 16,777,216 points, such as 13,191,323 or 16,222,483, and
+  1D real transforms (R2C, C2R) of twice such a length. They now run through Bluestein's method,
+  which could not reach them before.
 
 ### Changed: adjust your program
 
@@ -223,7 +227,7 @@ version can change how a function behaves, so compile your program again with ea
   transforms (R2C, C2R) whose second extent is computed with Bluestein's method, such as
   25 x 19,963 x 2 on 8 threads. They are now planned without timing anything.
 - With `VFFT_FLAG_ESTIMATE`, `vfft_create()` refused 1D complex transforms of prime lengths
-  above 8,388,608 points that Bluestein's method cannot reach, such as 10,429,337 or
+  above 8,388,608 points that Bluestein's method could not reach, such as 10,429,337 or
   16,777,421, and some real transforms of more than 16,777,216 points, such as 16,777,804,
   which the measuring planner served. They are now planned. Plans that run a step of Rader's
   method on several threads now keep its work memory only for the threads that run it.
@@ -264,6 +268,10 @@ version can change how a function behaves, so compile your program again with ea
   than it had CPUs, which made it many times slower. `cores` now counts the performance cores
   that the process may use. A limit on CPU time, such as that of `docker run --cpus`, does not
   change it.
+- `vfft_create()` refused many 1D complex transforms (C2C) of lengths between 8,388,608 and
+  16,777,216 points with a prime factor above 47, such as the prime 9,522,133 or the composite
+  10,601,330, and 1D real transforms (R2C, C2R) of twice such a length. They are now planned.
+  The measuring planner can take tens of minutes for one of them.
 
 ## 0.9.0 beta (2026-11-25)
 

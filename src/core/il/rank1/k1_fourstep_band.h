@@ -19,6 +19,11 @@
 /*! The last length: 2^24 = 4096 x 4096, the largest split of a power of two. The lengths
  *  that are not powers of two end there too, although their sides may be longer. */
 #define VFFT_K1FS_MAX_N 16777216
+/*! The last length of an inner transform: 2^25 = 4096 x 8192. Bluestein's method at N needs an
+ *  inner transform of at least 2N - 1 points, so this limit, twice the one above, lets it
+ *  serve every N up to VFFT_K1FS_MAX_N. The lengths between the two limits are inner
+ *  transforms only (vfft_k1fs_inner_band). */
+#define VFFT_K1FS_INNER_MAX_N 33554432
 
 /*! The sides that a split of a power of two may take. The 1D create serves each of them as a
  *  row length, and the 2D engine has a column chain for each. */
@@ -140,6 +145,16 @@ static inline int vfft_k1fs_band_t(int N, int T)
     if (N > VFFT_K1FS_MAX_N || N < VFFT_K1FS_PRIME_MIN_N || (N <= VFFT_K1FS_MIN_N && T < 2))
         return 0;
     return vfft_k1fs_prime_composite(N) && vfft_k1fs_has_prime_pair(N);
+}
+/*! Tells whether the four-step serves an inner transform of M on one thread: the lengths of
+ *  vfft_k1fs_band_t, and above VFFT_K1FS_MAX_N, up to VFFT_K1FS_INNER_MAX_N, those that have a
+ *  pair of divisors in the range of sides. Only Bluestein's method has an inner transform that
+ *  long, and its lengths have small prime factors only. */
+static inline int vfft_k1fs_inner_band(int M)
+{
+    if (M <= VFFT_K1FS_MAX_N)
+        return vfft_k1fs_band_t(M, 1);
+    return M <= VFFT_K1FS_INNER_MAX_N && !vfft_k1fs_prime_composite(M) && vfft_k1fs_has_side_pair(M);
 }
 /*! Tells whether the four-step with a prime side serves N at T threads and not on one
  *  thread: a composite with a prime factor above the chain radices that has a split, from

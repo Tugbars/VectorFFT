@@ -177,7 +177,8 @@ static int vfft_k1fs_prime_split(int N, int *n1, int *n2)
 /*!
  * @brief Lists the splits N1 x N2 of a length.
  *
- * A power of two: both sides from the list of power-of-two sides (VFFT_K1FS_SIDES). Any other
+ * A power of two: both sides from the list of power-of-two sides (VFFT_K1FS_SIDES), and
+ * 4096 x 8192 for the longest inner transform (VFFT_K1FS_INNER_MAX_N). Any other
  * length: every pair of divisors with both sides between VFFT_K1FS_SIDE_MIN and
  * VFFT_K1FS_SIDE_MAX whose column side has a chain and whose row side the 1D create serves;
  * of those, the VFFT_K1FS_MAX_SPLITS most balanced, the most balanced first. A composite
@@ -194,6 +195,12 @@ static int vfft_k1fs_prime_split(int N, int *n1, int *n2)
 static int vfft_k1fs_splits(int N, int *n1, int *n2, int max)
 {
     int i, j, n = 0;
+    if (N == VFFT_K1FS_INNER_MAX_N && max > 0)
+    {
+        n1[0] = 4096;
+        n2[0] = N / 4096;
+        return 1;
+    }
     if ((N & (N - 1)) == 0)
     {
         for (i = 0; i < VFFT_K1FS_NSIDES && n < max; i++)
@@ -226,7 +233,7 @@ static int vfft_k1fs_splits(int N, int *n1, int *n2, int max)
             rlo = VFFT_K1FS_PSIDE_MIN;
             rhi = VFFT_K1FS_PSIDE_ROW_MAX;
         }
-        else if (N < VFFT_K1FS_MIN_N || N > VFFT_K1FS_MAX_N)
+        else if (N < VFFT_K1FS_MIN_N || N > VFFT_K1FS_INNER_MAX_N)
             return 0;
         if (cap <= 0) return 0;
         for (d = lo; d <= hi; d++)
@@ -498,7 +505,8 @@ static vfft_k1fs_plan_t *vfft_k1fs_create(int N, int N1, int N2, int scr,
     vfft_cfg_t rc;
     int nst, B, na, q, a, b;
     size_t rec;
-    if (N != N1 * N2 || !vfft_k1fs_band_t(N, nthreads > 0 ? nthreads : 1) || N1 < 4 || N2 < 4) return NULL;
+    if (N != N1 * N2 || N1 < 4 || N2 < 4) return NULL;
+    if (!vfft_k1fs_band_t(N, nthreads > 0 ? nthreads : 1) && !vfft_k1fs_inner_band(N)) return NULL;
     if (!scr && form == 1 && (N2 % 16)) return NULL; //! the runs of form 1 go 16 columns at a time
     p = (vfft_k1fs_plan_t *)calloc(1, sizeof *p);
     if (!p) return NULL;

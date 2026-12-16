@@ -464,7 +464,7 @@ static vfft_plan _vfft_create_real_door(const vfft_cfg_t *cfg, struct vfft_wisdo
         return h ? _real_finish(h) : NULL;
     }
     /* An odd N that no engine takes: no one-kernel transform (up to 64), no flat chain, and
-     * the inner length of the real Bluestein, (3N-1)/2, is above VFFT_POLICY_INNER_MAX_N. */
+     * the inner length of the real Bluestein, (3N-1)/2, is above VFFT_K1FS_MAX_N. */
     if (N & 1)
     {
         _vfft_warn("vfft_create: %s odd N=%d %s: no IL real engine serves this cell (no mono "
@@ -472,7 +472,7 @@ static vfft_plan _vfft_create_real_door(const vfft_cfg_t *cfg, struct vfft_wisdo
                    "passes the %d inner ceiling); unsupported",
                    _vfft_tname(cfg->transform), N,
                    cfg->placement == VFFT_INPLACE ? "in place" : "out of place",
-                   (3L * N - 1) / 2, VFFT_POLICY_INNER_MAX_N);
+                   (3L * N - 1) / 2, VFFT_K1FS_MAX_N);
         return NULL;
     }
     //! An even N: built, or refused.

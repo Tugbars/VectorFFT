@@ -356,11 +356,11 @@ static int _ilprime_inner_from_desc(int M, _ilprime_inner_t *in, void *v)
 }
 
 /*! Gives the splits of the four-step that are candidates for an inner transform of M: those of
- *  vfft_k1fs_splits, where the four-step serves M on one thread (vfft_k1fs_band_t). Returns
- *  how many were written to n1 and n2, at most 8. */
+ *  vfft_k1fs_splits, where the four-step serves M as an inner transform
+ *  (vfft_k1fs_inner_band). Returns how many were written to n1 and n2, at most 8. */
 static int _ilprime_fs_splits(int M, int *n1, int *n2)
 {
-    return vfft_k1fs_band_t(M, 1) ? vfft_k1fs_splits(M, n1, n2, 8) : 0;
+    return vfft_k1fs_inner_band(M) ? vfft_k1fs_splits(M, n1, n2, 8) : 0;
 }
 /*!
  * @brief Tells whether Rader's method at the prime N has a split of the four-step or a flat
@@ -380,7 +380,7 @@ static int _ilprime_fs_splits(int M, int *n1, int *n2)
 static int _ilprime_rader_fs_fd_ok(int N)
 {
     int n1[8], n2[8], p;
-    if (_ilprime_fs_splits(N - 1, n1, n2) > 0)
+    if (N - 1 <= VFFT_K1FS_MAX_N && _ilprime_fs_splits(N - 1, n1, n2) > 0)
         return 1;
     p = _ilrd_chain_prime(N - 1);
     return p && p != N - 1;

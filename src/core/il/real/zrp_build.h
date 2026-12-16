@@ -273,7 +273,7 @@ static int _zrb_ok(int N)
 {
     //! The largest inner transform: the limit of the four-step.
     return (N & 1) && N > VFFT_ZRM_MAX_N && !_zrf_has_chain(N) &&
-           (3L * N - 1) / 2 <= (long)VFFT_POLICY_INNER_MAX_N;
+           (3L * N - 1) / 2 <= (long)VFFT_K1FS_MAX_N;
 }
 
 /*! Reads VFFT_ZRF. Returns 1 when it names a chain (as 9.9.5), which may be followed by "/t"

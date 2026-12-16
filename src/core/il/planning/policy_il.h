@@ -516,8 +516,8 @@ static inline int vfft_policy_il2d_rader_prime(int N1)
     return vfft_policy_rough47(r - 1) == 1 ? p : 0; //! one Rader stage inside the first, and no deeper
 }
 
-//! The largest inner transform that the prime engine can build: the limit of the four-step.
-#define VFFT_POLICY_INNER_MAX_N VFFT_K1FS_MAX_N
+//! The largest inner transform that the prime engine can build: the limit of the four-step there.
+#define VFFT_POLICY_INNER_MAX_N VFFT_K1FS_INNER_MAX_N
 /*!
  * @brief Tells whether an engine of the 1D complex create other than Rader's method reaches N.
  *
@@ -878,7 +878,7 @@ static inline const char *vfft_policy_c2c_row_refused(int N)
                    : "a non-power-of-two length above 262144 with no four-step split (no divisor pair with both sides in "
                      "64..16384, or, with a prime factor above 47, a column side of 4..16384 and a row side of at most 262144)";
     if (vfft_policy_prime_cell_unservable(N))
-        return "a composite length with a prime factor above 47 whose Bluestein inner (2N-1) passes the 16777216 inner ceiling";
+        return "a composite length with a prime factor above 47 whose Bluestein inner (2N-1) passes the 33554432 inner ceiling";
     return NULL;
 }
 

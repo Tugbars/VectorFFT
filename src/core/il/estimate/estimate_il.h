@@ -1164,14 +1164,15 @@ static inline int est_fs_col_chain(long long N1, int *c, int T) { return est_fs_
  *  most EST_FS_ROW_MAX whose column chain has no radix above EST_FS_COL_RADIX_MAX.
  *  Otherwise, and threaded: the most balanced split; on a tie the larger N1 (threaded: the
  *  smaller). T is the thread count of the child, whose key decides the column chain
- *  (est_fs_col_chain); the split is the threaded one where T > 1. Returns 0 when there is
- *  no split. */
-static inline int est_fs_split(long long N, int T, int *N1, int *N2)
+ *  (est_fs_col_chain); the split is the threaded one where T > 1. max is the last length:
+ *  VFFT_K1FS_MAX_N, or VFFT_K1FS_INNER_MAX_N for an inner transform of Bluestein's method.
+ *  Returns 0 when there is no split. */
+static inline int est__fs_split_to(long long N, int T, long long max, int *N1, int *N2)
 {
     const int threaded = T > 1;
     long long d, best = 0;
     int c[8], b1 = 0, b2 = 0, r1 = 0, r2 = 0;
-    if (N < VFFT_K1FS_MIN_N || N > VFFT_K1FS_MAX_N) return 0;
+    if (N < VFFT_K1FS_MIN_N || N > max) return 0;
     if (est_is_pow2(N))
     {
         if (N < (1LL << 19)) return 0;
@@ -1218,6 +1219,11 @@ static inline int est_fs_split(long long N, int T, int *N1, int *N2)
 static inline int est__bands_even(long long nb, int T)
 {
     return T < 2 || 8 * nb >= 7 * T * ((nb + T - 1) / T);
+}
+//! The same for a transform of its own, or an inner one of Rader's method.
+static inline int est_fs_split(long long N, int T, int *N1, int *N2)
+{
+    return est__fs_split_to(N, T, VFFT_K1FS_MAX_N, N1, N2);
 }
 /*! fs_wl, the band width: the widest span w < N1 of a column stage with 16 w N2 <= L2 whose
  *  N1 / w bands share out evenly over T threads (est__bands_even). It is
@@ -1498,7 +1504,7 @@ static inline int est_inner_fs(const est_machine_t *m, long long M, est_inner_t 
         est_inner_set(in, "fs", c, 2, 0, 0);
         return 1;
     }
-    if (!vfft_k1fs_band((int)M) || !est_fs_split(M, 1, &c[0], &c[1])) return 0;
+    if (!vfft_k1fs_inner_band((int)M) || !est__fs_split_to(M, 1, VFFT_K1FS_INNER_MAX_N, &c[0], &c[1])) return 0;
     if (est_fs_child(m, c[0], c[1], 1, fs, cap, why, whylen) != 0) return -1;
     est_inner_set(in, "fs", c, 2, 0, 0);
     return 1;
@@ -1526,8 +1532,8 @@ static inline int est_inner_ztt(const est_machine_t *m, long long M, est_inner_t
  *  the inner kind fd, in natural order (_ilprime_inner_from_desc in il/rank1/k1_commit.h);
  *  its Rader stage chooses its own inner chain.
  *
- *  Rader's method reaches the four-step and the flat chain here only at N > 2^23, where
- *  Bluestein's inner would pass its limit (est_prime_route), so M is far past the L3. The
+ *  Rader's method reaches the four-step here only at N > 2^23, and the flat chain only past
+ *  the reach of Bluestein's method (est_prime_route), so M is far past the L3. The
  *  four-step comes first by rule, and no measurement of the two inner plans has set that
  *  order yet: the four-step crosses memory a fixed few times, with its columns and rows in
  *  the cache, where the flat chain crosses it once for each stage and its Rader stage runs a
@@ -1619,9 +1625,12 @@ static inline int est_inner_fs_child_t(const est_machine_t *m, const char *shape
  *  without a race, for an N above the limit of ZTURN-T with small prime factors only and no
  *  split of the four-step (il/rank1/c2c_oop_create_il.h). Rader's method is taken when N is
  *  prime and one of these holds: N - 1 is a length of ZTURN-T in this build; the largest
- *  prime factor of N - 1 is at most 23, N <= L1d / 16, and N - 1 has an inner plan; or the
- *  M of Bluestein's method would exceed the limit of the inner plans (N > 2^23), and N - 1
- *  has a split of the four-step or a flat chain with a Rader stage (_ilrd_chain_prime).
+ *  prime factor of N - 1 is at most 23, N <= L1d / 16, and N - 1 has an inner plan; N > 2^23,
+ *  and N - 1 has a split of the four-step, half the length that Bluestein's method would
+ *  need; or the M of Bluestein's method would exceed the limit of the inner plans (N > 2^24),
+ *  and N - 1 has a flat chain with a Rader stage (_ilrd_chain_prime). Within the reach of
+ *  Bluestein's method that flat chain is several times slower: it passes over all of N - 1 at
+ *  every stage, and its Rader stage has a prime of up to millions of points.
  *  Otherwise Bluestein's method is taken, and refused when its M exceeds that limit: every
  *  M of Bluestein's method is at least 2N - 1. The row of the engine says il_route=prime
  *  il_kv=0; the row of the method holds the inner plan, which records no kernel forms. At
@@ -1638,10 +1647,11 @@ static inline int est_prime_route(const est_machine_t *m, long long N, int T, es
         const long long Mr = N - 1;
         if (est_ztt_len(Mr)) rader = 1;
         else if (est_lpf(Mr) <= 23 && N <= m->l1d / 16 && est_rader_inner_exists(Mr)) rader = 1;
-        else if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N &&
-                 (est_fs_split(Mr, 1, &n1, &n2) || (vfft_k1fs_prime_composite((int)Mr) && vfft_k1fs_band_t((int)Mr, 1)) ||
-                  _ilrd_chain_prime((int)Mr)))
-            rader = 1; //! a long N - 1 splits, with a prime side or not, or holds a Rader stage
+        else if (2 * N - 1 > VFFT_K1FS_MAX_N &&
+                 (est_fs_split(Mr, 1, &n1, &n2) || (vfft_k1fs_prime_composite((int)Mr) && vfft_k1fs_band_t((int)Mr, 1))))
+            rader = 1; //! a long N - 1 that splits, with a prime side or not
+        else if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N && _ilrd_chain_prime((int)Mr))
+            rader = 1; //! past Bluestein's method: an N - 1 that holds a Rader stage
     }
     if (!rader && 2 * N - 1 > VFFT_POLICY_INNER_MAX_N)
         return est_refuse(why, whylen, "N = %lld %s; Bluestein's inner (at least 2N - 1 = %lld) passes %d", N,
@@ -1739,8 +1749,8 @@ static inline int est__child_flat(long long n)
  *  plans that child through the planner of one transform (_zr2c_kid_race in
  *  il/real/zr2c_build.h), whose list of engines (vfft_policy_pool) has no limit of length and
  *  no test of vfft_policy_prime_cell_unservable; those two belong to the race of a complex
- *  request (vfft_policy_races). So where a complex request has no engine for one of those two
- *  reasons, the child still has the flat chain where that list holds it (est__child_flat):
+ *  request (vfft_policy_races). So above half of VFFT_K1FS_MAX_N the child of a length that
+ *  does not split has the flat chain where that list holds it (est__child_flat):
  *  with the Rader stage of its prime factor above the radices first (est_rader_flat_chain in
  *  any form), or of the radices alone. A power of two above 2^24 has no engine in the list. */
 static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip, int T, int tt, int child,
@@ -1748,9 +1758,9 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
 {
     int c[64], k, tw = 0, R1, R2, c3[3];
     memset(o, 0, sizeof *o);
-    /* 1. The reach of the engines. Above 2^24 the four-step, the race and every inner plan of
-     * the prime engine end (il/rank1/k1_fourstep_band.h, vfft_policy_races,
-     * VFFT_POLICY_INNER_MAX_N): a complex request is served there by the prime engine alone,
+    /* 1. The reach of the engines. Above 2^24 the four-step, the race and Bluestein's method
+     * end (il/rank1/k1_fourstep_band.h, vfft_policy_races; VFFT_POLICY_INNER_MAX_N is the
+     * limit of the inner transform, twice as long): a complex request is served there by the prime engine alone,
      * at a prime N, which the create builds without a race (il/rank1/c2c_oop_create_il.h). */
     if (N < 2 || (N > VFFT_K1FS_MAX_N && !child && !vfft_policy_is_prime((int)N)))
         return est_refuse(why, whylen, "N = %lld is outside 2..%d and is not prime", N, VFFT_K1FS_MAX_N);
@@ -1819,8 +1829,8 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
          * A split whose child cannot be written leaves the prime engine on the whole length,
          * which is the next test. Above half of VFFT_POLICY_INNER_MAX_N that engine has no
          * Bluestein inner: for a transform of its own the four-step is then the only engine
-         * of the length, and its reason is the reason of the refusal. The child of zr2c still
-         * has the flat chain there (est__child_flat, below). */
+         * of the length, and its reason is the reason of the refusal. The child of zr2c
+         * takes the flat chain from half of VFFT_K1FS_MAX_N on (est__child_flat, below). */
         if (N > VFFT_K1FS_MIN_N && vfft_k1fs_prime_composite((int)N) && vfft_k1fs_band_t((int)N, scr ? 1 : T))
         {
             if (est_fs_route_prime(m, N, T, o, why, whylen) == 0)
@@ -1828,10 +1838,11 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
             if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N && !child)
                 return -1;
         }
+        if (2 * N - 1 > VFFT_K1FS_MAX_N && child && !scr && !vfft_policy_is_prime((int)N) && est__child_flat(N) &&
+            (k = est_rader_flat_chain(N, c, 0)) > 0)
+            goto flat_chain;
         if (vfft_policy_prime_cell_unservable((int)N))
         {
-            if (child && !scr && est__child_flat(N) && (k = est_rader_flat_chain(N, c, 0)) > 0)
-                goto flat_chain;
             return est_refuse(why, whylen, "N = %lld has a prime factor above %d and is not prime: its Bluestein "
                               "inner (2N - 1) passes %d", N, VFFT_POLICY_CHAIN_MAX_PRIME, VFFT_POLICY_INNER_MAX_N);
         }
@@ -1880,8 +1891,8 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
         if (vfft_k1fs_band((int)N) && est_fs_split(N, 1, &R1, &R2))
             return est_fs_route(m, N, scr, T, o, why, whylen);
         /* The Bluestein that the create builds without a race (il/rank1/c2c_oop_create_il.h).
-         * Past the limit of its inner plans, the child of zr2c still has the flat chain. */
-        if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N && child && !scr && est__child_flat(N) && (k = est_flat_chain(N, c)) > 0)
+         * Above half of VFFT_K1FS_MAX_N, the child of zr2c has the flat chain. */
+        if (2 * N - 1 > VFFT_K1FS_MAX_N && child && !scr && est__child_flat(N) && (k = est_flat_chain(N, c)) > 0)
             goto flat_chain;
         if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N)
             return est_refuse(why, whylen, "N = %lld has no four-step split (no divisor pair with both sides in "

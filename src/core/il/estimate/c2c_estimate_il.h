@@ -433,7 +433,7 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
         //! A four-step inner plan is a nested create: its range, its length, its child.
         if (d.kind == 4)
         {
-            if (!est__split_of(rc->prime.in_shape, &n1, &n2) || !vfft_k1fs_band_t(n1 * n2, 1))
+            if (!est__split_of(rc->prime.in_shape, &n1, &n2) || !vfft_k1fs_inner_band(n1 * n2))
                 return est_refuse(why, whylen, "the four-step inner %s is outside the band", rc->prime.in_shape);
             if (!est__prime_inner_len_ok(N, rc->prime.method, (long)n1 * n2))
                 return est_refuse(why, whylen, "the four-step inner %dx%d is not a %s length at N = %d", n1, n2,
