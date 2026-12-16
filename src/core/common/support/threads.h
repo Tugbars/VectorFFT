@@ -44,7 +44,7 @@
 
 #include <stdlib.h>
 #include <immintrin.h> // _mm_pause
-#include "cpu_cache.h" // vfft_cpu_smt: the stride between the cores is read from the CPU
+#include "cpu_cache.h" // vfft_cpu_smt: the logical CPUs of a core, as the CPU reports them
 
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
@@ -54,7 +54,7 @@
 #  include <unistd.h>
 #  include <time.h>
 #endif
-#include "sibling_guard.h" // the guards on the sibling CPUs of the pool's cores
+#include "sibling_guard.h" // the guards on the sibling CPUs of the pool's cores, the CPUs of the process, the cores
 
 #define THREAD_POOL_MAX_DISPATCH 64 //!< the most threads in one hand-out, and the number of worker slots
 
@@ -374,20 +374,23 @@ static int _thread_pool_ncpu(void) {
     return 1;
 #endif
 }
-/*! Where the threads are pinned. The places are the logical CPUs 0, stride, 2 x stride and so
- *  on: one for each physical core. One place is the caller's, and worker i takes the i-th of
- *  the others. The place of the caller is fixed when the pool first starts and never moves. It
- *  is the core that the calling thread is pinned to, when its affinity is one logical CPU (a
- *  program that pins its own thread keeps it there); else it is place 0. A caller that shared
- *  its core with a worker would run threaded plans several times slower than serial ones.
+/*! Where the threads are pinned. The places are logical CPUs that this process may use, one
+ *  for each thread. The first ones are on different physical cores, because two threads on the
+ *  two logical CPUs of one core run about half as fast; the places after them are the other
+ *  logical CPUs of those cores. The first place is the caller's, and worker i takes the place
+ *  i + 1. They are fixed when the pool first starts and never move.
  *
- *  The stride is the number of logical CPUs of a physical core, as the CPU reports it, so
- *  that the workers land on different physical cores: two threads on the two logical CPUs of
- *  one core run about half as fast. A width that is not known counts as 2, and the
- *  environment variable VFFT_PIN_STRIDE overrides it. A worker whose place is past the last
- *  logical CPU runs without a pin. */
-static int _thread_pool_reserved_slot = -1; //!< the place of the caller, fixed when the pool first grows
-static int _thread_pool_reserved_cpu = -1;  //!< its first logical CPU; -1 while no worker runs
+ *  The caller's place is the logical CPU that the calling thread is pinned to, when its
+ *  affinity is one CPU (a program that pins its own thread keeps it there). A caller that
+ *  shared its core with a worker would run threaded plans several times slower than serial
+ *  ones.
+ *
+ *  A worker past the last place runs without a pin. Every CPU that the process may use then
+ *  has a thread of the pool on it, so that worker waits for its turn on one of them, and each
+ *  hand-out waits for that worker. */
+static int _thread_pool_places[THREAD_POOL_MAX_DISPATCH]; //!< the logical CPU of each place
+static int _thread_pool_nplaces = 0;                      //!< the places that there are
+static int _thread_pool_reserved_cpu = -1;                //!< the caller's place; -1 while no worker runs
 
 //! The logical CPU of the calling thread when its affinity is one CPU; else -1.
 static int _thread_pool_caller_pinned_cpu(void) {
@@ -421,16 +424,70 @@ static int _thread_pool_caller_pinned_cpu(void) {
     return -1;
 #endif
 }
-//! The place of the caller: a thread that is pinned to one CPU keeps its core; else place 0.
-static int _thread_pool_caller_slot(int stride) {
-    const int cpu = _thread_pool_caller_pinned_cpu();
-    if (cpu < 0) return 0;
-    return stride > 0 ? cpu / stride : cpu;
+/*! Tells whether a worker may be pinned to logical CPU c: the process may use it. On Linux
+ *  the CPUs of the process are read from the affinity of one thread (_vfs_proc_set_read). One
+ *  CPU alone is what a program gives to that thread, and says nothing about the others. */
+static int _thread_pool_may_use(int c) {
+#if defined(__linux__)
+    _vfs_proc_set_read();
+    if (_vfs_proc_set_state == 1 && CPU_COUNT(&_vfs_proc_set) == 1)
+        return 1;
+#endif
+    return _vfs_allowed(c);
 }
-/*! The first logical CPU of the core that the pool left to its caller; -1 while no worker has
- *  started. The measurement scope pins the measuring thread there once the pool exists
+//! The stride of the walk below: VFFT_PIN_STRIDE, else what the CPU reports, else 2.
+static int _thread_pool_pin_stride(void) {
+    const char *e = getenv("VFFT_PIN_STRIDE");
+    int s;
+    if (e) { s = atoi(e); return s < 1 ? 1 : s; }
+    s = vfft_cpu_smt();
+    return s >= 1 ? s : 2;
+}
+/*!
+ * @brief Fills the places, when the pool first starts.
+ *
+ * The walk goes over the logical CPUs twice: first it takes one CPU of each physical core,
+ * then the others. The cores are those that the system reports (common/support/
+ * cpu_topology.h), because the two CPUs of a core are neighbours on Windows, and on Linux they
+ * are often half the machine apart. Where the system reports none, or VFFT_PIN_STRIDE sets
+ * the stride by hand, each `stride` neighbours count as one core.
+ *
+ * The walk goes in steps of the stride, the number of logical CPUs of a core. The step
+ * matters for efficiency cores, which have one CPU each and share an L2 cache in groups of
+ * neighbours: every second one comes first, and so a few threads spread over more of those
+ * caches.
+ */
+static void _thread_pool_places_fill(void) {
+    const vfft_topology_t *t = vfft_topology();
+    const int stride = _thread_pool_pin_stride(), ncpu = _thread_pool_ncpu();
+    const int own = _thread_pool_caller_pinned_cpu();
+    const int known = t->ok && !getenv("VFFT_PIN_STRIDE") && ncpu <= t->ncpu && own < t->ncpu;
+    int others, first, c, i, n = 0;
+    if (own >= 0)
+        _thread_pool_places[n++] = own;
+    for (others = 0; others < 2; others++)
+        for (first = 0; first < stride; first++)
+            for (c = first; c < ncpu && n < THREAD_POOL_MAX_DISPATCH; c += stride) {
+                for (i = 0; i < n; i++) { //! stops at a place on this CPU and, in the first walk, on its core
+                    const int p = _thread_pool_places[i];
+                    if (p == c || (!others && (known ? t->core[p] == t->core[c] : p / stride == c / stride)))
+                        break;
+                }
+                if (i == n && _thread_pool_may_use(c))
+                    _thread_pool_places[n++] = c;
+            }
+    _thread_pool_nplaces = n;
+}
+/*! The logical CPU that the pool left to its caller; -1 while no worker has started. The
+ *  measurement scope pins the measuring thread there once the pool exists
  *  (common/support/race_scope.h), so that a race never shares a core with a worker. */
 static inline int thread_pool_caller_cpu(void) { return _thread_pool_reserved_cpu; }
+//! Tells whether a worker is pinned to logical CPU c.
+static inline int thread_pool_worker_on(int c) {
+    for (int i = 0; i < _thread_pool_nworkers; i++)
+        if (_thread_pool_slots[i].core_id == c) return 1;
+    return 0;
+}
 
 /*!
  * @brief Marks the calling thread at the start of an execute of a threaded plan, so that its
@@ -523,27 +580,17 @@ static inline void thread_pool_caller_release(thread_pool_pin_t *p)
     }
     p->state = 0;
 }
-//! The stride between the places: VFFT_PIN_STRIDE, else what the CPU reports, else 2.
-static int _thread_pool_pin_stride(void) {
-    const char *e = getenv("VFFT_PIN_STRIDE");
-    int s;
-    if (e) { s = atoi(e); return s < 1 ? 1 : s; }
-    s = vfft_cpu_smt();
-    return s >= 1 ? s : 2;
-}
 
 //! Starts worker i. The caller holds the lock.
-static void _thread_pool_start(int i, int stride, int ncpu, int reserved) {
+static void _thread_pool_start(int i) {
     _thread_pool_worker_t *w = &_thread_pool_slots[i];
-    const int slot = (i < reserved) ? i : i + 1; //! the i-th place that is not the caller's
-    const int cid = slot * stride;               //! one physical core for each worker: the sibling CPUs are skipped
-    w->done = 1;                                 //! no work yet
+    w->done = 1; //! no work yet
     w->shutdown = 0;
     w->parked = 0;
     w->func = NULL;
     w->arg = NULL;
     w->index = i;
-    w->core_id = (cid < ncpu) ? cid : -1; //! past the last logical CPU: no pin
+    w->core_id = i + 1 < _thread_pool_nplaces ? _thread_pool_places[i + 1] : -1; //! past the last place: no pin
     //! Its guards are set by thread_pool_ensure, once all the new workers have their places.
     w->guard[0] = w->guard[1] = -1;
     _vfft_guard_bar(w->core_id);          //! no guard may share the CPU of a worker
@@ -579,7 +626,7 @@ static void _thread_pool_destroy(void) {
      * scope. */
     _vfft_guard_pool_drop();
     _thread_pool_nworkers = 0;
-    _thread_pool_reserved_slot = _thread_pool_reserved_cpu = -1; //! a new pool reads the place of its caller again
+    _thread_pool_reserved_cpu = -1; //! a new pool reads the places again
 }
 
 //! Sets how many workers are needed: those of the largest count with a live plan.
@@ -599,15 +646,14 @@ static void thread_pool_ensure(int n) {
         return; //! the common case: no lock
     _thread_pool_lock();
     if (n - 1 > _thread_pool_nworkers) {
-        const int stride = _thread_pool_pin_stride(), ncpu = _thread_pool_ncpu();
-        const int first = (_thread_pool_reserved_slot < 0);
+        const int first = (_thread_pool_nworkers == 0);
         unsigned long long busy = 0; //! the CPUs that the threads of the pool use: no guard goes there
         if (first) {                 //! the first growth fixes the places for the life of the pool
-            _thread_pool_reserved_slot = _thread_pool_caller_slot(stride);
-            _thread_pool_reserved_cpu = _thread_pool_reserved_slot * stride;
+            _thread_pool_places_fill();
+            _thread_pool_reserved_cpu = _thread_pool_nplaces ? _thread_pool_places[0] : -1;
         }
         for (int i = _thread_pool_nworkers; i < n - 1; i++)
-            _thread_pool_start(i, stride, ncpu, _thread_pool_reserved_slot);
+            _thread_pool_start(i);
         /* The guards (common/support/sibling_guard.h): the sibling CPU of the core of each new
          * worker, held while that worker is awake; and at the first growth the sibling CPU of
          * the caller's core, held while worker 0 is awake. */
@@ -620,7 +666,7 @@ static void thread_pool_ensure(int n) {
             if (_thread_pool_slots[i].core_id >= 0)
                 _thread_pool_slots[i].guard[0] = _vfft_guard_pool_add(_thread_pool_slots[i].core_id,
                                                                       &_thread_pool_slots[i].parked, busy);
-        if (first && _thread_pool_reserved_cpu < ncpu)
+        if (first)
             _thread_pool_slots[0].guard[1] = _vfft_guard_pool_add(_thread_pool_reserved_cpu,
                                                                   &_thread_pool_slots[0].parked, busy);
         _thread_pool_nworkers = n - 1;

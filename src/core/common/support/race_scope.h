@@ -18,10 +18,10 @@
  *   the pin                The measuring thread stays on one performance core: the core
  *                          that the thread pool leaves to its caller once the pool exists
  *                          (common/support/threads.h), else the second performance core.
- *                          Only a core that the process may use is taken. A thread that
- *                          ends on no performance core is marked unpinned: an efficiency
- *                          core runs a transform several times slower, and other
- *                          candidates win there.
+ *                          Only a core that the process may use, and that no worker of the
+ *                          pool is on, is taken. A thread that ends on no performance core
+ *                          is marked unpinned: an efficiency core runs a transform several
+ *                          times slower, and other candidates win there.
  *   the sibling guards     A waiting thread sits on the other logical CPU of the pinned
  *                          core for the length of the scope, so that the system cannot put
  *                          another thread there: a kernel that shares its core runs at
@@ -345,36 +345,43 @@ static int _vfs_is_pcore(int c)
     return c >= 0 && c < t->ncpu && t->pcore[c];
 }
 
+/*! Tells whether the measuring thread may take logical CPU c: the process may use it, and no
+ *  worker of the pool is on its core. A worker spins between two hand-outs, and would take
+ *  turns with the measuring thread. */
+static int _vfs_core_free(int c)
+{
+    const int s = vfft_topo_sibling(c);
+    return _vfs_allowed(c) && !thread_pool_worker_on(c) && (s < 0 || !thread_pool_worker_on(s));
+}
+
 //! Pins the calling thread. Returns the logical CPU, or -1 when the thread stays where it is.
 static int _vfs_pin_pick(void)
 {
+    const int c0 = thread_pool_caller_cpu();
     int k, c, pass;
     if (_vfs_cfg.pin == 1) return -1; //! the pin is turned off
     if (_vfs_cfg.pin == 2)
         return (_vfs_allowed(_vfs_cfg.pin_core) && _vfs_pin_to(_vfs_cfg.pin_core)) ? _vfs_cfg.pin_core : -1;
-    /* The core that the pool left to its caller (common/support/threads.h). A worker holds
-     * every other physical core, so this is the one core on which a race does not share with
-     * a worker. */
-    {
-        const int c0 = thread_pool_caller_cpu();
-        if (c0 >= 0 && _vfs_is_pcore(c0) && _vfs_allowed(c0) && _vfs_pin_to(c0))
-            return c0;
-    }
-    /* Without a pool: the second performance core, then the others in turn, the first one
-     * last. The first pass takes the first logical CPU of each core; the second pass, for a
-     * mask that allows only sibling CPUs, takes the other one. */
+    //! The core that the pool left to its caller (common/support/threads.h).
+    if (c0 >= 0 && _vfs_is_pcore(c0) && _vfs_allowed(c0) && _vfs_pin_to(c0))
+        return c0;
+    /* Without a pool, or when the pool left its caller an efficiency core: the second
+     * performance core, then the others in turn, the first one last. The first pass takes the
+     * first logical CPU of each core; the second pass, for a mask that allows only sibling
+     * CPUs, takes the other one. */
     for (pass = 0; pass < 2; pass++)
     {
         for (k = 1; (c = vfft_topo_pcore_cpu(k)) >= 0; k++)
         {
             if (pass) c = vfft_topo_sibling(c);
-            if (c >= 0 && _vfs_allowed(c) && _vfs_pin_to(c)) return c;
+            if (c >= 0 && _vfs_core_free(c) && _vfs_pin_to(c)) return c;
         }
         c = vfft_topo_pcore_cpu(0);
         if (pass && c >= 0) c = vfft_topo_sibling(c);
-        if (c >= 0 && _vfs_allowed(c) && _vfs_pin_to(c)) return c;
+        if (c >= 0 && _vfs_core_free(c) && _vfs_pin_to(c)) return c;
     }
-    return -1;
+    //! The workers are on every performance core: the core that the pool left to its caller.
+    return c0 >= 0 && _vfs_allowed(c0) && _vfs_pin_to(c0) ? c0 : -1;
 }
 
 

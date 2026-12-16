@@ -60,9 +60,8 @@ compile macros (per-binary ISA, no runtime fat-dispatch). `vfft_set_verbose` +
 **CPU affinity / core pinning.** `vfft_pin_thread(core)` / `vfft_unpin_thread` /
 `vfft_num_cores`. **Why:** unpinned threads migrate (L1/L2 invalidation, cross-CCX on
 Zen, P↔E-core bounce on Intel hybrid, NUMA hops) — the single biggest source of run-to-run
-variance on hybrid CPUs. For benchmarking, **pin to a P-core**. This is also the foundation
-of the thread-pool contract: the pool pins worker *i* to core *i+1* and **assumes the caller
-is on core 0** (see `threads.h` + the MT gotcha below).
+variance on hybrid CPUs. For benchmarking, **pin to a P-core**. The thread pool pins its own
+threads and leaves one core to its caller (see `threads.h` below).
 
 ### PART 2 — exhaustive / joint search knobs (env-overridable)
 
@@ -102,9 +101,12 @@ inside a transform*), dispatched **thousands of times per second**. A general fr
 ~5 µs dispatch latency would dominate; this pool gets it to ~10 ns.
 
 **Design:**
-- **Persistent, pinned workers.** `thread_pool_resize(n)` creates `n−1` workers (the
-  caller is thread 0); worker *i* is pinned to **core `i+1`**. So the **caller must run on
-  core 0** — that's the whole pinning contract (all P-cores 0–7 on the 14900KF).
+- **Persistent, pinned workers.** `thread_pool_ensure(n)` keeps `n−1` workers alive (the
+  caller is thread 0). Each thread has a place, a logical CPU that the process may use: first
+  one CPU of every physical core, then the other CPUs of those cores. The first place is the
+  caller's: the CPU that the calling thread is pinned to, or else the first one of the list.
+  The first hand-out of an execute pins the caller there, and the end of the execute puts its
+  affinity back.
 - **Spin-based dispatch, not sleep.** Workers spin on a `volatile done` flag with `_mm_pause`
   / `__builtin_ia32_pause`. Posting work = setting `func/arg` then clearing `done` (the wake
   signal); waiting = spinning on `done`. **~10 ns wake latency vs ~5 µs for OS events.**
@@ -117,11 +119,9 @@ inside a transform*), dispatched **thousands of times per second**. A general fr
   an atomic counter (`InterlockedIncrement` / `__sync_add_and_fetch`), last arrival flips the
   sense bit. **~100 ns vs ~1 µs for `pthread_barrier`.**
 
-> **The MT caller-pin gotcha (load-bearing).** Because workers pin to cores `1..T−1` assuming
-> the caller is on core 0, **the calling thread must be pinned to core 0** (`vfft_pin_thread(0)`).
-> Pin it anywhere in `1..T−1` and it collides with a worker → two threads spin-contend one
-> core → *catastrophic* anti-scaling (T4/T8 collapse to 0.0–0.1×). Every MT bench in this repo
-> pins the caller to core 0 for this reason.
+> **A calling thread that pins itself must do so before the first threaded plan.** The places
+> are read once, when the pool first starts. A thread that pins itself later, to the CPU of a
+> worker, takes turns with that worker, and every hand-out waits for both.
 
 ---
 
@@ -169,7 +169,7 @@ the registry just mirrors NULL for ungenerated radices). Consumed by the 2D row-
 
 - **`vfft_env_init()` is per-thread** (MXCSR is thread-local) — call it in every worker, not
   just main, or that worker eats the denormal penalty.
-- **Caller must be on core 0** for the thread pool (see above) — the #1 MT footgun.
+- **Pin the calling thread before the first threaded plan**, or not at all (see above).
 - **Huge pages need a privilege/sysctl** ("Lock pages in memory" / `nr_hugepages`); the alloc
   silently falls back to standard pages if unavailable, so a missing setup costs perf, not
   correctness.
