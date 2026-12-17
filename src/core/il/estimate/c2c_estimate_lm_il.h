@@ -213,6 +213,7 @@ static inline void est__lm_threaded(const est_machine_t *m, est_planlm_t *p, lon
     //! The tile takes the place of the walk where it can run the pass.
     p->mtarm = strips ? 1 : est__lm_tile(p) ? 2 : 0;
     p->msw = strips ? est__msw_2d(m, p->N1, lanes, p->T) : 0;
+    est__rd_window(m, &p->col, p->T);
 }
 /* The options of est__plan_lm and est__plan_lm_n, the bodies of the recipe:
  *

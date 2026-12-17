@@ -285,13 +285,21 @@ typedef struct est_plan3d_s
 /*! CSK21: on a plane this small, in bytes, the one call of the skewed pass is faster than the
  *  two passes of a split chain and their calls, whatever the kernel spills. */
 #define EST_ND_CSK_TINY 2048
-/*! The Rader stage of a column chain (est__rader): its window, in columns. The inner chain is
- *  the one that the engine chooses, unless a radix exceeds EST_ND_RD_MAX_RADIX, an odd radix
- *  exceeds EST_ND_RD_ODD_MAX, or the first radix is EST_ND_RD_MAX_RADIX or more. Why: this
- *  window is the fastest, or close to it, at almost every prime and row width. And the
- *  inner chains that fail one of the tests are slower: they hold an odd kernel that spills
- *  (4.15, 4.25, 21.6), a radix of 64 (4.64), or a first radix of 32 (32.3). */
+/*! The Rader stage of a column chain (est__rader). The inner chain is the one that the engine
+ *  chooses, unless a radix exceeds EST_ND_RD_MAX_RADIX, an odd radix exceeds EST_ND_RD_ODD_MAX,
+ *  or the first radix is EST_ND_RD_MAX_RADIX or more. Why: the inner chains that fail one of
+ *  the tests are slower. They hold an odd kernel that spills (4.15, 4.25, 21.6), a radix of 64
+ *  (4.64), or a first radix of 32 (32.3).
+ *
+ *  The window of the stage, in columns (est__rd_window): EST_ND_RD_W; on several threads
+ *  halved while its work buffer, 16 p W bytes at the prime p, exceeds half of the L2 cache,
+ *  down to EST_ND_RD_W_MIN. Why: the widest window spreads the reads of the inner tables over
+ *  the most columns, and is the fastest, or close to it, at almost every prime and row width
+ *  on one thread. The inner chain crosses the work buffer at every stage. Where the buffer
+ *  leaves the L2, those passes go to the L3 and to the memory, which the threads share: one
+ *  thread has their bandwidth for itself, and several wait for each other. */
 #define EST_ND_RD_W 32
+#define EST_ND_RD_W_MIN 8      //!< the narrowest window of that rule, in columns
 #define EST_ND_RD_MAX_RADIX 32 //!< the largest radix of the inner chain
 #define EST_ND_RD_ODD_MAX 13   //!< the largest odd radix of the inner chain
 /*! The form of natural order at rank 3: the strips, when the volume is larger than the L3 and
@@ -1057,6 +1065,24 @@ static inline int est__rd_inner_bad(const int *Rs, int nst)
             return 1;
     return 0;
 }
+/*! Sets the window of the Rader stage of a column chain, where it has one, for a column that
+ *  runs on T threads: the rule stands at EST_ND_RD_W. The window is within the columns of the
+ *  stage, (N / p) w, as the engine takes a width that is asked for (_ilrd_create in
+ *  il/rank1/il_rader_stage.h). */
+static inline void est__rd_window(const est_machine_t *m, est_col_t *c, int T)
+{
+    size_t W = EST_ND_RD_W, ncol;
+    if (c->rd_n < 1)
+        return;
+    ncol = (size_t)(c->N / c->R[0]) * (size_t)c->w;
+    while (T > 1 && W > EST_ND_RD_W_MIN && 16LL * c->R[0] * (long long)W > m->l2 / 2)
+        W /= 2;
+    if (W > ncol)
+        W = ncol & ~(size_t)1;
+    if (W < VFFT_ILRD_W_MIN)
+        W = VFFT_ILRD_W_MIN;
+    c->rdw = (int)W;
+}
 /*! Sets the Rader stage of a column chain, which is its first stage. The inner chain of p - 1
  *  is the one that the engine chooses (_ilrd_pick_chain in il/rank1/il_rader_stage.h; it
  *  never starts with radix 64, so a request for it builds it again), unless
@@ -1065,14 +1091,13 @@ static inline int est__rd_inner_bad(const int *Rs, int nst)
  *  the smallest radices first. When none passes (every chain holds a prime factor of p - 1
  *  that the test rejects, as 19 at p = 2053), and the choice of the engine holds a radix
  *  whose direct kernel spills, the order of the 1D estimate is taken (est_rader_window):
- *  the fewest stages without such a radix, the smallest radices first. The window is
- *  EST_ND_RD_W, within the columns of the stage, (N / p) w, as the engine takes a width
- *  that is asked for (_ilrd_create). Returns -1 when p - 1 has no inner chain. */
-static inline int est__rader(est_col_t *c, int p)
+ *  the fewest stages without such a radix, the smallest radices first. The window is that of
+ *  est__rd_window on T threads. c holds N, w and the prime p as its first radix. Returns -1
+ *  when p - 1 has no inner chain. */
+static inline int est__rader(const est_machine_t *m, est_col_t *c, int T)
 {
-    const size_t ncol = (size_t)(c->N / p) * (size_t)c->w;
+    const int p = c->R[0];
     _ilrd_inner_t cand[VFFT_ILRD_MAX_INNERS];
-    size_t W;
     int nestp = 0, n, i, pass, best = -1;
     if (!_ilrd_pick_chain(p - 1, c->rd, &c->rd_n, &nestp))
         return -1;
@@ -1092,13 +1117,7 @@ static inline int est__rader(est_col_t *c, int p)
             c->rd_n = cand[best].nst;
         }
     }
-    W = EST_ND_RD_W;
-    W &= ~(size_t)1;
-    if (W > ncol)
-        W = ncol & ~(size_t)1;
-    if (W < VFFT_ILRD_W_MIN)
-        W = VFFT_ILRD_W_MIN;
-    c->rdw = (int)W;
+    est__rd_window(m, c, T);
     return 0;
 }
 
@@ -1220,7 +1239,8 @@ static inline int est__fs_child_prime(const est_machine_t *m, int N1, int N2, in
     {
         col.N = N1;
         col.w = N2;
-        if (est__rader(&col, p) != 0 || col.rd_n < 1)
+        col.R[0] = p;
+        if (est__rader(m, &col, T) != 0 || col.rd_n < 1)
             return est_refuse(why, whylen, "the four-step %dx%d: no Rader inner at %d", N1, N2, p - 1);
     }
     wl = p ? 0 : est_fs_wl(m, c, nst, N1, N2, T);
@@ -1316,8 +1336,8 @@ static inline long long est__blu_m(long long N)
  *  column stays the plain Bluestein (tpc = 0), as the create keeps it. An M that cannot have
  *  a chain (above 2^24: four stages of at most 64) is refused, and an M above the range of an
  *  int at once. It is the column where no chain exists (a column of one row among them), and
- *  the prime column of a lane-major batch of few lanes (est_plan_lm_n). Returns 0, or -1 with
- *  the reason. */
+ *  the prime column that takes the turned prime pass in the place of its Rader stage
+ *  (est__col_turned; est_plan_lm_n for a lane-major batch). Returns 0, or -1 with the reason. */
 static inline int est__col_blu(const est_machine_t *m, est_col_t *c, char *why, size_t whylen)
 {
     const int N = c->N, nat = c->nat;
@@ -1338,7 +1358,8 @@ static inline int est__col_blu(const est_machine_t *m, est_col_t *c, char *why, 
 /*! Plans the column pass of N over rows of w. The chain, when the list has one: with blu=0
  *  where N is not a power of two (the chain is faster than the Bluestein; the race records
  *  blu only then, il/rank2/il2d_tier.h), and with the inner chain and the window of a Rader
- *  stage where one starts the chain. Else the Bluestein column (est__col_blu); a column of
+ *  stage where one starts the chain, for one thread (a caller that threads the column asks
+ *  est__rd_window again). Else the Bluestein column (est__col_blu); a column of
  *  one row has no chain, and the create builds it as that Bluestein too. The band width is
  *  left to the caller. Returns 0, or -1 with the reason. */
 static inline int est_col_plan_r(const est_machine_t *m, int N, long long w, int nat, unsigned rules, est_col_t *c,
@@ -1356,12 +1377,47 @@ static inline int est_col_plan_r(const est_machine_t *m, int N, long long w, int
     if (c->nst < 1)
         return est__col_blu(m, c, why, whylen);
     c->blu = est_is_pow2(N) ? -1 : 0;
-    if (VFFT_IL2D_RADER_RADIX(c->R[0]) && est__rader(c, c->R[0]))
+    if (VFFT_IL2D_RADER_RADIX(c->R[0]) && est__rader(m, c, 1))
         return est_refuse(why, whylen, "N = %d: the Rader stage at %d has no inner chain of %d", N, c->R[0], c->R[0] - 1);
     est__col_forms(c->R, c->nst, c->forms, sizeof c->forms);
     return 0;
 }
-//! The same with no rule on.
+/*! Tells whether a column that is one Rader stage (a first axis of the prime N) takes the turned
+ *  prime pass instead, over `lanes` lanes on T threads (1: the column runs on one thread). The
+ *  Rader stage transforms its lanes side by side in the vector registers, and every worker
+ *  repeats the passes of the stage over its own lanes; with fewer lanes than threads it runs on
+ *  one thread (_il2d_cols_mt_kind in il/rank2/il2d_tier.h). The turned pass has the 1D plan of N
+ *  on one lane at a time, over data that is contiguous, on as many threads as there are lanes.
+ *
+ *   - While a worker has few lanes, EST_ND_TPC_LANES or less, they do not fill the vectors
+ *     of a window of the stage, and the turned pass is the faster one.
+ *   - Over more lanes the stage is the faster one, with one exception. Where N - 1 has a prime
+ *     factor q above the chain radices, the stage nests a second Rader stage of q points in its
+ *     convolution. Once the q points of the narrowest window (EST_ND_RD_W_MIN lanes) exceed the
+ *     L1 cache, the turned pass, whose 1D plan of N needs no such nesting, is the faster one at
+ *     any count of lanes. */
+#define EST_ND_TPC_LANES 3
+static inline int est__tpc_prime(const est_machine_t *m, int N, long long lanes, int T)
+{
+    return lanes >= 2 && vfft_policy_c2c_1d_served(N) &&
+           (lanes <= (long long)EST_ND_TPC_LANES * T ||
+            16LL * EST_ND_RD_W_MIN * vfft_policy_rough47(N - 1) > (long long)m->l1d);
+}
+/*! Gives the column c the turned prime pass where est__tpc_prime takes it in the place of a Rader
+ *  stage. The column then says what the race of the create records when that pass wins against
+ *  the stage: a Bluestein column, whose place the pass takes (est__col_blu;
+ *  _il2d_tpc_meets_rader in il/rank2/il2d_tier.h). Returns 1 when c was changed; the 1D plan of
+ *  N is then the caller's to make. */
+static inline int est__col_turned(const est_machine_t *m, est_col_t *c, long long lanes, int T)
+{
+    est_col_t t = *c;
+    char why[200];
+    if (c->nst != 1 || c->rd_n < 1 || !est__tpc_prime(m, c->N, lanes, T) || est__col_blu(m, &t, why, sizeof why))
+        return 0;
+    *c = t;
+    return 1;
+}
+//! est_col_plan_r with no rule on.
 static inline int est_col_plan(const est_machine_t *m, int N, long long w, int nat, est_col_t *c, char *why,
                                size_t whylen)
 {
@@ -1662,6 +1718,8 @@ static inline int est__col_2d(const est_machine_t *m, int N1, int N2, unsigned r
         est__col_single_under_prime_rows(c);
     return 0;
 }
+//! Tells whether a 2D plan runs threaded at T. Defined below, with the serial bound.
+static inline int est__threads_2d(const est_machine_t *m, int N1, int N2, int T);
 /*! The 2D complex plan of N1 x N2, in natural order, for one thread, with the rules given
  *  (EST_ND_2D_R_*; 0: none of them), for a create at T threads: the child plans are those
  *  that the create builds at T (the plan of N1 of the turned walk only where the policy
@@ -1691,6 +1749,14 @@ static inline int est_plan_2d_rt(const est_machine_t *m, int N1, int N2, unsigne
     out->N2 = N2;
     if (est__col_2d(m, N1, N2, rules | (T <= 1 ? EST_ND_R_KEY1 : 0u), &out->col, why, whylen))
         return -1;
+    /* A prime column that is one Rader stage: the turned prime pass by est__tpc_prime. A plane
+     * that runs on one thread keeps the turned walk over the few columns that it takes: it has
+     * the same 1D plans of N1, and turns the plane once for the columns and the rows. */
+    {
+        const int threads = est__threads_2d(m, N1, N2, T);
+        if (threads || N2 > EST_ND_TURN_N2)
+            (void)est__col_turned(m, &out->col, N2, threads ? T : 1);
+    }
     mono = vfft_k1_mono_ilc_fn(N1, 0) && vfft_k1_mono_ilc_fn(N1, 1);
     n1ccs = vfft_il_rowt_fn(N2, 0) && vfft_il_rowt_fn(N2, 1); //! the kernel of the turned walk
     out->has_turn = out->col.blu <= 0 && n1ccs && vfft_policy_il2d_turn_races(N1, N2, T);
@@ -1815,6 +1881,10 @@ static inline int est__serial_2d_div(int N1, int N2, int T)
         return 1;
     return EST_ND_MT_SERIAL_2D_L1_DIV;
 }
+static inline int est__threads_2d(const est_machine_t *m, int N1, int N2, int T)
+{
+    return T > 1 && 16LL * N1 * N2 > m->l1d / est__serial_2d_div(N1, N2, T);
+}
 /*! The count of lanes from which a column through the turned prime pass threads at T > 1. The
  *  threaded form of the create runs the 1D plans on min(T, lanes) workers, and its turns by
  *  rows on all of them (_il2d_tpc_cols_mt in il/rank2/il2d_tier.h), so two lanes, the
@@ -1842,11 +1912,11 @@ static inline void est_mt_2d(const est_machine_t *m, int T, est_plan2d_t *p)
     //! The turned prime pass has one threaded form: no turned walk, skewed pass, tile or strips.
     if (p->col.tpc == 1)
     {
-        if (16LL * p->N1 * p->N2 > m->l1d / est__serial_2d_div(p->N1, p->N2, T) && p->N2 >= EST_ND_TPC_MT_LANES)
+        if (est__threads_2d(m, p->N1, p->N2, T) && p->N2 >= EST_ND_TPC_MT_LANES)
             p->cmt = 1;
         return;
     }
-    if (16LL * p->N1 * p->N2 > m->l1d / est__serial_2d_div(p->N1, p->N2, T) && p->N1 != 2)
+    if (est__threads_2d(m, p->N1, p->N2, T) && p->N1 != 2)
     {
         const int tall = p->N1 >= (long long)EST_ND_MT_TILE_N1_PER_N2 * p->N2;
         int tile = 0;
@@ -1903,6 +1973,8 @@ static inline void est_mt_2d(const est_machine_t *m, int T, est_plan2d_t *p)
             p->msw = tile ? 0 : est__msw_2d(m, p->N1, p->N2, T);
         }
     }
+    if (p->cmt)
+        est__rd_window(m, &p->col, T);
     //! With strips the last stage is stored at its stride; else staged, the default of the create.
     if (nat && p->col.nst > 1)
         p->nls = (p->cmt && p->mtarm == 1) ? 0 : 1;
@@ -2070,6 +2142,7 @@ static inline int est_plan_3d_r(const est_machine_t *m, int N1, int N2, int N3, 
     //! The first axis, over the whole volume: with WIDE too.
     if (est_col_plan_r(m, N1, (long long)N2 * N3, 0, EST_ND_R_WIDE_ON | oddct, &out->col, why, whylen))
         return -1;
+    (void)est__col_turned(m, &out->col, (long long)N2 * N3, 1);
     if (out->col.tpc == 1 && est__child_1d(m, N1, VFFT_PLACEMENT_IN, &out->tpcp, "the turned prime pass", why, whylen))
         return -1;
     out->s = est__flat_plane(m, N1, N2, N3, &out->plane) ? 2 : 1;
@@ -2096,6 +2169,32 @@ static inline int est_plan_3d(const est_machine_t *m, int N1, int N2, int N3, es
 //! Defined below.
 static inline void est__mt_rankn(const est_machine_t *m, int T, int N1, long long cols, int pow2, int nf, est_col_t *col,
                                  int *cmt, int *cmtf, int *mtnsw);
+/*! Tells whether a plan of rank 3 to 7 runs threaded at T: not while its bytes, times the
+ *  workers that can take part, fit EST_ND_MT3_SERIAL_KB x T. N1 is the first extent; block, the
+ *  product of the others. */
+static inline int est__threads_rankn(long long bytes, int N1, long long block, int T)
+{
+    long long w = T;
+    if (N1 < w)
+        w = N1;
+    if (block < w)
+        w = block;
+    return T > 1 && bytes * w > (long long)EST_ND_MT3_SERIAL_KB * 1024 * T;
+}
+/*! The turned prime pass on the first axis of a plan of rank 3 to 7 that threads at T, where
+ *  est__tpc_prime takes it there (est__col_turned). The pass is in natural order by itself, so
+ *  it has no strips and no band (_ilnd_sw_pool in il/rank3/fftnd_il.h). tpcp receives its 1D
+ *  plan; where that cannot be made, the trial build refuses the recipe. */
+static inline void est__axis0_turned(const est_machine_t *m, int T, long long cols, est_col_t *col, est_recipe_t *tpcp,
+                                     int *nf, int *nsw, int *cmtf)
+{
+    char why[400];
+    if (!est__threads_rankn(16LL * col->N * cols, col->N, cols, T) || !est__col_turned(m, col, cols, T))
+        return;
+    (void)est__child_1d(m, col->N, VFFT_PLACEMENT_IN, tpcp, "the turned prime pass", why, sizeof why);
+    *nf = *cmtf = 1;
+    *nsw = 0;
+}
 /*! Threads the plan p of one thread (est_plan_3d) at T (EST_ND_MT3_*; see the note at those
  *  constants). T < 2 leaves p as the plan of one thread. */
 static inline void est_mt_3d(const est_machine_t *m, int T, est_plan3d_t *p)
@@ -2107,6 +2206,7 @@ static inline void est_mt_3d(const est_machine_t *m, int T, est_plan3d_t *p)
     p->mtnsw = 0;
     if (T < 2)
         return;
+    est__axis0_turned(m, T, (long long)p->N2 * p->N3, &p->col, &p->tpcp, &p->nf, &p->nsw, &p->cmtf);
     est__mt_rankn(m, T, p->N1, (long long)p->N2 * p->N3,
                   est_is_pow2(p->N1) && est_is_pow2(p->N2) && est_is_pow2(p->N3), p->nf, &p->col, &p->cmt, &p->cmtf,
                   &p->mtnsw);
@@ -2117,8 +2217,7 @@ static inline void est_mt_3d(const est_machine_t *m, int T, est_plan3d_t *p)
  *  col, the pass of the first axis, whose chain may be replaced. *cmt, *cmtf and *mtnsw
  *  receive the choice; the caller has set them to serial. T >= 2.
  *
- *  Serial while the volume times the workers that can take part fits
- *  EST_ND_MT3_SERIAL_KB x T. Else the partition by planes, with the strips wherever the
+ *  Serial by est__threads_rankn. Else the partition by planes, with the strips wherever the
  *  create has a strip width for the axis (the widest whose scratch fits
  *  L2 / EST_ND_MT3_NSW_L2_DIV, or else the narrowest), and the walk by cycles where it has
  *  none. The chain is kept, except where every extent is a power of two: with strips on
@@ -2129,16 +2228,11 @@ static inline void est_mt_3d(const est_machine_t *m, int T, est_plan3d_t *p)
 static inline void est__mt_rankn(const est_machine_t *m, int T, int N1, long long cols, int pow2, int nf, est_col_t *col,
                                  int *cmt, int *cmtf, int *mtnsw)
 {
-    const long long cube = 16LL * N1 * cols;
-    long long w = T;
     int sp[8], n, i;
-    if (N1 < w)
-        w = N1;
-    if (cols < w)
-        w = cols;
-    if (cube * w <= (long long)EST_ND_MT3_SERIAL_KB * 1024 * T)
+    if (!est__threads_rankn(16LL * N1 * cols, N1, cols, T))
         return;
     *cmt = 2;
+    est__rd_window(m, col, T);
     n = est__sw_pool_p(col, cols, sp, 8);
     *cmtf = n > 0 ? 2 : 1;
     for (i = 0; i < n; i++)
@@ -2486,7 +2580,7 @@ static inline int est_plan_rn(const est_machine_t *m, int rank, const int *n, es
 {
     char dummy[1], sh[96];
     long long block;
-    int i;
+    int i, bad;
     if (!why || !whylen) { why = dummy; whylen = sizeof dummy; }
     why[0] = 0;
     if (!out)
@@ -2526,8 +2620,14 @@ static inline int est_plan_rn(const est_machine_t *m, int rank, const int *n, es
         est_mt_rn(m, 1, out->cn);
     }
     //! The first axis over the whole array, as the first axis of rank 3 (with WIDE).
-    if (est_col_plan_r(m, n[0], block, 0, EST_ND_R_WIDE_ON, &out->col, why, whylen) ||
-        (out->col.tpc == 1 && est__child_1d(m, n[0], VFFT_PLACEMENT_IN, &out->tpcp, "the turned prime pass", why, whylen)))
+    bad = est_col_plan_r(m, n[0], block, 0, EST_ND_R_WIDE_ON, &out->col, why, whylen);
+    if (!bad)
+    {
+        (void)est__col_turned(m, &out->col, block, 1);
+        bad = out->col.tpc == 1 &&
+              est__child_1d(m, n[0], VFFT_PLACEMENT_IN, &out->tpcp, "the turned prime pass", why, whylen);
+    }
+    if (bad)
     {
         est_free_rn(out);
         return -1;
@@ -2567,6 +2667,7 @@ static inline void est_mt_rn(const est_machine_t *m, int T, est_planrn_t *p)
     p->bpq = 0;
     if (T < 2)
         return;
+    est__axis0_turned(m, T, est__rn_block(p), &p->col, &p->tpcp, &p->nf, &p->nsw, &p->cmtf);
     est__mt_rankn(m, T, p->n[0], est__rn_block(p), pow2, p->nf, &p->col, &p->cmt, &p->cmtf, &p->mtnsw);
     /* The block phase at T (_ilnd_build_batch in il/rank3/fftnd_il.h). The plane team gives
      * every worker whole blocks; the batch plan of the n[0] blocks puts all the threads on

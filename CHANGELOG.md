@@ -13,6 +13,16 @@ version can change how a function behaves, so compile your program again with ea
   a convolution of N - 1 points (Rader's method), where they ran two transforms of more than
   twice that length. On one thread or several. The same for 13 prime lengths up to 1,024 points,
   such as 311, 523 or 593.
+- With the estimate: complex 2D transforms (C2C) whose first extent is a prime that runs as a
+  Rader step, such as 293, 1,031 or 4,099. On several threads with up to 3 columns for each
+  thread, such as 4,099 x 8 on 8 threads, the first axis now runs through the 1D plan of its
+  length on every column; with fewer columns than threads it ran on one thread. At some primes,
+  such as 4,099 or 9,371, it does so with any number of columns, from 9 on one thread. The same
+  for 3D transforms and ranks 4 to 7, where the last extents multiplied together are the columns.
+- With the estimate, on several threads: transforms whose first extent has a long prime factor
+  that runs as a Rader step, such as 4,801 x 64 or 9,439 x 128, complex and real, and lane-major
+  batches of such a length. The step takes fewer columns at once where its work buffer would fill
+  more than half of the CPU's L2 cache: with 2 MB of it, from a prime of about 2,000.
 
 ## 0.95.0 beta (2026-12-16)
 
