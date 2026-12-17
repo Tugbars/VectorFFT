@@ -216,18 +216,20 @@ static inline int est__chain_crowds(const est_machine_t *m, int N, const int *R,
 
 /*! The turned prime pass on a real column. A Bluestein column of N rows over `lanes` lanes at
  *  T threads takes the turned pass (the 1D plan of N on every lane, il/rank2/il2d_tier.h) at
- *  T > 1 on 8 lanes or more, or where the length M of the Bluestein exceeds this bound (N
- *  above 1024); else the Bluestein keeps the column. On threads the turned pass is several
- *  times faster. On one thread it is faster at the long lengths, and about equal to the
- *  Bluestein at the short ones. Where no 1D plan of N can be served
- *  (vfft_policy_c2c_1d_served) there is no turned pass, and the Bluestein keeps the column. */
+ *  T > 1 from the fewest lanes that the pass threads (EST_ND_TPC_MT_LANES), or where the length
+ *  M of the Bluestein exceeds this bound (N above 1024); else the Bluestein keeps the column.
+ *  On threads the turned pass is several times faster: with fewer lanes than threads the
+ *  Bluestein column runs on one thread. On one thread the turned pass is faster at the long
+ *  lengths, and about equal to the Bluestein at the short ones. Where no 1D plan of N can be
+ *  served (vfft_policy_c2c_1d_served) there is no turned pass, and the Bluestein keeps the
+ *  column. */
 #define EST_REAL_TPC_BLU_M 2048
 //! Tells whether a Bluestein column of N over `lanes` lanes at T takes the turned prime pass.
 static inline int est__real_tpc(int N, long long lanes, int T)
 {
     if (!vfft_policy_c2c_1d_served(N))
         return 0;
-    return (T > 1 && lanes >= 8) || est__blu_m(N) > EST_REAL_TPC_BLU_M;
+    return (T > 1 && lanes >= EST_ND_TPC_MT_LANES) || est__blu_m(N) > EST_REAL_TPC_BLU_M;
 }
 
 /*! The form and the chain of the threaded column of a recipe, as the create will read them from
@@ -267,6 +269,8 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
      * the strips is faster. */
     const int tallmt = T > 1 && N1 != 2 && bytes > m->l1d / 2 && N1 >= 4LL * N2;
     const int tallplain = tallmt && (m->l3 <= 0 || 2 * bytes <= (long long)m->l3);
+    //! The threads of the column: one where the plane is within the bound of the threaded column.
+    const int Tc = T > 1 && bytes > m->l1d / 2 ? T : 1;
     char dummy[1];
     if (!why || !whylen) { why = dummy; whylen = sizeof dummy; }
     why[0] = 0;
@@ -281,30 +285,16 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
     p->N1 = N1; p->N2 = N2; p->T = T > 1 ? T : 1; p->c2r = c2r; p->ip = ip;
     if (est_col_plan(m, N1, hp1, 1, &p->col, why, whylen))
         return -1;
-    /* A Bluestein column: the turned prime pass by est__real_tpc, with its 1D plan of N1. The
-     * create offers the pass on the first axis of a real plane, and races it for each
-     * direction (_il2d_tpc_admits and _il2d_tpc_tok in il/rank2/il2d_tier.h). */
-    p->col.tpc = p->col.blu > 0 ? est__real_tpc(N1, hp1, p->T) : -1;
-    /* A prime column that has a Rader stage, where the column runs threaded (the bound of the
-     * threaded column, below): the turned prime pass by est__tpc_prime. */
-    if (p->T > 1 && bytes > m->l1d / 2)
-        (void)est__col_turned(m, &p->col, hp1, p->T);
+    /* The turned prime pass, with its 1D plan of N1: in the place of a Rader stage by
+     * est__tpc_prime, and of a Bluestein column by est__real_tpc. The create offers the pass on
+     * the first axis of a real plane, and races it for each direction (_il2d_tpc_admits and
+     * _il2d_tpc_tok in il/rank2/il2d_tier.h). */
+    if (!est__col_turned(m, &p->col, hp1, Tc))
+        p->col.tpc = p->col.blu > 0 ? est__real_tpc(N1, hp1, p->T) : -1;
     if (p->col.tpc == 1 &&
         est__child_1d(m, N1, VFFT_PLACEMENT_IN, &p->tpcp, "the turned prime pass", why, whylen))
         return -1;
-    /* The window of a Rader stage at T: 8 columns, and not EST_ND_RD_W, limited as est__rader
-     * limits it. It is the window that the races choose on threads at the long primes, and
-     * it is faster there. On one thread the window of 32 stays. */
-    if (T > 1 && p->col.rd_n > 0)
-    {
-        size_t W = EST_ND_RD_W_MIN;
-        const size_t ncol = (size_t)(N1 / p->col.R[0]) * (size_t)hp1;
-        if (W > ncol)
-            W = ncol & ~(size_t)1;
-        if (W < VFFT_ILRD_W_MIN)
-            W = VFFT_ILRD_W_MIN;
-        p->col.rdw = (int)W;
-    }
+    est__rd_window(m, &p->col, Tc);
     /* A column pass of 8 to 64 points runs as one stage at any row width, where the formula of
      * the complex plan splits it on a wide row. It is the chain of the races at these
      * columns; it is faster on wide rows, and never slower. */
@@ -914,6 +904,7 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
 {
     const long long hpn = N3 / 2 + 1, w0 = (long long)N2 * hpn;
     const double cube = 16.0 * N1 * (double)w0;
+    const int threads = est__threads_rankn(16LL * N1 * w0, N1, (long long)N2 * N3, T);
     char dummy[1];
     if (!why || !whylen) { why = dummy; whylen = sizeof dummy; }
     why[0] = 0;
@@ -925,11 +916,13 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
     p->N1 = N1; p->N2 = N2; p->N3 = N3; p->T = T > 1 ? T : 1; p->c2r = c2r; p->ip = ip;
     if (est_col_plan(m, N1, w0, 0, &p->col, why, whylen))
         return -1;
-    /* A Bluestein axis 0: the turned prime pass by est__real_tpc, with its 1D plan of N1. The
-     * create offers the pass on axis 0 of a real plan (_il2d_tpc_admits in
-     * il/rank2/il2d_tier.h), and the volume runs it in place, serial or
-     * threaded by lanes (il/rank3/fftnd_real_il.h). */
-    p->col.tpc = p->col.blu > 0 ? est__real_tpc(N1, w0, p->T) : -1;
+    /* The turned prime pass on axis 0, with its 1D plan of N1: in the place of a Rader stage by
+     * est__tpc_prime, and of a Bluestein axis by est__real_tpc. The create offers the pass on
+     * axis 0 of a real plan (_il2d_tpc_admits in il/rank2/il2d_tier.h), and the volume runs it
+     * in place, serial or threaded by lanes (il/rank3/fftnd_real_il.h). */
+    if (!est__col_turned(m, &p->col, w0, threads ? T : 1))
+        p->col.tpc = p->col.blu > 0 ? est__real_tpc(N1, w0, p->T) : -1;
+    est__rd_window(m, &p->col, threads ? T : 1);
     if (p->col.tpc == 1 &&
         est__child_1d(m, N1, VFFT_PLACEMENT_IN, &p->tpcp, "the turned prime pass", why, whylen))
         return -1;
@@ -1016,15 +1009,12 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
         p->cmt = 0;
         p->cmts = p->s;
         p->cmtf = p->nf;
-        long long mn = N1;
-        if ((long long)N2 * N3 < mn) mn = (long long)N2 * N3;
-        if (p->T < mn) mn = p->T;
         /* The partition by planes, on the child structure. R2C whose axis 0 has a natural form
          * beside it (a chain of two stages or more) runs the child threaded only with strips
          * (il/rank3/fftnd_real_il.h). A Bluestein axis 0, and a turned one, have no such form
          * (they are natural by construction), and thread by lanes after the
          * planes, in both directions. */
-        if (p->T > 1 && cube * (double)mn > 32768.0 * p->T)
+        if (threads)
         {
             const int twin = !c2r && p->col.blu <= 0 && p->col.nst >= 2;
             p->cmt = 2;

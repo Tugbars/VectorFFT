@@ -22,7 +22,17 @@ version can change how a function behaves, so compile your program again with ea
 - With the estimate, on several threads: transforms whose first extent has a long prime factor
   that runs as a Rader step, such as 4,801 x 64 or 9,439 x 128, complex and real, and lane-major
   batches of such a length. The step takes fewer columns at once where its work buffer would fill
-  more than half of the CPU's L2 cache: with 2 MB of it, from a prime of about 2,000.
+  more than half of the CPU's L2 cache: with 2 MB of it, from a prime of about 2,000. Real planes
+  with a shorter prime take more columns at once than before.
+- With the estimate, real transforms (R2C, C2R) whose first extent is a prime that runs as a
+  Rader step, such as 1,031 or 4,099: 2D transforms on one thread with a last extent of at most 5,
+  and 3D transforms on several threads with up to 3 columns of the spectrum for each thread. The
+  first axis now runs through the 1D plan of its length on every column, as 2D transforms on
+  several threads already did. At some primes, such as 4,099 or 9,371, it does so with any number
+  of columns, on one thread too.
+- With the estimate, on several threads: real 2D and 3D transforms whose first extent is 359, 587,
+  643, 718, 719, 857 or 1,019, with fewer than 8 columns in the spectrum, such as 587 x 10. The
+  first axis now runs on several threads, where it ran on one.
 
 ## 0.95.0 beta (2026-12-16)
 
