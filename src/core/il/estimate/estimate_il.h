@@ -1532,15 +1532,16 @@ static inline int est_inner_ztt(const est_machine_t *m, long long M, est_inner_t
  *  the inner kind fd, in natural order (_ilprime_inner_from_desc in il/rank1/k1_commit.h);
  *  its Rader stage chooses its own inner chain.
  *
- *  Rader's method reaches the four-step here only at N > 2^23, and the flat chain only past
- *  the reach of Bluestein's method (est_prime_route), so M is far past the L3. The
- *  four-step comes first by rule, and no measurement of the two inner plans has set that
- *  order yet: the four-step crosses memory a fixed few times, with its columns and rows in
- *  the cache, where the flat chain crosses it once for each stage and its Rader stage runs a
- *  convolution of p - 1 points over its columns, and the races of the planner chose the
- *  four-step over that flat chain at the only three lengths where both were measured, whole
- *  transforms near 2^19, 2^20 and 2^21. The flat chain serves the lengths that the four-step
- *  cannot split. Bluestein's method asks here at a smooth M of its own (est_prime_route),
+ *  Rader's method reaches the four-step here above the limit of ZTURN-T, and the flat chain
+ *  only past the reach of Bluestein's method (est_prime_route). An M with small prime factors
+ *  has no flat chain with a Rader stage, so the two meet only at an M with a prime factor above
+ *  the chain radices, at N > 2^23, far past the L3. There the four-step comes first by rule,
+ *  and no measurement of the two inner plans has set that order yet: the four-step crosses
+ *  memory a fixed few times, with its columns and rows in the cache, where the flat chain
+ *  crosses it once for each stage and its Rader stage runs a convolution of p - 1 points over
+ *  its columns, and the races of the planner chose the four-step over that flat chain at the
+ *  only three lengths where both were measured, whole transforms near 2^19, 2^20 and 2^21. The
+ *  flat chain serves the lengths that the four-step cannot split. Bluestein's method asks here at a smooth M of its own (est_prime_route),
  *  which may be short; a smooth M has no flat chain with a Rader stage. Returns 1 when found,
  *  0 when there is none, and -1 when refused. */
 static inline int est_rader_inner(const est_machine_t *m, long long M, est_inner_t *in, char *fs, size_t cap,
@@ -1621,16 +1622,33 @@ static inline int est_inner_fs_child_t(const est_machine_t *m, const char *shape
     return vfft_k1fs_prime_composite(s1 * s2) ? est__fs_child_prime(m, s1, s2, T, fs_t, cap, why, whylen)
                                               : est_fs_child(m, s1, s2, T, fs_t, cap, why, whylen);
 }
+/*! The longest prime, and the largest prime factor of N - 1, at which Rader's method is taken
+ *  over an inner pair with a large odd radix (est_prime_route). Up to this length N - 1 is the
+ *  product of two radices, and one pass on the large odd kernel costs less than the two
+ *  transforms of Bluestein's method, which are more than twice as long. Above it the other
+ *  radix is large too, or the inner plan has three stages, and Bluestein's method is the
+ *  faster one. */
+#define EST_RADER_PAIR_N 1024
+#define EST_RADER_PAIR_PRIME 43
 /*! The recipe of the prime engine. It also serves the Bluestein that the create builds
  *  without a race, for an N above the limit of ZTURN-T with small prime factors only and no
  *  split of the four-step (il/rank1/c2c_oop_create_il.h). Rader's method is taken when N is
- *  prime and one of these holds: N - 1 is a length of ZTURN-T in this build; the largest
- *  prime factor of N - 1 is at most 23, N <= L1d / 16, and N - 1 has an inner plan; N > 2^23,
- *  and N - 1 has a split of the four-step, half the length that Bluestein's method would
- *  need; or the M of Bluestein's method would exceed the limit of the inner plans (N > 2^24),
- *  and N - 1 has a flat chain with a Rader stage (_ilrd_chain_prime). Within the reach of
- *  Bluestein's method that flat chain is several times slower: it passes over all of N - 1 at
- *  every stage, and its Rader stage has a prime of up to millions of points.
+ *  prime and one of these holds:
+ *
+ *   - N - 1 is a length of ZTURN-T in this build.
+ *   - N <= L1d / 16, N - 1 has an inner plan, and the largest prime factor of N - 1 is at most
+ *     23, or at most EST_RADER_PAIR_PRIME up to EST_RADER_PAIR_N points.
+ *   - N - 1 is above the lengths of ZTURN-T and has a split of the four-step over the chain
+ *     radices. Bluestein's method would run the same engine at more than twice the length; its
+ *     chirp passes are cheaper than the gather and the scatter of Rader's method, but by less
+ *     than the two transforms cost more.
+ *   - N > 2^23, and N - 1 has a split of the four-step with a prime side. Below that length the
+ *     four-step with a prime side is slower than Bluestein's method.
+ *   - The M of Bluestein's method would exceed the limit of the inner plans (N > 2^24), and
+ *     N - 1 has a flat chain with a Rader stage (_ilrd_chain_prime). Within the reach of
+ *     Bluestein's method that flat chain is several times slower: it passes over all of N - 1
+ *     at every stage, and its Rader stage has a prime of up to millions of points.
+ *
  *  Otherwise Bluestein's method is taken, and refused when its M exceeds that limit: every
  *  M of Bluestein's method is at least 2N - 1. The row of the engine says il_route=prime
  *  il_kv=0; the row of the method holds the inner plan, which records no kernel forms. At
@@ -1646,10 +1664,13 @@ static inline int est_prime_route(const est_machine_t *m, long long N, int T, es
     {
         const long long Mr = N - 1;
         if (est_ztt_len(Mr)) rader = 1;
-        else if (est_lpf(Mr) <= 23 && N <= m->l1d / 16 && est_rader_inner_exists(Mr)) rader = 1;
-        else if (2 * N - 1 > VFFT_K1FS_MAX_N &&
-                 (est_fs_split(Mr, 1, &n1, &n2) || (vfft_k1fs_prime_composite((int)Mr) && vfft_k1fs_band_t((int)Mr, 1))))
-            rader = 1; //! a long N - 1 that splits, with a prime side or not
+        else if (est_lpf(Mr) <= (N <= EST_RADER_PAIR_N ? EST_RADER_PAIR_PRIME : 23) && N <= m->l1d / 16 &&
+                 est_rader_inner_exists(Mr))
+            rader = 1;
+        else if (Mr > VFFT_ZTT_MAX_N && est_fs_split(Mr, 1, &n1, &n2))
+            rader = 1; //! an N - 1 that splits over the chain radices
+        else if (2 * N - 1 > VFFT_K1FS_MAX_N && vfft_k1fs_prime_composite((int)Mr) && vfft_k1fs_band_t((int)Mr, 1))
+            rader = 1; //! a long N - 1 that splits with a prime side
         else if (2 * N - 1 > VFFT_POLICY_INNER_MAX_N && _ilrd_chain_prime((int)Mr))
             rader = 1; //! past Bluestein's method: an N - 1 that holds a Rader stage
     }

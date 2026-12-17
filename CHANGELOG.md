@@ -3,6 +3,17 @@
 What changed from one release to the next, newest first. VectorFFT is in beta: a new
 version can change how a function behaves, so compile your program again with each one.
 
+## 0.95.1 beta (unreleased)
+
+### Faster
+
+- With the estimate, the default planner: complex transforms (C2C) of a prime length N between
+  262,144 and 8,388,608 points where N - 1 has no prime factor above 47, such as 268,913,
+  786,433 or 2,099,521, and real transforms (R2C, C2R) of twice such a length. They now run as
+  a convolution of N - 1 points (Rader's method), where they ran two transforms of more than
+  twice that length. On one thread or several. The same for 13 prime lengths up to 1,024 points,
+  such as 311, 523 or 593.
+
 ## 0.95.0 beta (2026-12-16)
 
 ### Faster
