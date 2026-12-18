@@ -193,9 +193,11 @@ static inline int est__lm_tile(const est_planlm_t *p)
     return p->col.nat && p->col.nst >= 2 && p->col.blu <= 0 && p->col.tpc != 1 && p->col.rd_n == 0;
 }
 /*! Sets the threaded form of a pass that threads (the rule of the strips, above): strips, at
- *  the width of est__msw_2d, where every worker gets a vector of lanes, on a chain without a
- *  Rader stage or with one among two stages or more, whose strip of EST_LM_STRIP_MIN lanes
- *  fits the L2. Else the tile, where the tile of the create can run the pass (est__lm_tile;
+ *  the width of est__msw_2d, where every worker gets a vector of lanes and the cut of the
+ *  strips gives two workers a range (_il2d_lanes_team in il/rank2/il2d_tier.h: the lanes of
+ *  one cache line are not cut), on a chain without a Rader stage or with one among two stages
+ *  or more, whose strip of EST_LM_STRIP_MIN lanes fits the L2. Else the tile, where the tile
+ *  of the create can run the pass (est__lm_tile;
  *  the create races the tile there, and not the walk). Else the threaded walk: a chain that
  *  is one Rader stage, the Bluestein, the scrambled pass of a real batch.
  *
@@ -207,7 +209,7 @@ static inline void est__lm_threaded(const est_machine_t *m, est_planlm_t *p, lon
 {
     //! m->lanes counts doubles: half of it is the complex values of a vector.
     const int chain = p->col.rd_n ? p->col.nst > 1 : p->col.blu <= 0;
-    const int strips = chain && lanes >= (long long)(m->lanes / 2) * p->T &&
+    const int strips = chain && lanes >= (long long)(m->lanes / 2) * p->T && _il2d_lanes_team((size_t)lanes, p->T) >= 2 &&
                        16LL * p->N1 * EST_LM_STRIP_MIN <= m->l2;
     p->cmt = 1;
     //! The tile takes the place of the walk where it can run the pass.

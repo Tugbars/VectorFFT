@@ -590,6 +590,14 @@ static void _ilnd_mt_tramp(void *v)
     }
 }
 
+/*! The range of worker t of T in a phase. The modes by lanes (1 and 5: the strips of axis 0 over
+ *  the lanes of the plane) are cut by _il2d_lanes_cut, at whole cache lines or vectors, and
+ *  their T is _il2d_lanes_team's (the reasons are there, in il/rank2/il2d_tier.h); every
+ *  other mode is cut evenly. */
+static inline size_t _ilnd_phase_cut(int mode, size_t units, int T, int t)
+{
+    return (mode == 1 || mode == 5) ? _il2d_lanes_cut(units, T, t) : units * (size_t)t / (size_t)T;
+}
 //! Runs one phase on T workers; the caller is worker 0.
 static void _ilnd_mt_phase(const vfft_ilnd_t *d, const double *src, double *dst,
                            vfft_dir_t dir, int mode, size_t units, int T)
@@ -605,8 +613,8 @@ static void _ilnd_mt_phase(const vfft_ilnd_t *d, const double *src, double *dst,
         a[t].mode = mode;
         a[t].tid = t;
         a[t].nt = T;
-        a[t].lo = units * (size_t)t / (size_t)T;
-        a[t].hi = units * (size_t)(t + 1) / (size_t)T;
+        a[t].lo = _ilnd_phase_cut(mode, units, T, t);
+        a[t].hi = _ilnd_phase_cut(mode, units, T, t + 1);
     }
     thread_pool_run(T, _ilnd_mt_tramp, a, sizeof a[0]);
 }
@@ -748,7 +756,7 @@ static int _ilnd_mt_axis0(const vfft_ilnd_t *d, vfft_dir_t dir, const double *sr
     }
     //! By planes: strips of columns, each through the whole chain of axis 0.
     {
-        const int Ts = (rn < (size_t)T ? (int)rn : T);
+        const int Ts = _il2d_lanes_team(rn, T);
         /* A turned prime pass on axis 0 threads in a form of its own (_il2d_tpc_cols_mt): its
          * 1D plan runs on the clone of each worker. */
         if (Ts >= 2 && !c->tpc)
@@ -787,7 +795,7 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
      * worker, and then ranges of planes. */
     if (d->nat && d->nf == 2)
     {
-        const int Ts = rn < (size_t)T ? (int)rn : T;
+        const int Ts = _il2d_lanes_team(rn, T);
         const int Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
         if (Ts < 2 && Tp < 2)
             return 0;
@@ -863,7 +871,7 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
     }
     else
     {
-        const int Ts = rn < (size_t)T ? (int)rn : T;
+        const int Ts = _il2d_lanes_team(rn, T);
         const int Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
         if (Ts < 2 && Tp < 2)
             return 0;
@@ -912,8 +920,8 @@ static void _ilnd_group_phase(const vfft_ilnd_t *d, const double *src, double *d
     if (member >= Tt)
         return;
     a.d = d; a.src = src; a.dst = dst; a.dir = dir; a.mode = mode; a.tid = member; a.nt = Tt;
-    a.lo = units * (size_t)member / (size_t)Tt;
-    a.hi = units * (size_t)(member + 1) / (size_t)Tt;
+    a.lo = _ilnd_phase_cut(mode, units, Tt, member);
+    a.hi = _ilnd_phase_cut(mode, units, Tt, member + 1);
     _ilnd_mt_tramp(&a);
 }
 /*! Tells whether the plan, created at G threads, can run as one group of G members: the
@@ -942,7 +950,7 @@ static void _ilnd_execute_group(const vfft_ilnd_t *d, vfft_dir_t dir, const doub
 {
     const int rev = (dir == VFFT_BACKWARD);
     const size_t N0 = (size_t)d->N[0], rn = d->plane;
-    const int Ts = rn < (size_t)G ? (int)rn : G, Tp = _ilnd_plane_team(d->N[0], d->ptw, G);
+    const int Ts = _il2d_lanes_team(rn, G), Tp = _ilnd_plane_team(d->N[0], d->ptw, G);
     int sense = 0;
     //! The strip form: the strips, and then the blocks in place; backward, the other way round.
     if (d->nf == 2)

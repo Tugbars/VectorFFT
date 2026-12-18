@@ -1671,15 +1671,15 @@ static int _il2d_colx_mt(struct vfft_plan_s *h, const vfft_real *src, vfft_real 
         _il2d_colx_mt_t a[THREAD_POOL_MAX_DISPATCH];
         const size_t cols = h->il2d_col.rn;
         int t;
-        if ((size_t)T > cols)
-            T = (int)cols;
+        //! The columns by _il2d_lanes_cut: at whole cache lines, or vectors on rows that are not whole lines apart.
+        T = _il2d_lanes_team(cols, T);
         if (T < 2)
             return 0;
         for (t = 0; t < T; t++)
         {
             a[t].h = h; a[t].src = src; a[t].dst = dst;
-            a[t].lo = cols * (size_t)t / (size_t)T;
-            a[t].hi = cols * (size_t)(t + 1) / (size_t)T;
+            a[t].lo = _il2d_lanes_cut(cols, T, t);
+            a[t].hi = _il2d_lanes_cut(cols, T, t + 1);
         }
         thread_pool_run(T, _il2d_colx_leaf_tramp, a, sizeof a[0]); //! the caller runs a[0]
         _vfft_il2d_col_mt_count++;

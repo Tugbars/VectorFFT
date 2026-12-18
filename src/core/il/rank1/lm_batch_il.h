@@ -181,15 +181,14 @@ static void _lmtx_st(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst
     else
         _lmtx_plane(c, bwd, src, dst, 0, K);
 }
-/*! The cut of the lanes for the dense-lanes form: at whole cache lines where K gives each
- *  worker one, else at whole vectors. A strip that starts inside a vector would take other
- *  paths of the kernels for its lanes, and the result would not agree bit for bit. It gives
- *  the workers (*Tp), the grain of the cut (*grainp) and the number of grains (*ngp), and
- *  returns the widest range that a worker gets. */
+/*! The cut of the lanes for the dense-lanes form: at whole cache lines, or at whole vectors
+ *  where the rows are not whole lines apart, on one worker for each grain at most (the
+ *  reasons are at _il2d_lanes_grain in il/rank2/il2d_tier.h). It gives the workers (*Tp), the
+ *  grain of the cut (*grainp) and the number of grains (*ngp), and returns the widest range
+ *  that a worker gets. */
 static size_t _lmtx_lane_cut(size_t K, int T, int *Tp, size_t *grainp, size_t *ngp)
 {
-    const size_t vec = (size_t)VFFT_IL_VW / 2, line = 64 / (2 * sizeof(vfft_real));
-    const size_t grain = (K >= line * (size_t)T) ? line : vec;
+    const size_t grain = _il2d_lanes_grain(K);
     const size_t ng = (K + grain - 1) / grain;
     if ((size_t)T > ng)
         T = (int)ng;
@@ -1842,10 +1841,14 @@ static void _lmr_ranges(struct vfft_plan_s *h, const vfft_real *x, vfft_real *z,
 {
     const int T = (h->nthreads > 1 && h->il2d_col.colmt) ? thread_pool_workers_for(h->nthreads) : 1;
     const size_t K = h->K;
+    /* The lanes at whole cache lines, or at whole vectors where the rows are not whole lines
+     * apart, one grain for each worker at least (the reasons are at _il2d_lanes_grain in
+     * il/rank2/il2d_tier.h). The unpack writes the real plane, where a line holds twice the
+     * lanes of a complex one. */
+    const size_t full = phase == 3 ? 2 * _IL2D_LINE_LANES : _IL2D_LINE_LANES;
+    const size_t line = K % full ? (size_t)VFFT_IL_VW / 2 : full, nl = (K + line - 1) / line;
     _lmr_arg_t a[THREAD_POOL_MAX_DISPATCH];
-    int t, Ts = T;
-    //! At least two lanes for each worker: a whole vector.
-    if (Ts > 1 && K < (size_t)(2 * Ts)) Ts = (int)(K / 2) > 1 ? (int)(K / 2) : 1;
+    int t, Ts = nl < (size_t)T ? (int)nl : T;
     if (Ts <= 1)
     {
         a[0].h = h; a[0].x = x; a[0].z = z; a[0].k0 = 0; a[0].k1 = K; a[0].phase = phase;
@@ -1855,8 +1858,8 @@ static void _lmr_ranges(struct vfft_plan_s *h, const vfft_real *x, vfft_real *z,
     for (t = 0; t < Ts; t++)
     {
         a[t].h = h; a[t].x = x; a[t].z = z; a[t].phase = phase;
-        a[t].k0 = (K * (size_t)t / (size_t)Ts) & ~(size_t)1; //! even bounds: whole vectors
-        a[t].k1 = t + 1 == Ts ? K : (K * (size_t)(t + 1) / (size_t)Ts) & ~(size_t)1;
+        a[t].k0 = line * (nl * (size_t)t / (size_t)Ts);
+        a[t].k1 = t + 1 == Ts ? K : line * (nl * (size_t)(t + 1) / (size_t)Ts);
     }
     thread_pool_run(Ts, _lmr_tramp, a, sizeof a[0]);
 }

@@ -936,8 +936,16 @@ static void _ilndr_mt_tramp(void *v)
         break;
     }
 }
-/*! Runs one phase on T workers, with the units split evenly; the caller is worker 0. y is the
- *  real output that the phase of the bands writes, and NULL elsewhere. */
+/*! The range of worker t of T in a phase. The modes by lanes (2 and 4: axis 0 of C2R over the
+ *  lanes of the spectrum plane) are cut by _il2d_lanes_cut, at whole cache lines or vectors,
+ *  and their T is _il2d_lanes_team's (the reasons are there, in il/rank2/il2d_tier.h); every
+ *  other mode is cut evenly. */
+static inline size_t _ilndr_phase_cut(int mode, size_t units, int T, int t)
+{
+    return (mode == 2 || mode == 4) ? _il2d_lanes_cut(units, T, t) : units * (size_t)t / (size_t)T;
+}
+/*! Runs one phase on T workers; the caller is worker 0. y is the real output that the phase of
+ *  the bands writes, and NULL elsewhere. */
 static void _ilndr_mt_phase(const vfft_ilndr_t *d, const double *in, double *out, double *y, int mode, int arm, int nf,
                             size_t units, int T)
 {
@@ -947,8 +955,8 @@ static void _ilndr_mt_phase(const vfft_ilndr_t *d, const double *in, double *out
     {
         a[t].d = d; a[t].in = in; a[t].out = out; a[t].y = y; a[t].mode = mode; a[t].tid = t; a[t].nt = T;
         a[t].arm = arm; a[t].nf = nf; a[t].st = 0;
-        a[t].lo = units * (size_t)t / (size_t)T;
-        a[t].hi = units * (size_t)(t + 1) / (size_t)T;
+        a[t].lo = _ilndr_phase_cut(mode, units, T, t);
+        a[t].hi = _ilndr_phase_cut(mode, units, T, t + 1);
     }
     thread_pool_run(T, _ilndr_mt_tramp, a, sizeof a[0]);
 }
@@ -1024,7 +1032,7 @@ static int _ilndr_execute_mt(const vfft_ilndr_t *d, const double *in, double *ou
     else
     {
         double *V = d->destroy ? (double *)in : d->V;
-        const int Ts = P < (size_t)T ? (int)P : T, Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
+        const int Ts = _il2d_lanes_team(P, T), Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
         const int walks = _ilndr_c2r_walks(d, nf);
         /* In place, these cannot run threaded: the band structure; the child structure without
          * an in-place child (an out-of-place child is for the pay-once structure alone); a
@@ -1097,8 +1105,8 @@ static void _ilndr_group_phase(const vfft_ilndr_t *d, const double *in, double *
     if (member >= Tt)
         return;
     a.d = d; a.in = in; a.out = out; a.y = y; a.mode = mode; a.tid = member; a.nt = Tt; a.arm = arm; a.nf = nf; a.st = 0;
-    a.lo = units * (size_t)member / (size_t)Tt;
-    a.hi = units * (size_t)(member + 1) / (size_t)Tt;
+    a.lo = _ilndr_phase_cut(mode, units, Tt, member);
+    a.hi = _ilndr_phase_cut(mode, units, Tt, member + 1);
     _ilndr_mt_tramp(&a);
 }
 //! Runs the share of this member in one stage of the form by stages, cut as in _ilndr_mt_stage.
@@ -1210,7 +1218,7 @@ static void _ilndr_execute_group(const vfft_ilndr_t *d, const double *in, double
     else
     {
         double *V = d->destroy ? (double *)in : d->V;
-        const int Ts = P < (size_t)G ? (int)P : G, Tp = _ilnd_plane_team(d->N[0], d->ptw, G);
+        const int Ts = _il2d_lanes_team(P, G), Tp = _ilnd_plane_team(d->N[0], d->ptw, G);
         if (arm == 3)
         {
             const int nb = d->N[0] / d->mtwl, Tb = nb < G ? nb : G;

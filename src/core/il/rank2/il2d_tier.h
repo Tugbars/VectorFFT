@@ -776,11 +776,61 @@ enum
     _IL2D_CMT_BLOCKS, //!< a natural chain by stages, and its last stage by blocks
     _IL2D_CMT_RANGES  //!< the bands, or one range of lanes for each worker on all T workers
 };
-/*! The workers of a pass that gives each worker its own lanes, one lane at least: the strips,
- *  and the 1D plans of the turned prime pass. */
+/*! The workers of the turned prime pass: each runs the 1D plans of its lanes, every lane on a
+ *  scratch row of its own, so one lane is enough for a worker. */
 static inline int _il2d_cols_lane_team(size_t rn, int T)
 {
     return rn < (size_t)T ? (int)rn : T;
+}
+/* The lanes of a plane among the workers of a pass by lanes: the strips, the windows of a
+ * Bluestein, the ranges of a pass without bands.
+ *
+ * Such a pass cuts every row of the plane at the same lanes. Where a cut lies inside a cache
+ * line, the two workers beside it write that line in every row, and the line changes cores
+ * once for each row: with few lanes for a worker, that costs several times the pass itself.
+ * So the cuts are at whole cache lines, on a plane whose rows are a whole number of lines
+ * apart. A line holds _IL2D_LINE_LANES complex values, and a plane starts at a line: the
+ * planes of a plan do, and the buffers of vfft_malloc. On such a plane, fewer lines than
+ * workers run on as many workers as there are lines, and one line on one thread.
+ *
+ * Where the rows are not a whole number of lines apart (an odd count of lanes, or half a
+ * line over), a cut at any lane lies inside a line in some rows and at a line in the others.
+ * There the cuts are at whole vectors: the finer grain shares the lanes more evenly, and no
+ * range starts inside a vector, where its lanes would take other paths through the kernels
+ * than in the serial pass. A whole line is a whole number of vectors too. */
+#define _IL2D_LINE_LANES ((size_t)(64 / (2 * sizeof(vfft_real))))
+//! The grain of the cut of rn lanes: a cache line, or a vector where the rows are not whole lines apart.
+static inline size_t _il2d_lanes_grain(size_t rn)
+{
+    return rn % _IL2D_LINE_LANES == 0 ? _IL2D_LINE_LANES : (size_t)VFFT_IL_VW / 2;
+}
+//! The grains that rn lanes fill; the last one may be partial.
+static inline size_t _il2d_lanes_grains(size_t rn)
+{
+    const size_t g = _il2d_lanes_grain(rn);
+    return (rn + g - 1) / g;
+}
+//! The workers of a pass by lanes: a grain of lanes each at least.
+static inline int _il2d_lanes_team(size_t rn, int T)
+{
+    const size_t ng = _il2d_lanes_grains(rn);
+    return ng < (size_t)T ? (int)ng : T;
+}
+/*! The first lane of worker t in a team of _il2d_lanes_team; t = team gives rn, the end of the
+ *  last worker. Every worker gets one grain at least. */
+static inline size_t _il2d_lanes_cut(size_t rn, int team, int t)
+{
+    if (t >= team)
+        return rn;
+    return _il2d_lanes_grain(rn) * (_il2d_lanes_grains(rn) * (size_t)t / (size_t)team);
+}
+/*! The widest range of a worker under that cut, which a scratch that holds the range of a
+ *  worker is sized for. */
+static inline size_t _il2d_lanes_widest(size_t rn, int T)
+{
+    const int team = _il2d_lanes_team(rn, T);
+    const size_t w = team > 0 ? _il2d_lanes_grain(rn) * ((_il2d_lanes_grains(rn) + (size_t)team - 1) / (size_t)team) : rn;
+    return w > rn ? rn : w;
 }
 /*!
  * @brief Tells how the threaded column pass of a form runs at T workers, and on how many.
@@ -790,13 +840,15 @@ static inline int _il2d_cols_lane_team(size_t rn, int T)
  * Each form gives its work out in its own units, and below two workers the pass runs serial:
  * @verbatim
  *   the turned prime pass  its 1D plans, by lanes: min(T, lanes) workers
- *   the strips (natarm 1)  ranges of lanes: min(T, lanes); on every chain but a Bluestein, a
- *                          turned pass and a natural chain of one stage
+ *   the strips (natarm 1)  ranges of lanes, cut at whole cache lines or vectors
+ *                          (_il2d_lanes_team): one worker for each at most; on every chain
+ *                          but a Bluestein, a turned pass and a natural chain of one stage
  *   the tile (natarm 2)    the sub-transforms of the first stage: min(T, R0), where the tile
  *                          can run the chain and N1 / R0 is a multiple of the last radix
  *   a natural chain        the blocks of its last stage: min(T, N1 / R_last)
- *   else                   the bands, or the lanes of a pass without bands: all T workers,
- *                          and only where every worker gets one unit; else serial
+ *   else                   the bands, or the lanes of a pass without bands: only where
+ *                          every one of the T workers gets one unit, else serial; the bands
+ *                          on all T workers, the lanes on the team of _il2d_lanes_team
  * @endverbatim
  * A tile that cannot run falls to the walk of a natural chain, as the pass does. So a plain
  * form (natarm 0) over fewer lanes than workers runs serial where the strips run the same
@@ -826,7 +878,7 @@ static inline int _il2d_cols_mt_kind(const _il2d_cmt_form_t *f, int N1, size_t r
     }
     if (f->natarm == 1 && !f->blu && (!f->nat || f->nst >= 2))
     {
-        n = _il2d_cols_lane_team(rn, T);
+        n = _il2d_lanes_team(rn, T);
         if (n < 2)
             return _IL2D_CMT_SERIAL;
         *team = n;
@@ -852,7 +904,10 @@ static inline int _il2d_cols_mt_kind(const _il2d_cmt_form_t *f, int N1, size_t r
     }
     if (units < (size_t)T)
         return _IL2D_CMT_SERIAL; //! fewer bands or lanes than workers
-    *team = T;
+    n = f->wl <= 0 ? _il2d_lanes_team(rn, T) : T; //! lanes: the team of their cut
+    if (n < 2)
+        return _IL2D_CMT_SERIAL;
+    *team = n;
     return _IL2D_CMT_RANGES;
 }
 /*! Runs the turned prime pass on T threads, in its three phases. Returns 0, with nothing done,
@@ -1384,8 +1439,8 @@ static int _il2d_cols_mt_desc(const vfft_ilcol_t *c, int N1, const vfft_real *sr
             a[t].natleaf = 0;
             a[t].tid = t;
             a[t].stk = stk;
-            a[t].lo = hp1 * (size_t)t / (size_t)Ts;
-            a[t].hi = hp1 * (size_t)(t + 1) / (size_t)Ts;
+            a[t].lo = _il2d_lanes_cut(hp1, Ts, t);
+            a[t].hi = _il2d_lanes_cut(hp1, Ts, t + 1);
         }
         thread_pool_run(Ts, _il2d_cmt_tramp, a, sizeof a[0]); //! the caller runs a[0]
         return 1;
@@ -1483,7 +1538,7 @@ static int _il2d_cols_mt_desc(const vfft_ilcol_t *c, int N1, const vfft_real *sr
         }
         return 1;
     }
-    //! The bands or the lanes, on all T workers (_IL2D_CMT_RANGES: at least one unit each).
+    //! The bands on all T workers, or the lanes on the team of the kind (_IL2D_CMT_RANGES).
     /* Forward, the wide stages before the cut are done before any band: the legs of stage 0
      * span the whole plane. Backward, they run after the bands, in reverse. */
     if (!strip && !reverse && c->cut > 0)
@@ -1504,7 +1559,7 @@ static int _il2d_cols_mt_desc(const vfft_ilcol_t *c, int N1, const vfft_real *sr
                                  c->tf, 0);
         }
     }
-    for (t = 0; t < T; t++)
+    for (t = 0; t < team; t++)
     {
         a[t].c = c;
         a[t].N1 = N1;
@@ -1517,10 +1572,11 @@ static int _il2d_cols_mt_desc(const vfft_ilcol_t *c, int N1, const vfft_real *sr
         a[t].natleaf = 0;
         a[t].tid = t;
         a[t].stk = stk;
-        a[t].lo = units * (size_t)t / (size_t)T;
-        a[t].hi = units * (size_t)(t + 1) / (size_t)T;
+        //! Lanes are cut by _il2d_lanes_cut, at whole cache lines or vectors; bands are whole rows.
+        a[t].lo = strip ? _il2d_lanes_cut(units, team, t) : units * (size_t)t / (size_t)team;
+        a[t].hi = strip ? _il2d_lanes_cut(units, team, t + 1) : units * (size_t)(t + 1) / (size_t)team;
     }
-    thread_pool_run(T, _il2d_cmt_tramp, a, sizeof a[0]); //! the caller runs a[0]
+    thread_pool_run(team, _il2d_cmt_tramp, a, sizeof a[0]); //! the caller runs a[0]
     if (!strip && reverse && c->cut > 0)
     {
         /* Backward: the wide stages in reverse order, in place on the destination, each split
@@ -2300,6 +2356,29 @@ static void _il2d_c2c_mt_phase(struct vfft_plan_s *h, const vfft_real *src,
     }
     thread_pool_run(T, _il2d_c2c_mt_tramp, a, sizeof a[0]); //! the caller runs a[0]
 }
+/*! Runs one phase by lanes (the strips, modes 1, 5 and 13; the windows of a Bluestein, mode 3)
+ *  on a team of _il2d_lanes_team: the rn lanes cut by _il2d_lanes_cut, at whole cache lines
+ *  or vectors. */
+static void _il2d_c2c_mt_lanes(struct vfft_plan_s *h, const vfft_real *src,
+                               vfft_real *dst, vfft_dir_t dir, int fwd,
+                               int mode, size_t rn, int team)
+{
+    _il2d_c2c_mt_arg a[THREAD_POOL_MAX_DISPATCH];
+    int t;
+    for (t = 0; t < team; t++)
+    {
+        a[t].h = h;
+        a[t].src = src;
+        a[t].dst = dst;
+        a[t].dir = dir;
+        a[t].fwd = fwd;
+        a[t].mode = mode;
+        a[t].tid = t;
+        a[t].lo = _il2d_lanes_cut(rn, team, t);
+        a[t].hi = _il2d_lanes_cut(rn, team, t + 1);
+    }
+    thread_pool_run(team, _il2d_c2c_mt_tramp, a, sizeof a[0]); //! the caller runs a[0]
+}
 
 /* The threaded skewed form and the threaded turned form. Both only limit the loops of their
  * serial executes: the same kernels on separate ranges, so the values are those of the
@@ -2427,12 +2506,12 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
     //! A Bluestein axis: the windows of columns, and then the rows.
     if (h->il2d_col.blu)
     {
-        const int Ts = rn < (size_t)T ? (int)rn : T;
+        const int Ts = _il2d_lanes_team(rn, T);
         const int Tr = (size_t)h->N < (size_t)T ? h->N : T;
         if (Ts < 2 && Tr < 2)
             return 0;
         if (Ts >= 2)
-            _il2d_c2c_mt_phase(h, sre, dre, dir, fwd, 3, rn, Ts);
+            _il2d_c2c_mt_lanes(h, sre, dre, dir, fwd, 3, rn, Ts);
         else
             _il2d_blu_cols(sre, dre, h->N, rn, h->il2d_col.blu, h->il2d_col.nst,
                            h->il2d_col.R, h->il2d_col.L, h->il2d_col.f, h->il2d_col.b,
@@ -2497,7 +2576,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
         //! The strips: raced at create against the form by stages and blocks.
         if (h->il2d_col.natarm == 1)
         {
-            const int Ts = rn < (size_t)T ? (int)rn : T;
+            const int Ts = _il2d_lanes_team(rn, T);
             const int phlog = _il2d_phlog_on(); //! the time of each phase
             double p0 = 0, p1 = 0;
             if (Ts < 2 && Tr < 2)
@@ -2506,7 +2585,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
                 p0 = vfft_now_ns();
             //! In place, the strips go last to first where the policy says so (mode 13).
             if (Ts >= 2)
-                _il2d_c2c_mt_phase(h, sre, dre, dir, fwd,
+                _il2d_c2c_mt_lanes(h, sre, dre, dir, fwd,
                                    ((const void *)sre == (const void *)dre &&
                                     vfft_policy_il2d_strips_last_first(rn, Ts, h->il2d_col.msw))
                                        ? 13
@@ -2640,7 +2719,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
      * four-step runs its rows, with their twiddle, first: they run from the source to the
      * destination, and the columns then run in place there. */
     {
-        const int Ts = rn < (size_t)T ? (int)rn : T;
+        const int Ts = _il2d_lanes_team(rn, T);
         const int Tr = (size_t)h->N < (size_t)T ? h->N : T;
         if (Ts < 2 && Tr < 2)
             return 0;
@@ -2648,7 +2727,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
         {
             _il2d_c2c_mt_phase(h, sre, dre, dir, fwd, 14, (size_t)h->N, Tr);
             if (Ts >= 2)
-                _il2d_c2c_mt_phase(h, dre, dre, dir, fwd, 1, rn, Ts);
+                _il2d_c2c_mt_lanes(h, dre, dre, dir, fwd, 1, rn, Ts);
             else
                 _il2d_col_pass(dre, dre, h->N, rn, rn, h->il2d_col.nst,
                                h->il2d_col.R, h->il2d_col.L, h->il2d_col.b,
@@ -2657,7 +2736,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
             return 1;
         }
         if (Ts >= 2)
-            _il2d_c2c_mt_phase(h, sre, dre, dir, fwd, 1, rn, Ts);
+            _il2d_c2c_mt_lanes(h, sre, dre, dir, fwd, 1, rn, Ts);
         else
             _il2d_col_pass(sre, dre, h->N, rn, rn, h->il2d_col.nst,
                            h->il2d_col.R, h->il2d_col.L,
@@ -4400,12 +4479,12 @@ static int _il2d_nat_sscr_build(vfft_ilcol_t *c, int N1, size_t N2, int T)
     for (k = 0; k < nl; k++)
         if (lad[k] > swcap)
             swcap = lad[k];
-    /* Without a strip width (msw = 0) a worker runs its whole range. The ranges cut N2 as
-     * N2 t / T, so the widest is N2 / T rounded up. With the scratch sized for the width
-     * rounded down, the workers with the wider range would leave the dense scratch for the
-     * walk in place, which is several times slower. */
+    /* Without a strip width (msw = 0) a worker runs its whole range, and the scratch holds the
+     * widest of them (_il2d_lanes_widest). With a narrower scratch, the workers with the
+     * wider range would leave the dense scratch for the walk in place, which is several times
+     * slower. */
     {
-        const size_t wmax = N2 / (size_t)T + (N2 % (size_t)T != 0);
+        const size_t wmax = _il2d_lanes_widest(N2, T);
         if (wmax >= 2 && vfft_policy_fits_l2_lanes((size_t)N1, wmax) && wmax > (size_t)swcap)
             swcap = (int)wmax;
     }
@@ -4479,7 +4558,7 @@ static int _il2d_real_sw_ladder(int N1, size_t rn, int T, int *out, int max)
 static int _il2d_real_sscr_build(vfft_ilcol_t *c, int N1, size_t rn, int T)
 {
     int lad[6], nl, k, swcap = 0, t;
-    const size_t per = rn / (size_t)(T > 1 ? T : 1);
+    const size_t per = _il2d_lanes_widest(rn, T > 1 ? T : 1); //! the widest range of a worker
     if (!c->nat || T < 2 || c->natsscr)
         return c->natsscr != NULL;
     nl = _il2d_real_sw_ladder(N1, rn, T, lad, 6);

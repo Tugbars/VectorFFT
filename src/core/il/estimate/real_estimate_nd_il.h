@@ -386,8 +386,9 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
          * (_il2d_cols_mt_kind in il/rank2/il2d_tier.h, which the pass itself follows). The
          * plain walk of a chain of one stage gives every one of the T workers a range of lanes,
          * so over fewer lanes than threads, hp1 < T, it runs serial. The strips run the same
-         * work, the whole chain over a range of lanes, on min(T, hp1) workers: they take its
-         * place, each worker on its whole range (msw 0). A Bluestein column has no strips; over
+         * work, the whole chain over a range of lanes, on the team of their cut
+         * (_il2d_lanes_team): they take its place, each worker on its whole range (msw 0). A
+         * Bluestein column has no strips; over
          * fewer lanes than threads it stays serial, and the verdict says so (cmt 0). */
         est__cmt_form_real(p, &f);
         if (_il2d_cols_mt_kind(&f, N1, (size_t)hp1, p->T, &team) == _IL2D_CMT_SERIAL)

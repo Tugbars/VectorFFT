@@ -44,6 +44,13 @@ version can change how a function behaves, so compile your program again with ea
 - With the estimate, on several threads: real 2D and 3D transforms whose first extent is 359, 587,
   643, 718, 719, 857 or 1,019, with fewer than 8 columns in the spectrum, such as 587 x 10. The
   first axis now runs on several threads, where it ran on one.
+- On several threads: transforms that divide the columns of a plane among the threads, which
+  are 2D and 3D transforms, complex and real, and lane-major batches. Where a row is a whole
+  number of cache lines (a multiple of 4 columns in double precision), each thread now takes
+  whole cache lines of it; before, two threads could work in the same cache line of every row.
+  That happened mostly at 3, 5, 6 or 7 threads, and with few columns for each thread, such as
+  16 transforms of 128 points on 7 threads. With fewer cache lines in a row than threads, fewer
+  threads take part. With the estimate and with the measuring planner.
 
 ## 0.95.0 beta (2026-12-16)
 
