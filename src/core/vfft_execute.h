@@ -583,7 +583,6 @@ void vfft_destroy(vfft_plan h)
     vfft_zfsr_destroy(h->zfsr);          //! the real four-step (il/real/zfsr.h)
     vfft_zrf_destroy(h->zrf);            //! the real flat chain (il/real/zrf.h)
     vfft_zrb_destroy(h->zrb);            //! the real Bluestein (il/real/zrb.h)
-    vfft_zrbl_destroy(h->zrbl);          //! the Bluestein over lanes (il/real/zrb_lanes.h)
 #ifndef VFFT_FLOAT
     //! The real-to-real transforms: the real FFTs, tables and buffers of each.
     _vfft_dst_destroy(h->dst);           //! DST-II, DST-III, DCT-II, DCT-III (il/real/dst.h)

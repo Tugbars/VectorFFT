@@ -564,7 +564,6 @@ static inline uint8_t _vw2_lay_of(const vfft_cfg_t *cfg)
 static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg);
 
 #include "il/rank2/il2d_cols.h" // the 2D column pass: its kernels, its chains and its tables
-#include "il/real/zrb_lanes.h"  // the real Bluestein over the lanes of a batch
 
 /* A prime radix inside a flat chain, by Rader's method. It comes after il2d_cols.h, whose
  * column code it uses. */
@@ -724,9 +723,6 @@ static int _tc_inner_mt_safe(const struct vfft_plan_s *g)
      * pool. The threaded form does, and so does an inner four-step built for several threads. */
     if (g->zrb)
         return g->zrb->mt == 0 && !_ilprime_inner_threads(&g->zrb->inner);
-    //! The Bluestein over a batch's lanes owns one plane for the whole batch.
-    if (g->zrbl)
-        return 0;
     //! The real pair: two serial kernels, no pool, no child plan.
     if (g->zrp)
         return 1;
@@ -1057,17 +1053,6 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
         if (!a2 || !ar || !b2 || !br || !_vw2_payload_eq(a2, b2) || !_vw2_payload_eq(ar, br) ||
             !ab != !bb || (ab && !_vw2_payload_eq(ab, bb)))
             TC_NEQ("real four-step child");
-        return 1;
-    }
-    if (!a->zrbl != !b->zrbl)
-        TC_NEQ("lane Bluestein");
-    if (a->zrbl)
-    {
-        //! The Bluestein over a batch's lanes: the same length, chain, kernel forms and window.
-        if (a->zrbl->M != b->zrbl->M || a->zrbl->K != b->zrbl->K || a->zrbl->nst != b->zrbl->nst ||
-            a->zrbl->wc != b->zrbl->wc || strcmp(a->zrbl->forms, b->zrbl->forms) ||
-            memcmp(a->zrbl->Rs, b->zrbl->Rs, sizeof(int) * (size_t)a->zrbl->nst))
-            TC_NEQ("lane Bluestein length/chain");
         return 1;
     }
     if (!a->zrb != !b->zrb)
@@ -2252,12 +2237,6 @@ static size_t vfft__fp_node(const struct vfft_plan_s *h, int depth,
     }
     if (h->k1ilpr)
         FP__ADD(" ilpr=[%s/M%d/m%d]", h->k1ilpr->method ? "rader" : "bluestein", h->k1ilpr->M, h->k1ilpr->mt);
-    if (h->zrbl)
-    {
-        char cs[128];
-        vfft_zrbl_str(h->zrbl, cs, sizeof cs);
-        FP__ADD(" zrbl=[K%d/%s]", h->zrbl->K, cs);
-    }
     if (h->zttr)
     {
         char cs[40];

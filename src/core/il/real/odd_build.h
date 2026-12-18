@@ -67,8 +67,6 @@ static void _odd_arm_run(void *v)
         _exec_zrf(c->h, c->in, c->out);
     else if (c->h->zrb)
         _exec_zrb(c->h, c->in, c->out);
-    else if (c->h->zrbl)
-        _exec_zrbl(c->h, c->in, c->out);
 }
 
 /*! Tries one candidate of the real flat chain: it is built, checked against ref, and timed in

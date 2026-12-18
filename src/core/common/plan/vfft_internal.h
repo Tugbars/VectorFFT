@@ -298,8 +298,6 @@ struct vfft_plan_s
     struct vfft_zrf_s *zrf;                //!< owned
     //! The real Bluestein, for an odd length without a chain (il/real/zrb.h).
     struct vfft_zrb_s *zrb;                //!< owned
-    //! The real Bluestein over the lanes of a lane-major batch (il/real/zrb_lanes.h).
-    struct vfft_zrbl_s *zrbl;              //!< owned
     //! @}
     struct vfft_ilnd_s *ilnd;              //!< a complex plan of rank 3 and above (il/rank3/fftnd_il.h); owned
     struct vfft_ilndr_s *ilndr;            //!< a real plan of rank 3 (il/rank3/fftnd_real_il.h); owned

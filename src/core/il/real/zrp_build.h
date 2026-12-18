@@ -233,16 +233,6 @@ static void _exec_zrf(struct vfft_plan_s *h, const double *sre, double *dre)
  *  descriptions of the inner plans. */
 static void _exec_zrb(struct vfft_plan_s *h, const double *sre, double *dre)
 {
-    /* A lane-major batch of K: the transform of one row for each lane, with its edge passes at
-     * the stride of the lanes. */
-    if (h->K > 1)
-    {
-        if (h->transform == VFFT_R2C)
-            vfft_zrb_execute_fwd_lanes(h->zrb, sre, dre, (int)h->K);
-        else
-            vfft_zrb_execute_bwd_lanes(h->zrb, sre, dre, (int)h->K);
-        return;
-    }
     //! The threaded form of the race (il/real/zrb_mt.h); on 0 the serial run follows.
     if (h->zrb->mt > 0 && h->nthreads > 1)
     {
@@ -254,15 +244,6 @@ static void _exec_zrb(struct vfft_plan_s *h, const double *sre, double *dre)
         vfft_zrb_execute_fwd(h->zrb, sre, dre);
     else
         vfft_zrb_execute_bwd(h->zrb, sre, dre);
-}
-
-//! Runs the real Bluestein over K lanes (il/real/zrb_lanes.h), on the plane of the plan.
-static void _exec_zrbl(struct vfft_plan_s *h, const double *sre, double *dre)
-{
-    if (h->transform == VFFT_R2C)
-        vfft_zrbl_execute_fwd(h->zrbl, sre, dre);
-    else
-        vfft_zrbl_execute_bwd(h->zrbl, sre, dre);
 }
 
 /*! Tells whether an odd N has a real Bluestein: N is above the lengths of the one-kernel

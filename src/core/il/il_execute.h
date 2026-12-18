@@ -247,7 +247,6 @@ static void _vfft_real_execute_il(vfft_plan h, vfft_dir_t dir, vfft_real *sre, v
     if (h->zfsr)     { _exec_zfsr(h, sre, dre); return; } //! the real four-step
     if (h->zrf)      { _exec_zrf(h, sre, dre);  return; } //! the real flat chain
     if (h->zrb)      { _exec_zrb(h, sre, dre);  return; } //! the real Bluestein
-    if (h->zrbl)     { _exec_zrbl(h, sre, dre); return; } //! the Bluestein over a batch's lanes
     if (h->zttr)     { _exec_zttr(h, sre, dre); return; } //! the real ZTURN-T
     if (h->zrp)      { _exec_zrp(h, sre, dre);  return; } //! the real pair
     if (h->zr2c_kid) { _exec_zr2c(h, sre, dre); return; } //! a complex transform of half the length between two folds

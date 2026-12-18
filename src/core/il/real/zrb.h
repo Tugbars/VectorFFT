@@ -288,64 +288,6 @@ static inline void vfft_zrb_execute_bwd(const vfft_zrb_plan_t *p, const double *
     _zrb_real_out(za, p->c, x, N);
 }
 
-/*! R2C over K lanes of a lane-major batch (element e of lane t at x[e K + t], bin f of lane t
- *  at X[2 (f K + t)]): the transform of one row for each lane, with its two edge passes at
- *  the stride of the lanes. The edges are N scalar reads and writes, against the M log M of
- *  the convolution. It is the second candidate of the race of the batch, beside the form on
- *  the column pass (il/real/zrb_lanes.h). Out of place. */
-static inline void vfft_zrb_execute_fwd_lanes(const vfft_zrb_plan_t *p, const double *x, double *X, int K)
-{
-    const int N = p->N, M = p->M, h = p->h;
-    const size_t ks = (size_t)K;
-    double *za = p->za;
-    for (int t = 0; t < K; t++)
-    {
-        const double *xt = x + t;
-        int n, k;
-        for (n = 0; n < N; n++)
-        {
-            const double v = xt[(size_t)n * ks];
-            za[2 * n] = v * p->c[2 * n]; za[2 * n + 1] = v * p->c[2 * n + 1];
-        }
-        memset(za + 2 * N, 0, (size_t)2 * (M - N) * sizeof(double));
-        _ilprime_inner_fwd(&p->inner, za, p->zb);
-        _zrb_cmul(p->zb, p->kf, M);
-        _ilprime_inner_bwd(&p->inner, p->zb, za);
-        for (k = 0; k <= h; k++)
-        {
-            const double ar = za[2 * k], ai = za[2 * k + 1], cr = p->c[2 * k], ci = p->c[2 * k + 1];
-            double *o = X + 2 * ((size_t)k * ks + (size_t)t);
-            o[0] = ar * cr - ai * ci;
-            o[1] = ar * ci + ai * cr;
-        }
-    }
-}
-//! C2R over K lanes, in the same way.
-static inline void vfft_zrb_execute_bwd_lanes(const vfft_zrb_plan_t *p, const double *X, double *x, int K)
-{
-    const int N = p->N, M = p->M, h = p->h;
-    const size_t ks = (size_t)K;
-    double *za = p->za;
-    for (int t = 0; t < K; t++)
-    {
-        int n, k;
-        za[0] = X[2 * t]; za[1] = 0.0;
-        for (k = 1; k <= h; k++)
-        {
-            const double *i = X + 2 * ((size_t)k * ks + (size_t)t);
-            const double gr = 2.0 * i[0], gi = 2.0 * i[1], cr = p->c[2 * k], ci = p->c[2 * k + 1];
-            za[2 * k] = gr * cr + gi * ci;
-            za[2 * k + 1] = gi * cr - gr * ci;
-        }
-        memset(za + 2 * (h + 1), 0, (size_t)2 * (M - h - 1) * sizeof(double));
-        _ilprime_inner_fwd(&p->inner, za, p->zb);
-        _zrb_cmul(p->zb, p->kb, M);
-        _ilprime_inner_bwd(&p->inner, p->zb, za);
-        for (n = 0; n < N; n++)
-            x[(size_t)n * ks + (size_t)t] = za[2 * n] * p->c[2 * n] + za[2 * n + 1] * p->c[2 * n + 1];
-    }
-}
-
 //! R2C of K rows, each at its pitch, in doubles.
 static inline void vfft_zrb_execute_fwd_rows(const vfft_zrb_plan_t *p, const double *x, size_t xp,
                                              double *X, size_t Xp, size_t K)
