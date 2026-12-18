@@ -36,7 +36,7 @@ python tests/rank_n/nd_sweep.py
 - **The real transforms.** Every shape also runs through the R2C plan, its bins checked against the reference's
   half spectrum, and then through the C2R plan, checked against the input; on one thread, and at 8 threads from
   256 points. A shape of up to 300,000 points also runs as real batches: three contiguous transforms, and four
-  lane-major ones where the last extent is even and at least 4 (the lane-major real batch serves those).
+  lane-major ones (the lane-major real batch serves every last extent of at least 2).
 - **The shapes.** Powers of two, composites, odd extents, a prime above 47 on each axis in turn, extents of 2 and
   3, and arrays up to 16.7 million points.
 - **Measured plans.** `--store DIR` also plans a part of the list by measuring, batches among them, in the scratch
@@ -84,4 +84,4 @@ python gauntlet/gauntlet.py run --cells @tests/rank_n/4d-cells.txt --name <run> 
 The contiguous real batch cell (`--tcndr2c`, `--tcndc2r`) times every shape against MKL's contiguous batch. The
 lane-major one (`--lmndr2c`, `--lmndc2r`) times the lane-major batch against MKL on that layout (`vfft_ns`,
 `mkl_mirror_ns`, `ratio_mirror`: the run's verdict) and the contiguous batch beside it (`contig_ns`,
-`mkl_home_ns`, `ratio_contig`); a shape whose last extent is odd has no lane-major real batch and no row there.
+`mkl_home_ns`, `ratio_contig`).

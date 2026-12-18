@@ -140,16 +140,16 @@ extern "C"
    * - VFFT_BATCH_DEFAULT: contiguous for C2C, lane-major for R2C and C2R and
    *   for a SPLIT batch (a split 1D C2C batch takes either geometry when named).
    * A batch of rank 2 is contiguous planes by default, or lane-major when named
-   * (C2C; R2C and C2R at N1 >= 2 and an even N2 >= 4): element (r, c) of
+   * (C2C; R2C and C2R at N1, N2 >= 2): element (r, c) of
    * transform t at z[2 ((r N2 + c) K + t)]. A batch of rank 3 is contiguous volumes by
-   * default, or lane-major when named (C2C; R2C and C2R at N1, N2 >= 2 and an
-   * even N3 >= 4): element (i, j, k) of transform t at
+   * default, or lane-major when named (C2C; R2C and C2R at N1, N2, N3 >= 2):
+   * element (i, j, k) of transform t at
    * z[2 ((i N2 N3 + j N3 + k) K + t)], real data x[(i N2 N3 + j N3 + k) K + t],
    * bins z[2 ((i N2 H + j H + f) K + t)] with H = N3/2 + 1. A batch of rank 4 to 7
    * is contiguous transforms by default, each a block of its own, one after another
    * (C2C: N1 N2 .. Nr points; R2C and C2R, out of place: N1 .. Nr reals, and
    * N1 .. N(r-1) H bins with H = Nr/2 + 1), or lane-major when named (C2C; R2C and
-   * C2R out of place at every extent >= 2 and an even Nr >= 4): the element at
+   * C2R out of place at every extent >= 2): the element at
    * row-major position e of transform t at z[2 (e K + t)], real data x[e K + t],
    * bin b at z[2 (b K + t)].
    */
@@ -270,9 +270,10 @@ extern "C"
    * VFFT_BACKWARD only. Real-to-real: reals in and out. In place, out == in;
    * an in-place real plane holds 2 (N/2 + 1) doubles per transform (2D and 3D:
    * every row padded to 2 (N_last/2 + 1) doubles, a contiguous batch one such
-   * plane or volume after another; a lane-major real batch: (N + 2) K doubles;
-   * a lane-major 2D real batch: N1 blocks of (N2 + 2) K doubles; a lane-major
-   * 3D real batch: N1 N2 rows of (N3 + 2) K doubles), the reals first and the
+   * plane or volume after another; a lane-major real batch: 2 (N/2 + 1) K
+   * doubles; a lane-major 2D real batch: N1 blocks of 2 (N2/2 + 1) K doubles; a
+   * lane-major 3D real batch: N1 N2 rows of 2 (N3/2 + 1) K doubles), the reals
+   * first and the
    * bins over them, and vfft_info() gives its size. Out of place, a C2R plan
    * may overwrite in (created with VFFT_FLAG_PRESERVE_INPUT it does not), and
    * every other plan leaves in as it was (created with VFFT_FLAG_DESTROY_INPUT

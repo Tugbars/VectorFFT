@@ -5341,11 +5341,14 @@ static void _il2d_tpc_replay(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
 static void _il2d_lmform_of(const vw2_ilcol_key_t *key, const vfft_cfg_t *cfg, _il2d_lmform_t *f)
 {
     const int c2r = key->real && cfg->transform == VFFT_C2R;
+    /* A 1D real batch at an odd N or N = 2 reads its lanes in pairs and runs the pass of the
+     * complex batch at N, out of place into the plane of the plan (il/rank1/lm_pair_il.h). */
+    const int pair = key->real && key->rank == 1 && ((key->n0 & 1) || key->n0 == 2);
     memset(f, 0, sizeof *f);
-    f->kind = !key->real ? 0 : key->rank == 1 ? 1
-                                              : 2;
+    f->kind = (!key->real || pair) ? 0 : key->rank == 1 ? 1
+                                                        : 2;
     f->rev = c2r;
-    f->ip = (f->kind == 2 && !c2r) || cfg->placement == VFFT_INPLACE;
+    f->ip = !pair && ((f->kind == 2 && !c2r) || cfg->placement == VFFT_INPLACE);
     f->T = key->nthreads;
 }
 

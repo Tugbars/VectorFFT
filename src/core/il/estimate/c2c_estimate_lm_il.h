@@ -227,10 +227,13 @@ static inline void est__lm_threaded(const est_machine_t *m, est_planlm_t *p, lon
  *   EST_LM_MT   a pass that is planned here at T = 1 and that its caller threads (the first
  *               axis of a real batch): it does not take the form of one thread
  *               (EST_ND_R_LMONE)
+ *   EST_LM_ONE  a pass over one lane: the real batch of two transforms whose lanes are read in
+ *               pairs, one complex lane (il/rank1/lm_pair_il.h)
  */
 #define EST_LM_TPC 1
 #define EST_LM_UNB 2
 #define EST_LM_MT 4
+#define EST_LM_ONE 8
 //! The recipe with options, for rank 1 to 7 and the shape as n[0 .. rank - 1]. Defined below.
 static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n, size_t K, int T, int nat,
                                  int opts, est_planlm_t *out, char *why, size_t whylen);
@@ -266,7 +269,7 @@ static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n,
     memset(out, 0, sizeof *out);
     if (est__machine_ok(m, why, whylen))
         return -1;
-    if (rank < 1 || rank > 7 || K < 2)
+    if (rank < 1 || rank > 7 || K < ((opts & EST_LM_ONE) ? 1u : 2u))
         return est_refuse(why, whylen, "a lane-major batch at rank %d of K = %zu: every extent and K at least 2", rank, K);
     for (i = 0; i < rank; i++)
         if (n[i] < 2)

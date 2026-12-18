@@ -201,13 +201,26 @@ struct vfft_plan_s
     /*! @name A lane-major batch (il/rank1/lm_batch_il.h and the files beside it)
      *  The K transforms lie side by side: element e of transform t at z[2 (e K + t)]. A 1D
      *  batch is then one pass over columns of length N, which il2d_col (further down)
-     *  describes. A real batch runs that pass at M = N / 2 on a packed plane. */
+     *  describes. A real batch runs that pass at M = N / 2 on a packed plane; at a longer odd
+     *  N, at M = N over its lanes read in pairs; at N = 2 and a short odd N it runs one real
+     *  kernel and no pass (lm_pair, lm_short). */
     //! @{
     //! 1: the plan is a lane-major batch.
     int lm;
-    //! A real batch: M = N / 2.
+    //! A real batch: the length of its pass, M = N / 2; N for a batch in pairs.
     int lm_M;
-    //! A real batch: its packed plane, and the twiddles of its fold.
+    /*! 1: a real batch at an odd N or N = 2 (il/rank1/lm_pair_il.h). Without lm_short, its
+     *  lanes read in pairs as Kc = ceil(K / 2) complex lanes: the column pass of N, and the
+     *  separation. */
+    int lm_pair;
+    /*! 1: such a batch at a short N (vfft_policy_lm_real_short): one real kernel over all the
+     *  lanes, lm_kf (N = 2: the two-point butterfly, lm_kf NULL). il2d_col.colmt says whether
+     *  the lanes are split among the workers. */
+    int lm_short;
+    vfft_oop11_fn lm_kf;
+    /*! A real batch: its packed plane, and the twiddles of its fold. A batch of lm_pair_il.h
+     *  holds in lm_W the plane of its pass (two at an odd K), or, for a short kernel in place,
+     *  the copy of its input. */
     vfft_real *lm_W, *lm_tw;
     //! A real batch: the order that its chain leaves; NULL when that is natural.
     int *lm_perm;

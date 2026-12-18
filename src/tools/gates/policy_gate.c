@@ -185,8 +185,8 @@ static int _ref_strip_chain_primes(int n)
 /* the lane-major batch's admission (vfft_policy_batch_lane_major), spelled as the request table:
  * interleaved, K >= 2, both placements at every rank (step 5, 2026-10-15; the 2D and 3D real doors
  * in place). c2c: the geometry named, ranks 1 to 3, every extent >= 2. Real: rank 1 on DEFAULT or
- * LANE_MAJOR at an even N >= 4; rank 2 named at N1 >= 2 and an even N2 >= 4; rank 3 named at
- * N1, N2 >= 2 and an even N3 >= 4 (il/rank3/lm_batch3dr_il.h, 2026-10-19). */
+ * LANE_MAJOR at N >= 2; ranks 2 and 3 named at every extent >= 2 (an odd last extent, or 2:
+ * il/rank1/lm_pair_il.h). */
 static int _ref_lane_major(int transform, int layout, int dims, int howmany, int geom, int n0, int n1, int n2, int placement)
 {
     const int real = transform == VFFT_R2C || transform == VFFT_C2R;
@@ -197,9 +197,9 @@ static int _ref_lane_major(int transform, int layout, int dims, int howmany, int
     if (transform == VFFT_C2C)
         return geom == VFFT_BATCH_LANE_MAJOR && n0 >= 2 && (dims < 2 || n1 >= 2) && (dims < 3 || n2 >= 2);
     if (!real) return 0;
-    if (dims == 3) return geom == VFFT_BATCH_LANE_MAJOR && n0 >= 2 && n1 >= 2 && n2 >= 4 && n2 % 2 == 0;
-    if (dims == 2) return geom == VFFT_BATCH_LANE_MAJOR && n0 >= 2 && n1 >= 4 && n1 % 2 == 0;
-    return (geom == VFFT_BATCH_LANE_MAJOR || geom == VFFT_BATCH_DEFAULT) && n0 >= 4 && n0 % 2 == 0;
+    if (dims == 3) return geom == VFFT_BATCH_LANE_MAJOR && n0 >= 2 && n1 >= 2 && n2 >= 2;
+    if (dims == 2) return geom == VFFT_BATCH_LANE_MAJOR && n0 >= 2 && n1 >= 2;
+    return (geom == VFFT_BATCH_LANE_MAJOR || geom == VFFT_BATCH_DEFAULT) && n0 >= 2;
 }
 /* the contiguous batches through the plane and volume queues (2026-10-18), spelled as the request table:
  * interleaved, K >= 2, DEFAULT or CONTIGUOUS. The 2D real batch IN PLACE (vfft_policy_il2d_ip_batch_ok)

@@ -5,6 +5,17 @@ version can change how a function behaves, so compile your program again with ea
 
 ## 0.95.1 beta (unreleased)
 
+### New
+
+- Lane-major batches of real transforms (R2C, C2R, `howmany` above 1) whose last extent is odd
+  or 2, such as 45 x 16, 2 x 4,096 or 64 x 225 x 8, at every rank from 1 to 7. Until now only
+  an even last extent of at least 4 was served; these requests were refused. Out of place, and
+  in place at ranks 1 to 3, on one thread or several, with the estimate and with the measuring
+  planner. An in-place plane holds 2 x (last extent / 2 + 1) values in every row of each
+  transform, as for an even last extent. A last extent of 2, or an odd one up to 11, runs as one
+  kernel over all the transforms of the batch; a longer one runs two transforms of the batch
+  as one complex transform.
+
 ### Faster
 
 - With the estimate, the default planner: complex transforms (C2C) of a prime length N between

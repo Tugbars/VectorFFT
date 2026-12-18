@@ -200,14 +200,15 @@ static inline int vfft_policy_rough47_is_prime(int r)
  * admitted:
  * @verbatim
  *   C2C, rank 1 to 7     the request names VFFT_BATCH_LANE_MAJOR; every extent at least 2
- *   real, rank 1         R2C and C2R, an even N of at least 4, in both placements; the
- *                        geometry named or not: lane-major is the default of a real
- *                        interleaved batch
- *   real, rank 2 and 3   the geometry named; the last extent even and at least 4, the
- *                        others at least 2
+ *   real, rank 1         R2C and C2R, N of at least 2, in both placements; the geometry
+ *                        named or not: lane-major is the default of a real interleaved
+ *                        batch
+ *   real, rank 2 and 3   the geometry named; every extent at least 2
  *   real, rank 4 to 7    the same, out of place only
  * @endverbatim
- * An odd last extent has no real engine for columns.
+ * An even last extent of at least 4 runs the half-length chain with a fold; 2 and an odd one up
+ * to 11 run one real kernel over all the lanes (vfft_policy_lm_real_short); a longer odd one
+ * reads the lanes in pairs as complex lanes (il/rank1/lm_pair_il.h).
  *
  * @param cfg  the request
  * @return 1 when it is a lane-major batch that is served
@@ -227,32 +228,49 @@ static inline int vfft_policy_batch_lane_major(const vfft_cfg_t *cfg)
                 return 0;
         return 1;
     }
-    //! Real, rank 4 to 7: named, out of place, the last extent even and at least 4.
+    //! Real, rank 4 to 7: named, out of place, every extent at least 2.
     if (cfg->dims > 3)
     {
         int i;
         if (!(cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) || cfg->batch_geom != VFFT_BATCH_LANE_MAJOR ||
-            cfg->placement == VFFT_INPLACE || cfg->n[cfg->dims - 1] < 4 || (cfg->n[cfg->dims - 1] % 2))
+            cfg->placement == VFFT_INPLACE)
             return 0;
-        for (i = 0; i < cfg->dims - 1; i++)
+        for (i = 0; i < cfg->dims; i++)
             if (cfg->n[i] < 2)
                 return 0;
         return 1;
     }
-    //! Real, rank 3: named; the last extent even and at least 4.
+    //! Real, rank 3: named; every extent at least 2.
     if (cfg->dims == 3)
         return (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
-               cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && cfg->n[0] >= 2 && cfg->n[1] >= 2 &&
-               cfg->n[2] >= 4 && (cfg->n[2] % 2) == 0;
-    //! Real, rank 2: named; the last extent even and at least 4.
+               cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && cfg->n[0] >= 2 && cfg->n[1] >= 2 && cfg->n[2] >= 2;
+    //! Real, rank 2: named; every extent at least 2.
     if (cfg->dims == 2)
         return (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) &&
-               cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && cfg->n[0] >= 2 && cfg->n[1] >= 4 && (cfg->n[1] % 2) == 0;
-    //! Real, rank 1: an even N of at least 4, in both placements, the geometry named or not.
+               cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && cfg->n[0] >= 2 && cfg->n[1] >= 2;
+    //! Real, rank 1: N of at least 2, in both placements, the geometry named or not.
     if (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R)
-        return (cfg->batch_geom == VFFT_BATCH_LANE_MAJOR || cfg->batch_geom == VFFT_BATCH_DEFAULT) &&
-               cfg->n[0] >= 4 && (cfg->n[0] % 2) == 0;
+        return (cfg->batch_geom == VFFT_BATCH_LANE_MAJOR || cfg->batch_geom == VFFT_BATCH_DEFAULT) && cfg->n[0] >= 2;
     return 0;
+}
+
+/*!
+ * @brief Tells whether a lane-major real batch of the last extent L runs one real kernel over
+ *        all its lanes (il/rank1/lm_pair_il.h) instead of its lanes in pairs.
+ *
+ * A short transform is one kernel that reads the L reals of a lane and writes its bins: one
+ * read and one write of the plane, where the lanes in pairs read and write it three times
+ * (the pass, the separation, and the pass's own scratch). The one-kernel real transform
+ * (il/real/zrm.h) holds its values in registers up to 11 points; from 13 on it spills, and the
+ * pair is faster. L = 2 is the two-point butterfly. An even L of 4 or more is not here: it
+ * runs the half-length chain with a fold.
+ *
+ * @param L  the last extent
+ * @return 1 for L = 2 or an odd L from 3 to 11
+ */
+static inline int vfft_policy_lm_real_short(int L)
+{
+    return L == 2 || ((L & 1) && L >= 3 && L <= 11);
 }
 
 /*!

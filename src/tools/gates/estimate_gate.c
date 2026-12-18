@@ -75,8 +75,8 @@
  *      one thread and on 8 (RB2T, RB3T, RLM2T, RLM3T).
  *   M  nothing measured at any create: the races counted (_vfft_create_race_count, vfft.c) and the race
  *      scopes entered (vfft_measure_scopes) do not move across it.
- *   R  the refusals: a real transform at its own pitch at rank 2, a lane-major real batch at an odd last extent or
- *      below N = 4, a scrambled real one, a real-to-real transform, rank 8, an in-place real batch at rank 4, SPLIT, the flag with
+ *   R  lane-major real batches at an odd last extent or at 2, built with nothing measured; the refusals: a real
+ *      transform at its own pitch at rank 2, a scrambled real one, a real-to-real transform, rank 8, an in-place real batch at rank 4, SPLIT, the flag with
  *      VFFT_FLAG_RECALIBRATE and with VFFT_FLAG_PATIENT;
  *      at rank 2 and 3 scrambled order (a lane-major batch too), an axis of length 1, a last axis
  *      with no 1D engine, a column whose Bluestein length passes 2^30 (refused at once: the create
@@ -445,6 +445,17 @@ static void refused(const char *tag, const vfft_config_t *c, const char *want)
           p ? "SERVED" : "refused", vfft_error(), measured ? "MEASURED" : "nothing measured");
     if (!p && strstr(vfft_error(), want) && !measured)
         printf("  ok  R  %s: \"%s\"\n", tag, vfft_error());
+    vfft_destroy(p);
+}
+/* R: a request that was once refused, now built with nothing measured (its correctness is another section's) */
+static void built(const char *tag, const vfft_config_t *c)
+{
+    int measured;
+    vfft_plan p = est_create(c, &measured);
+    CHECK(p && !measured, "R  %s: %s, %s (vfft_error() \"%s\")", tag, p ? "built" : "REFUSED",
+          measured ? "MEASURED" : "nothing measured", p ? "" : vfft_error());
+    if (p && !measured)
+        printf("  ok  R  %s: built\n", tag);
     vfft_destroy(p);
 }
 
@@ -1464,14 +1475,14 @@ int main(int argc, char **argv)
         vfft_config_t c;
         memset(&c, 0, sizeof c); c.rank = 2; c.n[0] = 64; c.n[1] = 63; c.howmany = 4; c.transform = VFFT_R2C;
         c.batch = VFFT_BATCH_LANE_MAJOR;
-        refused("R2C rank 2 64x63 howmany 4 lane-major", &c, "an odd last extent has no real column engine");
+        built("R2C rank 2 64x63 howmany 4 lane-major", &c);
         memset(&c, 0, sizeof c); c.rank = 3; c.n[0] = 8; c.n[1] = 8; c.n[2] = 7; c.howmany = 2; c.transform = VFFT_C2R;
         c.batch = VFFT_BATCH_LANE_MAJOR;
-        refused("C2R rank 3 8x8x7 howmany 2 lane-major", &c, "an odd last extent has no real column engine");
+        built("C2R rank 3 8x8x7 howmany 2 lane-major", &c);
         memset(&c, 0, sizeof c); c.n[0] = 63; c.howmany = 4; c.transform = VFFT_C2R;
-        refused("C2R N=63 howmany 4 (lane-major by default)", &c, "an odd last extent has no real column engine");
+        built("C2R N=63 howmany 4 (lane-major by default)", &c);
         memset(&c, 0, sizeof c); c.n[0] = 2; c.howmany = 4; c.transform = VFFT_R2C; c.batch = VFFT_BATCH_LANE_MAJOR;
-        refused("R2C N=2 howmany 4 lane-major", &c, "an even last extent of at least 4");
+        built("R2C N=2 howmany 4 lane-major", &c);
         memset(&c, 0, sizeof c); c.rank = 2; c.n[0] = 64; c.n[1] = 64; c.transform = VFFT_R2C; c.flags = VFFT_FLAG_OWN_PITCH;
         c.placement = VFFT_PLACEMENT_IN;
         refused("R2C rank 2 own pitch", &c, "not with VFFT_FLAG_OWN_PITCH");

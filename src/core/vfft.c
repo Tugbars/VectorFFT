@@ -673,6 +673,7 @@ static void _vfft_split_execute(vfft_plan h, vfft_dir_t dir, double *sre, double
 #include "split/split_create.h" // create, split layout
 // The lane-major batch of 1D transforms; after the 2D transform, whose column pass it runs.
 #include "il/rank1/lm_batch_il.h"
+#include "il/rank1/lm_pair_il.h"     // the lane-major real batch at an odd N or N = 2: a short kernel, or its lanes in pairs
 #include "il/rank2/lm_batch2d_il.h"  // the lane-major batch of 2D transforms
 #include "il/rank2/lm_batch2dr_il.h" // the lane-major batch of 2D real transforms
 #include "il/rank3/lm_batch3d_il.h"  // the lane-major batch of 3D transforms
@@ -1030,7 +1031,8 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
     {
         const vfft_ilcol_t *x = &a->il2d_col, *y = &b->il2d_col;
         if (a->N != b->N || a->N2 != b->N2 || a->N3 != b->N3 || a->N4 != b->N4 || a->N5 != b->N5 || a->N6 != b->N6 ||
-            a->N7 != b->N7 || a->K != b->K || x->nst != y->nst ||
+            a->N7 != b->N7 || a->K != b->K || a->lm_pair != b->lm_pair || a->lm_short != b->lm_short ||
+            a->lm_kf != b->lm_kf || x->nst != y->nst ||
             memcmp(x->R, y->R, sizeof(int) * (size_t)(x->nst > 0 ? x->nst : 0)) ||
             x->nat != y->nat || x->blu != y->blu || x->tpc != y->tpc || x->wc != y->wc ||
             x->colmt != y->colmt || x->natarm != y->natarm || x->msw != y->msw ||
@@ -1373,20 +1375,16 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
     if (_vfft_nthreads_refused(cfg)) //! the bound on the thread count; it grows the pool
         return NULL;
     /* A lane-major batch of 1D real transforms is served where the policy admits it
-     * (vfft_policy_batch_lane_major). Elsewhere it is refused, and the message names the
-     * contiguous batch, which is served. */
+     * (vfft_policy_batch_lane_major): at every N of at least 2. Below that it is refused, and
+     * the message gives the bound. */
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims < 2 &&
         cfg->layout == VFI_LAYOUT_IL && K > 1 &&
         cfg->batch_geom != VFFT_BATCH_CONTIGUOUS && !vfft_policy_batch_lane_major(cfg))
     {
         _vfft_warn("vfft_create: the lane-major interleaved %s batch (N=%d, howmany=%zu, batch=%s) is not "
-                   "served: %s; no native interleaved engine serves the real lane-major geometry yet "
-                   "(the split real engines were retired 2026-11-06) -- name batch=VFFT_BATCH_CONTIGUOUS "
-                   "(the %zu transforms end to end, 2*(N/2+1) doubles of CCE bins each)",
+                   "served: the lane-major real batch needs N of at least 2",
                    _vfft_tname(cfg->transform), N, K,
-                   cfg->batch_geom == VFFT_BATCH_DEFAULT ? "DEFAULT" : "LANE_MAJOR",
-                   (N % 2) ? "an odd N has no real column engine" : "N below 4",
-                   K);
+                   cfg->batch_geom == VFFT_BATCH_DEFAULT ? "DEFAULT" : "LANE_MAJOR");
         return NULL;
     }
     /* The contiguous batch: K transforms of one length, each in a block of its own in the
@@ -1575,20 +1573,20 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
         //! A lane-major batch of 1D real transforms in place (il/rank1/lm_batch_il.h).
         !(cfg->dims < 2 && cfg->howmany > 1 && cfg->layout == VFI_LAYOUT_IL &&
           cfg->batch_geom != VFFT_BATCH_CONTIGUOUS && vfft_policy_batch_lane_major(cfg)) &&
-        //! A lane-major batch of 2D real transforms in place: N1 blocks of (N2 + 2) K doubles.
+        //! A lane-major batch of 2D real transforms in place: N1 blocks of 2 (N2/2 + 1) K doubles.
         !(cfg->dims == 2 && cfg->howmany > 1 && cfg->layout == VFI_LAYOUT_IL &&
           cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && vfft_policy_batch_lane_major(cfg)) &&
-        //! A lane-major batch of 3D real transforms in place: N1 N2 rows of (N3 + 2) K doubles.
+        //! A lane-major batch of 3D real transforms in place: N1 N2 rows of 2 (N3/2 + 1) K doubles.
         !(cfg->dims == 3 && cfg->howmany > 1 && cfg->layout == VFI_LAYOUT_IL &&
           cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && vfft_policy_batch_lane_major(cfg)))
     {
         _vfft_warn("vfft_create: in-place %s is served INTERLEAVED only: 1D one transform "
                    "(a 2*(N/2+1)-double plane, N+1 at odd N), a 1D batch with "
-                   "batch=VFFT_BATCH_CONTIGUOUS (that plane per transform) or lane-major at an "
-                   "even N (one (N+2)*howmany-double plane), 2D and 3D at any howmany as "
+                   "batch=VFFT_BATCH_CONTIGUOUS (that plane per transform) or lane-major "
+                   "(one 2*(N/2+1)*howmany-double plane), 2D and 3D at any howmany as "
                    "contiguous planes or volumes (every row padded to 2*(N_last/2+1) doubles, "
-                   "one after another, natural order), a 2D or 3D lane-major batch at an even "
-                   "last extent (rows of (N_last+2)*howmany doubles) — use VFFT_PLACEMENT_OUT "
+                   "one after another, natural order), a 2D or 3D lane-major batch "
+                   "(rows of 2*(N_last/2+1)*howmany doubles) — use VFFT_PLACEMENT_OUT "
                    "otherwise",
                    _vfft_tname(cfg->transform));
         return NULL;

@@ -10,7 +10,7 @@
  * the axes in the order of a real transform:
  * @verbatim
  *   R2C   the last axis first: N1 blocks of the 1D real lane-major batch of (N2, K). Block
- *         r is the N2 K contiguous reals of row r; in place, its plane of (N2 + 2) K
+ *         r is the N2 K contiguous reals of row r; in place, its plane of 2 (N2/2 + 1) K
  *         doubles. The child plan is built on a private store (rp_). The blocks go into
  *         the row blocks of the spectrum. Then the first axis: one complex column pass of
  *         N1 rows over H K lanes, in place on the spectrum, in natural order
@@ -18,7 +18,7 @@
  *         through the 1D C2R batch. Out of place, the spectrum of the caller has to
  *         survive, so the column pass moves it into a scratch of the size of the spectrum
  *         (lm_W), and the blocks read from there. In place, both passes run on the one
- *         padded plane: N1 blocks of (N2 + 2) K doubles
+ *         padded plane: N1 blocks of 2 (N2/2 + 1) K doubles
  * @endverbatim
  * The blocks go in groups (_lm2dr_rows_grp): several blocks at a time through one dense
  * scratch, with the group kernels around the chain of the child, so that a batch of few
@@ -28,7 +28,8 @@
  * block still takes the same walk: through the plan of the child, every row would pay for
  * the call, the executor of the child and its choice of strips. Only where the child runs a
  * chain that the group kernels do not hold (a Rader stage, a Bluestein or a turned prime
- * pass) do the blocks go one at a time through the plan of the child.
+ * pass), or at an odd N2 or N2 = 2 (il/rank1/lm_pair_il.h: a short kernel, or the lanes in
+ * pairs), do the blocks go one at a time through the plan of the child.
  *
  * On several threads the column pass runs in its raced forms, and the blocks are split over
  * the workers, on clones of the child. Whether the execute is threaded is one choice
@@ -167,8 +168,8 @@ static void _lm2dr_LM(const struct vfft_plan_s *h, size_t *L, size_t *M)
  * direction is refused. The blocks are those of the child: at rank 2 the rows of the 1D real
  * batch (L = N2 reals in a lane, M = 1); at rank 3 (il/rank3/lm_batch3dr_il.h) the planes of
  * the 2D real batch (L = N3, with M = N2 rows each). A real block has M L K doubles, and its
- * spectrum block M (L + 2) K: 2 (L/2 + 1) = L + 2 for an even L. The padded block in place
- * has the same size. */
+ * spectrum block M 2 (L/2 + 1) K: L + 2 for an even L, L + 1 for an odd one. The padded block
+ * in place has the same size. */
 
 //! The R2C executor: the row blocks, and then the first axis over the spectrum.
 static int _lm2dr_exec_r2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *xin, vfft_real *zout)
@@ -178,7 +179,7 @@ static int _lm2dr_exec_r2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_rea
     const int ip = h->placement == VFFT_INPLACE;
     (void)dir;
     _lm2dr_LM(h, &L, &M);
-    _lm2dr_rows(h, xin, zout, M * (ip ? L + 2 : L) * K, M * (L + 2) * K, VFFT_FORWARD);
+    _lm2dr_rows(h, xin, zout, M * (ip ? 2 * (L / 2 + 1) : L) * K, M * 2 * (L / 2 + 1) * K, VFFT_FORWARD);
     _lm_cols(h, zout, zout, 0); //! the first axis over the spectrum, in place
     return 0;
 }
@@ -193,13 +194,13 @@ static int _lm2dr_exec_c2r(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_rea
     if (ip)
     {
         _lm_cols(h, zin, xout, 1); //! zin is xout: in place on the padded plane
-        _lm2dr_rows(h, xout, xout, M * (L + 2) * K, M * (L + 2) * K, VFFT_BACKWARD);
+        _lm2dr_rows(h, xout, xout, M * 2 * (L / 2 + 1) * K, M * 2 * (L / 2 + 1) * K, VFFT_BACKWARD);
     }
     else
     {
         //! The spectrum of the caller survives: the backward column pass moves it into the scratch.
         _lm_cols(h, zin, h->lm_W, 1);
-        _lm2dr_rows(h, h->lm_W, xout, M * (L + 2) * K, M * L * K, VFFT_BACKWARD);
+        _lm2dr_rows(h, h->lm_W, xout, M * 2 * (L / 2 + 1) * K, M * L * K, VFFT_BACKWARD);
     }
     return 0;
 }
@@ -220,7 +221,7 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     if (!vfft_policy_batch_lane_major(cfg))
     {
         _vfft_warn("vfft_create: the lane-major interleaved 2D real batch serves R2C and C2R at howmany >= 2, N1 >= 2 "
-                   "and an even N2 >= 4 (got %s %dx%d howmany=%zu) -- an odd N2 has no real column engine",
+                   "and N2 >= 2 (got %s %dx%d howmany=%zu)",
                    _vfft_tname(cfg->transform), N1, N2, K);
         return NULL;
     }
@@ -311,13 +312,14 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
         }
     }
     /* The row pass goes in groups wherever the child runs a plain chain, which the group
-     * kernels hold: no Rader stage, no Bluestein and no turned prime pass. The size of a group
+     * kernels hold: a fold at an even N2, no Rader stage, no Bluestein and no turned prime
+     * pass. A child at an odd N2 or N2 = 2 (a short kernel, or its lanes in pairs) has no fold for them. The size of a group
      * is that of the rule; a group of one is one block. It is set before the race, whose
      * candidates run the executor of this plan. */
     {
         const vfft_ilcol_t *rcol = &h->lm_row->il2d_col;
         //! One scratch for each worker, each a whole number of cache lines.
-        if (rcol->nst > 0 && !rcol->nat && !rcol->blu && !rcol->tpc && rcol->wl <= 0 &&
+        if (!h->lm_row->lm_pair && rcol->nst > 0 && !rcol->nat && !rcol->blu && !rcol->tpc && rcol->wl <= 0 &&
             (c2r ? rcol->b[0] : rcol->f[0]) != NULL)
         {
             const int G = vfft_policy_lm_row_group(N1, N2, K, vfft_cpu_l1d_bytes());

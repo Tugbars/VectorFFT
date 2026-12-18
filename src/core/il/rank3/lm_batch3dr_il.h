@@ -12,7 +12,7 @@
  * @verbatim
  *   R2C   the last axes first: N1 blocks of the lane-major 2D real batch of (N2, N3, K).
  *         Block i is the N2 N3 K contiguous reals of plane i; in place, its padded block
- *         of N2 (N3 + 2) K doubles. The child plan is built on a private store (rp_; the
+ *         of 2 N2 (N3/2 + 1) K doubles. The child plan is built on a private store (rp_; the
  *         rows of its own 1D real child lie inside it, as rp_1_rp_). The blocks go into
  *         the plane blocks of the spectrum, of 2 N2 H K doubles. Then the first axis: one
  *         complex column pass of N1 rows over N2 H K lanes, in place on the spectrum, in
@@ -21,7 +21,7 @@
  *         through the 2D C2R batch. Out of place, the spectrum of the caller has to
  *         survive, so the column pass moves it into a scratch of the size of the spectrum
  *         (lm_W), and the blocks read from there. In place, both passes run on the one
- *         padded buffer: N1 N2 rows of (N3 + 2) K doubles, with the reals first in each
+ *         padded buffer: N1 N2 rows of 2 (N3/2 + 1) K doubles, with the reals first in each
  *         row and the bins over them
  * @endverbatim
  * The executors are those of the 2D real batch (_lm2dr_exec_r2c and _lm2dr_exec_c2r), which
@@ -69,10 +69,8 @@ static vfft_plan _vfft_create_lm3dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     if (rank < 3 || rank > 7 || !vfft_policy_batch_lane_major(cfg))
     {
         _vfft_warn("vfft_create: the lane-major interleaved %dD real batch serves R2C and C2R at howmany >= 2, every "
-                   "extent >= 2 and an even last extent >= 4, above rank 3 out of place (got %s %s howmany=%zu) -- an "
-                   "odd last extent has no real column engine; lay the %zu transforms out one after another "
-                   "(VFFT_BATCH_DEFAULT or VFFT_BATCH_CONTIGUOUS) for it",
-                   rank, _vfft_tname(cfg->transform), shp, K, K);
+                   "extent >= 2, above rank 3 out of place (got %s %s howmany=%zu)",
+                   rank, _vfft_tname(cfg->transform), shp, K);
         return NULL;
     }
     for (i = 1; i < rank - 1; i++)

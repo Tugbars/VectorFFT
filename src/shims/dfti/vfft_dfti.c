@@ -624,8 +624,8 @@ static int vd_real_forms(const struct DFTI_DESCRIPTOR *d, vd_form_t *f)
         f[m].batch = K > 1 ? VFFT_BATCH_CONTIGUOUS : VFFT_BATCH_DEFAULT;
         m++;
         if (K > 1 && r <= 3)
-        {   /* the lane-major batch at ranks 1 to 3, the padded strides times K: one plane of (N + 2) K doubles,
-             * N1 blocks of (N2 + 2) K, N1 N2 rows of (N3 + 2) K */
+        {   /* the lane-major batch at ranks 1 to 3, the padded strides times K: one plane of 2 (N/2 + 1) K
+             * doubles, N1 blocks of 2 (N2/2 + 1) K, N1 N2 rows of 2 (N3/2 + 1) K */
             vd_rowmajor(ep, r, K, f[m].r);
             vd_rowmajor(ec, r, K, f[m].c);
             f[m].rdist = f[m].cdist = 1;

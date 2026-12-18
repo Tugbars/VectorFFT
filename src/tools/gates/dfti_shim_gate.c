@@ -6,7 +6,7 @@
  *   R  real: rank 1 in both placements (both directions from one commit), ranks 2 and 3 with the
  *      strides swapped and recommitted between directions (the unfit direction refused with 3),
  *      contiguous and lane-major batches at ranks 1 to 3 in both placements (in place: padded planes or
- *      volumes one after another; the lane-major rows padded to (n + 2) K); the c2r judged on the exact
+ *      volumes one after another; the lane-major rows padded to 2 (n/2 + 1) K); the c2r judged on the exact
  *      spectrum;
  *   S  the statuses: an uncommitted compute 2, a NULL handle 5 and the NULL-handle VERSION query 0,
  *      single precision and split storage 6, the settings DFTI does not implement 3, a batch with no

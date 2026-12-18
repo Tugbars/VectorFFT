@@ -9,7 +9,9 @@
  * THE DOORS. Rank 1 (il/rank1/lm_batch_il.h, _vfft_create_lmr_il): an even N >= 4. Element e of transform t at
  * x[e K + t] (the reals) and bin f at z[2 (f K + t)]. The pack to M = N / 2 complex rows, one column pass of M rows over
  * K lanes (the column builder at M in its scrambled class: the fold reads row k where the pass leaves it), the fold;
- * C2R the mirror. Rank 2 (il/rank2/lm_batch2dr_il.h): N1 blocks of the 1D real batch at (N2, K) on one thread (the
+ * C2R the mirror. An odd N, or N = 2 (il/rank1/lm_pair_il.h): at N = 2 and an odd N up to 11 one real kernel over
+ * all the lanes (vfft_policy_lm_real_short); a longer odd N reads the lanes in pairs as ceil(K / 2) complex lanes,
+ * runs the natural column pass of N over them, and separates the pairs. Rank 2 (il/rank2/lm_batch2dr_il.h): N1 blocks of the 1D real batch at (N2, K) on one thread (the
  * block child, its rows under rp_), then the first axis: a complex column pass of N1 rows over the spectrum's H K lanes,
  * H = N2 / 2 + 1, natural. Rank 3 (il/rank3/lm_batch3dr_il.h): N1 blocks of the 2D real batch at (N2, N3, K), then the
  * first axis over N2 H K lanes, H = N3 / 2 + 1. Each rank plans on the batch's own row, both directions on one row:
@@ -21,7 +23,8 @@
  *
  * THE RECIPE (est_plan_lmrn). Rank 1: the C2C lane-major recipe of rank 1 at M over K lanes in the scrambled class
  * (est__plan_lm: est_col_plan at w = K, the unbanded walk's chain past the L1d), with the real batch's own threaded
- * verdict and serial tile (the two rules below: the pack and the fold change both). Rank 2 and 3 (stage 4, step 1): the
+ * verdict and serial tile (the two rules below: the pack and the fold change both). In pairs: the C2C lane-major
+ * recipe of rank 1 itself, at N over ceil(K / 2) lanes, natural (one lane allowed: EST_LM_ONE). Rank 2 and 3 (stage 4, step 1): the
  * C2C lane-major recipe's first axis (est_col_plan at w = the spectrum's lanes, natural, the walk, at T > 1 est_mt_2d's
  * test with the strips rule), and the real batch one rank down as the block child (one thread, natural). A Rader column
  * keeps its stage at every lane count: the C2C rule's form on few lanes, Bluestein with the turned prime pass, is not
@@ -45,8 +48,12 @@ typedef struct est_planlmr_s
     size_t K;                     /* the batch: K transforms side by side */
     int T;                        /* the threads: 1, or T > 1 = the row keyed nthreads=T with the threaded verdict */
     int ip;                       /* rank 3: in place (the cell's own row) */
-    est_planlm_t pass;            /* rank 1: the scrambled pass at M = N1 / 2 over K lanes; rank 2 and 3: the first axis
-                                   * at N1 over the spectrum's lanes, natural (a rank-1 recipe at those lanes) */
+    int pair;                     /* rank 1: 2 at N1 = 2 or a short odd N1 (vfft_policy_lm_real_short): one real kernel
+                                   * over the lanes, whose only choice is pass.cmt, the lanes split among the workers;
+                                   * 1 at another odd N1: the lanes read in pairs (lm_pair_il.h); 0 at an even N1 */
+    est_planlm_t pass;            /* rank 1: the scrambled pass at M = N1 / 2 over K lanes, or in pairs the natural pass
+                                   * at N1 over ceil(K / 2) lanes; rank 2 and 3: the first axis at N1 over the
+                                   * spectrum's lanes, natural (a rank-1 recipe at those lanes) */
     struct est_planlmr_s *child;  /* [rp_] rank 2: the 1D real batch at (N2, K); rank 3: the 2D real batch at (N2, N3, K);
                                    * rank 4 to 7: the batch one rank down; one thread */
     int Nx[4];                    /* rank 4 to 7: the extents after N3, 0 below rank 4 */
@@ -119,7 +126,7 @@ static inline long long est__lmr_lanes(const est_planlmr_t *p)
     long long l;
     int i;
     if (p->rank <= 3)
-        return p->rank == 1 ? (long long)p->K
+        return p->rank == 1 ? (p->pair == 1 ? (long long)((p->K + 1) / 2) : (long long)p->K)
                : p->rank == 2 ? (long long)(p->N2 / 2 + 1) * (long long)p->K
                               : (long long)p->N2 * (long long)(p->N3 / 2 + 1) * (long long)p->K;
     l = (long long)(e[p->rank - 1] / 2 + 1) * (long long)p->K;
@@ -208,10 +215,9 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
     memset(out, 0, sizeof *out);
     for (i = 0; i < rank - 1 && i < 6; i++)
         small |= n[i] < 2;
-    if (rank < 1 || rank > 7 || L < 4 || (L & 1) || K < 2 || small)
-        return est_refuse(why, whylen, "a lane-major real batch at rank %d of K = %zu: the door serves an even last extent of "
-                          "at least 4, every other extent at least 2 and K of at least 2 (an odd last extent has no real "
-                          "column engine)", rank, K);
+    if (rank < 1 || rank > 7 || L < 2 || K < 2 || small)
+        return est_refuse(why, whylen, "a lane-major real batch at rank %d of K = %zu: the door serves every extent and K of "
+                          "at least 2", rank, K);
     if (rank > 3 && ip)
         return est_refuse(why, whylen, "a lane-major real batch at rank %d: served out of place", rank);
     out->rank = rank;
@@ -239,6 +245,32 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
             return -1;
         }
         return 0;
+    }
+    /* A short N1: one real kernel over all the lanes (il/rank1/lm_pair_il.h). Its threads: the
+     * real batch's threaded verdict below, on the same plane of 8 N1 K bytes (16 M K at
+     * M = N1 / 2), with the lanes cut in blocks of EST_LMR_MT_LANES and two blocks at least. */
+    if (vfft_policy_lm_real_short(N1) && (N1 == 2 || (vfft_zrm_fn(N1, 0) && vfft_zrm_fn(N1, 1))))
+    {
+        const long long k = (long long)K, w = EST_LMR_MT_LANES, pl = 8LL * N1 * k;
+        out->pair = 2;
+        p->rank = 1;
+        p->N1 = N1;
+        p->K = K;
+        p->T = out->T;
+        p->nat = 1;
+        p->cmt = out->T > 1 && k >= 2 * w && pl > (long long)m->l1d / EST_ND_MT_SERIAL_L1_DIV &&
+                 (k >= w * out->T || pl > (long long)m->l2);
+        return 0;
+    }
+    /* Another odd N1: the lanes in pairs, Kc = ceil(K / 2) complex lanes, and the pass of the
+     * complex lane-major batch of N1 over them, in natural order, as that batch plans it (its
+     * threaded verdict and its turned prime pass included). The separation is an edge of that
+     * pass and adds no choice. */
+    if (N1 & 1)
+    {
+        out->pair = 1;
+        return est__plan_lm(m, 1, N1, 0, 0, (K + 1) / 2, out->T, 1, EST_LM_TPC | EST_LM_UNB | EST_LM_ONE, p, why,
+                            whylen) ? -1 : 0;
     }
     M = N1 / 2;
     if (est__plan_lm(m, 1, (int)M, 0, 0, K, 1, 0, EST_LM_UNB, p, why, whylen))
@@ -315,10 +347,18 @@ static inline int est__preflight_lmr(const est_planlmr_t *p, char *why, size_t w
 {
     char sh[64], w2[400];
     const long long lanes = est__lmr_lanes(p);
-    const int N1p = p->rank == 1 ? p->N1 / 2 : p->N1;
+    const int N1p = p->rank == 1 && !p->pair ? p->N1 / 2 : p->N1;
     est__lmr_shape(p, sh, sizeof sh);
+    //! A short N1: one kernel, no pass; its threaded choice only where the door reads one.
+    if (p->pair == 2)
+    {
+        if (p->rank != 1 || !vfft_policy_lm_real_short(p->N1) || p->child || p->pass.T != p->T ||
+            (p->pass.cmt != 0 && p->pass.cmt != 1) || (p->pass.cmt && (p->T < 2 || p->K < 2 * EST_LMR_MT_LANES)))
+            return est_refuse(why, whylen, "the lane-major real batch %s: no short kernel's recipe its door serves", sh);
+        return 0;
+    }
     if (p->pass.rank != 1 || p->pass.N1 != N1p || (long long)p->pass.K != lanes || p->pass.T != p->T ||
-        p->pass.nat != (p->rank >= 2))
+        p->pass.nat != (p->rank >= 2 || p->pair) || !p->pair != !(p->rank == 1 && ((p->N1 & 1) || p->N1 == 2)))
         return est_refuse(why, whylen, "the lane-major real batch %s: the first axis is not its pass at %d over %lld lanes",
                           sh, N1p, lanes);
     if (p->rank >= 2)
@@ -359,9 +399,21 @@ static inline int est_put_rows_lmr(vw2_store_t *st, const est_planlmr_t *p, char
     char sh[64];
     est__lmr_key(&ck, p);
     est__lmr_shape(p, sh, sizeof sh);
+    /* A short N1: its row holds the one-stage chain of N1 and the threaded choice, with lms=1
+     * (the row of the short kernel, il/rank1/lm_pair_il.h _lms_settle), where the door reads
+     * one: several threads and two blocks of lanes. Else it has no row. */
+    if (p->pair == 2)
+    {
+        if (p->T > 1 && p->K >= 2 * EST_LMR_MT_LANES &&
+            (vw2_ilcol_chain_bank(st, &ck, &p->N1, 1, -1, -1, -1, p->pass.cmt, p->T, -1, 0.0) < 0 ||
+             vw2_ilcol_tok_seti(st, &ck, "lms", 1) != VW2_OK))
+            return est_refuse(why, whylen, "the lane-major real batch %s: its row was refused by the store's writers", sh);
+        return 0;
+    }
     if (est__put_lm_row(st, &ck, &p->pass, sh, why, whylen))
         return -1;
-    if (p->child)
+    //! A block child with no row (a short kernel on one thread) puts nothing under rp_.
+    if (p->child && !(p->child->pair == 2 && (p->child->T < 2 || p->child->K < 2 * EST_LMR_MT_LANES)))
     {
         struct vfft_wisdom_s *C = vfft_child_store_new();
         int ok;
@@ -389,10 +441,18 @@ static inline int est__check_lmr(const struct vfft_plan_s *h, const est_planlmr_
     snprintf(sh, sizeof sh, "%s %s", c2r ? "C2R" : "R2C", est__lmr_shape(p, b, sizeof b));
     if (!h || !h->lm || h->transform != (c2r ? VFFT_C2R : VFFT_R2C) || h->N != p->N1 || h->N2 != p->N2 ||
         (p->rank >= 3 && h->N3 != p->N3) || h->N4 != p->Nx[0] || h->N5 != p->Nx[1] || h->N6 != p->Nx[2] ||
-        h->N7 != p->Nx[3] || h->K != p->K || (p->rank == 1 && h->lm_M != p->N1 / 2))
+        h->N7 != p->Nx[3] || h->K != p->K || (p->rank == 1 && h->lm_M != (p->pair ? p->N1 : p->N1 / 2)) ||
+        (p->rank == 1 && !h->lm_pair != !p->pair))
         return est_refuse(why, whylen, "the door built no lane-major real batch %s", sh);
-    if (est__check_lm_pass(h, &p->pass, sh, why, whylen))
-        return -1;
+    if (p->pair == 2)
+    {
+        if (!h->lm_short || h->il2d_col.colmt != p->pass.cmt || h->nthreads != p->T ||
+            h->lm_kf != (p->N1 == 2 ? NULL : vfft_zrm_fn(p->N1, c2r)))
+            return est_refuse(why, whylen, "the lane-major real batch %s: the door built no short kernel of the recipe "
+                              "(cmt=%d, the recipe %d)", sh, h->il2d_col.colmt, p->pass.cmt);
+    }
+    else if (h->lm_short || est__check_lm_pass(h, &p->pass, sh, why, whylen))
+        return h->lm_short ? est_refuse(why, whylen, "the lane-major real batch %s: the door built a short kernel", sh) : -1;
     if (!h->k1_go[c2r ? VFFT_BACKWARD : VFFT_FORWARD])
         return est_refuse(why, whylen, "the lane-major real batch %s has no lean entry (k1_go)", sh);
     if (p->child)

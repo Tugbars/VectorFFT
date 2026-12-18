@@ -4477,8 +4477,8 @@ static void run_lm3dr_cell(int nd, const int *n, int K, int c2r, FILE *out, int 
 /* ── --tcndr2c / --tcndc2r (2026-11-22): the CONTIGUOUS REAL BATCH cell of rank 4 to 7: K real transforms one after
  * another, out of place -- transform t at t N1 .. Nr reals, its bins at t 2 N1 .. N(r-1) H doubles, H = Nr / 2 + 1
  * (howmany = K, VFFT_BATCH_CONTIGUOUS: the queue over the real plan of the rank) -- against MKL's DFTI REAL batch
- * on the same layout (lm3dr_dfti, its contiguous arm). Every shape of the rank, an odd last extent too (the
- * lane-major cell above serves an even one only). The gauntlet's batch cell (gauntlet.py --batch contiguous with
+ * on the same layout (lm3dr_dfti, its contiguous arm). Every shape of the rank, an odd last extent too, as the
+ * lane-major cell above. The gauntlet's batch cell (gauntlet.py --batch contiguous with
  * --real): the contiguous c2c batch cell's protocol and columns, the shape in N; the correctness column is ours
  * against MKL's result, elementwise. For C2R the bins are MKL's R2C of random reals (a valid half spectrum). ── */
 static void run_tcndr_cell(int nd, const int *n, int K, int c2r, FILE *out, int cool_ms, int flip)
@@ -4737,9 +4737,9 @@ static void run_kzbr_cell(int N, int K, int c2r, FILE *out, int cool_ms, int fli
     double *in, *in_h, *S, *S_h, *zm, *zh;
     double rel = -1.0, lrel = -1.0, vns = 0, mns = 0, hns = 0, lns = 0, rmir, rhom, rloop;
     size_t i, e, t;
-    if (N < 4 || (N & 1) || K < 2)
+    if (N < 2 || K < 2)
     {
-        printf("%-8d K=%-3d   SKIP (the real lane-major batch: an even N >= 4, K >= 2)\n", N, K);
+        printf("%-8d K=%-3d   SKIP (the real lane-major batch: N >= 2, K >= 2)\n", N, K);
         return;
     }
     if (T == 1)

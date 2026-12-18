@@ -23,7 +23,9 @@
  *
  * The real batches, R2C and C2R at an even N, are in the second half of the file: a pack, the
  * complex chain of N / 2 and a fold. The group kernels beside them are the pack and the fold
- * of the row pass of a 2D real batch (il/rank2/lm_batch2dr_il.h).
+ * of the row pass of a 2D real batch (il/rank2/lm_batch2dr_il.h). An odd N, or N = 2, is in
+ * il/rank1/lm_pair_il.h: a short one runs one real kernel over the lanes, a longer odd one
+ * reads the lanes in pairs as complex lanes and runs this file's pass at N itself.
  *
  * The geometries are never raced against each other here: a lane-major request runs
  * lane-major, or is refused with the reason.
@@ -537,7 +539,8 @@ static int _lm_sscr_build(vfft_ilcol_t *c, int M, size_t K, int T)
 static void _lm_sscr_settle(struct vfft_plan_s *h)
 {
     vfft_ilcol_t *c = &h->il2d_col;
-    const int real = h->transform != VFFT_C2C && !c->nat;
+    //! A real batch in pairs runs the pass of the complex batch.
+    const int real = h->transform != VFFT_C2C && !h->lm_pair && !c->nat;
     const int keep = c->colmt ? (real || c->natarm == 1) : (real || c->wc > 0);
     if (!keep)
         _il2d_nat_sscr_free(c);
@@ -547,6 +550,9 @@ static void _lm_sscr_settle(struct vfft_plan_s *h)
  * to 7, in il/rank3/fftnd_realn_il.h. */
 static int _lmr_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *xin, vfft_real *zout);
 static int _lmc_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *xout);
+static int _lmp_exec_r2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *xin, vfft_real *zout);
+static int _lmp_exec_c2r(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *xout);
+static vfft_plan _vfft_create_lmp_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s *W, int N, size_t K);
 static int _lm2d_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
 static int _lm2dr_exec_r2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *xin, vfft_real *zout);
 static int _lm2dr_exec_c2r(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *xout);
@@ -647,7 +653,10 @@ static int _lm_race_nat(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vf
     const int usable = W && !W->vw2_off_2d && !cfg->recalibrate;
     //! 1: the executor of the plan is this pass alone.
     const int axis_only = h->transform == VFFT_C2C && h->N2 <= 0;
-    const size_t PN = 2 * (size_t)N * K + (h->transform != VFFT_C2C ? 2 * K : 0);
+    /* A real batch in pairs (il/rank1/lm_pair_il.h) runs its executor over K real lanes: its
+     * spectrum side has 2 (N / 2 + 1) K doubles, which N K reals never pass. */
+    const size_t PN = h->lm_pair ? 2 * ((size_t)h->N / 2 + 1) * h->K
+                                 : 2 * (size_t)N * K + (h->transform != VFFT_C2C ? 2 * K : 0);
     _lm_arm_t ac[20];
     vfft_race_arm_t arms[20];
     double ns[20] = { 0 };
@@ -849,7 +858,8 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
     const int ip = h->placement == VFFT_INPLACE && (h->transform == VFFT_C2C || h->N2 > 0);
     const int workers = T > 1 ? thread_pool_workers_for(T) : 1;
     const int usable = W && !W->vw2_off_2d && !cfg->recalibrate;
-    const int c2c = h->transform == VFFT_C2C;
+    //! 1: the forms of the complex batch, whose pass a real batch in pairs runs too.
+    const int c2c = h->transform == VFFT_C2C || h->lm_pair;
     /* The race of the serial width, here for scrambled order (a natural chain is raced in
      * _lm_race_nat): the fused tiles of a real batch, for every chain; the dense tiles of a
      * complex batch where the rule of the serial forms allows them (il/planning/policy_il.h:
@@ -861,7 +871,10 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
     /* The planes of the candidates: M x K of the chain for a complex batch. The candidate of a
      * real batch runs the executor, whose spectrum side has M + 1 rows of K bins: 2 K doubles
      * more than the N K reals. */
-    const size_t PN = 2 * (size_t)N * K + (h->transform != VFFT_C2C ? 2 * K : 0);
+    /* A real batch in pairs (il/rank1/lm_pair_il.h) runs its executor over K real lanes: its
+     * spectrum side has 2 (N / 2 + 1) K doubles, which N K reals never pass. */
+    const size_t PN = h->lm_pair ? 2 * ((size_t)h->N / 2 + 1) * h->K
+                                 : 2 * (size_t)N * K + (h->transform != VFFT_C2C ? 2 * K : 0);
     _lm_arm_t ac[14];
     vfft_race_arm_t arms[14];
     double ns[14];
@@ -965,7 +978,7 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
         if (strips_ok)
         {
             (void)_lm_sscr_build(c, N, K, workers);
-            if (h->transform == VFFT_C2C) //! for a real batch, "threaded" is these strips
+            if (c2c) //! for a real batch, "threaded" is these strips
                 _LM_ARM("strips", 1, 1, 0, 0);
             nl = _il2d_sw_ladder(N, K, T, lad, 6);
             for (i = 0; i < nl && na < 14; i++)
@@ -1986,6 +1999,8 @@ static int _lmr_fused(struct vfft_plan_s *h, const vfft_real *x, vfft_real *z, i
 static int _lmr_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *xin, vfft_real *zout)
 {
     (void)dir; //! an R2C plan runs forward only; the other direction is refused earlier
+    if (h->lm_pair) //! an odd N, or N = 2: a short kernel or the lanes in pairs (il/rank1/lm_pair_il.h)
+        return _lmp_exec_r2c(h, dir, xin, zout);
     if (_lmr_fused(h, xin, zout, 0))
         return 0;
     _lmr_ranges(h, xin, zout, 0);
@@ -1997,6 +2012,8 @@ static int _lmr_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *xin
 static int _lmc_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *xout)
 {
     (void)dir; //! a C2R plan runs backward only
+    if (h->lm_pair)
+        return _lmp_exec_c2r(h, dir, zin, xout);
     if (_lmr_fused(h, zin, xout, 1))
         return 0;
     _lmr_ranges(h, zin, xout, 2);
@@ -2289,12 +2306,14 @@ static vfft_plan _vfft_create_lmr_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s
     struct vfft_plan_s *h;
     if (!vfft_policy_batch_lane_major(cfg))
     {
-        _vfft_warn("vfft_create: the lane-major interleaved real batch serves R2C and C2R at an even N >= 4 and "
-                   "howmany >= 2, in either placement (got %s N=%d howmany=%zu); an odd N has no real column "
-                   "engine -- name batch=VFFT_BATCH_CONTIGUOUS for it",
+        _vfft_warn("vfft_create: the lane-major interleaved real batch serves R2C and C2R at N >= 2 and "
+                   "howmany >= 2, in either placement (got %s N=%d howmany=%zu)",
                    _vfft_tname(cfg->transform), N, K);
         return NULL;
     }
+    //! An odd N has no half, and N = 2 leaves a chain of one point: il/rank1/lm_pair_il.h serves them.
+    if ((N & 1) || N == 2)
+        return _vfft_create_lmp_il(cfg, W, N, K);
     memset(&ck, 0, sizeof ck);
     ck.rank = 1; ck.n0 = N; ck.n1 = K; ck.ord = VW2_ORD_NAT; ck.real = 1; ck.nthreads = T; ck.lm = 1;
     _il2d_blu_ctx.W = W;

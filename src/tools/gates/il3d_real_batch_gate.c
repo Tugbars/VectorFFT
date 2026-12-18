@@ -25,8 +25,8 @@
  *        T = 2 banks its t=r2c q=K row, the c2r batch create of the same cell must MEASURE and bank its own t=c2r
  *        row, the r2c batch at K + 1 must MEASURE and bank its own row, and a second create of either direction
  *        at K replays (no new scope); rank 3 out of place and the 2D real in place; runs first, its cells cold;
- *   R    the refusals, each naming a served request: lane-major rank-3 real at an odd N3 (the contiguous volumes
- *        named; at an even N3 the lane-major door serves it, il/rank3/lm_batch3dr_il.h), a dim below 2,
+ *   R    lane-major rank-3 real at an odd N3 served by the lane-major door (il/rank3/lm_batch3dr_il.h), as at an
+ *        even N3; the refusals, each naming a served request: a dim below 2,
  *        SCRAMBLED order on a real batch, VFFT_FLAG_OWN_PITCH on a batch; K = 1 with the CONTIGUOUS flag is
  *        the ordinary plan.
  * Usage: il3d_real_batch_gate --wisdir <cold scratch dir> [--section PQ|R2C|C2R|GRP|Q2|Q3|R] */
@@ -865,17 +865,17 @@ static void refusals(void)
     const int n3[3] = { 16, 16, 16 }, n1a[3] = { 1, 16, 16 }, n1b[3] = { 16, 1, 16 }, n1c[3] = { 16, 16, 1 }, n4[4] = { 8, 8, 8, 8 };
     const int n3odd[3] = { 16, 16, 15 };
     vfft_plan p;
-    /* the lane-major rank-3 real batch is the lane-major door's (il/rank3/lm_batch3dr_il.h, 2026-10-19); an odd N3
-     * has no real column engine there and the refusal names the contiguous volumes, which this queue serves */
+    /* the lane-major rank-3 real batch is the lane-major door's (il/rank3/lm_batch3dr_il.h), an odd N3 too (its rows
+     * in pairs of lanes), in both placements */
     p = mk(VFFT_R2C, 3, n3, 4, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1, 0);
     CHECK(p != NULL, "R: a lane-major rank-3 r2c batch is refused (its door serves it): %s", vfft_error());
     if (p) { CHECK(strcmp(vfft_plan_route(p), "lm") == 0, "R: the lane-major rank-3 r2c batch did not take the lane-major door (route %s)", vfft_plan_route(p)); vfft_destroy(p); }
     p = mk(VFFT_R2C, 3, n3odd, 4, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1, 0);
-    CHECK(p == NULL, "R: a lane-major rank-3 r2c batch at an odd N3 is served (no real column engine)");
-    if (p) vfft_destroy(p); else CHECK(strstr(vfft_error(), "VFFT_BATCH_CONTIGUOUS") != NULL, "R: the odd-N3 lane-major refusal does not name the contiguous volumes: %s", vfft_error());
+    CHECK(p != NULL, "R: a lane-major rank-3 r2c batch at an odd N3 is refused: %s", vfft_error());
+    if (p) { CHECK(strcmp(vfft_plan_route(p), "lm") == 0, "R: the odd-N3 lane-major r2c batch did not take the lane-major door (route %s)", vfft_plan_route(p)); vfft_destroy(p); }
     p = mk(VFFT_C2R, 3, n3odd, 4, VFFT_BATCH_LANE_MAJOR, 1, VFFT_ORDER_NATURAL, 1, 0);
-    CHECK(p == NULL, "R: a lane-major rank-3 c2r batch in place at an odd N3 is served");
-    if (p) vfft_destroy(p); else CHECK(strstr(vfft_error(), "contiguous planes or volumes") != NULL, "R: the in-place refusal does not name the contiguous volumes: %s", vfft_error());
+    CHECK(p != NULL, "R: a lane-major rank-3 c2r batch in place at an odd N3 is refused: %s", vfft_error());
+    if (p) vfft_destroy(p);
     p = mk(VFFT_R2C, 3, n1a, 2, VFFT_BATCH_DEFAULT, 0, VFFT_ORDER_NATURAL, 1, 0);
     CHECK(p == NULL, "R: 1x16x16 K=2 r2c is served (every dim >= 2)");
     if (p) vfft_destroy(p);
@@ -906,7 +906,7 @@ static void refusals(void)
     p = mk(VFFT_R2C, 3, n3, 1, VFFT_BATCH_CONTIGUOUS, 0, VFFT_ORDER_NATURAL, 1, 0);
     CHECK(p != NULL, "R: K=1 with the CONTIGUOUS flag refused (it is the ordinary plan): %s", vfft_error());
     if (p) { CHECK(strcmp(vfft_plan_route(p), "-") != 0, "R: K=1 took the queue"); vfft_destroy(p); }
-    printf("R refusals: lane-major rank-3 real at an odd N3 (both placements, the contiguous volumes named; served at an even N3),\n"
+    printf("R refusals: lane-major rank-3 real at an odd N3 served (both placements, as at an even N3),\n"
            "            a dim below 2 (real and c2c),\n"
            "            SCRAMBLED on a real batch, OWN_PITCH on a batch, a rank-4 real batch in place (out of place served); K=1 with CONTIGUOUS ordinary\n");
 }

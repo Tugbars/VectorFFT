@@ -10,8 +10,9 @@
  *      replay bitwise;
  *   the 2D and 3D c2c batches, the 2D real batch (step 6), and the 3D REAL batch as two sections of its own
  *   (SECTION 3DR2C, SECTION 3DC2R: pieces 3 and 4 of the rank-3 real batch design, 2026-10-19);
- *   R  the refusals named: the real lane-major batches at an odd last extent (and a rank-3 one at N3 = 2, N1 = 1,
- *      N2 = 1), a rank-4 real one at an odd last extent or in place; K = 1 with the lane-major flag is the ordinary plan.
+ *   R  the real lane-major batches at an odd last extent and a rank-3 one at N3 = 2 served through the lane-major
+ *      door; the refusals named: a rank-3 one at N1 = 1 or N2 = 1, a rank-4 real one in place; K = 1 with the
+ *      lane-major flag is the ordinary plan.
  * Cold scratch store: every cell races. Usage: lmbatch_gate --wisdir <dir> [--section 3DR2C|3DC2R|R] */
 #include <stdio.h>
 #include <stdlib.h>
@@ -396,33 +397,32 @@ static void refusals(void)
 {
     const int n1[1] = { 64 }, n2[2] = { 64, 16 }, nodd[1] = { 45 };
     vfft_plan p;
+    /* an odd N (il/rank1/lm_pair_il.h; 45 reads its lanes in pairs): served in both placements, through the lane-major door */
     p = mk(VFFT_C2R, 1, nodd, 4, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1);
-    CHECK(p == NULL, "R: a lane-major c2r batch at an odd N is served (no real column engine)");
-    if (p) vfft_destroy(p);
+    CHECK(p != NULL, "R: a lane-major c2r batch at an odd N is refused: %s", vfft_error());
+    if (p) { CHECK(strcmp(vfft_plan_route(p), "lm") == 0, "R: the odd-N c2r batch did not take the lane-major door (route %s)", vfft_plan_route(p)); vfft_destroy(p); }
     p = mk(VFFT_R2C, 1, nodd, 4, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1);
-    CHECK(p == NULL, "R: a lane-major r2c batch at an odd N is served (no real column engine)");
-    if (p) vfft_destroy(p);
+    CHECK(p != NULL, "R: a lane-major r2c batch at an odd N is refused: %s", vfft_error());
+    if (p) { CHECK(strcmp(vfft_plan_route(p), "lm") == 0, "R: the odd-N r2c batch did not take the lane-major door (route %s)", vfft_plan_route(p)); vfft_destroy(p); }
     p = mk(VFFT_R2C, 1, nodd, 4, VFFT_BATCH_LANE_MAJOR, 1, VFFT_ORDER_NATURAL, 1);
-    CHECK(p == NULL, "R: a lane-major r2c batch in place at an odd N is served (no real column engine)");
+    CHECK(p != NULL, "R: a lane-major r2c batch in place at an odd N is refused: %s", vfft_error());
     if (p) vfft_destroy(p);
-    {   /* ranks 2 and 3 are served (step 6; the real 3D batch 2026-10-19); a real batch at an odd last extent, a real
-         * 3D batch at N3 = 2, N1 = 1 or N2 = 1, and a real batch at rank 4 at an odd last extent or in place are
-         * refused with their reason (a non-empty vfft_error); a batch at rank 4, c2c or real, is served (2026-11-22) */
+    {   /* ranks 2 and 3 are served, a real batch at an odd last extent or at a last extent of 2 too (its lanes in
+         * pairs); a real 3D batch at N1 = 1 or N2 = 1, and a real batch at rank 4 in place, are refused with their
+         * reason (a non-empty vfft_error); a batch at rank 4, c2c or real, is served */
         const int n3[3] = { 4, 4, 4 }, n4[4] = { 8, 8, 8, 8 }, n4odd[4] = { 8, 8, 8, 7 }, n2odd[2] = { 64, 15 };
         const int n3odd[3] = { 16, 16, 15 }, n3two[3] = { 16, 16, 2 }, n3one[3] = { 1, 16, 16 }, n3one2[3] = { 16, 1, 16 };
         p = mk(VFFT_R2C, 2, n2odd, 4, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1);
-        CHECK(p == NULL, "R: a rank-2 lane-major r2c batch at an odd N2 is served (no real column engine)");
+        CHECK(p != NULL, "R: a rank-2 lane-major r2c batch at an odd N2 is refused: %s", vfft_error());
         if (p) vfft_destroy(p);
         p = mk(VFFT_R2C, 3, n3odd, 4, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1);
-        CHECK(p == NULL, "R: a rank-3 lane-major r2c batch at an odd N3 is served (no real column engine)");
-        CHECK(vfft_error()[0] != 0, "R: the odd-N3 refusal gives no reason");
+        CHECK(p != NULL, "R: a rank-3 lane-major r2c batch at an odd N3 is refused: %s", vfft_error());
         if (p) vfft_destroy(p);
         p = mk(VFFT_C2R, 3, n3odd, 4, VFFT_BATCH_LANE_MAJOR, 1, VFFT_ORDER_NATURAL, 1);
-        CHECK(p == NULL, "R: a rank-3 lane-major c2r batch in place at an odd N3 is served (no real column engine)");
-        CHECK(vfft_error()[0] != 0, "R: the in-place odd-N3 refusal gives no reason");
+        CHECK(p != NULL, "R: a rank-3 lane-major c2r batch in place at an odd N3 is refused: %s", vfft_error());
         if (p) vfft_destroy(p);
         p = mk(VFFT_R2C, 3, n3two, 4, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1);
-        CHECK(p == NULL, "R: a rank-3 lane-major r2c batch at N3 = 2 is served (the 1D real batch needs an even N >= 4)");
+        CHECK(p != NULL, "R: a rank-3 lane-major r2c batch at N3 = 2 is refused: %s", vfft_error());
         if (p) vfft_destroy(p);
         p = mk(VFFT_R2C, 3, n3one, 4, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1);
         CHECK(p == NULL, "R: a rank-3 lane-major r2c batch at N1 = 1 is served");
@@ -440,8 +440,7 @@ static void refusals(void)
         CHECK(p != NULL, "R: a rank-4 lane-major r2c batch at 8x8x8x8 x 4 is refused: %s", vfft_error());
         if (p) { CHECK(strcmp(vfft_plan_route(p), "lm") == 0, "R: the rank-4 real batch did not take the lane-major door (route %s)", vfft_plan_route(p)); vfft_destroy(p); }
         p = mk(VFFT_R2C, 4, n4odd, 4, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1);
-        CHECK(p == NULL, "R: a rank-4 lane-major r2c batch at an odd last extent is served");
-        CHECK(vfft_error()[0] != 0, "R: the rank-4 real batch refusal at an odd last extent gives no reason");
+        CHECK(p != NULL, "R: a rank-4 lane-major r2c batch at an odd last extent is refused: %s", vfft_error());
         if (p) vfft_destroy(p);
         p = mk(VFFT_R2C, 4, n4, 4, VFFT_BATCH_LANE_MAJOR, 1, VFFT_ORDER_NATURAL, 1);
         CHECK(p == NULL, "R: a rank-4 lane-major r2c batch in place is served");
@@ -451,8 +450,8 @@ static void refusals(void)
     p = mk(VFFT_C2C, 1, n1, 1, VFFT_BATCH_LANE_MAJOR, 0, VFFT_ORDER_NATURAL, 1);
     CHECK(p != NULL, "R: K=1 with the lane-major flag refused (it is the ordinary plan)");
     if (p) { CHECK(strcmp(vfft_plan_route(p), "lm") != 0, "R: K=1 took the batch door"); vfft_destroy(p); }
-    printf("R refusals: odd-N r2c and c2r in both placements, a real rank-2 batch at an odd N2, a real rank-3 batch at an odd N3 "
-           "(both placements), at N3=2, N1=1 and N2=1, a rank-4 real one at an odd last extent and in place; the rank-3 and "
+    printf("R refusals: odd-N r2c and c2r served in both placements, a real rank-2 batch at an odd N2, a real rank-3 batch at "
+           "an odd N3 (both placements) and at N3=2 served; N1=1, N2=1 and a rank-4 real one in place refused; the rank-3 and "
            "rank-4 real batches served; K=1 ordinary\n");
 }
 

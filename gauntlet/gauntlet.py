@@ -541,8 +541,8 @@ def bench_cell(run, n, csv_path):
     bench = run.exe("bench_1d_vs_mkl")
     if run.batch and run.real:
         # the REAL batch of rank 4 to 7 (2026-11-22). Contiguous: the bench's --tcndr2c / --tcndc2r, every shape, the
-        # contiguous c2c batch cell's columns. Lane-major: --lmndr2c / --lmndc2r, an even last extent only (an odd one
-        # has no lane-major real batch: the create fails and the cell has no row), four arms on the same data: ours
+        # contiguous c2c batch cell's columns. Lane-major: --lmndr2c / --lmndc2r, every last extent of at least 2, four
+        # arms on the same data: ours
         # lane-major and MKL on that layout (vfft_ns, mkl_mirror_ns, ratio_mirror: the run's verdict), ours contiguous
         # and MKL contiguous (contig_ns, mkl_home_ns, ratio_contig)
         flag = [("--lmnd" if run.batch == "lane-major" else "--tcnd") + run.real] + (["--mt"] if run.threads > 1 else [])
@@ -841,7 +841,7 @@ def main():
         raise SystemExit("--k: the batch count of the 1D real cell, or of a c2c batch with --batch")
     if run.batch and ((run.real and (dims < 4 or run.real not in ("r2c", "c2r"))) or run.ip or run.cmp != "mkl" or run.k < 2):
         raise SystemExit("--batch: a c2c batch of --k K >= 2 transforms, out of place, against MKL; with --real r2c | c2r the real "
-                         "batch of rank 4 to 7 (lane-major: an even last extent only)")
+                         "batch of rank 4 to 7")
     if dims >= 4 and (run.real not in (None, "", "r2c", "c2r") or (run.real and run.ip) or run.cmp == "kfr"):
         raise SystemExit("rank 4 to 7: the c2c cell, one transform (against MKL or --cmp fftw) or a batch (--batch, against MKL); "
                          "--real r2c | c2r, one transform out of place or a batch (--batch, against MKL)")
