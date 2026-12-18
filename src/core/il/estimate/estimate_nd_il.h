@@ -369,8 +369,9 @@ typedef struct est_plan3d_s
  * least T. Where that is not a multiple of T, it becomes the first radix of at most
  * EST_ND_MT_TILE_R0_MAX that shares best, the larger on a tie. The rest of the chain is as
  * on one thread: fewer and larger stages (1440 x 160: 32.5.9, and not 9.8.5.4). */
-/*! The serial bound of the lane-major batches, as a fraction of the L1
- *  data cache (il/estimate/c2c_estimate_lm_il.h, il/estimate/real_estimate_lm_il.h). */
+/*! The serial bound of the lane-major batches, as a fraction of the L1 data cache for each
+ *  threaded pass of the plan (est__lm_serial_bytes in il/estimate/c2c_estimate_lm_il.h;
+ *  il/estimate/real_estimate_lm_il.h). */
 #define EST_ND_MT_SERIAL_L1_DIV 2
 /* The serial bound of a 2D plan at T > 1 (est__serial_2d_div). A plane runs serial while it
  * fits:

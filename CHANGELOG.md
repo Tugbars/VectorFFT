@@ -51,6 +51,20 @@ version can change how a function behaves, so compile your program again with ea
   That happened mostly at 3, 5, 6 or 7 threads, and with few columns for each thread, such as
   16 transforms of 128 points on 7 threads. With fewer cache lines in a row than threads, fewer
   threads take part. With the estimate and with the measuring planner.
+- With the estimate, on several threads: small lane-major batches of transforms with two or more
+  dimensions (2D, 3D and ranks 4 to 7, complex and real), and lane-major batches of 1D real
+  transforms with an odd length above 11. Such a batch is handed to the threads twice in every
+  execute. It now runs on one thread while it fits the CPU's L1 data cache (for real transforms,
+  their spectrum); before, it ran on several threads from half of that cache, where handing it
+  over twice cost more than the threads saved. With 48 KB of L1 data cache: such as 3 transforms
+  of 32 x 32, 6 transforms of 8 x 8 x 8, 16 real transforms of 64 x 2 or 128 real transforms of
+  45 points. A batch whose first extent has a prime factor above 47, such as 4 transforms of
+  127 x 4, runs on several threads from half of the L1 data cache, as before.
+- With the estimate, on several threads: lane-major batches of 1D real transforms (R2C, C2R) of
+  an even length with 16 transforms or more, but fewer than 8 for each thread, such as 16, 24 or
+  32 transforms of 1,024 points on 7 threads. They now run on as many threads as get 8
+  transforms each: 2 threads for 16 transforms, 3 for 24. Most of them ran on one thread before;
+  those larger than the CPU's L2 cache ran on all the threads in a slower form.
 
 ## 0.95.0 beta (2026-12-16)
 

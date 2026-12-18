@@ -487,16 +487,24 @@ static int _lm_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin,
  * batch), with its settings on the descriptor. A threaded candidate whose pass does not run
  * threaded on this plan is out; the counter of threaded passes tells. */
 
+/*! The workers of the fused strips of a 1D real batch on T threads (_lmr_fused): each takes
+ *  eight lanes or more, which are whole cache lines of the reals, so a batch of fewer than
+ *  8 T lanes runs on K / 8 of them. */
+static inline int _lmr_fused_team(size_t K, int T)
+{
+    return K / 8 < (size_t)T ? (int)(K / 8) : T;
+}
 /*! Builds the dense strip scratch of a lane-major batch (the natsscr fields of the descriptor,
  *  freed with it): T blocks, one on one thread, of M rows of _il2d_scr_cap(swcap) complex
  *  values. swcap is the widest width of the list at this thread count; or the whole range of
- *  a worker, where that fits the L2; or the whole plane, on one thread. The fused strips of
- *  a real batch (the serial tiles and the threaded strips), the serial dense tiles of a
- *  complex batch in both orders, and its scrambled strips run in it. A natural chain has a
- *  builder of its own (_lmtx_scr_build). K, the lanes, is a size_t; a width that the L2
- *  holds is far below INT_MAX, so swcap stays an int. It returns 1 when the descriptor
- *  has the scratch at the end. */
-static int _lm_sscr_build(vfft_ilcol_t *c, int M, size_t K, int T)
+ *  a worker, where that fits the L2; or the whole plane, on one thread. team is the count of
+ *  the workers that share the lanes: the range of a worker is K / team lanes, cut at 8 lanes.
+ *  The fused strips of a real batch (the serial tiles and the threaded strips), the serial
+ *  dense tiles of a complex batch in both orders, and its scrambled strips run in it. A
+ *  natural chain has a builder of its own (_lmtx_scr_build). K, the lanes, is a size_t; a
+ *  width that the L2 holds is far below INT_MAX, so swcap stays an int. It returns 1 when
+ *  the descriptor has the scratch at the end. */
+static int _lm_sscr_build_team(vfft_ilcol_t *c, int M, size_t K, int T, int team)
 {
     int lad[6], nl, k, swcap = 0, t;
     const int Tb = T > 1 ? T : 1;
@@ -507,9 +515,9 @@ static int _lm_sscr_build(vfft_ilcol_t *c, int M, size_t K, int T)
     nl = _il2d_sw_ladder(M, K, T, lad, 6);
     for (k = 0; k < nl; k++)
         if (lad[k] > swcap) swcap = lad[k];
-    if (T > 1 && K / (size_t)T >= 8 && vfft_policy_fits_l2_lanes((size_t)M, K / (size_t)T + 8) &&
-        K / (size_t)T + 8 > (size_t)swcap)
-        swcap = (int)(K / (size_t)T + 8); //! the range of a worker, cut at 8 lanes
+    if (team > 1 && K / (size_t)team >= 8 && vfft_policy_fits_l2_lanes((size_t)M, K / (size_t)team + 8) &&
+        K / (size_t)team + 8 > (size_t)swcap)
+        swcap = (int)(K / (size_t)team + 8); //! the range of a worker, cut at 8 lanes
     if (T <= 1 && K >= 2 && vfft_policy_fits_l2_lanes((size_t)M, K) && K > (size_t)swcap)
         swcap = (int)K;                   //! the whole plane as one tile
     if (swcap < 2)
@@ -531,6 +539,19 @@ static int _lm_sscr_build(vfft_ilcol_t *c, int M, size_t K, int T)
     c->natswcap = swcap;
     c->natdense = 1;
     return 1;
+}
+//! The same, with the lanes shared by all T workers.
+static int _lm_sscr_build(vfft_ilcol_t *c, int M, size_t K, int T)
+{
+    return _lm_sscr_build_team(c, M, K, T, T);
+}
+/*! Builds the scratch of a 1D real batch: the range of a worker is that of its fused strips,
+ *  which run on fewer workers than threads where the batch has fewer than eight lanes for
+ *  each (_lmr_fused_team). A scratch sized for the range of T workers is too narrow for the
+ *  strips there, and the pass would run in the three-phase form on all the workers. */
+static int _lmr_sscr_build(vfft_ilcol_t *c, int M, size_t K, int T)
+{
+    return _lm_sscr_build_team(c, M, K, T, T > 1 ? _lmr_fused_team(K, thread_pool_workers_for(T)) : 1);
 }
 /*! Keeps the scratch when the choice of the plan runs in it: the fused strips of a real batch
  *  (any threaded form, or a serial tile), the strips or the serial tiles of a complex batch,
@@ -1963,7 +1984,7 @@ static int _lmr_fused(struct vfft_plan_s *h, const vfft_real *x, vfft_real *z, i
         int ok = msw <= cap;
         T = thread_pool_workers_for(h->nthreads);
         if (T > c->nnatsscr) T = c->nnatsscr;
-        if (K / 8 < (size_t)T) T = (int)(K / 8); //! eight lanes or more for a worker
+        T = _lmr_fused_team(K, T); //! eight lanes or more for a worker
         if (T < 2)
             return 0;
         for (t = 0; t < T; t++)
@@ -2108,7 +2129,7 @@ static int _lm_chain_open(_il2d_lmform_t *f, int N1, size_t rn, int nat_req)
     //! A 1D real batch: its scratch at T, the three-phase plane, and the twiddles of the fold.
     if (f->kind == 1)
     {
-        (void)_lm_sscr_build(&f->sscr, N1, K, f->T > 1 ? f->T : 1);
+        (void)_lmr_sscr_build(&f->sscr, N1, K, f->T > 1 ? f->T : 1);
         f->W = (vfft_real *)vfft_aligned_alloc((2 * (size_t)N1 * rn + 8) * sizeof(vfft_real));
         f->tw = (vfft_real *)vfft_aligned_alloc(2 * ((size_t)N1 + 1) * sizeof(vfft_real));
         if (!f->W || !f->tw)
@@ -2384,7 +2405,7 @@ static vfft_plan _vfft_create_lmr_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s
     _lmr_tw_fill(h->lm_tw, M, N);
     //! The scratch of the fused strips, which are raced below.
     if (!h->il2d_col.blu && !h->il2d_col.tpc)
-        (void)_lm_sscr_build(&h->il2d_col, M, K, T);
+        (void)_lmr_sscr_build(&h->il2d_col, M, K, T);
     /* Out of memory in the race, which has warned. The plan has not retained the thread pool
      * yet (vfft_create retains it for the plan that it returns), so the destroy must not
      * release it: nthreads = 1 skips the release. */

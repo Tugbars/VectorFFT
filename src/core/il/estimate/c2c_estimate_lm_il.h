@@ -39,8 +39,10 @@
  *                    the sets reads. A column with a Rader stage on few lanes: the
  *                    Bluestein with the turned prime pass
  *   the serial tile  sw = 0, the walk over all the lanes: no rule for a width is better
- *   T > 1            the test of est_mt_2d: threaded once the plane, 16 N1 lanes bytes,
- *                    exceeds L1d / EST_ND_MT_SERIAL_L1_DIV, except a column of 2, and a
+ *   T > 1            threaded once the plane, 16 N1 lanes bytes, exceeds the serial
+ *                    bound (est__lm_serial_bytes): L1d / EST_ND_MT_SERIAL_L1_DIV for each
+ *                    threaded pass of the plan on a chain, and for one pass on a column
+ *                    with a Rader stage or the Bluestein. Except a column of 2, and a
  *                    column through the turned prime pass on fewer than
  *                    EST_ND_TPC_MT_LANES lanes. Then: strips at the width of est__msw_2d
  *                    where every worker gets a vector of lanes; else the tile, where the
@@ -175,6 +177,26 @@ static inline int est__lm_tpc_takes(const est_machine_t *m, int N, int p, long l
         L = (long long)EST_LM_TPC_MIN * T;
     return lanes <= L;
 }
+/*! The data, in bytes, up to which a lane-major batch runs serial at T > 1:
+ *  L1d / EST_ND_MT_SERIAL_L1_DIV for each threaded pass of its plan. Why: every threaded
+ *  pass pays a hand-out and a join of its own, and its workers take their shares from the
+ *  caches of the cores that held them in the pass before. So the data that is worth
+ *  threading grows with the count of those passes. A batch of rank 1 threads one pass. A
+ *  batch of rank 2 or more threads two: its rows in blocks, and then the first axis by
+ *  lanes. A real batch whose lanes are read in pairs threads two as well: the pass over the
+ *  pairs, and their separation.
+ *
+ *  A first axis c with a Rader stage or the Bluestein (the turned prime pass is a Bluestein
+ *  column) keeps the bound of one pass, whatever the count. Why: such a column runs two
+ *  inner transforms for every column of the plane (of p - 1 in a Rader stage, of M in the
+ *  Bluestein), several times the work of a chain on the same data. So its threads pay for
+ *  the passes at a smaller plane. */
+static inline long long est__lm_serial_bytes(const est_machine_t *m, const est_col_t *c, int passes)
+{
+    if (c->rd_n > 0 || c->blu > 0)
+        passes = 1;
+    return (long long)m->l1d / EST_ND_MT_SERIAL_L1_DIV * passes;
+}
 //! Frees the children of the blocks of the recipe.
 static inline void est_free_lm(est_planlm_t *p)
 {
@@ -231,11 +253,15 @@ static inline void est__lm_threaded(const est_machine_t *m, est_planlm_t *p, lon
  *               (EST_ND_R_LMONE)
  *   EST_LM_ONE  a pass over one lane: the real batch of two transforms whose lanes are read in
  *               pairs, one complex lane (il/rank1/lm_pair_il.h)
+ *   EST_LM_PAIR the pass of a real batch whose lanes are read in pairs: its plan threads the
+ *               separation of the pairs as a pass of its own, so the serial bound counts
+ *               two threaded passes (est__lm_serial_bytes)
  */
 #define EST_LM_TPC 1
 #define EST_LM_UNB 2
 #define EST_LM_MT 4
 #define EST_LM_ONE 8
+#define EST_LM_PAIR 16
 //! The recipe with options, for rank 1 to 7 and the shape as n[0 .. rank - 1]. Defined below.
 static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n, size_t K, int T, int nat,
                                  int opts, est_planlm_t *out, char *why, size_t whylen);
@@ -304,9 +330,12 @@ static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n,
         return -1;
     if (out->col.tpc == 1 && est__child_1d(m, N1, VFFT_PLACEMENT_IN, &out->tpcp, "the turned prime pass", why, whylen))
         return -1;
-    //! Threaded; a turned column takes the threaded walk by lanes (mtarm 0, in est__lm_threaded).
-    if (out->T > 1 && 16LL * N1 * lanes > m->l1d / EST_ND_MT_SERIAL_L1_DIV && N1 != 2 &&
-        (out->col.tpc != 1 || lanes >= EST_ND_TPC_MT_LANES))
+    /* Threaded, past the serial bound. A batch of rank 2 or more, and a real batch read in
+     * pairs, thread two passes. A turned column takes the threaded walk by lanes (mtarm 0,
+     * in est__lm_threaded). */
+    if (out->T > 1 &&
+        16LL * N1 * lanes > est__lm_serial_bytes(m, &out->col, (rank >= 2 || (opts & EST_LM_PAIR)) ? 2 : 1) &&
+        N1 != 2 && (out->col.tpc != 1 || lanes >= EST_ND_TPC_MT_LANES))
         est__lm_threaded(m, out, lanes);
     if (rank >= 2)
     {

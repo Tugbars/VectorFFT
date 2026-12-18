@@ -156,7 +156,7 @@ static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n,
     out->T = T > 1 ? T : 1;
     out->c2r = c2r != 0;
     lanes = est__realn_lanes(out);
-    if (est__lmr_first_axis(m, n[0], lanes, out->T, top, &out->pass, why, whylen))
+    if (est__lmr_first_axis(m, n[0], lanes, out->T, 1, top, &out->pass, why, whylen))
         return -1;
     if (rank == 4)
     {

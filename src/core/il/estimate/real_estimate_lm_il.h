@@ -63,18 +63,14 @@ typedef struct est_planlmr_s
  * fitted on the study's arms -- the estimate's recipe changed in one place -- against the best arm of each cell, 86
  * cells at 1 and 8 threads, 13 lengths x K 4, 32, 256):
  *   - THE THREADED VERDICT AT T > 1: the door's fused strips give each worker EST_LMR_MT_LANES lanes at least (whole
- *     cache lines; lm_batch_il.h _lmr_fused), so the pass threads when every worker gets them (K >= 8 T), or past the
- *     L2 when one does (K >= 8), or with a Rader stage (whose per-lane work is the largest) when four do (K >= 4 x 8);
- *     and only past the C2C test's plane, L1d / EST_ND_MT_SERIAL_L1_DIV (10 x 114 in place, a 9 KiB plane: threaded
- *     5.2 times the serial pass); else serial, the threaded form's choice then est__lm_threaded's. The C2C test alone
- *     threaded K = 4 and 32 batches the door ran 1.4 - 4 times slower threaded: 1.203 -> 0.995 against the planner
- *     (1.223 -> 1.012 against the best arm). With the calibration set and the 12 cells drawn after the rules, 194 cells
- *     at 8 threads: 1.036 -> 1.026 against the best arm (a Rader stage from K = 16: 2062 x 16 serial 1.3 - 1.5 times
- *     faster; past the L2 from K = 16: 62250 x 15 serial 1.27 times slower). A turned prime column is no strip: it
- *     threads in the turned pass's own form (il2d_tier.h _il2d_tpc_cols_mt) from EST_ND_TPC_MT_LANES lanes, past the
- *     same plane (2026-11-28, K = 2 - 32 below 8 T over 4126 and 16438 at 4 and 8 threads, R2C and C2R: 1.83 times
- *     faster than serial, 60 cells, none slower; scored through this estimate's own pick on fresh cells, 2878, 4078
- *     and 8158 at K = 2 - 20: 1.57 times, 72 cells, none slower).
+ *     cache lines of the reals), on min(T, K / EST_LMR_MT_LANES) workers (lm_batch_il.h _lmr_fused_team). So the pass
+ *     threads when two workers or more get them (K >= 2 x 8): a batch of fewer than 8 T lanes runs on as many
+ *     workers as it has blocks of eight lanes, as the plan of that many threads does. A batch of 8 to 15 lanes has
+ *     one block: it threads past the L2 only, in the three-phase form, which shares the lanes among all the workers.
+ *     And only past the C2C test's plane, L1d / EST_ND_MT_SERIAL_L1_DIV: on a smaller plane the threaded pass is
+ *     slower than the serial one. Else serial; the threaded form's choice is est__lm_threaded's. A turned prime
+ *     column is no strip: it threads in the turned pass's own form (il2d_tier.h _il2d_tpc_cols_mt) from
+ *     EST_ND_TPC_MT_LANES lanes, past the same plane.
  *   - THE SERIAL TILE: from K = EST_LMR_TILE_K, on a chain with no Rader stage (a tile there ran 1.7 times slower), the
  *     widest of the door's widths (_il2d_sw_ladder) up to EST_LMR_TILE_MAX lanes, below K, whose strip of 16 M w bytes
  *     fits the L2: the fused strip packs, chains and folds in the L2 and the plane is read and written once. One
@@ -149,10 +145,12 @@ static inline int est__lmr_child_shape(const est_planlmr_t *p, const est_planlmr
 /* est__lmr_first_axis: the first axis of a real batch of rank 2 or 3, and of one real transform of rank 4 to 7
  * (real_estimate_rn_il.h), at N1 over the spectrum's lanes, natural: the C2C rank-2 and rank-3 batch's pass (no
  * unbanded pick), its column at one thread and the C2C threaded test after the turned pass is cleared. p is the
- * pass's recipe, a rank-1 lane-major recipe at those lanes; T the threads (1 or more); top = 0 on a block child.
+ * pass's recipe, a rank-1 lane-major recipe at those lanes; T the threads (1 or more); passes the threaded passes
+ * of the plan, which the serial bound counts on a chain (est__lm_serial_bytes; one pass on a column with a Rader
+ * stage or the Bluestein): 2 for a batch, whose rows thread in blocks before this pass; top = 0 on a block child.
  * Returns 0, or -1 with the reason. */
-static inline int est__lmr_first_axis(const est_machine_t *m, int N1, long long lanes, int T, int top, est_planlm_t *p,
-                                      char *why, size_t whylen)
+static inline int est__lmr_first_axis(const est_machine_t *m, int N1, long long lanes, int T, int passes, int top,
+                                      est_planlm_t *p, char *why, size_t whylen)
 {
     if (est__plan_lm(m, 1, N1, 0, 0, (size_t)lanes, 1, 1, T > 1 ? EST_LM_MT : 0, p, why, whylen))
         return -1;
@@ -161,7 +159,7 @@ static inline int est__lmr_first_axis(const est_machine_t *m, int N1, long long 
     if (p->col.blu > 0)
         p->col.tpc = est__real_tpc(N1, lanes, T);
     p->T = T;
-    if (T > 1 && 16LL * N1 * lanes > m->l1d / EST_ND_MT_SERIAL_L1_DIV && N1 != 2)
+    if (T > 1 && 16LL * N1 * lanes > est__lm_serial_bytes(m, &p->col, passes) && N1 != 2)
         est__lm_threaded(m, p, lanes);
     /* the column builder on a real key races the real pool's forms (R2C's adds the half-store twins at the leaf,
      * il2d_tier.h): the token spelled from it, the first form of every stage, which C2R's pool holds too */
@@ -233,7 +231,7 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
     if (rank >= 2)
     {   /* the first axis over the spectrum's lanes, natural: the C2C rank-2 and rank-3 batch's (no unbanded pick), its
          * column at one thread and the C2C threaded test after the turned pass is cleared */
-        if (est__lmr_first_axis(m, N1, lanes, out->T, top, p, why, whylen))
+        if (est__lmr_first_axis(m, N1, lanes, out->T, 2, top, p, why, whylen))
             return -1;
         if (!(out->child = (est_planlmr_t *)calloc(1, sizeof *out->child)))
             return est_refuse(why, whylen, "out of memory");
@@ -269,8 +267,8 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
     if (N1 & 1)
     {
         out->pair = 1;
-        return est__plan_lm(m, 1, N1, 0, 0, (K + 1) / 2, out->T, 1, EST_LM_TPC | EST_LM_UNB | EST_LM_ONE, p, why,
-                            whylen) ? -1 : 0;
+        return est__plan_lm(m, 1, N1, 0, 0, (K + 1) / 2, out->T, 1, EST_LM_TPC | EST_LM_UNB | EST_LM_ONE | EST_LM_PAIR,
+                            p, why, whylen) ? -1 : 0;
     }
     M = N1 / 2;
     if (est__plan_lm(m, 1, (int)M, 0, 0, K, 1, 0, EST_LM_UNB, p, why, whylen))
@@ -283,7 +281,7 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
         const long long k = (long long)K, w = EST_LMR_MT_LANES;
         p->cmt = p->mtarm = p->msw = 0;
         if (M != 2 && 16 * M * k > (long long)m->l1d / EST_ND_MT_SERIAL_L1_DIV &&
-            (k >= w * out->T || (k >= w && 16 * M * k > (long long)m->l2) || (k >= 4 * w && p->col.rd_n > 0) ||
+            (k >= 2 * w || (k >= w && 16 * M * k > (long long)m->l2) ||
              (p->col.tpc == 1 && k >= EST_ND_TPC_MT_LANES)))
             est__lm_threaded(m, p, k);
         if (p->cmt && p->col.rd_n > 0)
