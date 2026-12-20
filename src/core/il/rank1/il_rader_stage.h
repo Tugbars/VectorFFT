@@ -106,7 +106,26 @@ typedef struct vfft_ilrd_s {
     size_t Dp;
 } vfft_ilrd_t;
 
-//! Adds the row src to the row dst: n complex elements.
+/* The rows of a window: n complex elements.
+ *
+ * The gather writes a row into the work buffer and reads it back at once, to add it to the
+ * sum of the rows. A processor passes a value that is still on its way to the cache to a read
+ * that follows only where one write holds the whole read. A read that spans two writes
+ * waits until both have reached the cache, and that wait is longer than the work on the
+ * row. So the functions that write such a row (_ilrd_row_copy, _ilrd_row_cmul) and the one
+ * that reads it back (_ilrd_row_add) move the same fixed pieces: two complex values at a
+ * time, and a last odd one as one piece. memcpy does not keep to pieces (it cuts by the
+ * length), and a loop over single values is the compiler's to cut, so neither writes these
+ * rows.
+ *
+ * The sum of the scatter (_ilrd_row_sum) is not written that way: it leaves a last odd value
+ * to a plain loop. It writes a row of the output, and the twiddle that may read that row
+ * back reads whole vectors and then single values, each within one write however the loop
+ * is cut. A fixed step for the odd value is not free there: with it the compiler stores a
+ * field of the run to the stack in every row of the scatter, and on threads the pass then
+ * runs up to two times slower on most plans. (With the fields of the run held in local
+ * variables it does not.) */
+//! Adds the row src to the row dst, in the pieces of the gather.
 static inline void _ilrd_row_add(vfft_real *dst, const vfft_real *src, size_t n)
 {
     size_t k = 0;
@@ -114,10 +133,14 @@ static inline void _ilrd_row_add(vfft_real *dst, const vfft_real *src, size_t n)
 #if defined(__AVX2__)
     for (; k + 4 <= n2; k += 4)
         _mm256_storeu_pd(dst + k, _mm256_add_pd(_mm256_loadu_pd(dst + k), _mm256_loadu_pd(src + k)));
+    if (k < n2) {
+        _mm_storeu_pd(dst + k, _mm_add_pd(_mm_loadu_pd(dst + k), _mm_loadu_pd(src + k)));
+        k += 2;
+    }
 #endif
     for (; k < n2; k++) dst[k] += src[k];
 }
-//! Stores the sum of the rows a and b in dst: n complex elements.
+//! Stores the sum of the rows a and b in dst: the scatter's, with a plain loop for a last odd value.
 static inline void _ilrd_row_sum(vfft_real *dst, const vfft_real *a, const vfft_real *b, size_t n)
 {
     size_t k = 0;
@@ -127,6 +150,37 @@ static inline void _ilrd_row_sum(vfft_real *dst, const vfft_real *a, const vfft_
         _mm256_storeu_pd(dst + k, _mm256_add_pd(_mm256_loadu_pd(a + k), _mm256_loadu_pd(b + k)));
 #endif
     for (; k < n2; k++) dst[k] = a[k] + b[k];
+}
+//! Copies the row src to the row dst, in the pieces of the gather.
+static inline void _ilrd_row_copy(vfft_real *dst, const vfft_real *src, size_t n)
+{
+    size_t k = 0;
+    const size_t n2 = 2 * n;
+#if defined(__AVX2__)
+    for (; k + 4 <= n2; k += 4) _mm256_storeu_pd(dst + k, _mm256_loadu_pd(src + k));
+    if (k < n2) {
+        _mm_storeu_pd(dst + k, _mm_loadu_pd(src + k));
+        k += 2;
+    }
+#endif
+    for (; k < n2; k++) dst[k] = src[k];
+}
+/*! Stores in dst the row src times the complex value (cr, ci). The whole vectors are those
+ *  of _il2d_row_cmul; a last odd value is computed as one of its vectors computes it,
+ *  (sr cr - si ci, si cr + sr ci), and stored as one piece. */
+static inline void _ilrd_row_cmul(vfft_real *dst, const vfft_real *src, vfft_real cr, vfft_real ci, size_t n)
+{
+#if defined(__AVX2__)
+    const size_t ne = n & ~(size_t)1;
+    _il2d_row_cmul(dst, src, cr, ci, ne);
+    if (n & 1) {
+        const __m128d v = _mm_loadu_pd(src + 2 * ne);
+        const __m128d t = _mm_mul_pd(_mm_xor_pd(_mm_permute_pd(v, 1), _mm_set_pd(0.0, -0.0)), _mm_set1_pd(ci));
+        _mm_storeu_pd(dst + 2 * ne, _mm_fmadd_pd(v, _mm_set1_pd(cr), t));
+    }
+#else
+    _il2d_row_cmul(dst, src, cr, ci, n);
+#endif
 }
 
 /*! Tells whether r is one of the radices that an inner chain takes as its last stage by
@@ -317,14 +371,15 @@ static void _ilrd_window_runs(const vfft_ilrd_t *rd, const _ilrd_run_t *runs, in
     //! The gather, run by run: the row x_0, the rows g^q with their twiddles, and the sum.
     for (r = 0, o = 0; r < nr; o += runs[r].n, r++) {
         const _ilrd_run_t *u = &runs[r];
-        memcpy(x0 + 2 * o, u->s0, 2 * u->n * sizeof(vfft_real));
-        memcpy(dc + 2 * o, u->s0, 2 * u->n * sizeof(vfft_real));
+        _ilrd_row_copy(x0 + 2 * o, u->s0, u->n);
+        _ilrd_row_copy(dc + 2 * o, u->s0, u->n);
         for (q = 0; q < M; q++) {
             const int l = gat[q];
             const vfft_real *row = u->s0 + 2 * (size_t)l * u->ss;
             vfft_real *d = sc + 2 * ((size_t)q * W + o);
-            if (pre && u->gi) _il2d_row_cmul(d, row, u->gi[2 * l], u->gi[2 * l + 1], u->n);
-            else memcpy(d, row, 2 * u->n * sizeof(vfft_real));
+            //! The row goes into the buffer in the pieces in which the sum reads it back.
+            if (pre && u->gi) _ilrd_row_cmul(d, row, u->gi[2 * l], u->gi[2 * l + 1], u->n);
+            else _ilrd_row_copy(d, row, u->n);
             _ilrd_row_add(dc + 2 * o, d, u->n);
         }
     }
@@ -477,14 +532,27 @@ static int _ilrd_build_inner(vfft_ilrd_t *rd, int depth, const int *req, int nre
     return 1;
 }
 
+/*! The width of the one window that holds ncol columns: ncol made even upwards. A width is
+ *  even, so that a row of the work buffer is a whole number of vectors. An odd count takes
+ *  the next even width and leaves the last column of the window unused: a window runs its
+ *  columns in use only (_ilrd_window_runs). Made even downwards, the count would leave its
+ *  last column to a window of its own, and a window of one column costs most of a full one:
+ *  the gather, the scatter and the kernels of the inner chain are called for each row of the
+ *  convolution whatever the width. A width beyond the next even count gains nothing, and it
+ *  spreads the rows of the work buffer further apart in the cache. */
+static inline size_t _ilrd_one_window(size_t ncol)
+{
+    return (ncol + 1) & ~(size_t)1;
+}
 /*! The default width of a window: the size of the work buffer divided by the p - 1 rows of
- *  the convolution, made even, and kept within VFFT_ILRD_W_MIN and VFFT_ILRD_W_MAX. */
+ *  the convolution, made even, and kept within VFFT_ILRD_W_MIN and VFFT_ILRD_W_MAX; and with
+ *  fewer columns than that, the one window that holds them (_ilrd_one_window). */
 static size_t _ilrd_default_W(int pr, size_t ncol)
 {
     size_t W = VFFT_ILRD_SCR_COMPLEX / (size_t)(pr - 1);
     if (W > VFFT_ILRD_W_MAX) W = VFFT_ILRD_W_MAX;
-    if (W > ncol) W = ncol;
     W &= ~(size_t)1;
+    if (W > ncol) W = _ilrd_one_window(ncol);
     if (W < VFFT_ILRD_W_MIN) W = VFFT_ILRD_W_MIN;
     return W;
 }
@@ -513,9 +581,9 @@ static vfft_ilrd_t *_ilrd_create(int pr, size_t D, size_t L, size_t nb, int dept
     if (!rd) return 0;
     rd->p = pr; rd->D = D; rd->L = L; rd->nb = nb; rd->ncol = nb * D;
     W = _ilrd_default_W(pr, rd->ncol);
-    if (Wreq >= VFFT_ILRD_W_MIN) { //! a requested width: made even, at most the number of columns
+    if (Wreq >= VFFT_ILRD_W_MIN) { //! a requested width: made even, at most the one window of the columns
         W = Wreq & ~(size_t)1;
-        if (W > rd->ncol) W = rd->ncol & ~(size_t)1;
+        if (W > _ilrd_one_window(rd->ncol)) W = _ilrd_one_window(rd->ncol);
         if (W < VFFT_ILRD_W_MIN) W = VFFT_ILRD_W_MIN;
     }
     rd->W = W;
@@ -941,7 +1009,7 @@ static double vfft_ilrd_race(vfft_ilfd_plan_t *p, int s, const vfft_real *zin, v
     {
         const size_t ncol = win->ncol;
         int nw = 0, k;
-        wc[nw++] = W_w / 2; wc[nw++] = W_w * 2; wc[nw++] = W_w * 4; wc[nw++] = ncol & ~(size_t)1;
+        wc[nw++] = W_w / 2; wc[nw++] = W_w * 2; wc[nw++] = W_w * 4; wc[nw++] = _ilrd_one_window(ncol);
         if (_ilfd_race_log()) fprintf(stderr, "[k1fd-race] N=%d rader s%d width arms: W=%zu ncol=%zu\n", p->N, s, W_w, ncol);
         na = 0;
         cx[na].p = p; cx[na].s = s; cx[na].rd = win; cx[na].zin = zin; cx[na].zout = zout;
@@ -950,7 +1018,7 @@ static double vfft_ilrd_race(vfft_ilfd_plan_t *p, int s, const vfft_real *zin, v
         for (k = 0; k < nw; k++) {
             vfft_ilrd_t *rd;
             int dup = 0, j;
-            if (wc[k] < VFFT_ILRD_W_MIN || wc[k] > ncol || wc[k] == W_w) continue;
+            if (wc[k] < VFFT_ILRD_W_MIN || wc[k] > _ilrd_one_window(ncol) || wc[k] == W_w) continue;
             for (j = 1; j < na; j++) if (cx[j].rd->W == wc[k]) dup = 1;
             if (dup) continue;
             rd = _ilrd_arm_engine(p, s, Rs_w, nst_w, wc[k]);

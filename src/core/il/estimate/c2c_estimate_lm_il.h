@@ -36,8 +36,8 @@
  *                    il/estimate/estimate_nd_il.h), and on one thread one stage is allowed
  *                    (EST_ND_R_LMONE). At rank 1, above the L1 cache: the chain of a walk
  *                    without bands, except for a natural power of two that the check of
- *                    the sets reads. A column with a Rader stage on few lanes: the
- *                    Bluestein with the turned prime pass
+ *                    the sets reads. A column with a Rader stage: the Bluestein with the
+ *                    turned prime pass, where est__prime_turned takes that pass
  *   the serial tile  sw = 0, the walk over all the lanes: no rule for a width is better
  *   T > 1            threaded once the plane, 16 N1 lanes bytes, exceeds the serial
  *                    bound (est__lm_serial_bytes): L1d / EST_ND_MT_SERIAL_L1_DIV for each
@@ -65,15 +65,10 @@
 
 /* The three rules of the lane-major batch.
  *
- * A prime column on few lanes. A column that the chain plan would give a Rader stage runs as
- * the Bluestein with the turned prime pass while its lanes are at most est__lm_tpc_lanes:
- * max(2, N / EST_LM_TPC_DIV) where p - 1 has a prime factor above the chain radices, and 2
- * otherwise. Why: where the inner transform of the Rader stage is costly (a p - 1 with a
- * large prime factor), the turned pass stays the faster up to more lanes, and to more of
- * them the larger N is; where p - 1 has small factors only, the Rader stage is the faster
- * from 3 lanes on. On threads the test also counts the lanes of one worker
- * (est__lm_tpc_takes): the turned pass keeps the column up to EST_LM_TPC_MIN lanes for a
- * worker, where the share of a worker exceeds the serial bound.
+ * A column with a Rader stage. A column that the chain plan would give a Rader stage runs as
+ * the Bluestein with the turned prime pass where est__prime_turned
+ * (il/estimate/estimate_nd_il.h) takes that pass. It is the rule of every plan with such a
+ * column, asked here at the threads that the pass runs on (est__lm_pass_threads).
  *
  * The strips at T > 1. They are taken only when every worker gets a vector of lanes (lanes
  * >= the complex values of a vector x T: 2 T with AVX2), on a chain without a Rader stage,
@@ -88,8 +83,6 @@
  * cache keeps the chain of the check of the sets too. It is the same pass as the first
  * axis of a 2D or 3D batch over those rows and lanes, and that chain, counted in the
  * lane-major way (est__col_crowds), is the faster one. */
-#define EST_LM_TPC_DIV 128 //!< a prime column: the turned pass up to N / 128 lanes
-#define EST_LM_TPC_MIN 2   //!< and up to at least this many lanes
 #define EST_LM_STRIP_MIN 8 //!< the strip that has to fit the L2, in lanes
 
 //! The row of a lane-major batch, with the token in [brackets].
@@ -149,34 +142,6 @@ static inline const char *est__lm_shape(const est_planlm_t *p, char *b, size_t n
     est__lm_extents(p, e);
     return est_shape_text(e, p->rank, p->K, b, n);
 }
-/*! The count of lanes up to which a column with a Rader stage at the prime p runs as the
- *  Bluestein with the turned prime pass: max(EST_LM_TPC_MIN, N / EST_LM_TPC_DIV) when p - 1
- *  has a prime factor above the chain radices (the inner transform of the stage then needs
- *  a prime engine of its own, vfft_policy_prime_cell); else EST_LM_TPC_MIN. */
-static inline long long est__lm_tpc_lanes(int N, int p)
-{
-    return vfft_policy_prime_cell(p - 1) && N / EST_LM_TPC_DIV > EST_LM_TPC_MIN ? N / EST_LM_TPC_DIV : EST_LM_TPC_MIN;
-}
-/*! Tells whether that column, over `lanes` lanes at T threads, takes the turned prime pass:
- *  with at most est__lm_tpc_lanes lanes; and on threads with at most EST_LM_TPC_MIN lanes
- *  for a worker, where the share of the plane of a worker exceeds the serial bound,
- *  L1d / EST_ND_MT_SERIAL_L1_DIV. Why: both passes thread by lanes (the turned pass in its
- *  own form, _il2d_tpc_cols_mt in il/rank2/il2d_tier.h; the Rader column by ranges of
- *  lanes), so each worker faces the choice of one thread at its own lanes. A share within
- *  the bound is too small to pay for the waits of the turned pass between its phases. Where
- *  no 1D plan of N can be served (vfft_policy_c2c_1d_served), there is no turned pass, and the
- *  create keeps the Rader column (_il2d_tpc_meets_rader). */
-static inline int est__lm_tpc_takes(const est_machine_t *m, int N, int p, long long lanes, int T)
-{
-    long long L;
-    if (!vfft_policy_c2c_1d_served(N))
-        return 0;
-    L = est__lm_tpc_lanes(N, p);
-    if (T > 1 && 16LL * N * ((lanes + T - 1) / T) > (long long)m->l1d / EST_ND_MT_SERIAL_L1_DIV &&
-        L < (long long)EST_LM_TPC_MIN * T)
-        L = (long long)EST_LM_TPC_MIN * T;
-    return lanes <= L;
-}
 /*! The data, in bytes, up to which a lane-major batch runs serial at T > 1:
  *  L1d / EST_ND_MT_SERIAL_L1_DIV for each threaded pass of its plan. Why: every threaded
  *  pass pays a hand-out and a join of its own, and its workers take their shares from the
@@ -196,6 +161,15 @@ static inline long long est__lm_serial_bytes(const est_machine_t *m, const est_c
     if (c->rd_n > 0 || c->blu > 0)
         passes = 1;
     return (long long)m->l1d / EST_ND_MT_SERIAL_L1_DIV * passes;
+}
+/*! The threads that the first axis of a batch runs on: T past the serial bound
+ *  (est__lm_serial_bytes at the count of threaded passes of the plan), and 1 within it, or
+ *  on a column of 2 rows. A choice that depends on the workers of the pass is made at this
+ *  count (est__prime_turned). */
+static inline int est__lm_pass_threads(const est_machine_t *m, const est_col_t *c, int N1, long long lanes, int T,
+                                       int passes)
+{
+    return T > 1 && N1 != 2 && 16LL * N1 * lanes > est__lm_serial_bytes(m, c, passes) ? T : 1;
 }
 //! Frees the children of the blocks of the recipe.
 static inline void est_free_lm(est_planlm_t *p)
@@ -239,12 +213,46 @@ static inline void est__lm_threaded(const est_machine_t *m, est_planlm_t *p, lon
     p->msw = strips ? est__msw_2d(m, p->N1, lanes, p->T) : 0;
     est__rd_window(m, &p->col, p->T);
 }
+/*! Takes the threaded verdict of est__lm_threaded back where its form gives one worker. A
+ *  column that is no natural chain (a Bluestein, a turned prime pass, a chain of one stage, a
+ *  pass of scrambled order) threads through _il2d_cols_mt_desc, and _il2d_cols_mt_kind
+ *  (il/rank2/il2d_tier.h) tells how it runs there: a walk by ranges of lanes over fewer
+ *  lanes than threads, or over the lanes of one cache line, runs on one thread. A verdict
+ *  left standing there has the plan hand its other passes to the workers around a column
+ *  that runs serial, which is slower than the plan of one thread. The window of a Rader
+ *  stage is then that of one thread again. For the first axis of a batch that runs
+ *  _lm_cols (il/rank1/lm_batch_il.h); the pass of an even real 1D batch has threaded forms
+ *  of its own. */
+static inline void est__lm_team(const est_machine_t *m, est_planlm_t *p, long long lanes)
+{
+    _il2d_cmt_form_t f;
+    int team;
+    if (!p->cmt)
+        return;
+    memset(&f, 0, sizeof f);
+    f.natarm = p->mtarm;
+    f.blu = p->col.blu > 0;
+    f.tpc = p->col.tpc == 1;
+    f.nst = p->col.nst;
+    f.nat = _il2d_col_nat_chain(p->col.nat, f.blu, p->col.nst);
+    f.R0 = p->col.nst > 0 ? p->col.R[0] : 1;
+    f.Rl = p->col.nst > 0 ? p->col.R[p->col.nst - 1] : 1;
+    f.tile = est__lm_tile(p);
+    if (f.nat && !f.tpc) //! the transposed pass of a natural chain (_lmtx_mt): not asked here
+        return;
+    if (_il2d_cols_mt_kind(&f, p->N1, (size_t)lanes, p->T, &team) == _IL2D_CMT_SERIAL)
+    {
+        p->cmt = p->mtarm = p->msw = 0;
+        est__rd_window(m, &p->col, 1);
+    }
+}
 /* The options of est__plan_lm and est__plan_lm_n, the bodies of the recipe:
  *
- *   EST_LM_TPC  the test that turns a prime column into the turned prime pass. The create
- *               offers that pass for the first axis of a complex batch only
- *               (_il2d_tpc_admits in il/rank2/il2d_tier.h); without the option a Rader
- *               column keeps its stage at every lane count
+ *   EST_LM_TPC  the test that gives a column with a Rader stage the turned prime pass
+ *               (est__prime_turned), at the threads of this recipe. A caller that plans the
+ *               pass at one thread and threads it itself leaves the option out and asks
+ *               the test at its own threads (est__lmr_first_axis in
+ *               il/estimate/real_estimate_lm_il.h)
  *   EST_LM_UNB  the chain of a walk without bands, for a batch of rank 1 above the L1 cache
  *               (a pass of rank 1 of its own; the first axis of a 2D or 3D batch never
  *               takes it)
@@ -293,7 +301,7 @@ static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n,
     const int N1 = rank >= 1 ? n[0] : 0;
     long long lanes;
     unsigned rules = 0u;
-    int i;
+    int i, passes;
     memset(out, 0, sizeof *out);
     if (est__machine_ok(m, why, whylen))
         return -1;
@@ -325,18 +333,23 @@ static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n,
     if (rank == 1 && (opts & EST_LM_UNB) && 16LL * N1 * lanes > m->l1d &&
         !(nat && est_is_pow2(N1) && est__col_set_reach(m, N1, lanes)))
         (void)est__col_unbanded(m, &out->col);
-    if ((opts & EST_LM_TPC) && out->col.rd_n > 0 && est__lm_tpc_takes(m, N1, out->col.R[0], lanes, out->T) &&
+    //! A batch of rank 2 or more, and a real batch read in pairs, thread two passes.
+    passes = (rank >= 2 || (opts & EST_LM_PAIR)) ? 2 : 1;
+    if ((opts & EST_LM_TPC) && out->col.rd_n > 0 &&
+        est__prime_turned(m, N1, out->col.R[0], lanes, est__lm_pass_threads(m, &out->col, N1, lanes, out->T, passes)) &&
         est__col_blu(m, &out->col, why, whylen))
         return -1;
     if (out->col.tpc == 1 && est__child_1d(m, N1, VFFT_PLACEMENT_IN, &out->tpcp, "the turned prime pass", why, whylen))
         return -1;
-    /* Threaded, past the serial bound. A batch of rank 2 or more, and a real batch read in
-     * pairs, thread two passes. A turned column takes the threaded walk by lanes (mtarm 0,
-     * in est__lm_threaded). */
-    if (out->T > 1 &&
-        16LL * N1 * lanes > est__lm_serial_bytes(m, &out->col, (rank >= 2 || (opts & EST_LM_PAIR)) ? 2 : 1) &&
-        N1 != 2 && (out->col.tpc != 1 || lanes >= EST_ND_TPC_MT_LANES))
+    /* Threaded, past the serial bound. A turned column takes the threaded walk by lanes
+     * (mtarm 0, in est__lm_threaded). A verdict whose form gives one worker is taken back
+     * (est__lm_team). */
+    if (est__lm_pass_threads(m, &out->col, N1, lanes, out->T, passes) > 1 &&
+        (out->col.tpc != 1 || lanes >= EST_ND_TPC_MT_LANES))
+    {
         est__lm_threaded(m, out, lanes);
+        est__lm_team(m, out, lanes);
+    }
     if (rank >= 2)
     {
         if (!(out->child = (est_planlm_t *)calloc(1, sizeof *out->child)))

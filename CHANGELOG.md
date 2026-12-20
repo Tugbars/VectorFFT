@@ -24,23 +24,47 @@ version can change how a function behaves, so compile your program again with ea
   a convolution of N - 1 points (Rader's method), where they ran two transforms of more than
   twice that length. On one thread or several. The same for 13 prime lengths up to 1,024 points,
   such as 311, 523 or 593.
-- With the estimate: complex 2D transforms (C2C) whose first extent is a prime that runs as a
-  Rader step, such as 293, 1,031 or 4,099. On several threads with up to 3 columns for each
-  thread, such as 4,099 x 8 on 8 threads, the first axis now runs through the 1D plan of its
-  length on every column; with fewer columns than threads it ran on one thread. At some primes,
-  such as 4,099 or 9,371, it does so with any number of columns, from 9 on one thread. The same
-  for 3D transforms and ranks 4 to 7, where the last extents multiplied together are the columns.
+- With the estimate: transforms whose first extent is a prime that runs as a Rader step, complex
+  and real, and lane-major batches of such transforms, with 1D transforms of a prime length
+  among them. The first axis has two forms: the step over all the columns side by side, or the
+  1D plan of its length on every column. The columns are the last extents multiplied together,
+  times the transforms of a batch. One rule now chooses for 2D and 3D transforms, ranks 4 to 7
+  and lane-major batches:
+  - Where the prime less 1 has a prime factor so large that 8 columns of it exceed the CPU's L1
+    data cache (above 384 with 48 KB of it, above 256 with 32 KB), such as 4,099 or 9,371: the
+    1D plan on every column, with any number of columns, on one thread or several.
+  - Where it has a smaller prime factor above 47, such as 293 or 1,031: the 1D plan where each
+    thread has up to 3 columns.
+  - At the other primes, such as 257, 1,009 or 2,053: the 1D plan where each thread has one
+    column, such as 1,009 x 4 on 4 threads, and on several threads where each thread has 2 or 3
+    columns and the columns are not a multiple of 4, such as 1,009 x 6 on 2 threads. Elsewhere
+    the step runs over all the columns side by side.
+
+  Before, a 2D or 3D transform with fewer columns than threads ran its first axis on one
+  thread; a lane-major batch of complex transforms took the 1D plan with 2 transforms, or with
+  few of them for its length; and a lane-major batch of real transforms never took it. A
+  lane-major batch of real 1D transforms of twice a prime, such as 1,018 or 2,062 points, takes
+  the 1D plan only where half its length less 1 has a prime factor above 47: on one thread as
+  in the first two cases, and on several threads with fewer than 16 transforms.
 - With the estimate, on several threads: transforms whose first extent has a long prime factor
   that runs as a Rader step, such as 4,801 x 64 or 9,439 x 128, complex and real, and lane-major
   batches of such a length. The step takes fewer columns at once where its work buffer would fill
   more than half of the CPU's L2 cache: with 2 MB of it, from a prime of about 2,000. Real planes
   with a shorter prime take more columns at once than before.
-- With the estimate, real transforms (R2C, C2R) whose first extent is a prime that runs as a
-  Rader step, such as 1,031 or 4,099: 2D transforms on one thread with a last extent of at most 5,
-  and 3D transforms on several threads with up to 3 columns of the spectrum for each thread. The
-  first axis now runs through the 1D plan of its length on every column, as 2D transforms on
-  several threads already did. At some primes, such as 4,099 or 9,371, it does so with any number
-  of columns, on one thread too.
+- Transforms that run a prime as a Rader step over 2 columns, or over an odd number of them:
+  lane-major batches of 2, 3, 5 or 7 transforms of a prime length, such as 3 transforms of
+  1,009 points; lane-major batches of real transforms of an odd length, which run two
+  transforms as one complex transform, such as 6 transforms of 1,009 points; real 2D transforms
+  with an odd number of columns in the spectrum, such as 1,009 x 8; and 1D transforms of such a
+  prime times an odd number from 5, such as 1,285 points. The step now takes an odd number of
+  columns as one group, where it ran the last column apart at nearly the cost of a group, and
+  it copies each row in the same pieces that it reads back. With the estimate and with the
+  measuring planner.
+- With the estimate, on several threads: small lane-major batches whose first extent has a
+  prime factor above 47 and whose first axis can run on one thread only, as with no more than
+  4 columns (one cache line in double precision) on 2 or 3 threads: such as 4 transforms of
+  1,009 points on 2 threads. The plan was still set up for several threads there. Such a batch
+  now runs on one thread.
 - With the estimate, on several threads: real 2D and 3D transforms whose first extent is 359, 587,
   643, 718, 719, 857 or 1,019, with fewer than 8 columns in the spectrum, such as 587 x 10. The
   first axis now runs on several threads, where it ran on one.

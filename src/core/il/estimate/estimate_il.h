@@ -963,7 +963,7 @@ static inline void est_rader_window(long long N, est_recipe_t *o)
     }
     C = (size_t)(N / p);
     W = _ilrd_default_W(p, C);
-    cap = (C < EST_RD_WIN_CAP ? C : EST_RD_WIN_CAP) & ~(size_t)1;
+    cap = C < EST_RD_WIN_CAP ? _ilrd_one_window(C) : (size_t)EST_RD_WIN_CAP;
     if (cap > W) W = cap;
     o->il_rdw = (int)W;
 }

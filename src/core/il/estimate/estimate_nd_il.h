@@ -1067,9 +1067,9 @@ static inline int est__rd_inner_bad(const int *Rs, int nst)
     return 0;
 }
 /*! Sets the window of the Rader stage of a column chain, where it has one, for a column that
- *  runs on T threads: the rule stands at EST_ND_RD_W. The window is within the columns of the
- *  stage, (N / p) w, as the engine takes a width that is asked for (_ilrd_create in
- *  il/rank1/il_rader_stage.h). */
+ *  runs on T threads: the rule stands at EST_ND_RD_W. With fewer columns in the stage,
+ *  (N / p) w, the window is the one that holds them, as the engine takes a width that is
+ *  asked for (_ilrd_one_window and _ilrd_create in il/rank1/il_rader_stage.h). */
 static inline void est__rd_window(const est_machine_t *m, est_col_t *c, int T)
 {
     size_t W = EST_ND_RD_W, ncol;
@@ -1079,7 +1079,7 @@ static inline void est__rd_window(const est_machine_t *m, est_col_t *c, int T)
     while (T > 1 && W > EST_ND_RD_W_MIN && 16LL * c->R[0] * (long long)W > m->l2 / 2)
         W /= 2;
     if (W > ncol)
-        W = ncol & ~(size_t)1;
+        W = _ilrd_one_window(ncol);
     if (W < VFFT_ILRD_W_MIN)
         W = VFFT_ILRD_W_MIN;
     c->rdw = (int)W;
@@ -1383,37 +1383,82 @@ static inline int est_col_plan_r(const est_machine_t *m, int N, long long w, int
     est__col_forms(c->R, c->nst, c->forms, sizeof c->forms);
     return 0;
 }
-/*! Tells whether a column that is one Rader stage (a first axis of the prime N) takes the turned
- *  prime pass instead, over `lanes` lanes on T threads (1: the column runs on one thread). The
- *  Rader stage transforms its lanes side by side in the vector registers, and every worker
- *  repeats the passes of the stage over its own lanes; with fewer lanes than threads it runs on
- *  one thread (_il2d_cols_mt_kind in il/rank2/il2d_tier.h). The turned pass has the 1D plan of N
- *  on one lane at a time, over data that is contiguous, on as many threads as there are lanes.
- *
- *   - While a worker has few lanes, EST_ND_TPC_LANES or less, they do not fill the vectors
- *     of a window of the stage, and the turned pass is the faster one.
- *   - Over more lanes the stage is the faster one, with one exception. Where N - 1 has a prime
- *     factor q above the chain radices, the stage nests a second Rader stage of q points in its
- *     convolution. Once the q points of the narrowest window (EST_ND_RD_W_MIN lanes) exceed the
- *     L1 cache, the turned pass, whose 1D plan of N needs no such nesting, is the faster one at
- *     any count of lanes. */
-#define EST_ND_TPC_LANES 3
-static inline int est__tpc_prime(const est_machine_t *m, int N, long long lanes, int T)
+/*! The lanes of one worker of the turned prime pass over `lanes` lanes on T threads:
+ *  ceil(lanes / workers), with one worker for each lane at most (_il2d_cols_lane_team in
+ *  il/rank2/il2d_tier.h). T = 1: the pass runs on one thread, and its share is all the lanes. */
+static inline long long est__lanes_share(long long lanes, int T)
 {
-    return lanes >= 2 && vfft_policy_c2c_1d_served(N) &&
-           (lanes <= (long long)EST_ND_TPC_LANES * T ||
-            16LL * EST_ND_RD_W_MIN * vfft_policy_rough47(N - 1) > (long long)m->l1d);
+    const long long w = T > 1 ? (lanes < (long long)T ? lanes : (long long)T) : 1;
+    return w > 0 ? (lanes + w - 1) / w : lanes;
 }
-/*! Gives the column c the turned prime pass where est__tpc_prime takes it in the place of a Rader
- *  stage. The column then says what the race of the create records when that pass wins against
- *  the stage: a Bluestein column, whose place the pass takes (est__col_blu;
- *  _il2d_tpc_meets_rader in il/rank2/il2d_tier.h). Returns 1 when c was changed; the 1D plan of
- *  N is then the caller's to make. */
+/*! Tells whether a column with a Rader stage at the prime p, where p - 1 has a prime factor
+ *  above the chain radices, takes the turned prime pass at `share` lanes for a worker, two or
+ *  more. The stage nests a second Rader stage in its convolution, of q points: what is left
+ *  of p - 1 without the chain radices (vfft_policy_rough47). The 1D plan of the turned pass
+ *  needs no such nesting.
+ *
+ *   - Once the q points of the narrowest window of the stage (EST_ND_RD_W_MIN lanes) exceed
+ *     the L1 cache, the turned pass is the faster one at any count of lanes.
+ *   - Under that the stage is the faster one over many lanes. While a worker has few lanes,
+ *     EST_ND_TPC_LANES or less, the cost of the nested stage is spread over too few of them,
+ *     and the turned pass is the faster one. */
+#define EST_ND_TPC_LANES 3
+static inline int est__nested_turned(const est_machine_t *m, int p, long long share)
+{
+    return share <= (long long)EST_ND_TPC_LANES ||
+           16LL * EST_ND_RD_W_MIN * vfft_policy_rough47(p - 1) > (long long)m->l1d;
+}
+/*! Tells whether a column whose first stage is a Rader stage at the prime p takes the turned
+ *  prime pass instead: a first axis of N rows over `lanes` lanes, on T threads (1: the pass
+ *  runs on one thread). Every plan with such a column asks here: the planes and the plans of
+ *  rank 3 and above (est__col_turned), the lane-major batches, complex and real. (The pass
+ *  at N / 2 of an even real 1D batch has a rule of its own, in
+ *  il/estimate/real_estimate_lm_il.h.)
+ *
+ *  The Rader stage transforms its lanes side by side: a window runs one convolution of p - 1
+ *  points over all its lanes. The turned pass has the 1D plan of N on one lane at a time, on
+ *  a row of its own, and writes the plane back by rows. Both thread by lanes. The answer:
+ *
+ *   - One lane for a worker (est__lanes_share): the turned pass. Its worker runs one 1D
+ *     plan, and the stage has nothing to run side by side there.
+ *   - Where p - 1 has a prime factor above the chain radices (vfft_policy_prime_cell), the
+ *     stage nests a second Rader stage: est__nested_turned answers, on one thread and on
+ *     several.
+ *   - Any other prime, on one thread, from two lanes: the stage. The 1D plan of such an N
+ *     runs the same convolution of p - 1 points for each lane apart.
+ *   - On threads, from two lanes for a worker: the stage, but for a range under one cache
+ *     line on a plane that is not cut at whole lines. A worker of the stage writes its
+ *     range of lanes in every row of the plane. On a plane whose rows are a whole number of
+ *     lines apart, the ranges are whole lines (_il2d_lanes_grain in il/rank2/il2d_tier.h).
+ *     On any other plane a range starts inside a line in most rows, and a range under one
+ *     line shares every line that it writes with a neighbour: the turned pass, which shares
+ *     no line while it transforms, is the faster one there. From one line for a worker the
+ *     stage is the faster one on such a plane too.
+ *
+ *  Where no 1D plan of N can be served (vfft_policy_c2c_1d_served) there is no turned pass. */
+static inline int est__prime_turned(const est_machine_t *m, int N, int p, long long lanes, int T)
+{
+    long long share;
+    if (lanes < 1 || !vfft_policy_c2c_1d_served(N))
+        return 0;
+    share = est__lanes_share(lanes, T);
+    if (share <= 1)
+        return 1;
+    if (vfft_policy_prime_cell(p - 1))
+        return est__nested_turned(m, p, share);
+    return T > 1 && lanes % (long long)_IL2D_LINE_LANES != 0 && share < (long long)_IL2D_LINE_LANES;
+}
+/*! Gives the column c, a prime column that is one Rader stage, the turned prime pass where
+ *  est__prime_turned takes it. The column then says what the race of the create records when
+ *  that pass wins against the stage: a Bluestein column, whose place the pass takes
+ *  (est__col_blu; _il2d_tpc_meets_rader in il/rank2/il2d_tier.h). Returns 1 when c was changed;
+ *  the 1D plan of N is then the caller's to make. */
 static inline int est__col_turned(const est_machine_t *m, est_col_t *c, long long lanes, int T)
 {
     est_col_t t = *c;
     char why[200];
-    if (c->nst != 1 || c->rd_n < 1 || !est__tpc_prime(m, c->N, lanes, T) || est__col_blu(m, &t, why, sizeof why))
+    if (c->nst != 1 || c->rd_n < 1 || lanes < 2 || !est__prime_turned(m, c->N, c->R[0], lanes, T) ||
+        est__col_blu(m, &t, why, sizeof why))
         return 0;
     *c = t;
     return 1;
@@ -1750,7 +1795,7 @@ static inline int est_plan_2d_rt(const est_machine_t *m, int N1, int N2, unsigne
     out->N2 = N2;
     if (est__col_2d(m, N1, N2, rules | (T <= 1 ? EST_ND_R_KEY1 : 0u), &out->col, why, whylen))
         return -1;
-    /* A prime column that is one Rader stage: the turned prime pass by est__tpc_prime. A plane
+    /* A prime column that is one Rader stage: the turned prime pass by est__prime_turned. A plane
      * that runs on one thread keeps the turned walk over the few columns that it takes: it has
      * the same 1D plans of N1, and turns the plane once for the columns and the rows. */
     {
@@ -2183,7 +2228,7 @@ static inline int est__threads_rankn(long long bytes, int N1, long long block, i
     return T > 1 && bytes * w > (long long)EST_ND_MT3_SERIAL_KB * 1024 * T;
 }
 /*! The turned prime pass on the first axis of a plan of rank 3 to 7 that threads at T, where
- *  est__tpc_prime takes it there (est__col_turned). The pass is in natural order by itself, so
+ *  est__prime_turned takes it there (est__col_turned). The pass is in natural order by itself, so
  *  it has no strips and no band (_ilnd_sw_pool in il/rank3/fftnd_il.h). tpcp receives its 1D
  *  plan; where that cannot be made, the trial build refuses the recipe. */
 static inline void est__axis0_turned(const est_machine_t *m, int T, long long cols, est_col_t *col, est_recipe_t *tpcp,

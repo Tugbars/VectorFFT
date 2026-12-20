@@ -26,9 +26,8 @@
  * verdict and serial tile (the two rules below: the pack and the fold change both). In pairs: the C2C lane-major
  * recipe of rank 1 itself, at N over ceil(K / 2) lanes, natural (one lane allowed: EST_LM_ONE). Rank 2 and 3 (stage 4, step 1): the
  * C2C lane-major recipe's first axis (est_col_plan at w = the spectrum's lanes, natural, the walk, at T > 1 est_mt_2d's
- * test with the strips rule), and the real batch one rank down as the block child (one thread, natural). A Rader column
- * keeps its stage at every lane count: the C2C rule's form on few lanes, Bluestein with the turned prime pass, is not
- * the real door's.
+ * test with the strips rule), and the real batch one rank down as the block child (one thread, natural). A column with
+ * a Rader stage takes the turned prime pass by the rule of every plan (est__prime_turned in estimate_nd_il.h).
  * THE BUILD (est_build_lmr) takes est_build_lm's steps on the real row: the pre-flight, the rows into a store held in
  * memory, the door's replay (est__replay), and the plan the door built checked against the recipe (est__check_lmr),
  * the lean door's entry in the transform's direction with it. An estimate create never hands back a plan that
@@ -154,13 +153,27 @@ static inline int est__lmr_first_axis(const est_machine_t *m, int N1, long long 
 {
     if (est__plan_lm(m, 1, N1, 0, 0, (size_t)lanes, 1, 1, T > 1 ? EST_LM_MT : 0, p, why, whylen))
         return -1;
-    /* a Bluestein column: the turned prime pass by est__real_tpc (its 1D plan planned above, est__plan_lm); the door
-     * admits it on a real key's axis 0 (il2d_tier.h _il2d_tpc_admits) and threads it by lanes (_lm_cols) */
-    if (p->col.blu > 0)
+    /* A column with a Rader stage: the turned prime pass where est__prime_turned takes it. The pass above is planned
+     * at one thread, so the rule is asked here, at the threads that this pass runs on. The column is then the
+     * Bluestein with the pass, and its 1D plan of N1 is made. The door admits the pass on a real key's axis 0
+     * (il2d_tier.h _il2d_tpc_admits) and threads it by lanes (_lm_cols). */
+    if (p->col.rd_n > 0 &&
+        est__prime_turned(m, N1, p->col.R[0], lanes, est__lm_pass_threads(m, &p->col, N1, lanes, T, passes)))
+    {
+        if (est__col_blu(m, &p->col, why, whylen) ||
+            (p->col.tpc == 1 && est__child_1d(m, N1, VFFT_PLACEMENT_IN, &p->tpcp, "the turned prime pass", why, whylen)))
+            return -1;
+    }
+    /* a column that is the Bluestein because no chain serves N1: the turned prime pass by est__real_tpc (its 1D plan
+     * planned above, est__plan_lm) */
+    else if (p->col.blu > 0)
         p->col.tpc = est__real_tpc(N1, lanes, T);
     p->T = T;
-    if (T > 1 && 16LL * N1 * lanes > est__lm_serial_bytes(m, &p->col, passes) && N1 != 2)
+    if (est__lm_pass_threads(m, &p->col, N1, lanes, T, passes) > 1)
+    {
         est__lm_threaded(m, p, lanes);
+        est__lm_team(m, p, lanes); /* a verdict whose form gives one worker is taken back */
+    }
     /* the column builder on a real key races the real pool's forms (R2C's adds the half-store twins at the leaf,
      * il2d_tier.h): the token spelled from it, the first form of every stage, which C2R's pool holds too */
     est__col_forms_real(p->col.R, p->col.nst, 0, p->col.forms, sizeof p->col.forms);
@@ -273,7 +286,26 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
     M = N1 / 2;
     if (est__plan_lm(m, 1, (int)M, 0, 0, K, 1, 0, EST_LM_UNB, p, why, whylen))
         return -1;
-    if (p->col.blu > 0)   /* a Bluestein pass at M: the turned prime pass by est__real_tpc (as the first axis above) */
+    /* A prime M whose pass is one Rader stage. This pass is not the plain column of est__prime_turned: it runs between
+     * the pack and the fold of the real batch, and from 2 EST_LMR_MT_LANES lanes it threads in strips that fuse the
+     * three (the threaded verdict below). The turned prime pass breaks that fusion, and is slower than the stage for
+     * a prime whose M - 1 factors over the chain radices, at every lane count and thread count. Where the stage
+     * nests a second Rader stage (vfft_policy_prime_cell at M - 1), the pass takes its place in two cases. On one
+     * thread: where est__nested_turned takes it at the K lanes of the batch. On several threads, under
+     * 2 EST_LMR_MT_LANES lanes: always, as the turned pass threads by lanes there and the stage runs on one
+     * thread. From 2 EST_LMR_MT_LANES lanes on several threads the fused strips keep the pass: they scale with
+     * the threads as the turned pass does, and keep the fusion. */
+    if (p->col.rd_n > 0 && p->col.nst == 1 && vfft_policy_prime_cell(p->col.R[0] - 1) &&
+        vfft_policy_c2c_1d_served((int)M) &&
+        (est__lm_pass_threads(m, &p->col, (int)M, (long long)K, out->T, 1) > 1
+             ? (long long)K < 2 * EST_LMR_MT_LANES
+             : est__nested_turned(m, p->col.R[0], (long long)K)))
+    {
+        if (est__col_blu(m, &p->col, why, whylen) ||
+            (p->col.tpc == 1 && est__child_1d(m, (int)M, VFFT_PLACEMENT_IN, &p->tpcp, "the turned prime pass", why, whylen)))
+            return -1;
+    }
+    else if (p->col.blu > 0) /* a Bluestein pass at M: the turned prime pass by est__real_tpc (as the first axis above) */
         p->col.tpc = est__real_tpc((int)M, (long long)K, out->T);
     p->T = out->T;
     if (out->T > 1)
@@ -285,11 +317,12 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
              (p->col.tpc == 1 && k >= EST_ND_TPC_MT_LANES)))
             est__lm_threaded(m, p, k);
         if (p->cmt && p->col.rd_n > 0)
-        {   /* the threaded Rader window, clipped as est__rader clips one to the stage's columns */
+        {   /* the threaded Rader window; with fewer columns in the stage, the one window that holds them, as
+             * est__rd_window sets it */
             const size_t ncol = (size_t)(M / p->col.R[0]) * (size_t)K;
             size_t W = EST_LMR_RD_W;
             if (W > ncol)
-                W = ncol & ~(size_t)1;
+                W = _ilrd_one_window(ncol);
             if (W < VFFT_ILRD_W_MIN)
                 W = VFFT_ILRD_W_MIN;
             p->col.rdw = (int)W;

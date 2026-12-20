@@ -286,7 +286,7 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
     if (est_col_plan(m, N1, hp1, 1, &p->col, why, whylen))
         return -1;
     /* The turned prime pass, with its 1D plan of N1: in the place of a Rader stage by
-     * est__tpc_prime, and of a Bluestein column by est__real_tpc. The create offers the pass on
+     * est__prime_turned, and of a Bluestein column by est__real_tpc. The create offers the pass on
      * the first axis of a real plane, and races it for each direction (_il2d_tpc_admits and
      * _il2d_tpc_tok in il/rank2/il2d_tier.h). */
     if (!est__col_turned(m, &p->col, hp1, Tc))
@@ -918,7 +918,7 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
     if (est_col_plan(m, N1, w0, 0, &p->col, why, whylen))
         return -1;
     /* The turned prime pass on axis 0, with its 1D plan of N1: in the place of a Rader stage by
-     * est__tpc_prime, and of a Bluestein axis by est__real_tpc. The create offers the pass on
+     * est__prime_turned, and of a Bluestein axis by est__real_tpc. The create offers the pass on
      * axis 0 of a real plan (_il2d_tpc_admits in il/rank2/il2d_tier.h), and the volume runs it
      * in place, serial or threaded by lanes (il/rank3/fftnd_real_il.h). */
     if (!est__col_turned(m, &p->col, w0, threads ? T : 1))

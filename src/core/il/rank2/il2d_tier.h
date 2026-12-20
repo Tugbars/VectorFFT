@@ -4869,12 +4869,12 @@ static void _il2d_col_rd0_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     wc[0] = W_w / 2;
     wc[1] = W_w * 2;
     wc[2] = W_w * 4;
-    wc[3] = win->ncol & ~(size_t)1;
+    wc[3] = _ilrd_one_window(win->ncol);
     for (i = 0; i < 4; i++)
     {
         vfft_ilrd_t *rd;
         int dup = 0, j;
-        if (wc[i] < VFFT_ILRD_W_MIN || wc[i] > win->ncol || wc[i] == W_w)
+        if (wc[i] < VFFT_ILRD_W_MIN || wc[i] > _ilrd_one_window(win->ncol) || wc[i] == W_w)
             continue;
         for (j = 1; j < na; j++)
             if (cx[j].rd->W == wc[i])
