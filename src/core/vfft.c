@@ -1551,7 +1551,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
     }
     /* A real transform in place. Its one buffer holds the real data and the half spectrum,
      * every row padded to 2 * (N_last/2 + 1) doubles. This is served for interleaved plans:
-     * one 1D transform at an even N, or at an odd N that a real engine serves; 2D and 3D
+     * one 1D transform at an even N, or at an odd N that a real engine serves; rank 2 to 7
      * where the policy admits them; and the batches below. The condition lists every case
      * that is served, each batch by a rule of its own and never by widening the rule for
      * one transform. Everything else is refused. */
@@ -1578,16 +1578,21 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
           cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && vfft_policy_batch_lane_major(cfg)) &&
         //! A lane-major batch of 3D real transforms in place: N1 N2 rows of 2 (N3/2 + 1) K doubles.
         !(cfg->dims == 3 && cfg->howmany > 1 && cfg->layout == VFI_LAYOUT_IL &&
+          cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && vfft_policy_batch_lane_major(cfg)) &&
+        //! Rank 4 to 7 in place: one transform, a contiguous batch of them, or a lane-major batch.
+        !(cfg->dims >= 4 && vfft_policy_ilrn_ip_ok(cfg, cfg->howmany)) &&
+        !(cfg->dims >= 4 && vfft_policy_ilrn_batch_ok(cfg, cfg->howmany)) &&
+        !(cfg->dims >= 4 && cfg->howmany > 1 && cfg->layout == VFI_LAYOUT_IL &&
           cfg->batch_geom == VFFT_BATCH_LANE_MAJOR && vfft_policy_batch_lane_major(cfg)))
     {
         _vfft_warn("vfft_create: in-place %s is served INTERLEAVED only: 1D one transform "
                    "(a 2*(N/2+1)-double plane, N+1 at odd N), a 1D batch with "
                    "batch=VFFT_BATCH_CONTIGUOUS (that plane per transform) or lane-major "
-                   "(one 2*(N/2+1)*howmany-double plane), 2D and 3D at any howmany as "
-                   "contiguous planes or volumes (every row padded to 2*(N_last/2+1) doubles, "
-                   "one after another, natural order), a 2D or 3D lane-major batch "
-                   "(rows of 2*(N_last/2+1)*howmany doubles) — use VFFT_PLACEMENT_OUT "
-                   "otherwise",
+                   "(one 2*(N/2+1)*howmany-double plane), rank 2 to 7 at any howmany as "
+                   "contiguous transforms (every row padded to 2*(N_last/2+1) doubles, "
+                   "one after another, natural order, every extent >= 2), a lane-major batch "
+                   "of rank 2 to 7 (rows of 2*(N_last/2+1)*howmany doubles) — use "
+                   "VFFT_PLACEMENT_OUT otherwise",
                    _vfft_tname(cfg->transform));
         return NULL;
     }

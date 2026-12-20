@@ -61,9 +61,8 @@ extern "C"
    *   The imaginary parts of bin 0 and, at an even N, bin N/2 are outside the
    *   contract.
    * At rank 2 and above the data is row-major, the last axis contiguous, and
-   * the real transforms halve the last axis (N_last/2 + 1 bins). VFFT_C2C is
-   * served at ranks 1 to 7; VFFT_R2C and VFFT_C2R at ranks 1 to 7 too, at ranks
-   * 4 to 7 out of place.
+   * the real transforms halve the last axis (N_last/2 + 1 bins). VFFT_C2C,
+   * VFFT_R2C and VFFT_C2R are served at ranks 1 to 7.
    *
    * Real-to-real, 1D only, N reals in and out, unnormalized. SERVED, each at
    * any N from its shortest length up, one transform per plan (howmany = 1),
@@ -147,11 +146,12 @@ extern "C"
    * z[2 ((i N2 N3 + j N3 + k) K + t)], real data x[(i N2 N3 + j N3 + k) K + t],
    * bins z[2 ((i N2 H + j H + f) K + t)] with H = N3/2 + 1. A batch of rank 4 to 7
    * is contiguous transforms by default, each a block of its own, one after another
-   * (C2C: N1 N2 .. Nr points; R2C and C2R, out of place: N1 .. Nr reals, and
+   * (C2C: N1 N2 .. Nr points; R2C and C2R: N1 .. Nr reals, and
    * N1 .. N(r-1) H bins with H = Nr/2 + 1), or lane-major when named (C2C; R2C and
-   * C2R out of place at every extent >= 2): the element at
+   * C2R at every extent >= 2): the element at
    * row-major position e of transform t at z[2 (e K + t)], real data x[e K + t],
-   * bin b at z[2 (b K + t)].
+   * bin b at z[2 (b K + t)]. The buffer of a real batch in place is described at
+   * vfft_execute().
    */
   typedef enum
   {
@@ -217,8 +217,7 @@ extern "C"
   typedef struct
   {
     vfft_transform_t transform;
-    int rank;                   /**< 0 or 1 = 1D; 2 to 7 (VFFT_R2C and VFFT_C2R: out of
-                                     place from rank 4 up; real-to-real: 1D only) */
+    int rank;                   /**< 0 or 1 = 1D; 2 to 7 (real-to-real: 1D only) */
     int n[7];                   /**< the extents; the last axis is contiguous */
     size_t howmany;             /**< the batch count K; 0 or 1 = one transform */
     vfft_layout_t layout;
@@ -268,11 +267,11 @@ extern "C"
    * C2C: in and out are complex pairs. R2C: in is reals, out the half
    * spectrum; VFFT_FORWARD only. C2R: in is the half spectrum, out reals;
    * VFFT_BACKWARD only. Real-to-real: reals in and out. In place, out == in;
-   * an in-place real plane holds 2 (N/2 + 1) doubles per transform (2D and 3D:
+   * an in-place real plane holds 2 (N/2 + 1) doubles per transform (rank 2 to 7:
    * every row padded to 2 (N_last/2 + 1) doubles, a contiguous batch one such
-   * plane or volume after another; a lane-major real batch: 2 (N/2 + 1) K
+   * padded transform after another; a lane-major real batch: 2 (N/2 + 1) K
    * doubles; a lane-major 2D real batch: N1 blocks of 2 (N2/2 + 1) K doubles; a
-   * lane-major 3D real batch: N1 N2 rows of 2 (N3/2 + 1) K doubles), the reals
+   * lane-major real batch of rank 3 to 7: rows of 2 (N_last/2 + 1) K doubles), the reals
    * first and the
    * bins over them, and vfft_info() gives its size. Out of place, a C2R plan
    * may overwrite in (created with VFFT_FLAG_PRESERVE_INPUT it does not), and
@@ -334,7 +333,7 @@ extern "C"
     size_t out_doubles;   /**< what execute writes, in doubles; per plane for a SPLIT plan */
     size_t stride;        /**< a batch: element e of transform t at e * stride + t (complex
                                elements interleaved, doubles in a split plane); an in-place
-                               rank-2 or rank-3 real plan: the doubles from one row to the
+                               real plan of rank 2 to 7: the doubles from one row to the
                                next. The tight value unless VFFT_FLAG_OWN_PITCH let the plan
                                choose; read it, never compute it. */
   } vfft_info_t;

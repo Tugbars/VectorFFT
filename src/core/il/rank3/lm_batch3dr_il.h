@@ -37,11 +37,11 @@
  * (il/rank3/fftnd_real_il.h): in place, the 1D child runs one more pass over every plane,
  * so the two placements can choose differently.
  *
- * Rank 4 to 7 is the same create one rank higher again, out of place only. The element at
- * the row-major position e of transform t is at x[e K + t]. R2C runs the N1 blocks behind
- * the first axis through the lane-major real batch one rank lower, of (N2, .., Nr, K), which
- * is a plan of this create; and then the first axis over N2 .. N(r-1) H K lanes, with
- * H = Nr/2 + 1. C2R is the mirror.
+ * Rank 4 to 7 is the same create one rank higher again, in both placements, each with a row
+ * of its own. The element at the row-major position e of transform t is at x[e K + t]. R2C
+ * runs the N1 blocks behind the first axis through the lane-major real batch one rank lower,
+ * of (N2, .., Nr, K), which is a plan of this create; and then the first axis over
+ * N2 .. N(r-1) H K lanes, with H = Nr/2 + 1. C2R is the mirror.
  *
  * vfft.c includes it after il/rank3/lm_batch3d_il.h and before il/il_create.h.
  */
@@ -69,7 +69,7 @@ static vfft_plan _vfft_create_lm3dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     if (rank < 3 || rank > 7 || !vfft_policy_batch_lane_major(cfg))
     {
         _vfft_warn("vfft_create: the lane-major interleaved %dD real batch serves R2C and C2R at howmany >= 2, every "
-                   "extent >= 2, above rank 3 out of place (got %s %s howmany=%zu)",
+                   "extent >= 2 (got %s %s howmany=%zu)",
                    rank, _vfft_tname(cfg->transform), shp, K);
         return NULL;
     }

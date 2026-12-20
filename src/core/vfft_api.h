@@ -678,12 +678,21 @@ static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out
 }
 /*! Returns the stride that vfft_info reports: the lane stride of a batch (in complex elements
  *  for interleaved data, in doubles for a split array), or the row pitch in doubles of an
- *  in-place real plan of rank 2 or 3. */
+ *  in-place real plan of rank 2 to 7. */
 static size_t _vfft_api_stride(const struct vfft_plan_s *h)
 {
     const int real = (h->transform == VFFT_R2C || h->transform == VFFT_C2R);
     if (h->own_pitch)
         return h->own_pitch;        //! the pitch that the plan chose (VFFT_FLAG_OWN_PITCH)
+    //! Rank 4 to 7 in place, one transform or contiguous transforms: the padded row of the last extent.
+    if (real && h->layout == VFI_LAYOUT_IL && h->placement == VFFT_INPLACE && h->N4 > 0 && (!h->lm || h->K <= 1))
+    {
+        const int e[4] = { h->N4, h->N5, h->N6, h->N7 };
+        int r = 1;
+        while (r < 4 && e[r] > 0)
+            r++;
+        return 2 * ((size_t)e[r - 1] / 2 + 1);
+    }
     if (h->lm)
         return h->K > 0 ? h->K : 1; //! a lane-major batch at any rank: the lane stride
     if (real && h->layout == VFI_LAYOUT_IL && h->placement == VFFT_INPLACE && h->N2 > 0)

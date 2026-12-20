@@ -7,10 +7,20 @@ version can change how a function behaves, so compile your program again with ea
 
 ### New
 
+- Real transforms (R2C, C2R) of rank 4 to 7 in place: one transform, a contiguous batch and a
+  lane-major batch (`howmany` above 1), on one thread or several, with the estimate and with
+  the measuring planner. Until now these ranks were served out of place only, and an in-place
+  request was refused. The buffer is laid out as at rank 2 and 3: every row of the last extent
+  holds 2 x (last extent / 2 + 1) values, the real values first and the spectrum over them.
+  In a contiguous batch each transform is such a block, one after another; in a lane-major
+  batch a row holds 2 x (last extent / 2 + 1) x `howmany` values. `vfft_info()` gives the size
+  of the buffer, and for one transform or a contiguous batch its `stride` is the distance from
+  one row to the next. A backward transform (C2R) in place takes no work buffer of the size of
+  the spectrum, which the out-of-place one does.
 - Lane-major batches of real transforms (R2C, C2R, `howmany` above 1) whose last extent is odd
   or 2, such as 45 x 16, 2 x 4,096 or 64 x 225 x 8, at every rank from 1 to 7. Until now only
-  an even last extent of at least 4 was served; these requests were refused. Out of place, and
-  in place at ranks 1 to 3, on one thread or several, with the estimate and with the measuring
+  an even last extent of at least 4 was served; these requests were refused. Out of place and
+  in place, on one thread or several, with the estimate and with the measuring
   planner. An in-place plane holds 2 x (last extent / 2 + 1) values in every row of each
   transform, as for an even last extent. A last extent of 2, or an odd one up to 11, runs as one
   kernel over all the transforms of the batch; a longer one runs two transforms of the batch

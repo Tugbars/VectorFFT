@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Tuğbars Heptaşkın */
 /* real_estimate_lm_il.h — the ESTIMATE create of a LANE-MAJOR REAL batch (VFFT_FLAG_ESTIMATE on R2C or C2R at
  * howmany = K >= 2 in the lane-major geometry: the real batch's DEFAULT at rank 1, named above it) at rank 1 to 7
- * (rank 4 to 7 since 2026-11-22, out of place: the rank-3 batch's recipe one rank up, formula for formula): the
+ * (rank 4 to 7: the rank-3 batch's recipe one rank up, formula for formula, in both placements): the
  * batch's row written from the formulas and replayed by the door with nothing measured
  * (docs/roadmap/real_estimate_plan.md, stages 2 and 4).
  *
@@ -15,7 +15,7 @@
  * block child, its rows under rp_), then the first axis: a complex column pass of N1 rows over the spectrum's H K lanes,
  * H = N2 / 2 + 1, natural. Rank 3 (il/rank3/lm_batch3dr_il.h): N1 blocks of the 2D real batch at (N2, N3, K), then the
  * first axis over N2 H K lanes, H = N3 / 2 + 1. Each rank plans on the batch's own row, both directions on one row:
- * t=r2c n=<shape> q=K ord=nat lay=lm nthreads=T (the column key with real set; rank 3 keys an in-place cell's own row):
+ * t=r2c n=<shape> q=K ord=nat lay=lm nthreads=T (the column key with real set; rank 3 to 7 key an in-place cell's own row):
  * the column builder's verdicts (the chain, its forms, a Rader stage, Bluestein and on it the turned prime pass, tpc=
  * and tpc_c2r=: the door races each direction's, il2d_tier.h _il2d_tpc_tok; the recipe, both directions', writes the
  * one rule's verdict under both names), the serial lane tile sw= and at T > 1 the threaded verdict cmt= mtarm= msw= (_lm_race),
@@ -46,7 +46,7 @@ typedef struct est_planlmr_s
     int N1, N2, N3;               /* the shape, the last extent the real one (rank 1: N1 the real length) */
     size_t K;                     /* the batch: K transforms side by side */
     int T;                        /* the threads: 1, or T > 1 = the row keyed nthreads=T with the threaded verdict */
-    int ip;                       /* rank 3: in place (the cell's own row) */
+    int ip;                       /* rank 3 to 7: in place (the cell's own row) */
     int pair;                     /* rank 1: 2 at N1 = 2 or a short odd N1 (vfft_policy_lm_real_short): one real kernel
                                    * over the lanes, whose only choice is pass.cmt, the lanes split among the workers;
                                    * 1 at another odd N1: the lanes read in pairs (lm_pair_il.h); 0 at an even N1 */
@@ -229,8 +229,6 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
     if (rank < 1 || rank > 7 || L < 2 || K < 2 || small)
         return est_refuse(why, whylen, "a lane-major real batch at rank %d of K = %zu: the door serves every extent and K of "
                           "at least 2", rank, K);
-    if (rank > 3 && ip)
-        return est_refuse(why, whylen, "a lane-major real batch at rank %d: served out of place", rank);
     out->rank = rank;
     out->N1 = N1;
     out->N2 = rank >= 2 ? n[1] : 0;
@@ -239,7 +237,7 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
         out->Nx[i - 3] = n[i];
     out->K = K;
     out->T = T > 1 ? T : 1;
-    out->ip = rank == 3 && ip;
+    out->ip = rank >= 3 && ip; //! below rank 3 the two placements share the row
     lanes = est__lmr_lanes(out);
     if (rank >= 2)
     {   /* the first axis over the spectrum's lanes, natural: the C2C rank-2 and rank-3 batch's (no unbanded pick), its
@@ -248,7 +246,7 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
             return -1;
         if (!(out->child = (est_planlmr_t *)calloc(1, sizeof *out->child)))
             return est_refuse(why, whylen, "out of memory");
-        if (est__plan_lmrn_n(m, rank - 1, n + 1, K, 1, 0, 0, out->child, why, whylen))
+        if (est__plan_lmrn_n(m, rank - 1, n + 1, K, 1, ip, 0, out->child, why, whylen))
         {
             est_free_lmr(out->child);
             free(out->child);
@@ -498,7 +496,7 @@ static inline int est__check_lmr(const struct vfft_plan_s *h, const est_planlmr_
 /* est_build_lmr: the recipe p of the lane-major real request cfg -> a plan built with nothing measured, or NULL with
  * the reason in why and the outcome in rep (may be NULL). cfg is the request as the front door translated it: an
  * interleaved R2C or C2R batch at the recipe's rank and shape in the lane-major geometry (at rank 1 DEFAULT or named,
- * at rank 2 and 3 named), K = p->K, the recipe's thread count (and at rank 3 placement); its store and save flag are not
+ * above it named), K = p->K, the recipe's thread count (and from rank 3 its placement); its store and save flag are not
  * used. Holds the create lock from the pre-flight to the end. The caller owns the plan (vfft_destroy). */
 static inline struct vfft_plan_s *est_build_lmr(const est_planlmr_t *p, const vfft_cfg_t *cfg, est_build_report_t *rep,
                                                 char *why, size_t whylen)
@@ -518,7 +516,7 @@ static inline struct vfft_plan_s *est_build_lmr(const est_planlmr_t *p, const vf
         !vfft_policy_batch_lane_major(cfg) || cfg->howmany != p->K || (cfg->dims < 2 ? 1 : cfg->dims) != p->rank ||
         cfg->n[0] != p->N1 || (p->rank >= 2 && cfg->n[1] != p->N2) || (p->rank >= 3 && cfg->n[2] != p->N3) ||
         (p->rank > 3 && memcmp(cfg->n + 3, p->Nx, sizeof(int) * (size_t)(p->rank - 3))) ||
-        (cfg->nthreads > 1 ? cfg->nthreads : 1) != p->T || (p->rank == 3 && (cfg->placement == VFFT_INPLACE) != p->ip))
+        (cfg->nthreads > 1 ? cfg->nthreads : 1) != p->T || (p->rank >= 3 && (cfg->placement == VFFT_INPLACE) != p->ip))
     {
         est_refuse(why, whylen, "estimate builds a lane-major interleaved real batch at the recipe's rank, shape, K and "
                    "thread count");

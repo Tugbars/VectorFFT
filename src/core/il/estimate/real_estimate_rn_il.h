@@ -1,19 +1,21 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın */
 /* real_estimate_rn_il.h — the ESTIMATE create of one R2C or C2R transform of rank 4 to 7 (VFFT_FLAG_ESTIMATE), or of
- * a contiguous batch of them: the door's rows written from the formulas and replayed by it with nothing measured.
+ * a contiguous batch of them, out of place or in place: the door's rows written from the formulas and replayed by it
+ * with nothing measured.
  *
  * THE DOOR (il/rank3/fftnd_realn_il.h). r2c: the N1 blocks behind the first axis through the real plan one rank down
  * (the rank-3 real tier at rank 4, the door's own plan above; its rows under rp_), then one complex column pass of N1
  * rows over the spectrum block's width; c2r the mirror. The create plans on the row t=r2c n=<shape> q=1 lay=lm
  * nthreads=T: the column builder's verdicts, the serial lane tile sw= and at T > 1 the threaded verdict cmt= mtarm=
- * msw= (_lm_race), the block child under rp_.
+ * msw= (_lm_race), the block child under rp_. In place the plan has a row of its own (place=ip), and its child and its
+ * block batch run in place on the padded blocks.
  *
  * THE RECIPE (est_plan_realn) carries no rule of its own:
  *   - the first axis: the lane-major real batch's first-axis recipe at its lanes (est__lmr_first_axis,
  *     real_estimate_lm_il.h: the batch at one transform);
- *   - the block child: at rank 4 the 3D real recipe at one thread, out of place (est_plan_3d_real,
- *     real_estimate_nd_il.h); above it this recipe one rank down at one thread;
+ *   - the block child: at rank 4 the 3D real recipe at one thread, in the placement of the request
+ *     (est_plan_3d_real, real_estimate_nd_il.h); above it this recipe one rank down at one thread;
  *   - the block phase at T > 1 (the door's _ilrn_build_batch): the batch plan of the N1 blocks, all threads on
  *     each block in turn, where the real batches' rule puts a block's speedup on T threads above that of whole
  *     blocks per worker (est__real_nd_batch_sides at one block's spectrum bytes, s > q: the complex tier's block
@@ -34,6 +36,7 @@ typedef struct est_planrr_s
     int rank;                  /* 4 to 7 */
     int n[7];                  /* the shape, the last extent the real one */
     int T, c2r;                /* the threads; the direction */
+    int ip;                    /* 1 in place: the plan's own row, and every child in place */
     est_planlm_t pass;         /* the first axis at N1 over the spectrum block's lanes, natural: a rank-1 lane-major
                                 * recipe at those lanes */
     est_plan3dr_t *c3;         /* [rp_] rank 4: the block child, the 3D real recipe at (N2, N3, N4), one thread */
@@ -80,7 +83,7 @@ static inline long long est__realn_lanes(const est_planrr_t *p)
     return l;
 }
 
-static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n, int c2r, int T, int top,
+static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n, int c2r, int ip, int T, int top,
                                  est_planrr_t *out, char *why, size_t whylen);
 /* THE BLOCK PHASE AT T (fftnd_realn_il.h _ilrn_build_batch). The clones give every worker whole blocks; the batch
  * plan of the N1 blocks puts all the threads on each block in turn. No rule of its own decides: the two sides of
@@ -109,11 +112,11 @@ static inline int est__realn_block_phase(const est_machine_t *m, est_planrr_t *p
         vfft_cfg_t bc;   /* the block batch's request, as the door spells it: the groups policy's question */
         if (!(p->c3t = (est_plan3dr_t *)calloc(1, sizeof *p->c3t)))
             return est_refuse(why, whylen, "out of memory");
-        if (est_plan_3d_real(m, p->n[1], p->n[2], p->n[3], p->c2r, 0, p->T, p->c3t, why, whylen))
+        if (est_plan_3d_real(m, p->n[1], p->n[2], p->n[3], p->c2r, p->ip, p->T, p->c3t, why, whylen))
             return -1;
         memset(&bc, 0, sizeof bc);
         bc.transform = p->c2r ? VFFT_C2R : VFFT_R2C;
-        bc.placement = VFFT_OUTOFPLACE;
+        bc.placement = p->ip ? VFFT_INPLACE : VFFT_OUTOFPLACE;
         bc.dims = 3;
         bc.n[0] = p->n[1];
         bc.n[1] = p->n[2];
@@ -127,18 +130,19 @@ static inline int est__realn_block_phase(const est_machine_t *m, est_planrr_t *p
         {
             if (!(p->c3g = (est_plan3dr_t *)calloc(1, sizeof *p->c3g)))
                 return est_refuse(why, whylen, "out of memory");
-            if (est_plan_3d_real(m, p->n[1], p->n[2], p->n[3], p->c2r, 0, p->T / p->n[0], p->c3g, why, whylen))
+            if (est_plan_3d_real(m, p->n[1], p->n[2], p->n[3], p->c2r, p->ip, p->T / p->n[0], p->c3g, why, whylen))
                 return -1;
         }
         return 0;
     }
     if (!(p->cnt = (est_planrr_t *)calloc(1, sizeof *p->cnt)))
         return est_refuse(why, whylen, "out of memory");
-    return est_plan_realn(m, p->rank - 1, p->n + 1, p->c2r, p->T, 1, p->cnt, why, whylen);
+    return est_plan_realn(m, p->rank - 1, p->n + 1, p->c2r, p->ip, p->T, 1, p->cnt, why, whylen);
 }
-/* est_plan_realn: the machine, the shape n[0 .. rank - 1], the direction and the threads -> the recipe; top = 0 for
- * a block child. Returns 0 with *out filled (its children allocated: est_free_realn), or -1 with the reason. Pure. */
-static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n, int c2r, int T, int top,
+/* est_plan_realn: the machine, the shape n[0 .. rank - 1], the direction, the placement (ip = 1: in place) and the
+ * threads -> the recipe; top = 0 for a block child. Returns 0 with *out filled (its children allocated:
+ * est_free_realn), or -1 with the reason. Pure. */
+static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n, int c2r, int ip, int T, int top,
                                  est_planrr_t *out, char *why, size_t whylen)
 {
     long long lanes;
@@ -155,6 +159,7 @@ static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n,
     memcpy(out->n, n, sizeof(int) * (size_t)rank);
     out->T = T > 1 ? T : 1;
     out->c2r = c2r != 0;
+    out->ip = ip != 0;
     lanes = est__realn_lanes(out);
     if (est__lmr_first_axis(m, n[0], lanes, out->T, 1, top, &out->pass, why, whylen))
         return -1;
@@ -162,7 +167,7 @@ static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n,
     {
         if (!(out->c3 = (est_plan3dr_t *)calloc(1, sizeof *out->c3)))
             return est_refuse(why, whylen, "out of memory");
-        if (est_plan_3d_real(m, n[1], n[2], n[3], out->c2r, 0, 1, out->c3, why, whylen))
+        if (est_plan_3d_real(m, n[1], n[2], n[3], out->c2r, out->ip, 1, out->c3, why, whylen))
         {
             free(out->c3);
             out->c3 = NULL;
@@ -173,7 +178,7 @@ static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n,
     {
         if (!(out->cn = (est_planrr_t *)calloc(1, sizeof *out->cn)))
             return est_refuse(why, whylen, "out of memory");
-        if (est_plan_realn(m, rank - 1, n + 1, c2r, 1, 0, out->cn, why, whylen))
+        if (est_plan_realn(m, rank - 1, n + 1, c2r, ip, 1, 0, out->cn, why, whylen))
         {
             est_free_realn(out->cn);
             free(out->cn);
@@ -189,7 +194,8 @@ static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n,
     return 0;
 }
 
-/* the door's row key (fftnd_realn_il.h): the real cell of that rank and shape at q = 1 on the lay=lm axis */
+/* the door's row key (fftnd_realn_il.h): the real cell of that rank and shape at q = 1 on the lay=lm axis, in place
+ * the row of that placement */
 static inline void est__realn_key(vw2_ilcol_key_t *ck, const est_planrr_t *p)
 {
     int i;
@@ -205,6 +211,7 @@ static inline void est__realn_key(vw2_ilcol_key_t *ck, const est_planrr_t *p)
     ck->real = 1;
     ck->nthreads = p->T;
     ck->lm = 1;
+    ck->ip = p->ip;
 }
 
 static inline int est__preflight_realn(const est_planrr_t *p, char *why, size_t whylen);
@@ -226,19 +233,20 @@ static inline int est__preflight_realn_bq(const est_planrr_t *p, char *why, size
     {
         const est_plan3dr_t *c = p->c3t, *g = p->c3g;
         if (!c || p->cnt || c->N1 != p->n[1] || c->N2 != p->n[2] || c->N3 != p->n[3] || (c->T > 1 ? c->T : 1) != p->T ||
-            c->ip || !c->c2r != !p->c2r)
+            !c->ip != !p->ip || !c->c2r != !p->c2r)
             return est_refuse(why, whylen, "the real transform %s: the block batch's plan of one block is not the 3D "
-                              "real recipe at %d threads, out of place, in its direction", sh, p->T);
-        if (g && (g->N1 != c->N1 || g->N2 != c->N2 || g->N3 != c->N3 || g->T < 2 || g->T >= p->T || g->ip ||
+                              "real recipe at %d threads, in its placement and direction", sh, p->T);
+        if (g && (g->N1 != c->N1 || g->N2 != c->N2 || g->N3 != c->N3 || g->T < 2 || g->T >= p->T || !g->ip != !p->ip ||
                   !g->c2r != !p->c2r))
             return est_refuse(why, whylen, "the real transform %s: the block batch's groups' recipe is not the 3D "
-                              "real recipe at 2 to %d threads, out of place, in its direction", sh, p->T - 1);
+                              "real recipe at 2 to %d threads, in its placement and direction", sh, p->T - 1);
         return 0;
     }
     if (!p->cnt || p->c3t || p->c3g || p->cnt->rank != p->rank - 1 ||
-        memcmp(p->cnt->n, p->n + 1, sizeof(int) * (size_t)(p->rank - 1)) || p->cnt->T != p->T || !p->cnt->c2r != !p->c2r)
+        memcmp(p->cnt->n, p->n + 1, sizeof(int) * (size_t)(p->rank - 1)) || p->cnt->T != p->T || !p->cnt->c2r != !p->c2r ||
+        !p->cnt->ip != !p->ip)
         return est_refuse(why, whylen, "the real transform %s: the block batch's plan of one block is not the recipe "
-                          "one rank down at %d threads, in its direction", sh, p->T);
+                          "one rank down at %d threads, in its placement and direction", sh, p->T);
     if (est__preflight_realn(p->cnt, w2, sizeof w2))
         return est_refuse(why, whylen, "the real transform %s, its block batch's plan of one block: %s", sh, w2);
     return 0;
@@ -264,15 +272,15 @@ static inline int est__preflight_realn(const est_planrr_t *p, char *why, size_t 
     if (p->rank == 4)
     {
         if (!p->c3 || p->cn || p->c3->N1 != p->n[1] || p->c3->N2 != p->n[2] || p->c3->N3 != p->n[3] || p->c3->T != 1 ||
-            p->c3->ip || !p->c3->c2r != !p->c2r)
+            !p->c3->ip != !p->ip || !p->c3->c2r != !p->c2r)
             return est_refuse(why, whylen, "the real transform %s: the block child is not the 3D real recipe at one "
-                              "thread, out of place, in its direction", sh);
+                              "thread, in its placement and direction", sh);
         return est__preflight_realn_bq(p, why, whylen);
     }
     if (!p->cn || p->c3 || p->cn->rank != p->rank - 1 || memcmp(p->cn->n, p->n + 1, sizeof(int) * (size_t)(p->rank - 1)) ||
-        p->cn->T != 1 || !p->cn->c2r != !p->c2r)
+        p->cn->T != 1 || !p->cn->c2r != !p->c2r || !p->cn->ip != !p->ip)
         return est_refuse(why, whylen, "the real transform %s: the block child is not the recipe one rank down at one "
-                          "thread, in its direction", sh);
+                          "thread, in its placement and direction", sh);
     if (est__preflight_realn(p->cn, w2, sizeof w2))
         return est_refuse(why, whylen, "the real transform %s, its block child: %s", sh, w2);
     return est__preflight_realn_bq(p, why, whylen);
@@ -280,9 +288,9 @@ static inline int est__preflight_realn(const est_planrr_t *p, char *why, size_t 
 
 /* est_put_rows_realn: the door's row into st -- the first axis's verdicts (est__put_lm_row) and the block child's rows
  * under rp_ (written into a store of their own and moved with the door's vfft_child_row_update); at T > 1 beside
- * them the block phase's way on the block batch's own row, as the queue reads it (the child's shape, q = N1, out of
- * place, nthreads = T; plane_queue.h _pq_row_key), and with the batch plan its plan of one block at T. 0, or -1 with
- * the reason. */
+ * them the block phase's way on the block batch's own row, as the queue reads it (the child's shape, q = N1, the
+ * placement of the child, nthreads = T; plane_queue.h _pq_row_key), and with the batch plan its plan of one block at
+ * T. 0, or -1 with the reason. */
 static inline int est_put_rows_realn(vw2_store_t *st, const est_planrr_t *p, char *why, size_t whylen)
 {
     vw2_ilcol_key_t ck;
@@ -313,7 +321,7 @@ static inline int est_put_rows_realn(vw2_store_t *st, const est_planrr_t *p, cha
         if (!bad)
         {
             vw2__pq_key(&bk, p->c2r ? VW2_T_C2R : VW2_T_R2C, p->rank - 1, p->n[1], p->n[2], p->n[3], (size_t)p->n[0],
-                        VW2_ORD_NAT, VW2_PL_OOP, VW2_LAY_IL, p->T);
+                        VW2_ORD_NAT, p->ip ? VW2_PL_IP : VW2_PL_OOP, VW2_LAY_IL, p->T);
             for (i = 3; i < p->rank - 1; i++)   /* the child's extents after its third */
                 bk.n[i] = p->n[i + 1];
             if (vw2_pq_bank(&C->vw2, &bk, p->bpq, 0.0) != VW2_OK)
@@ -334,8 +342,8 @@ static inline int est_put_rows_realn(vw2_store_t *st, const est_planrr_t *p, cha
     return 0;
 }
 
-/* the plan the door built against the recipe: the shape and direction, the first axis's pass (est__check_lm_pass),
- * the lean door's entry in that direction, the block child. 0, or -1 with the reason. */
+/* the plan the door built against the recipe: the shape, the direction and the placement, the first axis's pass
+ * (est__check_lm_pass), the lean door's entry in that direction, the block child. 0, or -1 with the reason. */
 static inline int est__check_realn(const struct vfft_plan_s *h, const est_planrr_t *p, char *why, size_t whylen)
 {
     char sh[112], b[96], w2[400];
@@ -343,8 +351,9 @@ static inline int est__check_realn(const struct vfft_plan_s *h, const est_planrr
              est_shape_text(p->n, p->rank, 0, b, sizeof b));
     if (!h || !h->lm || h->transform != (p->c2r ? VFFT_C2R : VFFT_R2C) || h->K != 1 || h->N != p->n[0] ||
         h->N2 != p->n[1] || h->N3 != p->n[2] || h->N4 != p->n[3] || h->N5 != (p->rank > 4 ? p->n[4] : 0) ||
-        h->N6 != (p->rank > 5 ? p->n[5] : 0) || h->N7 != (p->rank > 6 ? p->n[6] : 0))
-        return est_refuse(why, whylen, "the door built no real transform %s", sh);
+        h->N6 != (p->rank > 5 ? p->n[5] : 0) || h->N7 != (p->rank > 6 ? p->n[6] : 0) ||
+        (h->placement == VFFT_INPLACE) != (p->ip != 0))
+        return est_refuse(why, whylen, "the door built no real transform %s %s", sh, p->ip ? "in place" : "out of place");
     if (est__check_lm_pass(h, &p->pass, sh, why, whylen))
         return -1;
     if (!h->k1_go[p->c2r ? VFFT_BACKWARD : VFFT_FORWARD])
@@ -371,7 +380,7 @@ static inline int est__check_realn(const struct vfft_plan_s *h, const est_planrr
 
 /* est_build_realn: the recipe p of the request cfg -> a plan built with nothing measured, or NULL with the reason in
  * why and the outcome in rep (may be NULL). cfg is the request as the front door translated it: one interleaved R2C or
- * C2R transform at the recipe's rank, shape, direction and thread count, out of place, natural, or a contiguous batch
+ * C2R transform at the recipe's rank, shape, direction, placement and thread count, natural, or a contiguous batch
  * of them; its store and save flag are not used. A batch on T threads also takes the copies' one-thread recipe (q)
  * and the way (whole: 1 whole transforms per thread, 0 all threads on each transform in turn). Holds the create lock
  * from the pre-flight to the end. The caller owns the plan (vfft_destroy). */
@@ -392,15 +401,15 @@ static inline struct vfft_plan_s *est_build_realn(const est_planrr_t *p, const e
         why[0] = 0;
     if (!p || !cfg || (cfg->transform != VFFT_R2C && cfg->transform != VFFT_C2R) ||
         (cfg->transform == VFFT_C2R) != (p->c2r != 0) || cfg->layout != VFI_LAYOUT_IL || cfg->dims != p->rank ||
-        memcmp(cfg->n, p->n, sizeof(int) * (size_t)p->rank) || cfg->placement == VFFT_INPLACE ||
+        memcmp(cfg->n, p->n, sizeof(int) * (size_t)p->rank) || (cfg->placement == VFFT_INPLACE) != (p->ip != 0) ||
         (cfg->howmany > 1 && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR) ||
         cfg->order == VFI_ORDER_SCRAMBLED || T != p->T ||
         (batch ? !q || q->T != 1 || q->rank != p->rank || memcmp(q->n, p->n, sizeof(int) * (size_t)p->rank) ||
-                     !q->c2r != !p->c2r || (whole != 0 && whole != 1)
+                     !q->c2r != !p->c2r || !q->ip != !p->ip || (whole != 0 && whole != 1)
                : q || whole))
     {
-        est_refuse(why, whylen, "estimate builds one interleaved R2C or C2R transform of rank 4 to 7, out of place, in "
-                   "natural order, at the recipe's shape, direction and thread count, or a contiguous batch of them "
+        est_refuse(why, whylen, "estimate builds one interleaved R2C or C2R transform of rank 4 to 7, in natural order, "
+                   "at the recipe's shape, direction, placement and thread count, or a contiguous batch of them "
                    "(on more than one thread with its copies' one-thread recipe)");
         return NULL;
     }
@@ -425,7 +434,7 @@ static inline struct vfft_plan_s *est_build_realn(const est_planrr_t *p, const e
         if (est_put_rows_realn(&S->vw2, q, why, whylen))
             goto out;
         vw2__pq_key(&key, p->c2r ? VW2_T_C2R : VW2_T_R2C, p->rank, cfg->n[0], cfg->n[1], cfg->n[2], cfg->howmany,
-                    vfft_policy_ord_rankn(cfg), VW2_PL_OOP, _vw2_lay_of(cfg), T);
+                    vfft_policy_ord_rankn(cfg), p->ip ? VW2_PL_IP : VW2_PL_OOP, _vw2_lay_of(cfg), T);
         for (i = 3; i < p->rank; i++)   /* the extents after the third (plane_queue.h, _pq_row_key) */
             key.n[i] = cfg->n[i];
         if (vw2_pq_bank(&S->vw2, &key, whole, 0.0) != VW2_OK)
@@ -460,16 +469,16 @@ static vfft_plan _vfft_create_estimate_realn(const est_machine_t *m, const vfft_
     char why[640];
     struct vfft_plan_s *h = NULL;
     const int T = cfg->nthreads > 1 ? cfg->nthreads : 1, batch = cfg->howmany > 1 && T > 1, c2r = cfg->transform == VFFT_C2R;
+    const int ip = cfg->placement == VFFT_INPLACE;
     est_planrr_t *p = (est_planrr_t *)calloc(1, sizeof *p);   /* off the stack */
     est_planrr_t *q = batch ? (est_planrr_t *)calloc(1, sizeof *q) : NULL;   /* the queue's copies: the plan on one thread */
     if (!p || (batch && !q))
         snprintf(why, sizeof why, "out of memory");
-    else if (cfg->placement == VFFT_INPLACE || cfg->order == VFI_ORDER_SCRAMBLED ||
-             (cfg->howmany > 1 && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR))
-        snprintf(why, sizeof why, "R2C and C2R of rank %d are served out of place, in natural order, one transform or a "
+    else if (cfg->order == VFI_ORDER_SCRAMBLED || (cfg->howmany > 1 && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR))
+        snprintf(why, sizeof why, "R2C and C2R of rank %d: this recipe serves natural order, one transform or a "
                  "contiguous batch", cfg->dims);
-    else if (!est_plan_realn(m, cfg->dims, cfg->n, c2r, T, 1, p, why, sizeof why) &&
-             (!q || !est_plan_realn(m, cfg->dims, cfg->n, c2r, 1, 1, q, why, sizeof why)))
+    else if (!est_plan_realn(m, cfg->dims, cfg->n, c2r, ip, T, 1, p, why, sizeof why) &&
+             (!q || !est_plan_realn(m, cfg->dims, cfg->n, c2r, ip, 1, 1, q, why, sizeof why)))
     {
         int whole = 0, i;
         if (batch)

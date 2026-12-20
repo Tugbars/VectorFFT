@@ -203,8 +203,7 @@ static inline int vfft_policy_rough47_is_prime(int r)
  *   real, rank 1         R2C and C2R, N of at least 2, in both placements; the geometry
  *                        named or not: lane-major is the default of a real interleaved
  *                        batch
- *   real, rank 2 and 3   the geometry named; every extent at least 2
- *   real, rank 4 to 7    the same, out of place only
+ *   real, rank 2 to 7    the geometry named; every extent at least 2
  * @endverbatim
  * An even last extent of at least 4 runs the half-length chain with a fold; 2 and an odd one up
  * to 11 run one real kernel over all the lanes (vfft_policy_lm_real_short); a longer odd one
@@ -228,12 +227,11 @@ static inline int vfft_policy_batch_lane_major(const vfft_cfg_t *cfg)
                 return 0;
         return 1;
     }
-    //! Real, rank 4 to 7: named, out of place, every extent at least 2.
+    //! Real, rank 4 to 7: named; every extent at least 2.
     if (cfg->dims > 3)
     {
         int i;
-        if (!(cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) || cfg->batch_geom != VFFT_BATCH_LANE_MAJOR ||
-            cfg->placement == VFFT_INPLACE)
+        if (!(cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) || cfg->batch_geom != VFFT_BATCH_LANE_MAJOR)
             return 0;
         for (i = 0; i < cfg->dims; i++)
             if (cfg->n[i] < 2)
@@ -1405,15 +1403,34 @@ static inline int vfft_policy_ilndr_batch_ok(const vfft_cfg_t *cfg, size_t howma
            (cfg->order == VFI_ORDER_DEFAULT || cfg->order == VFI_ORDER_NATURAL) &&
            cfg->n[0] >= 2 && cfg->n[1] >= 2 && cfg->n[2] >= 2;
 }
+/*! Tells whether a request is one in-place real transform of rank 4 to 7 that the library
+ *  serves: R2C and C2R, any thread count, natural order or none named, every extent at least
+ *  2. The buffer is that of an in-place real transform of rank 2 or 3: every row of the last
+ *  axis is padded to 2 (Nr / 2 + 1) doubles, with the reals first and the bins over them
+ *  (il/rank3/fftnd_realn_il.h). One transform for each plan: a batch belongs to the queue. */
+static inline int vfft_policy_ilrn_ip_ok(const vfft_cfg_t *cfg, size_t howmany)
+{
+    int i;
+    if (!(cfg && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims >= 4 && cfg->dims <= 7 &&
+          howmany == 1 && cfg->layout == VFI_LAYOUT_IL && cfg->placement == VFFT_INPLACE &&
+          (cfg->order == VFI_ORDER_DEFAULT || cfg->order == VFI_ORDER_NATURAL)))
+        return 0;
+    for (i = 0; i < cfg->dims; i++)
+        if (cfg->n[i] < 2)
+            return 0;
+    return 1;
+}
 /*! Tells whether a request is a contiguous batch of real transforms of rank 4 to 7 that the
- *  library serves: out of place, the contiguous geometry named or not, natural order or none
- *  named, every extent at least 2. The queue runs them over the plan of one transform
- *  (il/rank3/fftnd_realn_il.h), as at rank 3. Not in place, and not lane-major. */
+ *  library serves: in either placement, the contiguous geometry named or not, natural order
+ *  or none named, every extent at least 2. The queue runs them over the plan of one transform
+ *  (il/rank3/fftnd_realn_il.h), as at rank 3; in place, each transform is a padded block of
+ *  its own (vfft_policy_ilrn_ip_ok). Not lane-major (vfft_policy_batch_lane_major). */
 static inline int vfft_policy_ilrn_batch_ok(const vfft_cfg_t *cfg, size_t howmany)
 {
     int i;
     if (!(cfg && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims >= 4 && cfg->dims <= 7 &&
-          howmany >= 2 && cfg->layout == VFI_LAYOUT_IL && cfg->placement == VFFT_OUTOFPLACE &&
+          howmany >= 2 && cfg->layout == VFI_LAYOUT_IL &&
+          (cfg->placement == VFFT_OUTOFPLACE || cfg->placement == VFFT_INPLACE) &&
           (cfg->batch_geom == VFFT_BATCH_DEFAULT || cfg->batch_geom == VFFT_BATCH_CONTIGUOUS) &&
           (cfg->order == VFI_ORDER_DEFAULT || cfg->order == VFI_ORDER_NATURAL)))
         return 0;
