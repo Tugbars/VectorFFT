@@ -31,7 +31,7 @@
  *             threaded; MKL's arm is its staggered sine, cosine or sine transform, in place)
  *   rank 4-7  --ndnat the c2c cell of rank 4 to 7, the shape N1x...xNr in the N slot (--ilip in place, --mt threaded);
  *             --tcnd / --lmnd its contiguous and lane-major batch cells (K in the K slot; --mt threaded);
- *             --ndreal with --realfwd / --realbwd the real cell of rank 4 to 7 (out of place; --mt threaded);
+ *             --ndreal with --realfwd / --realbwd the real cell of rank 4 to 7 (--realip in place; --mt threaded);
  *             --lmndr2c / --lmndc2r its lane-major batch cell (the contiguous queue timed beside it; --mt threaded);
  *             --tcndr2c / --tcndc2r its contiguous batch cell (every shape; --mt threaded)
  *   2D / 3D   --2dilnat / --3dilnat the gauntlet's 2D and 3D c2c cells (--ilip in place); --2drealnat / --3dreal the
@@ -1750,15 +1750,16 @@ static DFTI_DESCRIPTOR_HANDLE real_mk_desc(const real_geo_t *g, int c2r, int ip)
     DftiSetValue(d, DFTI_PLACEMENT, ip ? DFTI_INPLACE : DFTI_NOT_INPLACE);   /* --realip: one padded plane */
     DftiSetValue(d, DFTI_CONJUGATE_EVEN_STORAGE, DFTI_COMPLEX_COMPLEX);
     if (g->nd >= 4)
-    {   /* --ndreal, rank 4 to 7, out of place: the row-major strides of each side, the last extent N_r on the real
-         * side and its bins H = N_r / 2 + 1 on the CCE side (the 3D strides below, one rank up) */
+    {   /* --ndreal, rank 4 to 7: the row-major strides of each side, the last extent N_r on the real
+         * side and its bins H = N_r / 2 + 1 on the CCE side (the 3D strides below, one rank up); in place the real
+         * rows sit at the padded pitch 2 H */
         MKL_LONG rs[8], cs[8];
         const MKL_LONG hp = g->n[g->nd - 1] / 2 + 1;
         rs[0] = cs[0] = 0;
         rs[g->nd] = cs[g->nd] = 1;
         for (int i = g->nd - 1; i >= 1; i--)
         {
-            rs[i] = rs[i + 1] * (MKL_LONG)g->n[i];
+            rs[i] = rs[i + 1] * (i == g->nd - 1 && ip ? 2 * hp : (MKL_LONG)g->n[i]);
             cs[i] = cs[i + 1] * (i == g->nd - 1 ? hp : (MKL_LONG)g->n[i]);
         }
         DftiSetValue(d, DFTI_INPUT_STRIDES, c2r ? cs : rs);
@@ -1987,9 +1988,9 @@ static void run_real_cell(const real_geo_t *g, FILE *out, int cool_ms, int flip)
     else if (g->nd == 3) snprintf(shape, sizeof shape, "%dx%dx%d", g->N1, g->N2, g->N3);
     else if (g->nd == 2) snprintf(shape, sizeof shape, "%dx%d", g->N1, g->N2);
     else                 snprintf(shape, sizeof shape, "%d", g->N1);
-    if (g_real_ip && g->nd != 2 && g->nd != 3)
-    {   /* --realip / --realown: the 2D and 3D cells, both directions (real_inplace_design.md) */
-        printf("%-8s %-16s   SKIP (in place: the 2D and 3D cells)\n", shape, plan_s);
+    if (g_real_ip && (g->nd < 2 || (g_real_own && g->nd > 3)))
+    {   /* --realip: the cells of rank 2 to 7, both directions; --realown: the 2D and 3D cells */
+        printf("%-8s %-16s   SKIP (in place: the cells of rank 2 to 7; the plan's own pitch: 2D and 3D)\n", shape, plan_s);
         return;
     }
 #ifdef VFFT_HAS_KFR
@@ -2040,8 +2041,16 @@ static void run_real_cell(const real_geo_t *g, FILE *out, int cool_ms, int flip)
     const int haveref = real_ref_spectrum(g, x, ref);
     /* --realip: the rows of the last axis at the padded pitch 2 (N/2 + 1): the real input laid so (xp),
      * the CCE spectrum already is; a c2r's real output comes back at that pitch */
-    const size_t ip_rows = g->nd == 3 ? (size_t)g->N1 * (size_t)g->N2 : (size_t)g->N1;
-    const size_t ip_last = (size_t)(g->nd == 3 ? g->N3 : g->N2), ip_P = 2 * (ip_last / 2 + 1);
+    size_t ip_rows = g->nd == 3 ? (size_t)g->N1 * (size_t)g->N2 : (size_t)g->N1;
+    size_t ip_last = (size_t)(g->nd == 3 ? g->N3 : g->N2);
+    if (g->nd >= 4)
+    {   /* rank 4 to 7: the rows of the last extent */
+        ip_rows = 1;
+        for (int i = 0; i < g->nd - 1; i++)
+            ip_rows *= (size_t)g->n[i];
+        ip_last = (size_t)g->n[g->nd - 1];
+    }
+    const size_t ip_P = 2 * (ip_last / 2 + 1);
     double *xp = NULL;
     if (g_real_ip)
     {
