@@ -604,6 +604,11 @@ VFFT_IL_DECL(radix64_z_n1tb88_fwd_avx512_f32)
 #define VFFT_IL_R2ZR_BWD_RADICES(X)
 #define VFFT_IL_R2ZR_PAIR_RADICES(X)
 
+/* ── r2zrb ── fwd 0 · bwd 0 · pair 0 */
+#define VFFT_IL_R2ZRB_FWD_RADICES(X)
+#define VFFT_IL_R2ZRB_BWD_RADICES(X)
+#define VFFT_IL_R2ZRB_PAIR_RADICES(X)
+
 /* ── rn1 ── fwd 0 · bwd 0 · pair 0 */
 #define VFFT_IL_RN1_FWD_RADICES(X)
 #define VFFT_IL_RN1_BWD_RADICES(X)
@@ -883,6 +888,6 @@ VFFT_IL_DECL(radix8_z_tmg_bwd_avx512_f32)
  *   2  codelet_zsplit: t0tp/tld radix 8 is not a whole number of 16-lane blocks (law: R % VW == 0)
  *   8  codelet_zsplit: the kind has no 16-lane FP32 form (16 lanes = the natural class: t0tp, tmg, tlf, tlfi)
  */
-/* 207 declarations over 144 kinds */
+/* 207 declarations over 145 kinds */
 
 #endif

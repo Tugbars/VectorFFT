@@ -727,11 +727,21 @@ let run (argv : string array) : unit =
     then
       print_kernel
         (Real_il.emit
+           ?split:
+             (if !cil_split = ""
+              then None
+              else (
+                match String.split_on_char '.' !cil_split with
+                | [ a; b ] ->
+                  (try Some (int_of_string a, int_of_string b) with
+                   | _ -> failwith "gen_main: --cil-split m.p: expected two integers")
+                | _ -> failwith "gen_main: --cil-split m.p: expected exactly m.p"))
            ~kind:(Real_il.kind_of_string !cil_kind)
            ~dir:(if !cil_bwd then Real_il.Bwd else Real_il.Fwd)
            ~radix:n
            ~isa
-           ~uarch)
+           ~uarch
+           ())
     else if !cil_kind <> ""
     then
       (* interleaved-complex (full-IL) family: N (positional) = the radix.

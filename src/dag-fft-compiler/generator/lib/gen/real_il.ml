@@ -866,6 +866,21 @@ let emit_leaf ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : st
   Buffer.contents buf
 ;;
 
+(* The rows kernel in two passes: split = (m, p), radix = m p. Pass 1 runs the m transforms of p points on
+   the sub-sequences x[m j + r] and parks their half spectra in the array S[] of the function; pass 2 loads
+   them back and combines them (cx_real.ml). Each pass is a block of its own, so no value of pass 1 is alive
+   in pass 2. The kernels above 16 points take this form, under the name r2zrb: a transform of that many
+   points in one piece holds more values at once than the registers take. *)
+let rows_split_check (radix : int) (split : (int * int) option) : unit =
+  match split with
+  | None -> ()
+  | Some (m, p) ->
+    if m < 2 || p < 2 || m * p <> radix
+    then failwith (Printf.sprintf "real_il: r2zr split %d.%d is not two factors of the radix %d" m p radix)
+;;
+
+let rows_tag (split : (int * int) option) : string = if split = None then "" else "b"
+
 (* ═══════════════════════════════════════════════════════════════
    THE REAL ROWS: r2zr (2026-10-01; the row pass of a real plane)
 
@@ -918,10 +933,14 @@ let emit_leaf ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : st
      four rows' 128-bit slots a vector), and stores eight samples of a row per
      vector, the sample pairs past the last whole block as per-row quarters.
    ═══════════════════════════════════════════════════════════════ *)
-let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
+let emit_rows_fwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   let vw = isa.Isa.vec_width in
   if vw <> 4 && vw <> 8 then failwith "real_il: r2zr is emitted for the 256- and 512-bit ISAs only";
   if radix < 4 then failwith "real_il: r2zr needs a radix >= 4";
+  rows_split_check radix split;
+  let tag = rows_tag split in
+  (* the vectors that pass 1 parks in S[] *)
+  let slots = ref 0 in
   let h = radix / 2 in
   let ctx =
     make_ctx
@@ -947,6 +966,91 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
     in
     let name (e : t) = Printf.sprintf "z%d" e.tag in
     let line (s : string) = Buffer.add_string body (Printf.sprintf "        %s\n" s) in
+    (* emits a block: the loads issued so far, the scheduled body of the roots, the stores *)
+    let flush (lbl : string) roots st : unit =
+    let assigns = List.mapi (fun i e -> Expr.Output (i, true), e) roots in
+    let assigns =
+      Cx_pipeline.prepare_codelet ~who:(Printf.sprintf "r%d_r2zr_fwd_%d" radix lanes) ~uarch assigns
+    in
+    (* the pipeline may hand back another node for a root (dedup_sub_pairs): a store names the root
+       as it came back *)
+    let back : (int, t) Hashtbl.t = Hashtbl.create 64 in
+    List.iter2 (fun (o : t) ((_ : Expr.elem_ref), (nn : t)) -> Hashtbl.replace back o.tag nn) roots assigns;
+    let root (e : t) : t =
+      match Hashtbl.find_opt back e.tag with
+      | Some nn -> nn
+      | None -> e
+    in
+    let sch = C2c_il.cx_schedule uarch assigns in
+    let rot_dead = rotfma_dead ~ctx ~roots:(List.map snd assigns) (List.map snd sch) in
+    Buffer.add_string body (Printf.sprintf "        { /* %s */\n" lbl);
+    List.iter
+      (fun ((a : caddr), (e : t)) -> line (Isa.const_decl nisa (name e) (render_load nisa a)))
+      (List.rev !loads);
+    let seen : (int, unit) Hashtbl.t = Hashtbl.create 256 in
+    List.iter
+      (fun ((_ : Expr.elem_ref option), (e : t)) ->
+         match e.node with
+         | CIn _ | CLoad _ -> ()
+         | _ ->
+           if not (Hashtbl.mem seen e.tag || Hashtbl.mem rot_dead e.tag)
+           then (
+             Hashtbl.replace seen e.tag ();
+             line (Isa.const_decl nisa (name e) (render ~ctx nisa tbl e))))
+      sch;
+    List.iter
+      (fun (a, e, part) ->
+         match part with
+         | None -> line (render_store nisa a (name (root e)) ^ ";")
+         | Some c -> line (render_store Isa.sse2 a (Isa.cx_part_pd nisa (name (root e)) c) ^ ";"))
+      st;
+    Buffer.add_string body "        }\n"
+    in
+    (* park the half spectra of pass 1 in S[], emit the pass, and load them back for pass 2 *)
+    let park (lbl : string) (hss : Cx_real.hs array) : Cx_real.hs array =
+      let slot = ref 0 in
+      let pr = ref [] in
+      let ps = ref [] in
+      let shape =
+        Array.map
+          (fun (hh : Cx_real.hs) ->
+             Array.map
+               (fun ((re : t option), (im : t option)) ->
+                  let one (v : t option) : int option =
+                    match v with
+                    | None -> None
+                    | Some e ->
+                      let i = !slot in
+                      incr slot;
+                      pr := e :: !pr;
+                      ps := (ANamed ("S", lanes * i), e, None) :: !ps;
+                      Some i
+                  in
+                  let a = one re in
+                  let b = one im in
+                  a, b)
+               hh)
+          hss
+      in
+      flush lbl (List.rev !pr) (List.rev !ps);
+      if !slot > !slots then slots := !slot;
+      reset ();
+      loads := [];
+      Array.map
+        (fun sh ->
+           Array.map
+             (fun ((a : int option), (b : int option)) ->
+                let one (v : int option) : t option =
+                  match v with
+                  | None -> None
+                  | Some i -> Some (ld (ANamed ("S", lanes * i)))
+                in
+                let ra = one a in
+                let rb = one b in
+                ra, rb)
+             sh)
+        shape
+    in
     (* the load edge: a block = `lanes` rows x `lanes` samples, transposed;
        `keep` = the samples of the block this call supplies *)
     let x : t option array = Array.make radix None in
@@ -999,7 +1103,13 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
            | None -> failwith (Printf.sprintf "real_il.r2zr: sample %d not loaded" j))
         x
     in
-    let xs = Cx_real.rdft radix x in
+    let xs =
+      match split with
+      | None -> Cx_real.rdft radix x
+      | Some (m, p) ->
+        let subs = Array.init m (fun r -> Cx_real.rdft p (Array.init p (fun j -> x.((m * j) + r)))) in
+        Cx_real.rcombine m p (park (label ^ ", pass 1") subs)
+    in
     let zero = ld AZeroV in
     let force (v : t option) : t =
       match v with
@@ -1092,36 +1202,7 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
         roots := uhi :: ulo :: !roots;
         st := (ANamed ("y1", 2 * p), uhi, None) :: (ANamed ("y0", 2 * p), ulo, None) :: !st
       done;
-    let roots = List.rev !roots
-    and st = List.rev !st in
-    let assigns = List.mapi (fun i e -> Expr.Output (i, true), e) roots in
-    let assigns =
-      Cx_pipeline.prepare_codelet ~who:(Printf.sprintf "r%d_r2zr_fwd_%d" radix lanes) ~uarch assigns
-    in
-    let sch = C2c_il.cx_schedule uarch assigns in
-    let rot_dead = rotfma_dead ~ctx ~roots:(List.map snd assigns) (List.map snd sch) in
-    Buffer.add_string body (Printf.sprintf "        { /* %s */\n" label);
-    List.iter
-      (fun ((a : caddr), (e : t)) -> line (Isa.const_decl nisa (name e) (render_load nisa a)))
-      (List.rev !loads);
-    let seen : (int, unit) Hashtbl.t = Hashtbl.create 256 in
-    List.iter
-      (fun ((_ : Expr.elem_ref option), (e : t)) ->
-         match e.node with
-         | CIn _ | CLoad _ -> ()
-         | _ ->
-           if not (Hashtbl.mem seen e.tag || Hashtbl.mem rot_dead e.tag)
-           then (
-             Hashtbl.replace seen e.tag ();
-             line (Isa.const_decl nisa (name e) (render ~ctx nisa tbl e))))
-      sch;
-    List.iter
-      (fun (a, e, part) ->
-         match part with
-         | None -> line (render_store nisa a (name e) ^ ";")
-         | Some c -> line (render_store Isa.sse2 a (Isa.cx_part_pd nisa (name e) c) ^ ";"))
-      st;
-    Buffer.add_string body "        }\n"
+    flush (if split = None then label else label ^ ", pass 2") (List.rev !roots) (List.rev !st)
   in
   (* THE ARMS: the wide iteration (4 rows at 256 bits, 8 at 512), at 512 bits four rows at 256
      bits when count leaves them, then two rows at VEX-128 *)
@@ -1140,10 +1221,10 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
     buf
     (Kernel_header.make
        ~isa
-       ~symbol:(Printf.sprintf "radix%d_z_r2zr_fwd_%s" radix isa.Isa.name)
+       ~symbol:(Printf.sprintf "radix%d_z_r2zr%s_fwd_%s" radix tag isa.Isa.name)
        ~title:
          (Printf.sprintf "the forward DFT of %d real points of each row of a batch" radix)
-       [ (if radix mod 2 = 0
+       ([ (if radix mod 2 = 0
           then
             Printf.sprintf
               "Each of `count` rows is one whole real transform. The %d real values of row k are \
@@ -1172,7 +1253,22 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
             both lanes."
            vw
            (if wide8 then ", then four at 256 bits" else "")
-       ]);
+       ]
+        @ (match split with
+          | None -> []
+          | Some (m, p) ->
+            [ Printf.sprintf
+                "In two passes, %d x %d: pass 1 runs %d transforms of %d points, each on the samples of \
+                 one residue modulo %d, and parks their half spectra in the array S[] of the function; \
+                 pass 2 combines them into the bins 0..%d of the row, and stores. The transform in one \
+                 piece holds more values at once than the registers take."
+                m
+                p
+                m
+                p
+                m
+                h
+            ])));
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (emit_const_decls isa tbl);
   Buffer.add_string buf "\n";
@@ -1180,11 +1276,16 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
     buf
     (Abi.z11_signature
        ~alias_tolerant:true   (* in place: zin == zout (see the header above) *)
-       ~symbol:(Printf.sprintf "radix%d_z_r2zr_fwd_%s" radix isa.Isa.name)
+       ~symbol:(Printf.sprintf "radix%d_z_r2zr%s_fwd_%s" radix tag isa.Isa.name)
        ~target_attr:(Isa.cx_target_attr isa)
        ());
   Buffer.add_string buf "    (void)zin_unused; (void)zout_unused; (void)tw_re; (void)tw_im; (void)Gs; (void)OGs;\n";
   Buffer.add_string buf "    size_t k = 0;\n";
+  if split <> None
+  then
+    Buffer.add_string
+      buf
+      (Printf.sprintf "    double S[%d];  /* the half spectra between the two passes */\n" (!slots * vw));
   Buffer.add_string buf (Printf.sprintf "    for (; k + %d <= count; k += %d) {\n" vw vw);
   Buffer.add_buffer buf body_w;
   Buffer.add_string buf "    }\n";
@@ -1230,10 +1331,14 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
    its own bins): every iteration loads its rows' bins before it stores,
    no iteration reads a row another wrote, the planes not __restrict__.
    ═══════════════════════════════════════════════════════════════ *)
-let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
+let emit_rows_bwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   let vw = isa.Isa.vec_width in
   if vw <> 4 && vw <> 8 then failwith "real_il: r2zr is emitted for the 256- and 512-bit ISAs only";
   if radix < 4 then failwith "real_il: r2zr needs a radix >= 4";
+  rows_split_check radix split;
+  let tag = rows_tag split in
+  (* the vectors that pass 1 parks in S[] *)
+  let slots = ref 0 in
   let h = radix / 2 in
   let ctx =
     make_ctx
@@ -1259,6 +1364,91 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
     in
     let name (e : t) = Printf.sprintf "z%d" e.tag in
     let line (s : string) = Buffer.add_string body (Printf.sprintf "        %s\n" s) in
+    (* emits a block: the loads issued so far, the scheduled body of the roots, the stores *)
+    let flush (lbl : string) roots st : unit =
+    let assigns = List.mapi (fun i e -> Expr.Output (i, true), e) roots in
+    let assigns =
+      Cx_pipeline.prepare_codelet ~who:(Printf.sprintf "r%d_r2zr_bwd_%d" radix lanes) ~uarch assigns
+    in
+    (* the pipeline may hand back another node for a root (dedup_sub_pairs): a store names the root
+       as it came back *)
+    let back : (int, t) Hashtbl.t = Hashtbl.create 64 in
+    List.iter2 (fun (o : t) ((_ : Expr.elem_ref), (nn : t)) -> Hashtbl.replace back o.tag nn) roots assigns;
+    let root (e : t) : t =
+      match Hashtbl.find_opt back e.tag with
+      | Some nn -> nn
+      | None -> e
+    in
+    let sch = C2c_il.cx_schedule uarch assigns in
+    let rot_dead = rotfma_dead ~ctx ~roots:(List.map snd assigns) (List.map snd sch) in
+    Buffer.add_string body (Printf.sprintf "        { /* %s */\n" lbl);
+    List.iter
+      (fun ((a : caddr), (e : t)) -> line (Isa.const_decl nisa (name e) (render_load nisa a)))
+      (List.rev !loads);
+    let seen : (int, unit) Hashtbl.t = Hashtbl.create 256 in
+    List.iter
+      (fun ((_ : Expr.elem_ref option), (e : t)) ->
+         match e.node with
+         | CIn _ | CLoad _ -> ()
+         | _ ->
+           if not (Hashtbl.mem seen e.tag || Hashtbl.mem rot_dead e.tag)
+           then (
+             Hashtbl.replace seen e.tag ();
+             line (Isa.const_decl nisa (name e) (render ~ctx nisa tbl e))))
+      sch;
+    List.iter
+      (fun (a, e, part) ->
+         match part with
+         | None -> line (render_store nisa a (name (root e)) ^ ";")
+         | Some c -> line (render_store Isa.sse2 a (Isa.cx_part_pd nisa (name (root e)) c) ^ ";"))
+      st;
+    Buffer.add_string body "        }\n"
+    in
+    (* park the half spectra of pass 1 in S[], emit the pass, and load them back for pass 2 *)
+    let park (lbl : string) (hss : Cx_real.hs array) : Cx_real.hs array =
+      let slot = ref 0 in
+      let pr = ref [] in
+      let ps = ref [] in
+      let shape =
+        Array.map
+          (fun (hh : Cx_real.hs) ->
+             Array.map
+               (fun ((re : t option), (im : t option)) ->
+                  let one (v : t option) : int option =
+                    match v with
+                    | None -> None
+                    | Some e ->
+                      let i = !slot in
+                      incr slot;
+                      pr := e :: !pr;
+                      ps := (ANamed ("S", lanes * i), e, None) :: !ps;
+                      Some i
+                  in
+                  let a = one re in
+                  let b = one im in
+                  a, b)
+               hh)
+          hss
+      in
+      flush lbl (List.rev !pr) (List.rev !ps);
+      if !slot > !slots then slots := !slot;
+      reset ();
+      loads := [];
+      Array.map
+        (fun sh ->
+           Array.map
+             (fun ((a : int option), (b : int option)) ->
+                let one (v : int option) : t option =
+                  match v with
+                  | None -> None
+                  | Some i -> Some (ld (ANamed ("S", lanes * i)))
+                in
+                let ra = one a in
+                let rb = one b in
+                ra, rb)
+             sh)
+        shape
+    in
     (* the load edge: slot p's (re, im) vectors over the rows; the DC slot, and
        at an even radix the Nyquist slot, real *)
     let xs = Array.make (h + 1) (None, None) in
@@ -1321,7 +1511,14 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
         and l1 = ld (ANamed ("x1", 2 * p)) in
         slot p l0 l1
       done;
-    let x = Cx_real.irdft radix xs in
+    let x =
+      match split with
+      | None -> Cx_real.irdft radix xs
+      | Some (m, p) ->
+        let sub = park (label ^ ", pass 1") (Cx_real.rsplit_inv m p xs) in
+        let xr = Array.map (fun hh -> Cx_real.irdft p hh) sub in
+        Array.init radix (fun n -> xr.(n mod m).(n / m))
+    in
     (* the store edge: the sample vectors back into row blocks *)
     let roots = ref []
     and st = ref [] in
@@ -1399,36 +1596,7 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
       done;
       (* an odd radix: its last sample with the one before it, stored again *)
       if radix mod 2 = 1 then pair (radix - 2));
-    let roots = List.rev !roots
-    and st = List.rev !st in
-    let assigns = List.mapi (fun i e -> Expr.Output (i, true), e) roots in
-    let assigns =
-      Cx_pipeline.prepare_codelet ~who:(Printf.sprintf "r%d_r2zr_bwd_%d" radix lanes) ~uarch assigns
-    in
-    let sch = C2c_il.cx_schedule uarch assigns in
-    let rot_dead = rotfma_dead ~ctx ~roots:(List.map snd assigns) (List.map snd sch) in
-    Buffer.add_string body (Printf.sprintf "        { /* %s */\n" label);
-    List.iter
-      (fun ((a : caddr), (e : t)) -> line (Isa.const_decl nisa (name e) (render_load nisa a)))
-      (List.rev !loads);
-    let seen : (int, unit) Hashtbl.t = Hashtbl.create 256 in
-    List.iter
-      (fun ((_ : Expr.elem_ref option), (e : t)) ->
-         match e.node with
-         | CIn _ | CLoad _ -> ()
-         | _ ->
-           if not (Hashtbl.mem seen e.tag || Hashtbl.mem rot_dead e.tag)
-           then (
-             Hashtbl.replace seen e.tag ();
-             line (Isa.const_decl nisa (name e) (render ~ctx nisa tbl e))))
-      sch;
-    List.iter
-      (fun (a, e, part) ->
-         match part with
-         | None -> line (render_store nisa a (name e) ^ ";")
-         | Some c -> line (render_store Isa.sse2 a (Isa.cx_part_pd nisa (name e) c) ^ ";"))
-      st;
-    Buffer.add_string body "        }\n"
+    flush (if split = None then label else label ^ ", pass 2") (List.rev !roots) (List.rev !st)
   in
   (* THE ARMS: the wide iteration (4 rows at 256 bits, 8 at 512), at 512 bits four rows at 256
      bits when count leaves them, then two rows at VEX-128 *)
@@ -1447,12 +1615,12 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
     buf
     (Kernel_header.make
        ~isa
-       ~symbol:(Printf.sprintf "radix%d_z_r2zr_bwd_%s" radix isa.Isa.name)
+       ~symbol:(Printf.sprintf "radix%d_z_r2zr%s_bwd_%s" radix tag isa.Isa.name)
        ~title:
          (Printf.sprintf
             "the backward DFT from a half spectrum to %d real points, of each row of a batch"
             radix)
-       [ (if radix mod 2 = 0
+       ([ (if radix mod 2 = 0
           then
             Printf.sprintf
               "Each of `count` rows is one whole real transform. The bins 0..%d of row k are \
@@ -1483,7 +1651,23 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
             both lanes."
            vw
            (if wide8 then ", then four at 256 bits" else "")
-       ]);
+       ]
+        @ (match split with
+          | None -> []
+          | Some (m, p) ->
+            [ Printf.sprintf
+                "In two passes, %d x %d: pass 1 turns the bins of the row into the half spectra of its %d \
+                 sequences of %d samples, one for each residue modulo %d, and parks them in the array \
+                 S[] of the function; pass 2 runs their %d backward transforms of %d points, and stores. \
+                 The transform in one piece holds more values at once than the registers take."
+                m
+                p
+                m
+                p
+                m
+                m
+                p
+            ])));
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (emit_const_decls isa tbl);
   Buffer.add_string buf "\n";
@@ -1491,11 +1675,16 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
     buf
     (Abi.z11_signature
        ~alias_tolerant:true   (* in place: zin == zout (see the header above) *)
-       ~symbol:(Printf.sprintf "radix%d_z_r2zr_bwd_%s" radix isa.Isa.name)
+       ~symbol:(Printf.sprintf "radix%d_z_r2zr%s_bwd_%s" radix tag isa.Isa.name)
        ~target_attr:(Isa.cx_target_attr isa)
        ());
   Buffer.add_string buf "    (void)zin_unused; (void)zout_unused; (void)tw_re; (void)tw_im; (void)Gs; (void)OGs;\n";
   Buffer.add_string buf "    size_t k = 0;\n";
+  if split <> None
+  then
+    Buffer.add_string
+      buf
+      (Printf.sprintf "    double S[%d];  /* the half spectra between the two passes */\n" (!slots * vw));
   Buffer.add_string buf (Printf.sprintf "    for (; k + %d <= count; k += %d) {\n" vw vw);
   Buffer.add_buffer buf body_w;
   Buffer.add_string buf "    }\n";
@@ -1516,10 +1705,10 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   Buffer.contents buf
 ;;
 
-let emit_rows ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
+let emit_rows ~(dir : dir) ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   match dir with
-  | Fwd -> emit_rows_fwd ~radix ~isa ~uarch
-  | Bwd -> emit_rows_bwd ~radix ~isa ~uarch
+  | Fwd -> emit_rows_fwd ~radix ~split ~isa ~uarch
+  | Bwd -> emit_rows_bwd ~radix ~split ~isa ~uarch
 ;;
 
 (* ═══════════════════════════════════════════════════════════════
@@ -1770,7 +1959,8 @@ let emit_rleaf ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : s
   Buffer.contents buf
 ;;
 
-let emit ~(kind : kind) ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
+let emit ?(split : (int * int) option) ~(kind : kind) ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) () : string =
+  if split <> None && kind <> R2zr then failwith "real_il: a split (--cil-split) is the rows kind's (r2zr) only";
   if Isa.is_f32 isa
   then
     failwith
@@ -1782,5 +1972,5 @@ let emit ~(kind : kind) ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uar
   | T2m -> emit_top ~untangle:false ~dir ~radix ~isa ~uarch
   | R2z -> emit_leaf ~dir ~radix ~isa ~uarch
   | R1c -> emit_rleaf ~dir ~radix ~isa ~uarch
-  | R2zr -> emit_rows ~dir ~radix ~isa ~uarch
+  | R2zr -> emit_rows ~dir ~radix ~split ~isa ~uarch
 ;;

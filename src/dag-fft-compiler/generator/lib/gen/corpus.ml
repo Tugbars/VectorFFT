@@ -2426,8 +2426,6 @@ let zil_pure_cells : (string * string list) list =
     , [ "12"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix16_z_r2zr_avx2.c"
     , [ "16"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
-  ; ( "radix32_z_r2zr_avx2.c"
-    , [ "32"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix5_z_r2zr_avx2.c"
     , [ "5"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix7_z_r2zr_avx2.c"
@@ -2455,8 +2453,6 @@ let zil_pure_cells : (string * string list) list =
     , [ "12"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix16_z_r2zr_bwd_avx2.c"
     , [ "16"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
-  ; ( "radix32_z_r2zr_bwd_avx2.c"
-    , [ "32"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix5_z_r2zr_bwd_avx2.c"
     , [ "5"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix7_z_r2zr_bwd_avx2.c"
@@ -2471,6 +2467,53 @@ let zil_pure_cells : (string * string list) list =
     , [ "14"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix15_z_r2zr_bwd_avx2.c"
     , [ "15"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  (* the real ROWS in two passes, r2zrb (real_il.ml, --cil-split m.p): the lengths above 16, where a
+     transform in one piece holds more values at once than the registers take; the split of each
+     length is the fastest of its two-factor forms on a plane *)
+  ; ( "radix18_z_r2zrb_avx2.c"
+    , [ "18"; "--cil-r2zr"; "--cil-split"; "6.3"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix20_z_r2zrb_avx2.c"
+    , [ "20"; "--cil-r2zr"; "--cil-split"; "5.4"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix21_z_r2zrb_avx2.c"
+    , [ "21"; "--cil-r2zr"; "--cil-split"; "7.3"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix22_z_r2zrb_avx2.c"
+    , [ "22"; "--cil-r2zr"; "--cil-split"; "2.11"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix24_z_r2zrb_avx2.c"
+    , [ "24"; "--cil-r2zr"; "--cil-split"; "8.3"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix25_z_r2zrb_avx2.c"
+    , [ "25"; "--cil-r2zr"; "--cil-split"; "5.5"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix26_z_r2zrb_avx2.c"
+    , [ "26"; "--cil-r2zr"; "--cil-split"; "2.13"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix27_z_r2zrb_avx2.c"
+    , [ "27"; "--cil-r2zr"; "--cil-split"; "3.9"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix28_z_r2zrb_avx2.c"
+    , [ "28"; "--cil-r2zr"; "--cil-split"; "4.7"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix30_z_r2zrb_avx2.c"
+    , [ "30"; "--cil-r2zr"; "--cil-split"; "6.5"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix32_z_r2zrb_avx2.c"
+    , [ "32"; "--cil-r2zr"; "--cil-split"; "4.8"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix18_z_r2zrb_bwd_avx2.c"
+    , [ "18"; "--cil-r2zr"; "--cil-split"; "6.3"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix20_z_r2zrb_bwd_avx2.c"
+    , [ "20"; "--cil-r2zr"; "--cil-split"; "5.4"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix21_z_r2zrb_bwd_avx2.c"
+    , [ "21"; "--cil-r2zr"; "--cil-split"; "7.3"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix22_z_r2zrb_bwd_avx2.c"
+    , [ "22"; "--cil-r2zr"; "--cil-split"; "2.11"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix24_z_r2zrb_bwd_avx2.c"
+    , [ "24"; "--cil-r2zr"; "--cil-split"; "8.3"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix25_z_r2zrb_bwd_avx2.c"
+    , [ "25"; "--cil-r2zr"; "--cil-split"; "5.5"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix26_z_r2zrb_bwd_avx2.c"
+    , [ "26"; "--cil-r2zr"; "--cil-split"; "2.13"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix27_z_r2zrb_bwd_avx2.c"
+    , [ "27"; "--cil-r2zr"; "--cil-split"; "3.9"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix28_z_r2zrb_bwd_avx2.c"
+    , [ "28"; "--cil-r2zr"; "--cil-split"; "4.7"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix30_z_r2zrb_bwd_avx2.c"
+    , [ "30"; "--cil-r2zr"; "--cil-split"; "6.5"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix32_z_r2zrb_bwd_avx2.c"
+    , [ "32"; "--cil-r2zr"; "--cil-split"; "4.8"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix3_z_r1c_avx2.c"
     , [ "3"; "--cil-r1c"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix3_z_r1c_bwd_avx2.c"
@@ -3251,7 +3294,7 @@ let zil_folder (name : string) : string option =
          else if List.mem base [ "t0tp"; "tmg"; "tlf"; "tlfi"; "t0d"; "tmgd"; "tld" ] then "ztt"
          else if base = "rn1" || blocked "rn1b" then "real/mono"
          else if base = "r1c" then "real/flat"
-         else if base = "r2zr" then "real/rows"
+         else if base = "r2zr" || base = "r2zrb" then "real/rows"
          else if base = "t2csgh" || base = "t2csght" then "real/flat/herm"
          else if base = "t2h" || base = "t2m" || base = "r2z" then "real/pair"
          else "pair2p/tangent")

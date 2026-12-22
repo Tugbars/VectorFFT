@@ -1,7 +1,9 @@
-# real/rows/ — the real rows kind `r2zr`: the row pass of a real plane
+# real/rows/ — the real rows kinds `r2zr` and `r2zrb`: the row pass of a real plane
 
-28 files, `radixN_z_r2zr_avx2.c` and `radixN_z_r2zr_bwd_avx2.c` at the
-radices 4 to 16, odd and even, and 32. The forward: one call is the real
+48 files. `radixN_z_r2zr_avx2.c` and `radixN_z_r2zr_bwd_avx2.c` at the
+radices 4 to 16, odd and even: the kernel in one piece.
+`radixN_z_r2zrb_avx2.c` and `radixN_z_r2zrb_bwd_avx2.c` at the composite
+radices from 18 to 32: the same kernel in two passes (below). The forward: one call is the real
 N-point DFT of every ROW of a row-major plane: row k's samples at
 `zin[k*Ls + j]` (`Ls` = the row pitch in doubles), its CCE bins 0..N/2 at
 `zout[2*(k*OLs + p)]` (`OLs` = the row pitch in complex, at least N/2 + 1).
@@ -52,6 +54,34 @@ are not `__restrict__` (the generator's `alias_tolerant`), so the compiler
 keeps the loads ahead of the stores. Out of place the output is bitwise the
 earlier kernels'.
 
+## Two passes above 16 points: `r2zrb`
+
+A transform of more than 16 points in one piece holds more values at once
+than the 16 registers take, and the compiler moves the excess to and from
+the stack. `r2zrb` cuts N = m p in two passes inside the kernel
+(`gen_radix N --cil-r2zr --cil-split m.p`). Forward, pass 1 runs the m real
+transforms of p points on the samples of each residue modulo m and parks
+their half spectra in the array `S[]` of the function; pass 2 loads them
+back and, for each bin of the short transforms, runs a complex transform of
+m points across the m twiddled values, which gives the bins of the row
+(`cx_real.ml`: `rcombine`). Backward, pass 1 is the inverse of that combine
+(`rsplit_inv`) and pass 2 the m backward transforms of p points. The edges
+are those of `r2zr`. A prime has no two factors, so 17, 19, 23, 29 and 31
+have no kernel.
+
+The split of each length is the fastest of its two-factor forms on a plane
+of 16 and of 64 rows, forward and backward, out of place and in place
+(i9-14900KF, the kernels built as the library builds them):
+
+| N | 18 | 20 | 21 | 22 | 24 | 25 | 26 | 27 | 28 | 30 | 32 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| m x p | 6 x 3 | 5 x 4 | 7 x 3 | 2 x 11 | 8 x 3 | 5 x 5 | 2 x 13 | 3 x 9 | 4 x 7 | 6 x 5 | 4 x 8 |
+
+Against the same kernel in one piece the plane is 3 to 12 % faster at 18,
+20, 22, 24, 26, 28 and 32, and 26 to 60 % faster at 21, 25, 27 and 30, where
+a factor is odd and the piece would pay the direct form of an odd length.
+Three passes were slower than two at every length tried (27, 32, 36, 48).
+
 ## Why it exists
 
 In the row pass of a real plane the rows are a batch, and across a batch the
@@ -60,8 +90,9 @@ on every lane. Measured on the i9-14900KF (2026-10-01), ns per row over 128
 and 4096 rows: N = 16: 3.7 against 9.1 for the real mono called per row;
 N = 32: 12.0-12.5 against 16.1-16.4 for the real pair. The transposes cost
 1.6-2.1 ns a row inside L1 and nothing once the plane comes from L2. The
-monolithic kernel stops at 32: at 64 its 64 live legs spill and the real
-pair is the faster row engine (26 against 44-52).
+kernels stop at 32: at 36 to 48 points the gain over a row transformed alone
+by a 1D real engine is small, and at 64 the real pair is the faster row
+engine (26 against 44-52).
 
 Run by the 2D real tier's row passes (`src/core/il/rank2/il2d_real_plan.h`):
 the forward a row engine of the r2c plan's own row race (`rx=lm`), the

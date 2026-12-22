@@ -20,7 +20,16 @@
    (X[k] - conj X[n/2 - k]) (= 2O[k]) feed the half-size inverses, whose
    n/2 * 2x outputs interleave to n x. Odd n: x_j = X_0 + A_j - B_j and
    x_{n-j} = X_0 + A_j + B_j with A_j = 2 sum Xr_k cos, B_j = 2 sum Xi_k sin.
-   Angles are reduced mod n before cos/sin (the Cx_math.odd_angle law). *)
+   Angles are reduced mod n before cos/sin (the Cx_math.odd_angle law).
+
+   IN TWO PASSES, n = m p (the rows kernels above 16 points, real_il.ml): the
+   m sub-sequences y_r[j] = x[m j + r] have the half spectra S_r = rdft p y_r,
+   and X[q + p t] = sum over r of (S_r[q] W_n^(r q)) W_m^(r t): for each bin q
+   of the short transforms, a complex transform of m points across the m
+   twiddled values. q = 0..p/2 gives every bin: a bin above n/2 is the
+   conjugate of bin n - k. rcombine is that second pass, rsplit_inv its
+   inverse (m times the S_r, from which irdft p gives n times the samples),
+   and cdft the complex transform of m points on (re, im) pairs. *)
 
 open Cx_ir
 
@@ -192,4 +201,128 @@ and irdft_odd (n : int) (xs : hs) : t array =
     out.(n - j) <- get (oadd !a !b) "irdft_odd x_{n-j}"
   done;
   out
+;;
+
+(* ---- the transform of n = m p real points in two passes ----
+   A complex value is a pair of real vector options; None is an exact zero. *)
+type cz = t option * t option
+
+let cz_add (a : cz) (b : cz) : cz = oadd (fst a) (fst b), oadd (snd a) (snd b)
+let cz_sub (a : cz) (b : cz) : cz = osub (fst a) (fst b), osub (snd a) (snd b)
+
+(* z (c + i s) *)
+let cz_mul (c : float) (s : float) ((a, b) : cz) : cz = ofma (-.s) b (omul c a), ofma s a (omul c b)
+
+(* acc + c z, c real *)
+let cz_fma (c : float) (z : cz) (acc : cz) : cz = ofma c (fst z) (fst acc), ofma c (snd z) (snd acc)
+
+let cz_conj ((a, b) : cz) : cz =
+  ( a
+  , match b with
+    | None -> None
+    | Some v -> Some (cneg v) )
+;;
+
+(* X[t] = sum over r of z[r] e^(sg 2 pi i r t / m): sg = -1 forward, +1 inverse, not normalized. An even m
+   by the radix-2 recursion, an odd m by the direct form on the pair sums and differences. *)
+let rec cdft (sg : float) (m : int) (z : cz array) : cz array =
+  if Array.length z <> m then failwith "cx_real.cdft: value count";
+  if m = 1
+  then [| z.(0) |]
+  else if m mod 2 = 0
+  then (
+    let h = m / 2 in
+    let e = cdft sg h (Array.init h (fun j -> z.(2 * j))) in
+    let o = cdft sg h (Array.init h (fun j -> z.((2 * j) + 1))) in
+    let out = Array.make m (None, None) in
+    for k = 0 to h - 1 do
+      let c, s = cs m k in
+      let t = cz_mul c (sg *. s) o.(k) in
+      out.(k) <- cz_add e.(k) t;
+      out.(k + h) <- cz_sub e.(k) t
+    done;
+    out)
+  else (
+    let h = (m - 1) / 2 in
+    let sj = Array.init h (fun i -> cz_add z.(i + 1) z.(m - 1 - i)) in
+    let dj = Array.init h (fun i -> cz_sub z.(i + 1) z.(m - 1 - i)) in
+    let out = Array.make m (None, None) in
+    out.(0) <- Array.fold_left cz_add z.(0) sj;
+    for t = 1 to h do
+      let a = ref z.(0) in
+      let b = ref (None, None) in
+      for j = 1 to h do
+        let c, s = cs m (j * t) in
+        a := cz_fma c sj.(j - 1) !a;
+        b := cz_fma s dj.(j - 1) !b
+      done;
+      (* X[t] = A + sg i B and X[m - t] = A - sg i B, with i B = (-Bi, Br) *)
+      let br, bi = !b in
+      let ib : cz =
+        ( (match bi with
+           | None -> None
+           | Some v -> Some (cneg v))
+        , br )
+      in
+      if sg < 0.0
+      then (
+        out.(t) <- cz_sub !a ib;
+        out.(m - t) <- cz_add !a ib)
+      else (
+        out.(t) <- cz_add !a ib;
+        out.(m - t) <- cz_sub !a ib)
+    done;
+    out)
+;;
+
+(* The half spectrum of n = m p real points from the half spectra of its m sub-sequences x[m j + r]. *)
+let rcombine (m : int) (p : int) (sub : hs array) : hs =
+  let n = m * p in
+  if Array.length sub <> m then failwith "cx_real.rcombine: sub-sequence count";
+  let out = Array.make ((n / 2) + 1) (None, None) in
+  (* q = 0: the m means are real, and their transform is a real one *)
+  let d = rdft m (Array.init m (fun r -> get (fst sub.(r).(0)) "rcombine: the mean of a sub-sequence")) in
+  for t = 0 to m / 2 do
+    out.(p * t) <- d.(t)
+  done;
+  for q = 1 to p / 2 do
+    let z =
+      Array.init m (fun r ->
+        let c, s = cs n (r * q) in
+        cz_mul c (-.s) sub.(r).(q))
+    in
+    let y = cdft (-1.0) m z in
+    for t = 0 to m - 1 do
+      let k = q + (p * t) in
+      (* at q = p/2 the bins above n/2 repeat the ones below as conjugates *)
+      if 2 * k <= n then out.(k) <- y.(t) else if 2 * q <> p then out.(n - k) <- cz_conj y.(t)
+    done
+  done;
+  (* the Nyquist bin of an even n is real *)
+  if n mod 2 = 0 then out.(n / 2) <- fst out.(n / 2), None;
+  out
+;;
+
+(* Its inverse, not normalized: from the half spectrum of n = m p points, the m half spectra whose inverse
+   transforms of p points give n times the sub-sequences x[m j + r]. *)
+let rsplit_inv (m : int) (p : int) (xs : hs) : hs array =
+  let n = m * p in
+  if Array.length xs <> (n / 2) + 1 then failwith "cx_real.rsplit_inv: bin count";
+  let bin (k : int) : cz = if 2 * k <= n then xs.(k) else cz_conj xs.(n - k) in
+  let sub = Array.init m (fun _ -> Array.make ((p / 2) + 1) (None, None)) in
+  let d = irdft m (Array.init ((m / 2) + 1) (fun t -> xs.(p * t))) in
+  for r = 0 to m - 1 do
+    sub.(r).(0) <- Some d.(r), None
+  done;
+  for q = 1 to p / 2 do
+    let z = Array.init m (fun t -> bin (q + (p * t))) in
+    let y = cdft 1.0 m z in
+    for r = 0 to m - 1 do
+      let c, s = cs n (r * q) in
+      let re, im = cz_mul c s y.(r) in
+      (* the bin p/2 of a sub-sequence is real *)
+      sub.(r).(q) <- (if 2 * q = p then re, None else re, im)
+    done
+  done;
+  sub
 ;;

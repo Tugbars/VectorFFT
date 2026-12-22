@@ -574,6 +574,11 @@ VFFT_IL_DECL(radix64_z_n1tb88_fwd_avx2_f32)
 #define VFFT_IL_R2ZR_BWD_RADICES(X)
 #define VFFT_IL_R2ZR_PAIR_RADICES(X)
 
+/* ── r2zrb ── fwd 0 · bwd 0 · pair 0 */
+#define VFFT_IL_R2ZRB_FWD_RADICES(X)
+#define VFFT_IL_R2ZRB_BWD_RADICES(X)
+#define VFFT_IL_R2ZRB_PAIR_RADICES(X)
+
 /* ── rn1 ── fwd 0 · bwd 0 · pair 0 */
 #define VFFT_IL_RN1_FWD_RADICES(X)
 #define VFFT_IL_RN1_BWD_RADICES(X)
@@ -857,6 +862,6 @@ VFFT_IL_DECL(radix8_z_tmgd_fwd_avx2_f32)
 /* zil-f32-avx2: 4 cells DECLARED ABSENT at avx2_f32:
  *   4  codelet_zsplit: t0tp/tld radix 4 is not a whole number of 8-lane blocks (law: R % VW == 0)
  */
-/* 183 declarations over 144 kinds */
+/* 183 declarations over 145 kinds */
 
 #endif

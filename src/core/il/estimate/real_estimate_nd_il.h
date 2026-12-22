@@ -80,13 +80,16 @@ typedef struct est_plan2dr_s
  *  at T > 1, on a plane that the rule of the column keeps serial too (est_plan_2d_real). */
 #define EST_REAL_RXW_BINS 8
 
-/*! Tells whether the estimate takes the rows kernel at N2: the lengths of its kernels, 4 to
- *  16 and 32, odd and even, with both instruction sets. The kernel takes one row in each
- *  lane of a vector, where every other row pass transforms a row alone; where it exists
- *  it is much faster than they are, at 8 lanes as at 4. */
+/*! Tells whether the estimate takes the rows kernel at N2: the lengths of its kernels, with
+ *  both instruction sets. They are 4 to 16, odd and even, in one piece; and the composite
+ *  lengths from 18 to 32, in two passes, which a prime cannot be cut into. The kernel takes
+ *  one row in each lane of a vector, where every other row pass transforms a row alone;
+ *  where it exists it is much faster than they are, at 8 lanes as at 4. */
 static inline int est__rows_lm_ok(int N2)
 {
-    return (N2 >= 4 && N2 <= 16) || N2 == 32;
+    if (N2 >= 4 && N2 <= 16)
+        return 1;
+    return N2 >= 18 && N2 <= 32 && !vfft_policy_is_prime(N2);
 }
 
 /*! Writes a 1D real recipe as the token of the row pass (_il2d_rowx_name in

@@ -631,6 +631,10 @@ let rows : (string * string * int * int) list =
   ; "radix17_z_t2t_bwd_avx512", "800d447a7bb5cd65cbe080a2bdc4fd2d", 26, 25
   ; "radix17_z_t2tg_bwd_avx2", "e63ed06b3f573211dd7246e768a0e8bc", 57, 51
   ; "radix17_z_t2tg_bwd_avx512", "d24070fc6d7c21f697c67476cd537ca4", 26, 25
+  ; "radix18_z_r2zrb_bwd_avx2", "3b34cfc6b7970a6cdc69709c7b890778", 38, 39
+  ; "radix18_z_r2zrb_bwd_avx512", "d2bcfaedd89a5795afa3ab55613e1c36", 19, 3
+  ; "radix18_z_r2zrb_fwd_avx2", "55d5aa214ddf72e51e448d48bad36ae2", 39, 43
+  ; "radix18_z_r2zrb_fwd_avx512", "085a8d320cc6a5e8c1f5f75136fc7ad6", 18, 3
   ; "radix19_z_n1_bwd_avx2", "aadc31651633e32f806bb7498dd641dd", 62, 41
   ; "radix19_z_n1_bwd_avx512", "dd9e72768afd92b148b1f11cf5109d0a", 88, 143
   ; "radix19_z_n1_fwd_avx2", "366f7c1ed7de3ee37377ee3865c3c6da", 58, 37
@@ -696,6 +700,10 @@ let rows : (string * string * int * int) list =
   ; "radix20_z_n1t_bwd_avx512", "887263767c3a6030d4b46b1407b80ae4", 13, 13
   ; "radix20_z_n1t_fwd_avx2", "bc39ad71ef2af5b17df048e4f111177c", 26, 15
   ; "radix20_z_n1t_fwd_avx512", "a6ff05e3a68545efc5277b280dd2b96a", 13, 13
+  ; "radix20_z_r2zrb_bwd_avx2", "a04b14adaeef76fff475dab64261765a", 58, 55
+  ; "radix20_z_r2zrb_bwd_avx512", "ff5362b151611f94887ff335bb64bfc5", 28, 5
+  ; "radix20_z_r2zrb_fwd_avx2", "dc12a0722c44f53c8857a468abfd19cb", 41, 50
+  ; "radix20_z_r2zrb_fwd_avx512", "309815e076c27063d4b83224d89e080e", 18, 4
   ; "radix20_z_t2_bwd_avx2", "851364152e90a2125ae0422e18ce882d", 30, 20
   ; "radix20_z_t2_bwd_avx512", "47384fe9680afc59649787f136f69339", 16, 16
   ; "radix20_z_t2_fwd_avx2", "86d8864912d9904e26a33916bcd33d13", 27, 19
@@ -731,6 +739,10 @@ let rows : (string * string * int * int) list =
   ; "radix21_z_r1c_bwd_avx512", "1b4857c606dc6d8bcd03caf67892e6c9", 81, 86
   ; "radix21_z_r1c_fwd_avx2", "07db2b9ea7b906e93205da8868645473", 133, 131
   ; "radix21_z_r1c_fwd_avx512", "f84ba6084f196d86e1ed357aec36ed73", 111, 138
+  ; "radix21_z_r2zrb_bwd_avx2", "7d7211c8156555a835756f97a81c2740", 80, 60
+  ; "radix21_z_r2zrb_bwd_avx512", "b11f4ff4de36309cf193d66f92da5792", 42, 7
+  ; "radix21_z_r2zrb_fwd_avx2", "7b7299964c3205e6c99f71b70627d78e", 67, 59
+  ; "radix21_z_r2zrb_fwd_avx512", "c3b38d8b4e57c25ace0fc6fd7115de17", 31, 2
   ; "radix21_z_rn1_bwd_avx2", "2bd2bd0c706d0769fcefb6be01be76da", 117, 115
   ; "radix21_z_rn1_bwd_avx512", "9896b2908629dec6a322a91b83b1e52f", 68, 84
   ; "radix21_z_rn1_fwd_avx2", "debf22d401a033883d1edb6e051fd48e", 131, 146
@@ -790,6 +802,10 @@ let rows : (string * string * int * int) list =
   ; "radix22_z_n1ccs_fwd_avx2", "589c1d381f248a0386ad7cd25ae05f51", 56, 51
   ; "radix22_z_n1ccs_fwd_avx512", "bb7bac3ba4540e4e9d4c4f804c6593f1", 22, 10
   ; "radix22_z_n1ch_fwd_avx2", "0647f7f0dc391109dfa73022dca597b0", 54, 47
+  ; "radix22_z_r2zrb_bwd_avx2", "3cb06d6ca84d8e60ceccab47b425771a", 66, 48
+  ; "radix22_z_r2zrb_bwd_avx512", "a331d8d8444071d9b7348276cb02cee6", 55, 42
+  ; "radix22_z_r2zrb_fwd_avx2", "b18bead79e94c5cd50762f3419b5f2d7", 89, 94
+  ; "radix22_z_r2zrb_fwd_avx512", "549f90e7c1e0f5bea4caf0888886e95b", 54, 39
   ; "radix22_z_rn1_bwd_avx2", "ed3ba0b33c740ee4cda98408a82e768f", 49, 37
   ; "radix22_z_rn1_bwd_avx512", "fa42dab931ee6e27c076f2482b85b720", 25, 25
   ; "radix22_z_rn1_fwd_avx2", "3fc9e1cb7d55e470751118ac9546eb87", 54, 53
@@ -855,6 +871,10 @@ let rows : (string * string * int * int) list =
   ; "radix23_z_t2t_bwd_avx512", "01e3fee39dd7530b3e863b4a7c012ec8", 86, 116
   ; "radix23_z_t2tg_bwd_avx2", "233c3bd84af6ee1a4dced9bb70c6f79c", 158, 152
   ; "radix23_z_t2tg_bwd_avx512", "e3d9fb8a60bd210a0b975f3d4b1947ee", 86, 118
+  ; "radix24_z_r2zrb_bwd_avx2", "17a3d9278722775beace3e8f1ca9dea6", 54, 52
+  ; "radix24_z_r2zrb_bwd_avx512", "e4dd6ae0eed0069fdf4cc94fad886059", 21, 4
+  ; "radix24_z_r2zrb_fwd_avx2", "97bb7cd1ea3f8991ccd015622d21a138", 72, 75
+  ; "radix24_z_r2zrb_fwd_avx512", "00b498217b490b9dbe88cafa9a74cc99", 19, 4
   ; "radix256_z_mono16x16_bwd_avx2_f32", "bcc6a4fc4eb4057d1181a31d171b4375", 11, 11
   ; "radix256_z_mono16x16_bwd_avx512_f32", "b85fd090d3474b8fbf0c98042cd04517", 14, 14
   ; "radix256_z_mono16x16_fwd_avx2_f32", "08302dccde13f8ec58506493829a4d62", 8, 8
@@ -912,6 +932,10 @@ let rows : (string * string * int * int) list =
   ; "radix25_z_r1c_bwd_avx512", "2b0be1bbb04dcaf8bdbec785383904cc", 132, 159
   ; "radix25_z_r1c_fwd_avx2", "eb0db0b37243bb729c355da348bfae95", 294, 428
   ; "radix25_z_r1c_fwd_avx512", "3244bb5c69c32dfba54f297368525eed", 180, 309
+  ; "radix25_z_r2zrb_bwd_avx2", "e5959969536482513e8295f8d933b19a", 83, 71
+  ; "radix25_z_r2zrb_bwd_avx512", "839739fa228961993088c506daaab785", 49, 23
+  ; "radix25_z_r2zrb_fwd_avx2", "7f54ef0a966a170f106ab730d1f89a41", 77, 70
+  ; "radix25_z_r2zrb_fwd_avx512", "857d3444abc6ef785f067fddbb3d0217", 43, 13
   ; "radix25_z_rn1_bwd_avx2", "0f51c2578de8ec635c04c1125d771d1f", 226, 259
   ; "radix25_z_rn1_bwd_avx512", "cb3441ca18dae656eba7a1db4eb2c2ac", 102, 127
   ; "radix25_z_rn1_fwd_avx2", "1d4da949f5d5b81f733a37e642df5156", 237, 293
@@ -971,6 +995,10 @@ let rows : (string * string * int * int) list =
   ; "radix26_z_n1ccs_fwd_avx2", "e95d85f0b421f3ffa7e0ccf82adb8ce7", 83, 84
   ; "radix26_z_n1ccs_fwd_avx512", "bcc5a779ef9bc60415dfc85818f8adf5", 61, 50
   ; "radix26_z_n1ch_fwd_avx2", "b0562320a461e66321f85f47f334c09e", 82, 81
+  ; "radix26_z_r2zrb_bwd_avx2", "39a1b8764b83a2863370a68c68aeeccb", 90, 65
+  ; "radix26_z_r2zrb_bwd_avx512", "a8b2f94cdb70dca19f4839f016d26446", 102, 93
+  ; "radix26_z_r2zrb_fwd_avx2", "cac22288545a51237b763b2718f243cb", 136, 132
+  ; "radix26_z_r2zrb_fwd_avx512", "e7e165e7749f0ed204c4e7df83dc7ae9", 96, 110
   ; "radix26_z_rn1_bwd_avx2", "21984f3cfb3d43bb6a2cf9e28ba7bb2a", 76, 65
   ; "radix26_z_rn1_bwd_avx512", "8654e87eb7224e6b4103b563e36a78e2", 56, 70
   ; "radix26_z_rn1_fwd_avx2", "148832d1e5a62f0d6cc98ec5ff4679a2", 71, 73
@@ -1002,6 +1030,10 @@ let rows : (string * string * int * int) list =
   ; "radix27_z_r1c_bwd_avx512", "7b08146741003a9f6858a1fe3f814442", 150, 169
   ; "radix27_z_r1c_fwd_avx2", "25132b09af8d8d2608c6caccdb941fbd", 370, 585
   ; "radix27_z_r1c_fwd_avx512", "f1c518040f7c12027470cac10b0b7d37", 194, 245
+  ; "radix27_z_r2zrb_bwd_avx2", "0087e323d0b5714ba882498813bc3dc6", 90, 85
+  ; "radix27_z_r2zrb_bwd_avx512", "1f99ababf3acc159b882ea694fc1764f", 69, 43
+  ; "radix27_z_r2zrb_fwd_avx2", "5be42d91e3159dcfa572ccf852318817", 103, 106
+  ; "radix27_z_r2zrb_fwd_avx512", "c922a92dc06f561e507e12b0d0cd5bd2", 66, 42
   ; "radix27_z_rn1_bwd_avx2", "4ee43b9dbf767b2c9211167a6d396a6d", 287, 368
   ; "radix27_z_rn1_bwd_avx512", "4eb1a5a75831d8e085f4d86875c1e4eb", 116, 140
   ; "radix27_z_rn1_fwd_avx2", "8f69d8e230e2259a6c5bb6a1bb439d64", 306, 412
@@ -1048,6 +1080,10 @@ let rows : (string * string * int * int) list =
   ; "radix27_z_t2t_ct_bwd_avx512", "20d2e43b079e2b53c4b14f0041e784f0", 23, 29
   ; "radix27_z_t2tg_bwd_avx2", "b46f138b2f8240df9c8e8338843b38b3", 298, 385
   ; "radix27_z_t2tg_bwd_avx512", "e422701097d9e3a4889522c722e5b9eb", 113, 141
+  ; "radix28_z_r2zrb_bwd_avx2", "3e75cdb99cec96a3d39638e6880888a4", 84, 77
+  ; "radix28_z_r2zrb_bwd_avx512", "7731642d9fa123ee9096355345ce18a6", 50, 33
+  ; "radix28_z_r2zrb_fwd_avx2", "be19a00b3f52d74589c78d26d61a80a4", 94, 107
+  ; "radix28_z_r2zrb_fwd_avx512", "dc30b65662f6ca64437ee1378e877f94", 53, 29
   ; "radix29_z_n1_bwd_avx2", "3e9743503921e91e771acf2df445540f", 269, 575
   ; "radix29_z_n1_bwd_avx512", "55c4e389c9b779a1c7c195ff90a5a0ab", 307, 535
   ; "radix29_z_n1_fwd_avx2", "5760b3b527f822780a5f856af70f7f12", 105, 34
@@ -1142,6 +1178,10 @@ let rows : (string * string * int * int) list =
   ; "radix2_z_tlfi_fwd_avx512", "a5e7bd75ff6a1520443b77c2d99594f5", 0, 0
   ; "radix2_zts_tlfi_bwd_avx512", "72939cda177807a8bca0161484c4e94c", 0, 0
   ; "radix2_zts_tlfi_fwd_avx512", "fe13dca6e0c5ba0d812b84a8f5008583", 0, 0
+  ; "radix30_z_r2zrb_bwd_avx2", "ed3ec56cdc6db439bf1eaff159d599e9", 100, 90
+  ; "radix30_z_r2zrb_bwd_avx512", "0fa64a452bb859614d1c855ac2c3b774", 64, 35
+  ; "radix30_z_r2zrb_fwd_avx2", "64cf1e570905642964205497517a42b7", 108, 109
+  ; "radix30_z_r2zrb_fwd_avx512", "efba582a5de79f8e3b9ffece15e240bf", 55, 28
   ; "radix31_z_n1_bwd_avx2", "b06065b3ef1bc1f74e425cb1347eedcb", 291, 650
   ; "radix31_z_n1_bwd_avx512", "a22f5393adf9f40f984ddf76ce24f301", 602, 766
   ; "radix31_z_n1_fwd_avx2", "3eaec24ec074bb0e4003c16c3a775a6e", 35, 4
@@ -1281,10 +1321,10 @@ let rows : (string * string * int * int) list =
   ; "radix32_z_r2z_bwd_avx512", "211627d83d06428db24658425fedd21a", 38, 29
   ; "radix32_z_r2z_fwd_avx2", "fd90b0b5759731a43c32d0185c4b7682", 106, 103
   ; "radix32_z_r2z_fwd_avx512", "2284cb5df6df632bea791e8af81dee9e", 33, 27
-  ; "radix32_z_r2zr_bwd_avx2", "4e215b404c5ac853b9ab56ac7c38efe0", 123, 148
-  ; "radix32_z_r2zr_bwd_avx512", "b9fe922f20235fb56a927d51ff967b64", 53, 50
-  ; "radix32_z_r2zr_fwd_avx2", "74ac094242d1e5c68923316a9030540e", 124, 157
-  ; "radix32_z_r2zr_fwd_avx512", "eb63e4dc585015a6316a0196d347efe9", 40, 32
+  ; "radix32_z_r2zrb_bwd_avx2", "bf6e232a3c00d0ea4a0c897f9fde9fe7", 100, 102
+  ; "radix32_z_r2zrb_bwd_avx512", "bd19ebeedf7477dda4346b1a2eca8d66", 52, 42
+  ; "radix32_z_r2zrb_fwd_avx2", "77ee0c4fdc32cfd3fbda33c537ce9ba0", 100, 107
+  ; "radix32_z_r2zrb_fwd_avx512", "7c2e6997e3a9376bc0cfa6b63191411d", 48, 37
   ; "radix32_z_rn1b48_bwd_avx2", "46009db057a05dc0785e07cd10e244ac", 40, 29
   ; "radix32_z_rn1b48_bwd_avx512", "8ba8644180a2a07c3fa702b7aac71309", 25, 24
   ; "radix32_z_rn1b48_fwd_avx2", "20baff2250102b1cf13c07300fa6e5bf", 36, 25

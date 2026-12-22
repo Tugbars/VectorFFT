@@ -14,7 +14,7 @@
  * @verbatim
  *   lm     the rows kernel: the real transform of N2 points of every row, a lane to a row,
  *          the whole pass in one call; and its backward form for C2R. An N2 of 4 to 16,
- *          odd or even, and 32
+ *          and a composite N2 from 18 to 32
  *   zrm    the one-kernel real transform, for each row      (il/real/zrm.h)
  *   zrp    the real pair, for each row                      (il/real/zrp.h)
  *   zr2c   the real transform on a complex child of half
@@ -67,13 +67,21 @@
 #ifndef VFFT_IL2D_REAL_PLAN_H
 #define VFFT_IL2D_REAL_PLAN_H
 
-//! Returns the rows kernel of N2, from the generated list of kernels; 0 where the length has none.
+/*! Returns the rows kernel of N2, from the generated lists of kernels; 0 where the length has
+ *  none. Up to 16 points the kernel is in one piece (r2zr). Above, a transform in one piece
+ *  holds more values at once than the registers take, and the kernel runs in two passes
+ *  (r2zrb): it exists at the lengths with two factors, the composite ones up to 32. */
 static inline vfft_il2p_fn vfft_il2d_rows_fn(int R)
 {
     switch (R) {
 #ifdef VFFT_IL_R2ZR_FWD_RADICES
 #define C(R) case R: return VFFT_IL_SYM(radix##R##_z_r2zr_fwd);
     VFFT_IL_R2ZR_FWD_RADICES(C)
+#undef C
+#endif
+#ifdef VFFT_IL_R2ZRB_FWD_RADICES
+#define C(R) case R: return VFFT_IL_SYM(radix##R##_z_r2zrb_fwd);
+    VFFT_IL_R2ZRB_FWD_RADICES(C)
 #undef C
 #endif
     default: return 0;
@@ -86,6 +94,11 @@ static inline vfft_il2p_fn vfft_il2d_rows_bwd_fn(int R)
 #ifdef VFFT_IL_R2ZR_BWD_RADICES
 #define C(R) case R: return VFFT_IL_SYM(radix##R##_z_r2zr_bwd);
     VFFT_IL_R2ZR_BWD_RADICES(C)
+#undef C
+#endif
+#ifdef VFFT_IL_R2ZRB_BWD_RADICES
+#define C(R) case R: return VFFT_IL_SYM(radix##R##_z_r2zrb_bwd);
+    VFFT_IL_R2ZRB_BWD_RADICES(C)
 #undef C
 #endif
     default: return 0;
