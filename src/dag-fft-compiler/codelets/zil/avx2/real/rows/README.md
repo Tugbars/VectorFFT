@@ -1,14 +1,18 @@
 # real/rows/ — the real rows kind `r2zr`: the row pass of a real plane
 
-14 files, `radixN_z_r2zr_avx2.c` and `radixN_z_r2zr_bwd_avx2.c` at the even
-radices 4, 6, 8, 10, 12, 16 and 32. The forward: one call is the real
+28 files, `radixN_z_r2zr_avx2.c` and `radixN_z_r2zr_bwd_avx2.c` at the
+radices 4 to 16, odd and even, and 32. The forward: one call is the real
 N-point DFT of every ROW of a row-major plane: row k's samples at
 `zin[k*Ls + j]` (`Ls` = the row pitch in doubles), its CCE bins 0..N/2 at
 `zout[2*(k*OLs + p)]` (`OLs` = the row pitch in complex, at least N/2 + 1).
 The backward (2026-10-05): the CCE bins of every row (`zin[2*(k*Ls + p)]`,
 `Ls` in complex) -> its N real samples at `zout[k*OLs + j]` (`OLs` in
-doubles), unnormalized (N times x); the DC and Nyquist imaginary parts are
-never read. `count` rows, at least one; in place or out of place.
+doubles), unnormalized (N times x); the imaginary part of the DC slot, and
+at an even N that of the Nyquist slot, is never read. `count` rows, at
+least one; in place or out of place.
+
+An odd N has the bins 0..(N-1)/2 and no Nyquist bin: its last slot is
+complex. Its body is the direct form of an odd length (`cx_real.ml`).
 
 A lane is a row. The arithmetic is the real leaf's (`cx_real.ml`: the
 radix-2 recursion on real samples, real throughout, no fold and no
@@ -16,18 +20,22 @@ untangle), four rows per vector. The edges are the row-major ones:
 
 - the load edge takes four rows' samples 4b..4b+3 as four vectors and
   transposes the block (two unpacks per row pair, one turn per sample), so a
-  sample across the four rows is one vector; N = 4m + 2 takes its last two
-  samples from an overlapping block at N - 4;
+  sample across the four rows is one vector; an N that is not a multiple of
+  four takes its last one to three samples from an overlapping block at
+  N - 4, so no load reads past the row;
 - the store edge interleaves (re, im) per row over the slots 0..N/2, the DC
-  and the Nyquist slots as (x, 0): slots pair up into one 256-bit store per
-  row, a lone last slot leaves as per-row halves.
+  slot, and at an even N the Nyquist slot, as (x, 0): slots pair up into
+  one 256-bit store per row, a lone last slot leaves as per-row halves.
 
 The backward's edges are the forward's, swapped: four rows' slot pairs (p,
 p+1) load as four vectors and turn into the per-slot (re, im) lane vectors
 (one 128-bit lane turn per row pair, one unpack per component; a lone last
 slot loads as the half rows (0, 2) and (1, 3)); the sample vectors transpose
 back into row blocks through the forward's load network (its own inverse),
-the last two samples of N = 4m + 2 leaving as per-row halves.
+the last two samples of N = 4m + 2 leaving as per-row halves. An odd N
+stores its last samples again with the ones before them, as a block of
+four that ends at the row's last sample (a pair in the two-row tail): the
+samples stored twice get the same values.
 
 Four rows per wide iteration, then two at VEX-128 through the row cursors
 `x0`, `x1` (in) and `y0`, `y1` (out); a lone last row runs in both lanes on

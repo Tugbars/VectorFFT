@@ -547,24 +547,38 @@ VFFT_IL_DECL(radix64_z_r2z_bwd_avx2)
 #define VFFT_IL_R2Z_BWD_RADICES(X) X(4) X(6) X(8) X(10) X(12) X(16) X(32) X(64)
 #define VFFT_IL_R2Z_PAIR_RADICES(X) X(4) X(6) X(8) X(10) X(12) X(16) X(32) X(64)
 
-/* ── r2zr ── fwd 7 · bwd 7 · pair 7 */
+/* ── r2zr ── fwd 14 · bwd 14 · pair 14 */
 VFFT_IL_DECL(radix4_z_r2zr_fwd_avx2)
+VFFT_IL_DECL(radix5_z_r2zr_fwd_avx2)
 VFFT_IL_DECL(radix6_z_r2zr_fwd_avx2)
+VFFT_IL_DECL(radix7_z_r2zr_fwd_avx2)
 VFFT_IL_DECL(radix8_z_r2zr_fwd_avx2)
+VFFT_IL_DECL(radix9_z_r2zr_fwd_avx2)
 VFFT_IL_DECL(radix10_z_r2zr_fwd_avx2)
+VFFT_IL_DECL(radix11_z_r2zr_fwd_avx2)
 VFFT_IL_DECL(radix12_z_r2zr_fwd_avx2)
+VFFT_IL_DECL(radix13_z_r2zr_fwd_avx2)
+VFFT_IL_DECL(radix14_z_r2zr_fwd_avx2)
+VFFT_IL_DECL(radix15_z_r2zr_fwd_avx2)
 VFFT_IL_DECL(radix16_z_r2zr_fwd_avx2)
 VFFT_IL_DECL(radix32_z_r2zr_fwd_avx2)
 VFFT_IL_DECL(radix4_z_r2zr_bwd_avx2)
+VFFT_IL_DECL(radix5_z_r2zr_bwd_avx2)
 VFFT_IL_DECL(radix6_z_r2zr_bwd_avx2)
+VFFT_IL_DECL(radix7_z_r2zr_bwd_avx2)
 VFFT_IL_DECL(radix8_z_r2zr_bwd_avx2)
+VFFT_IL_DECL(radix9_z_r2zr_bwd_avx2)
 VFFT_IL_DECL(radix10_z_r2zr_bwd_avx2)
+VFFT_IL_DECL(radix11_z_r2zr_bwd_avx2)
 VFFT_IL_DECL(radix12_z_r2zr_bwd_avx2)
+VFFT_IL_DECL(radix13_z_r2zr_bwd_avx2)
+VFFT_IL_DECL(radix14_z_r2zr_bwd_avx2)
+VFFT_IL_DECL(radix15_z_r2zr_bwd_avx2)
 VFFT_IL_DECL(radix16_z_r2zr_bwd_avx2)
 VFFT_IL_DECL(radix32_z_r2zr_bwd_avx2)
-#define VFFT_IL_R2ZR_FWD_RADICES(X) X(4) X(6) X(8) X(10) X(12) X(16) X(32)
-#define VFFT_IL_R2ZR_BWD_RADICES(X) X(4) X(6) X(8) X(10) X(12) X(16) X(32)
-#define VFFT_IL_R2ZR_PAIR_RADICES(X) X(4) X(6) X(8) X(10) X(12) X(16) X(32)
+#define VFFT_IL_R2ZR_FWD_RADICES(X) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(32)
+#define VFFT_IL_R2ZR_BWD_RADICES(X) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(32)
+#define VFFT_IL_R2ZR_PAIR_RADICES(X) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(32)
 
 /* ── rn1 ── fwd 32 · bwd 32 · pair 32 */
 VFFT_IL_DECL(radix2_z_rn1_fwd_avx2)
@@ -1367,6 +1381,6 @@ VFFT_IL_DECL(radix15_z_tmgd_fwd_avx2)
 #define VFFT_IL_ROW_CHOICE(X) X(2, n1ccs) X(3, rowswap) X(4, row) X(5, n1ccs) X(6, n1ccs) X(7, n1ccs) X(8, n1ccs) X(9, rowswap) X(10, n1ccs) X(11, rowswap) X(12, row) X(13, rowswap) X(14, n1ccs) X(15, rowswap) X(16, row) X(17, n1ccs) X(19, n1ccs) X(21, n1ccs_ct) X(22, rowswap) X(23, n1ccs) X(25, n1ccs_ct) X(26, n1ccs) X(27, n1ccs_ct) X(29, n1ccs) X(31, n1ccs) X(32, rowb44) X(37, n1ccs) X(41, n1ccs) X(43, n1ccs) X(47, n1ccs) X(64, rowb48)
 #define VFFT_IL_ROWT_CHOICE(X) X(2, n1ccs) X(3, n1ccs) X(4, n1ccs) X(5, n1ccs) X(6, n1ccs) X(7, n1ccs) X(8, n1ccs) X(9, n1ccs) X(10, n1ccs) X(11, n1ccs) X(12, n1ccs) X(13, n1ccs) X(14, n1ccs) X(15, n1ccs_ct) X(16, n1ccs) X(17, n1ccs) X(19, n1ccs) X(21, n1ccs_ct) X(22, n1ccs) X(23, n1ccs) X(25, n1ccs_ct) X(26, n1ccs) X(27, n1ccs_ct) X(29, n1ccs) X(31, n1ccs) X(32, n1ccs) X(37, n1ccs) X(41, n1ccs) X(43, n1ccs) X(47, n1ccs) X(64, n1ccs)
 
-/* 1001 declarations over 82 kinds */
+/* 1015 declarations over 82 kinds */
 
 #endif

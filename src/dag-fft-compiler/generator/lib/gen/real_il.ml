@@ -877,11 +877,18 @@ let emit_leaf ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : st
 
    - the load edge takes four rows' samples 4b..4b+3 as four vectors and
      transposes the block (two unpacks per row pair, one turn per sample),
-     so sample j across the four rows is one vector; R = 4m + 2 takes its
-     last two samples from an overlapping block at R - 4;
+     so sample j across the four rows is one vector; a radix that is not a
+     multiple of four takes its last one to three samples from an
+     overlapping block at R - 4;
    - the store edge is r2z's per-row interleave over the slots 0..R/2, with
-     the DC and Nyquist slots as (x, 0): slots pair up (p, p+1) into one
-     256-bit store per row, a lone last slot leaves as per-row halves.
+     the DC slot, and at an even radix the Nyquist slot, as (x, 0): slots
+     pair up (p, p+1) into one 256-bit store per row, a lone last slot
+     leaves as per-row halves.
+
+   AN ODD RADIX has the bins 0..(R-1)/2 and no Nyquist bin: slot R/2 is
+   its last bin, and is complex. Its body is cx_real.ml's direct form of an
+   odd length. The radix is at least 4, odd or even: a block of four
+   samples lies inside the row, so no load reads past it.
 
    count rows, at least one: four per wide iteration, then two at VEX-128;
    a lone last row runs in both lanes on its own row (the same values
@@ -914,7 +921,7 @@ let emit_leaf ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : st
 let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   let vw = isa.Isa.vec_width in
   if vw <> 4 && vw <> 8 then failwith "real_il: r2zr is emitted for the 256- and 512-bit ISAs only";
-  if radix < 4 || radix mod 2 <> 0 then failwith "real_il: r2zr needs an even radix >= 4";
+  if radix < 4 then failwith "real_il: r2zr needs a radix >= 4";
   let h = radix / 2 in
   let ctx =
     make_ctx
@@ -981,7 +988,9 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
     for b = 0 to (radix / bw) - 1 do
       block (b * bw) (List.init bw Fun.id)
     done;
-    if radix mod bw <> 0 then block (radix - bw) [ bw - 2; bw - 1 ];
+    (* the samples past the last whole block: the last ones of an overlapping block *)
+    (let rem = radix mod bw in
+     if rem <> 0 then block (radix - bw) (List.init rem (fun i -> bw - rem + i)));
     let x =
       Array.mapi
         (fun j v ->
@@ -997,10 +1006,12 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
       | Some e -> e
       | None -> zero
     in
-    (* slot p's (A, B) vectors over the rows: A = re, B = im; the DC and the
-       Nyquist slots are real *)
+    (* slot p's (A, B) vectors over the rows: A = re, B = im; the DC slot, and
+       at an even radix the Nyquist slot, are real *)
     let ab p =
-      if p = 0 || p = h then force (fst xs.(p)), zero else force (fst xs.(p)), force (snd xs.(p))
+      if p = 0 || (p = h && radix mod 2 = 0)
+      then force (fst xs.(p)), zero
+      else force (fst xs.(p)), force (snd xs.(p))
     in
     let roots = ref []
     and st = ref [] in
@@ -1132,16 +1143,28 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
        ~symbol:(Printf.sprintf "radix%d_z_r2zr_fwd_%s" radix isa.Isa.name)
        ~title:
          (Printf.sprintf "the forward DFT of %d real points of each row of a batch" radix)
-       [ Printf.sprintf
-           "Each of `count` rows is one whole real transform. The %d real values of row k are \
-            zin[k*Ls + j], j = 0..%d, and its bins 0..%d, the half of the spectrum that a real \
-            input does not repeat, go to zout[2*(k*OLs + p)]. The arithmetic is real \
-            throughout, and the bins 0 and %d are stored with an imaginary part of zero. A lane \
-            is a row. In place is legal, with zout = zin and Ls = 2*OLs."
-           radix
-           (radix - 1)
-           h
-           h
+       [ (if radix mod 2 = 0
+          then
+            Printf.sprintf
+              "Each of `count` rows is one whole real transform. The %d real values of row k are \
+               zin[k*Ls + j], j = 0..%d, and its bins 0..%d, the half of the spectrum that a real \
+               input does not repeat, go to zout[2*(k*OLs + p)]. The arithmetic is real \
+               throughout, and the bins 0 and %d are stored with an imaginary part of zero. A lane \
+               is a row. In place is legal, with zout = zin and Ls = 2*OLs."
+              radix
+              (radix - 1)
+              h
+              h
+          else
+            Printf.sprintf
+              "Each of `count` rows is one whole real transform. The %d real values of row k are \
+               zin[k*Ls + j], j = 0..%d, and its bins 0..%d, the half of the spectrum that a real \
+               input does not repeat, go to zout[2*(k*OLs + p)]. The arithmetic is real \
+               throughout, and the bin 0 is stored with an imaginary part of zero. A lane is a \
+               row. In place is legal, with zout = zin and Ls = 2*OLs."
+              radix
+              (radix - 1)
+              h)
        ; "No twiddle table: tw_re, tw_im, Gs and OGs are not used."
        ; Printf.sprintf
            "Any count of at least 1. The main loop takes %d rows for each iteration%s; the rows \
@@ -1190,12 +1213,17 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
    - the load edge takes four rows' slot pairs (p, p+1) as four vectors
      (row k+r's bins at zin[2*((k+r)*Ls + p)]) and turns them into the
      per-slot (re, im) lane vectors: one 128-bit lane turn per row pair,
-     one unpack per component. The DC and Nyquist imaginary parts are
-     never read. A lone last slot (R/2 even) loads as the half rows (0, 2)
-     and (1, 3), one vector each;
+     one unpack per component. The imaginary part of the DC slot, and at
+     an even radix that of the Nyquist slot, is never read. A lone last
+     slot (an odd count of slots) loads as the half rows (0, 2) and (1, 3),
+     one vector each;
    - the store edge transposes four sample vectors back into four row
      blocks through the forward's load network (its own inverse); R = 4m + 2
-     leaves its last two samples as per-row halves.
+     leaves its last two samples as per-row halves. An odd radix stores its
+     last samples again with the ones before them, as a whole unit that
+     ends at the row's last sample: a block of four at 256 bits, and a pair
+     in the two-row tail and past the last block of eight at 512 bits. The
+     samples stored twice get the same values.
    count rows, at least one: four per wide iteration, then two at VEX-128;
    a lone last row runs in both lanes on its own row. In place or out of
    place, as the forward (zin == zout, OLs = 2 Ls: a row's samples over
@@ -1205,7 +1233,7 @@ let emit_rows_fwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
 let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   let vw = isa.Isa.vec_width in
   if vw <> 4 && vw <> 8 then failwith "real_il: r2zr is emitted for the 256- and 512-bit ISAs only";
-  if radix < 4 || radix mod 2 <> 0 then failwith "real_il: r2zr needs an even radix >= 4";
+  if radix < 4 then failwith "real_il: r2zr needs a radix >= 4";
   let h = radix / 2 in
   let ctx =
     make_ctx
@@ -1231,12 +1259,14 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
     in
     let name (e : t) = Printf.sprintf "z%d" e.tag in
     let line (s : string) = Buffer.add_string body (Printf.sprintf "        %s\n" s) in
-    (* the load edge: slot p's (re, im) vectors over the rows; the DC and
-       Nyquist slots real *)
+    (* the load edge: slot p's (re, im) vectors over the rows; the DC slot, and
+       at an even radix the Nyquist slot, real *)
     let xs = Array.make (h + 1) (None, None) in
     let slot (p : int) (lo : t) (hi : t) : unit =
       let re = cunpack lo hi false in
-      if p = 0 || p = h then xs.(p) <- (Some re, None) else xs.(p) <- (Some re, Some (cunpack lo hi true))
+      if p = 0 || (p = h && radix mod 2 = 0)
+      then xs.(p) <- (Some re, None)
+      else xs.(p) <- (Some re, Some (cunpack lo hi true))
     in
     if lanes = 8
     then (
@@ -1313,15 +1343,20 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
         done;
         off := !off + 8
       done;
-      while !off < radix do
-        let u0 = cunpack x.(!off) x.(!off + 1) false
-        and u1 = cunpack x.(!off) x.(!off + 1) true in
+      let pair (o : int) : unit =
+        let u0 = cunpack x.(o) x.(o + 1) false
+        and u1 = cunpack x.(o) x.(o + 1) true in
         roots := u1 :: u0 :: !roots;
         for j = 0 to 3 do
-          st := (AXoutRow ((2 * j) + 1, !off), u1, Some j) :: (AXoutRow (2 * j, !off), u0, Some j) :: !st
-        done;
+          st := (AXoutRow ((2 * j) + 1, o), u1, Some j) :: (AXoutRow (2 * j, o), u0, Some j) :: !st
+        done
+      in
+      while !off + 1 < radix do
+        pair !off;
         off := !off + 2
-      done)
+      done;
+      (* an odd radix: its last sample with the one before it, stored again *)
+      if !off < radix then pair (radix - 2))
     else if lanes = 4
     then (
       let block (off : int) : unit =
@@ -1338,7 +1373,11 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
       for b = 0 to (radix / 4) - 1 do
         block (4 * b)
       done;
-      if radix mod 4 <> 0
+      if radix mod 2 = 1
+      then
+        (* an odd radix: its last samples with the ones before them, a block stored again *)
+        block (radix - 4)
+      else if radix mod 4 <> 0
       then (
         (* the last two samples: two unpacks, four per-row halves *)
         let off = radix - 2 in
@@ -1347,15 +1386,19 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
         roots := u1 :: u0 :: !roots;
         st := (AXoutRow (0, off), u0, Some 0) :: (AXoutRow (2, off), u0, Some 1)
               :: (AXoutRow (1, off), u1, Some 0) :: (AXoutRow (3, off), u1, Some 1) :: !st))
-    else
+    else (
       (* VEX-128: two rows, a sample pair per store; unpacklo = the cursor y0's, unpackhi = y1's *)
-      for b = 0 to h - 1 do
-        let off = 2 * b in
+      let pair (off : int) : unit =
         let u0 = cunpack x.(off) x.(off + 1) false
         and u1 = cunpack x.(off) x.(off + 1) true in
         roots := u1 :: u0 :: !roots;
         st := (ANamed ("y1", off), u1, None) :: (ANamed ("y0", off), u0, None) :: !st
+      in
+      for b = 0 to h - 1 do
+        pair (2 * b)
       done;
+      (* an odd radix: its last sample with the one before it, stored again *)
+      if radix mod 2 = 1 then pair (radix - 2));
     let roots = List.rev !roots
     and st = List.rev !st in
     let assigns = List.mapi (fun i e -> Expr.Output (i, true), e) roots in
@@ -1409,17 +1452,30 @@ let emit_rows_bwd ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
          (Printf.sprintf
             "the backward DFT from a half spectrum to %d real points, of each row of a batch"
             radix)
-       [ Printf.sprintf
-           "Each of `count` rows is one whole real transform. The bins 0..%d of row k are \
-            zin[2*(k*Ls + p)], and its %d real values go to zout[k*OLs + j], j = 0..%d. The \
-            arithmetic is real throughout, and the imaginary parts of the bins 0 and %d are \
-            never read. Not normalized: forward and then backward gives %d times the input. A \
-            lane is a row. In place is legal, with zout = zin and OLs = 2*Ls."
-           h
-           radix
-           (radix - 1)
-           h
-           radix
+       [ (if radix mod 2 = 0
+          then
+            Printf.sprintf
+              "Each of `count` rows is one whole real transform. The bins 0..%d of row k are \
+               zin[2*(k*Ls + p)], and its %d real values go to zout[k*OLs + j], j = 0..%d. The \
+               arithmetic is real throughout, and the imaginary parts of the bins 0 and %d are \
+               never read. Not normalized: forward and then backward gives %d times the input. A \
+               lane is a row. In place is legal, with zout = zin and OLs = 2*Ls."
+              h
+              radix
+              (radix - 1)
+              h
+              radix
+          else
+            Printf.sprintf
+              "Each of `count` rows is one whole real transform. The bins 0..%d of row k are \
+               zin[2*(k*Ls + p)], and its %d real values go to zout[k*OLs + j], j = 0..%d. The \
+               arithmetic is real throughout, and the imaginary part of the bin 0 is never read. \
+               Not normalized: forward and then backward gives %d times the input. A lane is a \
+               row. In place is legal, with zout = zin and OLs = 2*Ls."
+              h
+              radix
+              (radix - 1)
+              radix)
        ; "No twiddle table: tw_re, tw_im, Gs and OGs are not used."
        ; Printf.sprintf
            "Any count of at least 1. The main loop takes %d rows for each iteration%s; the rows \

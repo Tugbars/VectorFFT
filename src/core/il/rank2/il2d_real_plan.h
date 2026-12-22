@@ -13,7 +13,8 @@
  * The candidates of the row pass:
  * @verbatim
  *   lm     the rows kernel: the real transform of N2 points of every row, a lane to a row,
- *          the whole pass in one call; and its backward form for C2R. An even N2 up to 32
+ *          the whole pass in one call; and its backward form for C2R. An N2 of 4 to 16,
+ *          odd or even, and 32
  *   zrm    the one-kernel real transform, for each row      (il/real/zrm.h)
  *   zrp    the real pair, for each row                      (il/real/zrp.h)
  *   zr2c   the real transform on a complex child of half
@@ -1107,10 +1108,10 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
          * vfft_policy_il2d_rows_even_door and vfft_policy_il2d_rows_odd_door
          * (il/planning/policy_il.h); the range of the one-kernel real transform is its own.
          *
-         * The rows kernel is a candidate of every race, in either placement: in place, R2C runs
-         * it on the one plane, each row onto its own row; C2R runs it from the half-spectrum
-         * plane into the real plane. */
-        if (N1 >= 2 && vfft_policy_il2d_rows_even_door(N2) && (c2r ? vfft_il2d_rows_bwd_fn(N2) : vfft_il2d_rows_fn(N2)))
+         * The rows kernel is a candidate of every race at a length that has one, odd or even,
+         * in either placement: in place, R2C runs it on the one plane, each row onto its own
+         * row; C2R runs it from the half-spectrum plane into the real plane. */
+        if (N1 >= 2 && (c2r ? vfft_il2d_rows_bwd_fn(N2) : vfft_il2d_rows_fn(N2)))
             ROWX_ARM(c2r ? vfft_il2d_rows_bwd_fn(N2) : vfft_il2d_rows_fn(N2), NULL);
         /* An odd N2: the real engines of odd lengths, in the place of the rows. They are the
          * one-kernel real transform (below, for N2 up to 64), and the real flat chain and the

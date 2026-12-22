@@ -111,6 +111,14 @@ version can change how a function behaves, so compile your program again with ea
     that pass or a copy of each plane.
   - A request for several threads on a volume small enough to run on one thread now gets the
     plan of one thread. Before, such a volume missed the choices made for one thread.
+- Real transforms (R2C, C2R) of rank 2 to 7 whose last extent is 5, 7, 9, 11, 13, 14 or 15,
+  such as 64 x 9, 16 x 16 x 14 or 15 x 15 x 15, out of place and in place. Their rows now run
+  several at a time, one row in each lane of a vector, as rows of 4, 6, 8, 10, 12, 16 and 32
+  points did already; before, each such row was transformed alone. With the estimate: on one
+  thread, and on several threads where a plane of the transform fits half of the CPU's L1
+  data cache (with 48 KB of it: such as 64 x 15, or the planes of 15 x 15 x 15). The
+  measuring planner times this form too; a transform whose choice is already in the wisdom
+  keeps that choice.
 
 ## 0.95.0 beta (2026-12-16)
 

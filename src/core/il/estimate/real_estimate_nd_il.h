@@ -81,15 +81,12 @@ typedef struct est_plan2dr_s
 #define EST_REAL_RXW_BINS 8
 
 /*! Tells whether the estimate takes the rows kernel at N2: the lengths of its kernels, 4 to
- *  32, with both instruction sets. Where it exists it is much faster than the plain row
- *  pass, at 8 lanes as at 4. */
+ *  16 and 32, odd and even, with both instruction sets. The kernel takes one row in each
+ *  lane of a vector, where every other row pass transforms a row alone; where it exists
+ *  it is much faster than they are, at 8 lanes as at 4. */
 static inline int est__rows_lm_ok(int N2)
 {
-    static const int n[7] = { 4, 6, 8, 10, 12, 16, 32 };
-    for (int i = 0; i < 7; i++)
-        if (n[i] == N2)
-            return 1;
-    return 0;
+    return (N2 >= 4 && N2 <= 16) || N2 == 32;
 }
 
 /*! Writes a 1D real recipe as the token of the row pass (_il2d_rowx_name in
@@ -404,42 +401,47 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
         }
     }
     p->rx[0] = p->rxs[0] = p->cx[0] = p->cxs[0] = 0;
-    //! zrm_rows: at an odd N2, the rows on the one-kernel real transform, and no real axis.
-    int zrm_rows = 0;
+    /*! krows: at an odd N2, the rows on a kernel (the rows kernel, or the one-kernel real
+     *  transform), and no real axis. */
+    int krows = 0;
     /* The row pass, for both directions at every N2. C2R at an odd N2 uses the row plan of the
      * create (_il2d_real_rowplan_c2r in il/rank2/fft2d_create_il.h). */
     {
-        /* The rows kernel on one thread, in either placement: it is much faster than the plain
-         * row pass. At T > 1 too where the plane is within half of the L1 cache, and then on
-         * one thread (rxw = 1; see the note at rxw, below). Else at T > 1 the plain row pass:
-         * the rows kernel split over the threads is several times slower on small planes. */
-        snprintf(p->rx, sizeof p->rx, "%s",
-                 ((p->T == 1 || bytes <= m->l1d / 2) && est__rows_lm_ok(N2)) ? "lm" : "door");
+        /* The rows kernel on one thread, in either placement, at an odd N2 as at an even one:
+         * it is much faster than the plain row pass. At T > 1 too where the plane is within
+         * half of the L1 cache, and then on one thread (rxw = 1; see the note at rxw, below).
+         * Else at T > 1 the plain row pass: the rows kernel split over the threads is
+         * several times slower on small planes. */
+        const int lm = (p->T == 1 || bytes <= m->l1d / 2) && est__rows_lm_ok(N2);
+        snprintf(p->rx, sizeof p->rx, "%s", lm ? "lm" : "door");
         snprintf(p->rxs, sizeof p->rxs, "any");
         {
             char w2[160];
             p->has_rxe = N2 >= 4 && !est_real(m, N2, c2r, 0, 1, &p->rxe, w2, sizeof w2);
         }
-        /* At an odd N2, the engine of an odd length of the 1D real estimate (the real flat
-         * chain or the real Bluestein) as the row pass, in both directions. It is faster than
-         * the plain row pass, whose complex rows run on one thread, and it is what the races
-         * choose. The one-kernel transform is not taken here: see below. */
-        if ((N2 & 1) && p->has_rxe && (!strcmp(p->rxe.eng, "zrf") || !strcmp(p->rxe.eng, "zrb")))
+        /* At an odd N2 without the rows kernel, the engine of an odd length of the 1D real
+         * estimate (the real flat chain or the real Bluestein) as the row pass, in both
+         * directions. It is faster than the plain row pass, whose complex rows run on one
+         * thread, and it is what the races choose. The one-kernel transform is not taken
+         * here: see below. */
+        if (!lm && (N2 & 1) && p->has_rxe && (!strcmp(p->rxe.eng, "zrf") || !strcmp(p->rxe.eng, "zrb")))
         {
             char tk[96];
             if (est__rx_token(&p->rxe, tk, sizeof tk))
                 snprintf(p->rx, sizeof p->rx, "%s", tk);
         }
-        /* An odd N2 that the 1D real estimate gives to the one-kernel real transform: the rows
-         * run on it, on one thread up to N2 = 19 (out of place, an odd prime from 13 keeps
-         * the real axis on N1, below), and at T > 1 at every such N2. On one thread the
-         * kernel is faster than the plain row pass up to 19, equal up to 31, and slower
-         * above; out of place it is faster than the real axis up to 11, and slower from 17.
+        /* An odd N2 without the rows kernel that the 1D real estimate gives to the one-kernel
+         * real transform: the rows run on it, on one thread up to N2 = 19 (out of place, an
+         * odd prime from 13 keeps the real axis on N1, below), and at T > 1 at every such
+         * N2. On one thread the rows kernel has taken the lengths 5 to 15, so 3, 17 and 19
+         * come here. On one thread the one-kernel transform is faster than the plain row
+         * pass up to 19, equal up to 31, and slower above; out of place it is faster than
+         * the real axis up to 11, and slower from 17.
          * On threads the plain rows of an odd N2 never thread (il/rank2/il2d_tier.h), while
          * the kernel's rows run on one thread where the plane is small (rxw, below: the plan
          * of one thread, through the executor of a plan that never forks) and threaded above
          * it. C2R takes the same rule, with the backward kernel; it has no real axis. */
-        if (N2 & 1)
+        if (!lm && (N2 & 1))
         {
             est_real_recipe_t z;
             char w2[160];
@@ -449,9 +451,14 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
             if (named && (p->T > 1 || (N2 <= 19 && !keep_rax)))
             {
                 snprintf(p->rx, sizeof p->rx, "zrm");
-                zrm_rows = 1;
+                krows = 1;
             }
         }
+        /* An odd N2 on the rows kernel. It stands where the one-kernel transform stood, and
+         * no real axis is taken beside it: at 13, the one odd prime with both, the rows
+         * kernel is much faster than the real axis on N1. */
+        if (lm && (N2 & 1))
+            krows = 1;
         if (!c2r && !ip && p->T > 1 && N2 == 64 && N1 >= 4LL * N2)
             /* R2C at T > 1 over rows of 64 on a tall plane: the rows by the real pair 4.16 in
              * form A, which the races choose there, and which is faster. Over rows of 32 and
@@ -507,8 +514,8 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
             int q = 3, prime = N2 > 2;
             for (; prime && (long long)q * q <= N2; q += 2)
                 if (N2 % q == 0) prime = 0;
-            //! Rows that run on the one-kernel transform take the place of the real axis.
-            if (prime) { p->raxis = zrm_rows ? 0 : 1; p->tf = 0; }
+            //! Rows that run on a kernel take the place of the real axis.
+            if (prime) { p->raxis = krows ? 0 : 1; p->tf = 0; }
         }
         else p->cxp = 3; //! the work plane of C2R at the pitch hp1 + 3
     }

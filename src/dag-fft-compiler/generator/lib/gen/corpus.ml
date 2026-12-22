@@ -2428,6 +2428,20 @@ let zil_pure_cells : (string * string list) list =
     , [ "16"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix32_z_r2zr_avx2.c"
     , [ "32"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix5_z_r2zr_avx2.c"
+    , [ "5"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix7_z_r2zr_avx2.c"
+    , [ "7"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix9_z_r2zr_avx2.c"
+    , [ "9"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix11_z_r2zr_avx2.c"
+    , [ "11"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix13_z_r2zr_avx2.c"
+    , [ "13"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix14_z_r2zr_avx2.c"
+    , [ "14"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix15_z_r2zr_avx2.c"
+    , [ "15"; "--cil-r2zr"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   (* its backward (2026-10-05): the CCE bins of every row -> its real samples, the 2D real c2r row pass *)
   ; ( "radix4_z_r2zr_bwd_avx2.c"
     , [ "4"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
@@ -2443,6 +2457,20 @@ let zil_pure_cells : (string * string list) list =
     , [ "16"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix32_z_r2zr_bwd_avx2.c"
     , [ "32"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix5_z_r2zr_bwd_avx2.c"
+    , [ "5"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix7_z_r2zr_bwd_avx2.c"
+    , [ "7"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix9_z_r2zr_bwd_avx2.c"
+    , [ "9"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix11_z_r2zr_bwd_avx2.c"
+    , [ "11"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix13_z_r2zr_bwd_avx2.c"
+    , [ "13"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix14_z_r2zr_bwd_avx2.c"
+    , [ "14"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+  ; ( "radix15_z_r2zr_bwd_avx2.c"
+    , [ "15"; "--cil-r2zr"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix3_z_r1c_avx2.c"
     , [ "3"; "--cil-r1c"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix3_z_r1c_bwd_avx2.c"
