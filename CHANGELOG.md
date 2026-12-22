@@ -99,6 +99,18 @@ version can change how a function behaves, so compile your program again with ea
   32 transforms of 1,024 points on 7 threads. They now run on as many threads as get 8
   transforms each: 2 threads for 16 transforms, 3 for 24. Most of them ran on one thread before;
   those larger than the CPU's L2 cache ran on all the threads in a slower form.
+- With the estimate: 3D real transforms (R2C, C2R), and the real transforms of rank 4 to 7 and
+  the batches that run through them.
+  - On several threads, where the first extent runs as one step, such as 4 or 8 (8 x 128 x 128):
+    the first axis now runs in place. Before, each thread copied its columns into a work buffer
+    and back, which only a first extent of two steps or more needs.
+  - C2R on one thread can write the rows of the middle extent straight to their place, where
+    the other form puts them in order with a pass of its own. Out of place this is now taken
+    where the middle extent runs in two steps or more, such as 24, 48 or 128, and the last
+    extent is above 2. In place it was taken on every volume; it is now taken where it saves
+    that pass or a copy of each plane.
+  - A request for several threads on a volume small enough to run on one thread now gets the
+    plan of one thread. Before, such a volume missed the choices made for one thread.
 
 ## 0.95.0 beta (2026-12-16)
 

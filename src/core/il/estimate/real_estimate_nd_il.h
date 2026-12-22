@@ -898,8 +898,10 @@ typedef struct est_plan3dr_s
  *  Axis 0 and axis 1 are planned by est_col_plan, as for a complex plan; the structure is
  *  the child, in place; at T > 1 the bound is that of est_mt_3d (serial while the volume
  *  times min(N1, N2 N3, T) fits 32 KiB for each thread), with the partition by planes on
- *  the child, and strips where axis 0 is a plain chain. The rules that differ stand inside,
- *  each at its choice. Returns 0, or -1 with the reason. Pure. */
+ *  the child, and strips where axis 0 is a plain chain of two stages or more. A request that
+ *  the bound keeps serial takes the plan of one thread: every rule of one thread asks
+ *  whether the plan threads (`threads`), not how many threads the request names. The rules
+ *  that differ stand inside, each at its choice. Returns 0, or -1 with the reason. Pure. */
 static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N3, int c2r, int ip, int T,
                                    est_plan3dr_t *p, char *why, size_t whylen)
 {
@@ -922,19 +924,19 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
      * axis 0 of a real plan (_il2d_tpc_admits in il/rank2/il2d_tier.h), and the volume runs it
      * in place, serial or threaded by lanes (il/rank3/fftnd_real_il.h). */
     if (!est__col_turned(m, &p->col, w0, threads ? T : 1))
-        p->col.tpc = p->col.blu > 0 ? est__real_tpc(N1, w0, p->T) : -1;
+        p->col.tpc = p->col.blu > 0 ? est__real_tpc(N1, w0, threads ? T : 1) : -1;
     est__rd_window(m, &p->col, threads ? T : 1);
     if (p->col.tpc == 1 &&
         est__child_1d(m, N1, VFFT_PLACEMENT_IN, &p->tpcp, "the turned prime pass", why, whylen))
         return -1;
     p->col.wl = 0;
-    /* The chain of axis 0, by the sets of the L1 cache (one thread). The formula of the
+    /* The chain of axis 0, by the sets of the L1 cache (a serial plan). The formula of the
      * scrambled pass gives one chain on narrow rows, and another on wide ones (est__narrow).
      * A chain with a stage that fills a set (est__chain_crowds) takes the chain of the wide
      * rows, where that fills none: 4.8.8 and not 16.16 at 256, which is much faster there.
      * On wide rows, C2R takes the chain of the narrow rows where it fills no set, at 128
      * and at 256; R2C at 256 only, because at 128 the gain is mixed. */
-    if (p->T == 1 && p->col.blu <= 0 && p->col.rd_n == 0 && p->col.nst >= 2)
+    if (!threads && p->col.blu <= 0 && p->col.rd_n == 0 && p->col.nst >= 2)
     {
         int Rn[8], Rw[8], k = 0;
         //! wn: the widest narrow row. kn and kw: the chains of a narrow and of a wide row.
@@ -986,18 +988,13 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
             p->nf = 2;
             p->nsw = vfft_policy_ilndr_strip_w(N1, (size_t)w0);
         }
-        if (c2r && ip && p->T == 1 && p->payonce && p->nf == 1)
-            /* C2R in place, on one thread: the pay-once structure (s = 2), which the races
-             * choose on every such volume, and which is faster. Out of place the gain is
-             * mixed, and for R2C in place it is slower, so the child structure stays there. */
-            p->s = 2;
         /* Axis 0 as one stage. Where the scrambled pass of a complex plan splits 16, 32 and 64,
          * the real volume runs one stage, unless its N1 elements, 16 N2 (N3/2 + 1) bytes
          * apart, fill a set of the L1 cache. They fall into 4096 / gcd(stride, 4096) of the
          * sets, and a set holds L1d / 4096 lines; so one stage is taken while
          * N1 gcd(stride, 4096) <= L1d. Where no set is filled, one stage is faster; where one
          * is, it is slower, and the races split the chain. */
-        if (p->T == 1 && p->nf == 1 && (N1 == 16 || N1 == 32 || N1 == 64) && p->col.nst > 1 && p->col.rd_n == 0)
+        if (!threads && p->nf == 1 && (N1 == 16 || N1 == 32 || N1 == 64) && p->col.nst > 1 && p->col.rd_n == 0)
         {
             const long long st = 16 * w0, low = st & -st;
             if ((long long)N1 * (low < 4096 ? low : 4096) <= (long long)m->l1d)
@@ -1006,6 +1003,46 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
                 p->col.nst = 1;
                 est__col_forms(p->col.R, 1, p->col.forms, sizeof p->col.forms);
             }
+        }
+        /* The plane child, as the child structure calls it: the 2D plan of (N2, N3) in the
+         * placement of the volume (il/rank3/fftnd_real_il.h). The structure of C2R, below,
+         * reads its column pass and its row pass. */
+        if (est_plan_2d_real(m, N2, N3, c2r, ip, 1, &p->plane, why, whylen))
+            return -1;
+        /* The structure of C2R where the plan runs serial: the child, or pay-once (s = 2).
+         *
+         * Pay-once runs the plain chain of axis 1 in scrambled order and writes each row
+         * straight to its natural place. So it saves what the column pass of the child pays
+         * for natural order, which is something only where that pass has two stages or
+         * more: one stage is in natural order by itself. Against it stands the rows kernel.
+         * With it, the child writes all the rows of a plane in one call; pay-once in one
+         * call for each group of its last stage, the group that holds row 0 in two.
+         *
+         * Rows of two points take no part in that saving. Without the rows kernel, pay-once
+         * calls the row plan once for each row (_ilndr_rows_bwd_payonce), which costs more
+         * than such a row, while the child runs the rows of a plane as one batch. So the
+         * order of axis 1 counts as a gain only on longer rows.
+         *
+         * Out of place the first decides: pay-once where the column pass of the plane has
+         * two stages or more, and the child at one stage, where pay-once has nothing to save.
+         *
+         * In place pay-once has a second gain. Where axis 0 leaves the planes permuted (the
+         * form in place of a chain of two stages or more), they go along the cycles of the
+         * permutation. There the child copies one plane for each cycle and runs its
+         * in-place plan from one plane into another; pay-once reads the position that holds
+         * the plane and writes the rows where they belong. Without the rows kernel either
+         * gain is enough. With it, pay-once needs both, to pay for the calls of the kernel
+         * that it splits.
+         *
+         * R2C keeps the child: pay-once is slower for it in place, and its gain out of place
+         * is mixed. */
+        if (c2r && !threads && p->payonce && p->nf == 1)
+        {
+            const int reorders = p->plane.col.blu <= 0 && p->plane.col.nst >= 2 && N3 > 2;
+            const int kernel = !strcmp(p->plane.rx, "lm");
+            const int walks = ip && p->col.nst >= 2;
+            if (!ip ? reorders : kernel ? (reorders && walks) : (reorders || walks))
+                p->s = 2;
         }
         p->cmt = 0;
         p->cmts = p->s;
@@ -1020,9 +1057,12 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
             const int twin = !c2r && p->col.blu <= 0 && p->col.nst >= 2;
             p->cmt = 2;
             p->cmts = 1;
-            /* Strips on a plain axis 0. An axis 0 that is one Rader stage stays in place: it is
-             * faster so, as on one thread. */
-            p->cmtf = (plain && !(p->col.rd_n > 0 && p->col.nst == 1)) ? 2 : 1;
+            /* Strips on a plain axis 0 of two stages or more: they put its rows in natural
+             * order. A chain of one stage, a kernel or a Rader stage, is in natural order by
+             * itself and runs in place: strips would only copy its columns into the scratch
+             * and back. The complex plan has none there either (est__sw_pool_p in
+             * il/estimate/estimate_nd_il.h). */
+            p->cmtf = (plain && p->col.nst >= 2) ? 2 : 1;
             /* Axis 0 as one stage at T: 16, 32 or 64 in one stage, in place (cmtf = 1), where
              * the strips have nothing to reorder. It is what the races choose on threads, and
              * it is faster. There is no test of the sets here, unlike on one thread: the
@@ -1048,14 +1088,14 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
                 p->cmt = 0, p->cmts = p->s, p->cmtf = p->nf;
         }
     }
-    /* The plane child, in the placement of its calls (il/rank3/fftnd_real_il.h): in place, the
-     * 2D plan in place. But the pay-once structure of C2R, when it runs alone, calls only
-     * the row pass of the child, out of place: from the plane of axis 1 into the volume. */
-    {
-        const int payonce_only = c2r && ip && p->s == 2 && (p->T == 1 || p->cmt == 0 || (p->cmt == 2 && p->cmts == 2));
-        if (est_plan_2d_real(m, N2, N3, c2r, ip && !payonce_only, 1, &p->plane, why, whylen))
-            return -1;
-    }
+    /* The plane child was planned above in the placement of the volume: in place, the 2D plan
+     * in place. But the pay-once structure of C2R in place, when it runs alone (the plan is
+     * serial, or its threaded structure is pay-once too), calls only the row pass of the
+     * child, out of place: from the plane of axis 1 into the volume
+     * (il/rank3/fftnd_real_il.h). The plane is planned again in that placement. */
+    if (c2r && ip && p->s == 2 && (p->cmt == 0 || (p->cmt == 2 && p->cmts == 2)) &&
+        est_plan_2d_real(m, N2, N3, c2r, 0, 1, &p->plane, why, whylen))
+        return -1;
     return 0;
 }
 
