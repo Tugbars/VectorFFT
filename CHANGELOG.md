@@ -108,9 +108,20 @@ version can change how a function behaves, so compile your program again with ea
     the other form puts them in order with a pass of its own. Out of place this is now taken
     where the middle extent runs in two steps or more, such as 24, 48 or 128, and the last
     extent is above 2. In place it was taken on every volume; it is now taken where it saves
-    that pass or a copy of each plane.
+    that pass or a copy of each plane. Where the rows of the last extent run several at a time
+    (a last extent of 4 to 16, or a composite one from 18 to 32), it is taken only where a
+    plane of the spectrum, the middle extent times half the last, is larger than a quarter of
+    the CPU's L1 data cache; on a smaller plane the other form is the faster one. With 48 KB of
+    it: with 128 x 16 as the last two extents, and not with 128 x 8 or 48 x 16.
   - A request for several threads on a volume small enough to run on one thread now gets the
     plan of one thread. Before, such a volume missed the choices made for one thread.
+- With the estimate, on several threads: small complex transforms (C2C) of rank 3 to 7, and
+  small 3D real transforms (R2C, C2R) whose last extent is 4 to 16 or a composite number from
+  18 to 32, with the real transforms of rank 4 to 7 that run through them. They now stay on one
+  thread until the share of the transform that the other threads take is larger than the
+  CPU's L1 data cache. With 48 KB of it, a complex transform threads above 6,144 points on 2
+  threads, above 4,096 on 4 and above about 3,500 on 8; before, it threaded above 2,048
+  points, where the threads cost more time than they saved.
 - Real transforms (R2C, C2R) of rank 2 to 7 whose last extent is 5, 7, 9, 11, 13, 14 or 15,
   or a composite number from 18 to 30 (18, 20, 21, 22, 24, 25, 26, 27, 28 or 30), such as
   64 x 9, 15 x 15 x 15, 64 x 24 or 20 x 20 x 20, out of place and in place. Their rows now run

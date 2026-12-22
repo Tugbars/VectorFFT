@@ -906,18 +906,18 @@ typedef struct est_plan3dr_s
 
 /*! The recipe of one real volume of rank 3, from the machine, the volume and the request.
  *  Axis 0 and axis 1 are planned by est_col_plan, as for a complex plan; the structure is
- *  the child, in place; at T > 1 the bound is that of est_mt_3d (serial while the volume
- *  times min(N1, N2 N3, T) fits 32 KiB for each thread), with the partition by planes on
- *  the child, and strips where axis 0 is a plain chain of two stages or more. A request that
- *  the bound keeps serial takes the plan of one thread: every rule of one thread asks
- *  whether the plan threads (`threads`), not how many threads the request names. The rules
- *  that differ stand inside, each at its choice. Returns 0, or -1 with the reason. Pure. */
+ *  the child, in place; at T > 1 the bound is that of est_mt_3d (est__threads_rankn; its
+ *  bound of the L1 cache only where the rows run on the rows kernel), with the partition by
+ *  planes on the child, and strips where axis 0 is a plain chain of two stages or more. A
+ *  request that the bound keeps serial takes the plan of one thread: every rule of one
+ *  thread asks whether the plan threads (`threads`), not how many threads the request
+ *  names. The rules that differ stand inside, each at its choice. Returns 0, or -1 with the
+ *  reason. Pure. */
 static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N3, int c2r, int ip, int T,
                                    est_plan3dr_t *p, char *why, size_t whylen)
 {
     const long long hpn = N3 / 2 + 1, w0 = (long long)N2 * hpn;
     const double cube = 16.0 * N1 * (double)w0;
-    const int threads = est__threads_rankn(16LL * N1 * w0, N1, (long long)N2 * N3, T);
     char dummy[1];
     if (!why || !whylen) { why = dummy; whylen = sizeof dummy; }
     why[0] = 0;
@@ -927,6 +927,8 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
     if (N1 < 2 || N2 < 2 || N3 < 2)
         return est_refuse(why, whylen, "a %dx%dx%d volume: every axis at least 2", N1, N2, N3);
     p->N1 = N1; p->N2 = N2; p->N3 = N3; p->T = T > 1 ? T : 1; p->c2r = c2r; p->ip = ip;
+    //! Whether the plan threads: the rows of the plane child are those of N3, on one thread.
+    const int threads = est__threads_rankn(m, 16LL * N1 * w0, N1, (long long)N2 * N3, T, !est__rows_lm_ok(N3));
     if (est_col_plan(m, N1, w0, 0, &p->col, why, whylen))
         return -1;
     /* The turned prime pass on axis 0, with its 1D plan of N1: in the place of a Rader stage by
@@ -1033,8 +1035,17 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
          * than such a row, while the child runs the rows of a plane as one batch. So the
          * order of axis 1 counts as a gain only on longer rows.
          *
+         * With the rows kernel the size of a plane decides too. The child then moves a plane
+         * three times: its column kernel takes the spectrum plane into a work plane, and the
+         * rows kernel takes that one into the real plane. Pay-once moves it twice: the
+         * columns in place, and the rows to their place. Three planes and the tables stay
+         * in the L1 cache while a plane is within a quarter of it; there the third costs
+         * little, and the child is faster by its single call of the rows kernel. On a larger
+         * plane (big) the third plane leaves the L1 cache, and pay-once is faster.
+         *
          * Out of place the first decides: pay-once where the column pass of the plane has
-         * two stages or more, and the child at one stage, where pay-once has nothing to save.
+         * two stages or more, and with the rows kernel only on a big plane; the child at
+         * one stage, where pay-once has nothing to save.
          *
          * In place pay-once has a second gain. Where axis 0 leaves the planes permuted (the
          * form in place of a chain of two stages or more), they go along the cycles of the
@@ -1042,7 +1053,9 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
          * in-place plan from one plane into another; pay-once reads the position that holds
          * the plane and writes the rows where they belong. Without the rows kernel either
          * gain is enough. With it, pay-once needs both, to pay for the calls of the kernel
-         * that it splits.
+         * that it splits, and a big plane: along the cycles the child is on three planes
+         * again. Where the planes are not permuted the child runs on two planes, as
+         * pay-once does, and neither is the faster throughout; the child is kept.
          *
          * R2C keeps the child: pay-once is slower for it in place, and its gain out of place
          * is mixed. */
@@ -1051,7 +1064,8 @@ static inline int est_plan_3d_real(const est_machine_t *m, int N1, int N2, int N
             const int reorders = p->plane.col.blu <= 0 && p->plane.col.nst >= 2 && N3 > 2;
             const int kernel = !strcmp(p->plane.rx, "lm");
             const int walks = ip && p->col.nst >= 2;
-            if (!ip ? reorders : kernel ? (reorders && walks) : (reorders || walks))
+            const int big = 16 * w0 > (long long)m->l1d / 4;
+            if (!ip ? (reorders && (!kernel || big)) : kernel ? (reorders && walks && big) : (reorders || walks))
                 p->s = 2;
         }
         p->cmt = 0;

@@ -414,8 +414,10 @@ typedef struct est_plan3d_s
  * its plane plan unchanged, threaded with the partition of the create.
  *
  *   serial      while the volume, 16 N1 N2 N3 bytes, times the workers that can take part,
- *               min(N1, N2 N3, T), fits EST_ND_MT3_SERIAL_KB x T. The bound grows where
- *               fewer than T workers take part
+ *               w = min(N1, N2 N3, T), fits EST_ND_MT3_SERIAL_KB x T (the bound grows where
+ *               fewer than T workers take part); and while the part of the volume that the
+ *               team takes off the calling thread, (w - 1) / w of it, fits the L1 cache
+ *               (est__threads_rankn)
  *   by planes   otherwise: the first axis in column strips on min(N2 N3, T) workers, and
  *               then the planes on min(N1, T) workers (the create never races the
  *               partition by bands, il/rank3/fftnd_il.h), with the full team and the
@@ -2215,17 +2217,33 @@ static inline int est_plan_3d(const est_machine_t *m, int N1, int N2, int N3, es
 //! Defined below.
 static inline void est__mt_rankn(const est_machine_t *m, int T, int N1, long long cols, int pow2, int nf, est_col_t *col,
                                  int *cmt, int *cmtf, int *mtnsw);
-/*! Tells whether a plan of rank 3 to 7 runs threaded at T: not while its bytes, times the
- *  workers that can take part, fit EST_ND_MT3_SERIAL_KB x T. N1 is the first extent; block, the
- *  product of the others. */
-static inline int est__threads_rankn(long long bytes, int N1, long long block, int T)
+/*! Tells whether a plan of rank 3 to 7 runs threaded at T. N1 is the first extent; block, the
+ *  product of the others; w = min(N1, block, T), the workers that can take part.
+ *
+ *  Serial while its bytes times w fit EST_ND_MT3_SERIAL_KB x T: the bound grows where fewer
+ *  than T workers take part.
+ *
+ *  Serial too while (w - 1) / w of its bytes fit the L1 cache. That is the part a team takes
+ *  off the calling thread, and the team pays only where the time of that part exceeds its
+ *  wake and its join: a few microseconds, whatever the volume. A complex plan takes about
+ *  that long for the bytes of the L1 cache, and so does a real volume whose rows run on the
+ *  rows kernel. Without this bound two workers split a volume of 33 KiB, and are slower
+ *  than one.
+ *
+ *  A real volume whose rows have no kernel (slowrows) takes from 1.1 to 4.7 times longer for
+ *  each byte, by the length of its rows, and no bound in bytes holds across those lengths.
+ *  It threads by the first bound alone, which is right for more of them than the second. */
+static inline int est__threads_rankn(const est_machine_t *m, long long bytes, int N1, long long block, int T,
+                                     int slowrows)
 {
     long long w = T;
     if (N1 < w)
         w = N1;
     if (block < w)
         w = block;
-    return T > 1 && bytes * w > (long long)EST_ND_MT3_SERIAL_KB * 1024 * T;
+    if (T < 2 || bytes * w <= (long long)EST_ND_MT3_SERIAL_KB * 1024 * T)
+        return 0;
+    return slowrows || bytes * (w - 1) > (long long)m->l1d * w;
 }
 /*! The turned prime pass on the first axis of a plan of rank 3 to 7 that threads at T, where
  *  est__prime_turned takes it there (est__col_turned). The pass is in natural order by itself, so
@@ -2235,7 +2253,7 @@ static inline void est__axis0_turned(const est_machine_t *m, int T, long long co
                                      int *nf, int *nsw, int *cmtf)
 {
     char why[400];
-    if (!est__threads_rankn(16LL * col->N * cols, col->N, cols, T) || !est__col_turned(m, col, cols, T))
+    if (!est__threads_rankn(m, 16LL * col->N * cols, col->N, cols, T, 0) || !est__col_turned(m, col, cols, T))
         return;
     (void)est__child_1d(m, col->N, VFFT_PLACEMENT_IN, tpcp, "the turned prime pass", why, sizeof why);
     *nf = *cmtf = 1;
@@ -2275,7 +2293,7 @@ static inline void est__mt_rankn(const est_machine_t *m, int T, int N1, long lon
                                  int *cmt, int *cmtf, int *mtnsw)
 {
     int sp[8], n, i;
-    if (!est__threads_rankn(16LL * N1 * cols, N1, cols, T))
+    if (!est__threads_rankn(m, 16LL * N1 * cols, N1, cols, T, 0))
         return;
     *cmt = 2;
     est__rd_window(m, col, T);
