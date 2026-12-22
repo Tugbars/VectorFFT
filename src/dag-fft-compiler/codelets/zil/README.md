@@ -26,7 +26,7 @@ token selects it, and what in it is unused.
 | [`avx2/real/mono/`](avx2/real/mono/) | 66 | `rn1`, `rn1b48`, `rn1b444` | the real mono (`il/real/zrm.h`): the whole real transform of N = 3..64 in one kernel, blocked at 32 (4x8) and 64 (4x4x4) since 2026-10-06: `eng=zrm` |
 | [`avx2/real/flat/`](avx2/real/flat/) | 38 | `r1c` | the real flat DIT's leaf (`il/real/zrf.h`): odd-N r2c/c2r on the `flat/` stages, real legs in, digit runs out: `eng=zrf` |
 | [`avx2/real/flat/herm/`](avx2/real/flat/herm/) | 38 | `t2csgh`, `t2csght` | the real flat DIT's last stage: the `t2csgn` group-loop tail storing the half spectrum (legs mirrored and conjugated as their bins demand), and its transposed backward reading it |
-| [`avx2/real/rows/`](avx2/real/rows/) | 24 | `r2zr`, `r2zrb` | the real rows: the real N-point DFT of every row of a row-major plane, four rows per vector (N = 4..16 in one piece; the composite N from 18 to 32 in two passes; forward); a row engine of the 2D real tier's row race (`il/rank2/`), banked on the 2D real row |
+| [`avx2/real/rows/`](avx2/real/rows/) | 26 | `r2zr`, `r2zrb` | the real rows: the real N-point DFT of every row of a row-major plane, four rows per vector (N = 4..16 in one piece; the composite N from 18 to 32, and 36 and 40, in two passes; forward); a row engine of the 2D real tier's row race (`il/rank2/`), banked on the 2D real row |
 
 963 files (the real family, `real/`, is one folder per engine since 2026-09-30). Two layouts and two emitters: every folder but `ztt/` and
 `flat/odd_mid/` is **pure IL** (packed complex through all the arithmetic,

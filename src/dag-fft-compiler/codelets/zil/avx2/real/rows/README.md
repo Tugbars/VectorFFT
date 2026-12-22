@@ -1,9 +1,10 @@
 # real/rows/ — the real rows kinds `r2zr` and `r2zrb`: the row pass of a real plane
 
-48 files. `radixN_z_r2zr_avx2.c` and `radixN_z_r2zr_bwd_avx2.c` at the
+52 files. `radixN_z_r2zr_avx2.c` and `radixN_z_r2zr_bwd_avx2.c` at the
 radices 4 to 16, odd and even: the kernel in one piece.
 `radixN_z_r2zrb_avx2.c` and `radixN_z_r2zrb_bwd_avx2.c` at the composite
-radices from 18 to 32: the same kernel in two passes (below). The forward: one call is the real
+radices from 18 to 32, and at 36 and 40: the same kernel in two passes
+(below). The forward: one call is the real
 N-point DFT of every ROW of a row-major plane: row k's samples at
 `zin[k*Ls + j]` (`Ls` = the row pitch in doubles), its CCE bins 0..N/2 at
 `zout[2*(k*OLs + p)]` (`OLs` = the row pitch in complex, at least N/2 + 1).
@@ -73,14 +74,22 @@ The split of each length is the fastest of its two-factor forms on a plane
 of 16 and of 64 rows, forward and backward, out of place and in place
 (i9-14900KF, the kernels built as the library builds them):
 
-| N | 18 | 20 | 21 | 22 | 24 | 25 | 26 | 27 | 28 | 30 | 32 |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| m x p | 6 x 3 | 5 x 4 | 7 x 3 | 2 x 11 | 8 x 3 | 5 x 5 | 2 x 13 | 3 x 9 | 4 x 7 | 6 x 5 | 4 x 8 |
+| N | 18 | 20 | 21 | 22 | 24 | 25 | 26 | 27 | 28 | 30 | 32 | 36 | 40 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| m x p | 6 x 3 | 5 x 4 | 7 x 3 | 2 x 11 | 8 x 3 | 5 x 5 | 2 x 13 | 3 x 9 | 4 x 7 | 6 x 5 | 4 x 8 | 12 x 3 | 5 x 8 |
 
 Against the same kernel in one piece the plane is 3 to 12 % faster at 18,
 20, 22, 24, 26, 28 and 32, and 26 to 60 % faster at 21, 25, 27 and 30, where
 a factor is odd and the piece would pay the direct form of an odd length.
 Three passes were slower than two at every length tried (27, 32, 36, 48).
+
+36 and 40 have no kernel in one piece. Against the rows transformed one at
+a time by a 1D real engine, which is what a plane ran before, the plane is
+faster with the kernel in every case timed (16, 64 and 256 rows, forward and
+backward, out of place and in place): by a third at 36 and by a fifth at 40
+on average, most in place and least for the forward out of place on 64 rows
+or more, where 40 is level. At 48 the best form (8 x 6) is slower than the
+1D engine there, by 3 to 9 %, and faster elsewhere; 48 has no kernel.
 
 ## Why it exists
 
@@ -90,8 +99,8 @@ on every lane. Measured on the i9-14900KF (2026-10-01), ns per row over 128
 and 4096 rows: N = 16: 3.7 against 9.1 for the real mono called per row;
 N = 32: 12.0-12.5 against 16.1-16.4 for the real pair. The transposes cost
 1.6-2.1 ns a row inside L1 and nothing once the plane comes from L2. The
-kernels stop at 32: at 36 to 48 points the gain over a row transformed alone
-by a 1D real engine is small, and at 64 the real pair is the faster row
+kernels stop at 40: at 48 points the gain over a row transformed alone by a
+1D real engine is mixed (above), and at 64 the real pair is the faster row
 engine (26 against 44-52).
 
 Run by the 2D real tier's row passes (`src/core/il/rank2/il2d_real_plan.h`):

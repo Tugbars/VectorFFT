@@ -14,7 +14,7 @@
  * @verbatim
  *   lm     the rows kernel: the real transform of N2 points of every row, a lane to a row,
  *          the whole pass in one call; and its backward form for C2R. An N2 of 4 to 16,
- *          and a composite N2 from 18 to 32
+ *          a composite N2 from 18 to 32, and 36 and 40
  *   zrm    the one-kernel real transform, for each row      (il/real/zrm.h)
  *   zrp    the real pair, for each row                      (il/real/zrp.h)
  *   zr2c   the real transform on a complex child of half
@@ -70,7 +70,8 @@
 /*! Returns the rows kernel of N2, from the generated lists of kernels; 0 where the length has
  *  none. Up to 16 points the kernel is in one piece (r2zr). Above, a transform in one piece
  *  holds more values at once than the registers take, and the kernel runs in two passes
- *  (r2zrb): it exists at the lengths with two factors, the composite ones up to 32. */
+ *  (r2zrb): it exists at lengths with two factors, the composite ones up to 32, and 36 and
+ *  40. */
 static inline vfft_il2p_fn vfft_il2d_rows_fn(int R)
 {
     switch (R) {

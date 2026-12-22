@@ -81,13 +81,15 @@ typedef struct est_plan2dr_s
 #define EST_REAL_RXW_BINS 8
 
 /*! Tells whether the estimate takes the rows kernel at N2: the lengths of its kernels, with
- *  both instruction sets. They are 4 to 16, odd and even, in one piece; and the composite
- *  lengths from 18 to 32, in two passes, which a prime cannot be cut into. The kernel takes
- *  one row in each lane of a vector, where every other row pass transforms a row alone;
- *  where it exists it is much faster than they are, at 8 lanes as at 4. */
+ *  both instruction sets. They are 4 to 16, odd and even, in one piece; and in two passes,
+ *  which a prime cannot be cut into, the composite lengths from 18 to 32, and 36 and 40. The
+ *  kernel takes one row in each lane of a vector, where every other row pass transforms a
+ *  row alone. Up to 32 points it is much faster than they are, at 8 lanes as at 4; at 36 and
+ *  40 by a fifth to a third. At 48 the two passes are slower than the plain row pass for R2C
+ *  out of place, so that length has no kernel. */
 static inline int est__rows_lm_ok(int N2)
 {
-    if (N2 >= 4 && N2 <= 16)
+    if ((N2 >= 4 && N2 <= 16) || N2 == 36 || N2 == 40)
         return 1;
     return N2 >= 18 && N2 <= 32 && !vfft_policy_is_prime(N2);
 }

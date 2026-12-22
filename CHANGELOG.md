@@ -123,7 +123,7 @@ version can change how a function behaves, so compile your program again with ea
   threads, above 4,096 on 4 and above about 3,500 on 8; before, it threaded above 2,048
   points, where the threads cost more time than they saved.
 - Real transforms (R2C, C2R) of rank 2 to 7 whose last extent is 5, 7, 9, 11, 13, 14 or 15,
-  or a composite number from 18 to 30 (18, 20, 21, 22, 24, 25, 26, 27, 28 or 30), such as
+  a composite number from 18 to 30 (18, 20, 21, 22, 24, 25, 26, 27, 28 or 30), 36 or 40, such as
   64 x 9, 15 x 15 x 15, 64 x 24 or 20 x 20 x 20, out of place and in place. Their rows now run
   several at a time, one row in each lane of a vector, as rows of 4, 6, 8, 10, 12, 16 and 32
   points did already; before, each such row was transformed alone. Rows of 32 points now

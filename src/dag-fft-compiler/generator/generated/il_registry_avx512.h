@@ -546,7 +546,7 @@ VFFT_IL_DECL(radix16_z_r2zr_bwd_avx512)
 #define VFFT_IL_R2ZR_BWD_RADICES(X) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16)
 #define VFFT_IL_R2ZR_PAIR_RADICES(X) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16)
 
-/* ── r2zrb ── fwd 11 · bwd 11 · pair 11 */
+/* ── r2zrb ── fwd 13 · bwd 13 · pair 13 */
 VFFT_IL_DECL(radix18_z_r2zrb_fwd_avx512)
 VFFT_IL_DECL(radix20_z_r2zrb_fwd_avx512)
 VFFT_IL_DECL(radix21_z_r2zrb_fwd_avx512)
@@ -558,6 +558,8 @@ VFFT_IL_DECL(radix27_z_r2zrb_fwd_avx512)
 VFFT_IL_DECL(radix28_z_r2zrb_fwd_avx512)
 VFFT_IL_DECL(radix30_z_r2zrb_fwd_avx512)
 VFFT_IL_DECL(radix32_z_r2zrb_fwd_avx512)
+VFFT_IL_DECL(radix36_z_r2zrb_fwd_avx512)
+VFFT_IL_DECL(radix40_z_r2zrb_fwd_avx512)
 VFFT_IL_DECL(radix18_z_r2zrb_bwd_avx512)
 VFFT_IL_DECL(radix20_z_r2zrb_bwd_avx512)
 VFFT_IL_DECL(radix21_z_r2zrb_bwd_avx512)
@@ -569,9 +571,11 @@ VFFT_IL_DECL(radix27_z_r2zrb_bwd_avx512)
 VFFT_IL_DECL(radix28_z_r2zrb_bwd_avx512)
 VFFT_IL_DECL(radix30_z_r2zrb_bwd_avx512)
 VFFT_IL_DECL(radix32_z_r2zrb_bwd_avx512)
-#define VFFT_IL_R2ZRB_FWD_RADICES(X) X(18) X(20) X(21) X(22) X(24) X(25) X(26) X(27) X(28) X(30) X(32)
-#define VFFT_IL_R2ZRB_BWD_RADICES(X) X(18) X(20) X(21) X(22) X(24) X(25) X(26) X(27) X(28) X(30) X(32)
-#define VFFT_IL_R2ZRB_PAIR_RADICES(X) X(18) X(20) X(21) X(22) X(24) X(25) X(26) X(27) X(28) X(30) X(32)
+VFFT_IL_DECL(radix36_z_r2zrb_bwd_avx512)
+VFFT_IL_DECL(radix40_z_r2zrb_bwd_avx512)
+#define VFFT_IL_R2ZRB_FWD_RADICES(X) X(18) X(20) X(21) X(22) X(24) X(25) X(26) X(27) X(28) X(30) X(32) X(36) X(40)
+#define VFFT_IL_R2ZRB_BWD_RADICES(X) X(18) X(20) X(21) X(22) X(24) X(25) X(26) X(27) X(28) X(30) X(32) X(36) X(40)
+#define VFFT_IL_R2ZRB_PAIR_RADICES(X) X(18) X(20) X(21) X(22) X(24) X(25) X(26) X(27) X(28) X(30) X(32) X(36) X(40)
 
 /* ── rn1 ── fwd 32 · bwd 32 · pair 32 */
 VFFT_IL_DECL(radix2_z_rn1_fwd_avx512)
@@ -1371,6 +1375,6 @@ VFFT_IL_DECL(radix15_z_tmgd_fwd_avx512)
  *   32  no 512-bit edge yet: codelet_cil renders the half stores (--cil-st128) at 256 bits, the halves of a column pair; split stores at 512 bits wait on a Zen 4 measurement (gauntlet/half_store_bench.sh)
  *   12  the row kernels' whole-load form (rowswap) was raced at 256 bits only (2026-11-08); at 512 bits the lane-load n1ccs construction serves until it is raced there
  */
-/* 989 declarations over 83 kinds */
+/* 993 declarations over 83 kinds */
 
 #endif
