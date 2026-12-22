@@ -1626,7 +1626,8 @@ static void run_k1z_cell_f32(int N, size_t K, FILE *out, int cool_ms, int flip)
  * the same input as the reference (r2c: ours vs it elementwise; c2r: both
  * backwards fed that spectrum, checked against N*x -- never a roundtrip),
  * then the two timers with cachebust + cool between engines, best-of-5 in two
- * windows, the engine order per the driver's flip. Comparator: FFTW (--cmp
+ * windows, the engine order per the driver's flip; from 4096 points every
+ * engine's input is written before each execute (real_time_arm). Comparator: FFTW (--cmp
  * fftw: plan_dft_r2c_1d / plan_many_dft_r2c / plan_dft_r2c_2d and the c2r
  * twins, FFTW_MEASURE, out of place; FFTW's c2r destroys its input, so it
  * runs on a copy) or MKL (DFTI_REAL, CCE = COMPLEX_COMPLEX, NOT_INPLACE,
@@ -1683,6 +1684,97 @@ static double real_time_body(real_body_f f, void *ctx, size_t total)
         }
     }
     return best;
+}
+/* The real cell on an input its caller has just written. A caller transforms data it wrote;
+ * a C2R may work in its input, and in place every transform replaces it. Timed back to back
+ * on one plane, each execute after the first reads what the one before left there: lines the
+ * engine's own cores wrote, where a caller's execute finds lines the caller wrote. Both
+ * engines run slower on a caller's input, and not by the same factor on every cell.
+ *
+ * So an arm of at least REAL_FRESH_MIN_PTS points copies its input from the cell's data before
+ * every execute, the warm-ups too, and only the execute is inside the clock; a trial is the
+ * mean of its executes, less what two readings of the clock cost. Every engine of the cell
+ * runs this form, out of place and in place, R2C and C2R. Both teams of a threaded cell spin
+ * for far longer than a copy takes, so the copy wakes and parks nobody.
+ *
+ * Below that size an execute is too short to time alone: the two readings of the clock cost
+ * tens of nanoseconds and end the overlap of consecutive executes. Such a cell keeps the loop
+ * of real_time_body, and so does the plan's own plane (--realown). */
+#define REAL_FRESH_MIN_PTS 4096
+typedef struct { real_body_f f; void *ctx; double *in; const double *seed; size_t n; } real_arm_t;
+//! What two consecutive readings of the clock cost, in ns: the least of many pairs.
+static double clock_pair_ns(void)
+{
+    static double pair = -1.0;
+    if (pair < 0)
+    {
+        double best = 1e18;
+        for (int i = 0; i < 2000; i++)
+        {
+            const double t0 = vfft_now_ns(), d = vfft_now_ns() - t0;
+            if (d < best)
+                best = d;
+        }
+        pair = best;
+    }
+    return pair;
+}
+//! real_time_body with the input of the arm written before every execute, outside the clock.
+static double real_time_body_fresh(const real_arm_t *a, size_t total)
+{
+    const size_t nb = a->n * sizeof(double);
+    const double pair = clock_pair_ns();
+    for (int w = 0; w < 10; w++)
+    {
+        memcpy(a->in, a->seed, nb);
+        a->f(a->ctx);
+    }
+    int reps = reps_for(total);
+    double best = 1e18;
+    for (int win = 0; win < 2; win++)
+    {
+        if (win)
+        {
+            const double tw0 = vfft_now_ns();
+            pace(K1Z_WINDOW_IDLE_MS);
+            do
+            {
+                memcpy(a->in, a->seed, nb);
+                a->f(a->ctx);
+            } while (vfft_now_ns() - tw0 < K1Z_WINDOW_IDLE_MS * 1e6 + K1Z_WINDOW_WARM_NS);
+        }
+        for (int t = 0; t < 5; t++)
+        {
+            double acc = 0.0, ns;
+            if (t)
+                pace(g_trial_pace_ms);
+            for (int i = 0; i < reps; i++)
+            {
+                double t0;
+                memcpy(a->in, a->seed, nb);
+                t0 = vfft_now_ns();
+                a->f(a->ctx);
+                acc += vfft_now_ns() - t0;
+            }
+            ns = acc / reps - pair;
+            if (ns < best)
+                best = ns;
+        }
+    }
+    return best;
+}
+/*! Times one arm of the real cell: `in` is the plane the arm reads (n doubles), `seed` the
+ *  cell's data for it. On a fresh input where the cell has REAL_FRESH_MIN_PTS points or more,
+ *  else back to back. */
+static double real_time_arm(const real_geo_t *g, real_body_f f, void *ctx, double *in, const double *seed, size_t n,
+                            size_t total)
+{
+    if (g->pts >= REAL_FRESH_MIN_PTS && !g_real_own)
+    {
+        const real_arm_t a = { f, ctx, in, seed, n };
+        return real_time_body_fresh(&a, total);
+    }
+    return real_time_body(f, ctx, total);
 }
 typedef struct { vfft_plan h; int dir; double *src, *dst; } real_ours_t;
 static void real_ours_body(void *v)
@@ -1860,8 +1952,8 @@ static int real_ref_spectrum(const real_geo_t *g, const double *x, double *ref)
 }
 
 /* the comparator's timed arm: its own plan, built and destroyed outside the
- * timed windows; the input seeded once (a dense transform is data-oblivious
- * after FFTW's c2r has consumed it) */
+ * timed windows; its input written before every execute where the cell is
+ * large enough for that, else once (real_time_arm) */
 #ifdef VFFT_HAS_KFR
 typedef struct { void *p; const double *in; double *out; unsigned char *temp; int c2r; } real_kfr_t;
 static void real_kfr_body(void *v)
@@ -1913,7 +2005,7 @@ static double real_time_cmp(const real_geo_t *g, int c2r, const double *x, const
                            g->N1, m > 0 ? w / ((double)g->N1 * m) : w);
                 memcpy(xi, ref, cn * sizeof(double));
             }
-            ns = real_time_body(real_kfr_body, &c, tot);
+            ns = real_time_arm(g, real_kfr_body, &c, xi, c2r ? ref : x, c2r ? cn : rn, tot);
             free_d(xi);
         }
         free_d(c.out);
@@ -1936,7 +2028,7 @@ static double real_time_cmp(const real_geo_t *g, int c2r, const double *x, const
         }
         memcpy(a, c2r ? ref : x, an * sizeof(double));   /* after planning */
         real_fx_t c = { p };
-        double ns = real_time_body(real_fx_body, &c, tot);
+        double ns = real_time_arm(g, real_fx_body, &c, a, c2r ? ref : x, an, tot);
         g_fx_arm.destroy_plan(p);
         free_d(a);
         if (!g_real_ip) free_d(b);
@@ -1952,7 +2044,7 @@ static double real_time_cmp(const real_geo_t *g, int c2r, const double *x, const
         c.b = g_real_ip ? c.a : alloc_d(bn);
         c.c2r = c2r;
         memcpy(c.a, c2r ? ref : x, an * sizeof(double));
-        double ns = real_time_body(real_mk_body, &c, tot);
+        double ns = real_time_arm(g, real_mk_body, &c, c.a, c2r ? ref : x, an, tot);
         DftiFreeDescriptor(&c.d);
         free_d(c.a);
         if (!g_real_ip) free_d(c.b);
@@ -2164,6 +2256,10 @@ static void run_real_cell(const real_geo_t *g, FILE *out, int cool_ms, int flip)
     long eng = 0;
     real_ours_t oc = { h, c2r ? VFFT_BACKWARD : VFFT_FORWARD, g_real_own ? own : src,
                        g_real_own ? own : (g_real_ip ? src : o) };   /* in place: the one plane; door 2: the plan's */
+    /* the plane our arm reads, and the cell's data it is written from before every execute (real_time_arm) */
+    double *const oin = g_real_own ? own : src;
+    const double *const oseed = g_real_own ? xo : g_real_ip ? (c2r ? ref : xp) : (c2r ? ref : x);
+    const size_t on = g_real_own ? own_n : (g_real_ip || c2r) ? cn : rn;
 /* the threaded executes engaged in the timed arm: the child's (ZTURN-T, the
  * four-step's 2D tier, the flat DIT), the real four-step's sweeps, the batch's
  * worker dispatches */
@@ -2177,7 +2273,7 @@ long vfft_il2d_row_mt_passes(void);   /* vfft.c: the 2D real row pass's threaded
         pace(cool_ms);
         {
             const long e0 = REAL_ENG();
-            vns = real_time_body(real_ours_body, &oc, tot);
+            vns = real_time_arm(g, real_ours_body, &oc, oin, oseed, on, tot);
             eng = REAL_ENG() - e0;
         }
     }
@@ -2185,7 +2281,7 @@ long vfft_il2d_row_mt_passes(void);   /* vfft.c: the 2D real row pass's threaded
     {
         {
             const long e0 = REAL_ENG();
-            vns = real_time_body(real_ours_body, &oc, tot);
+            vns = real_time_arm(g, real_ours_body, &oc, oin, oseed, on, tot);
             eng = REAL_ENG() - e0;
         }
         cachebust();

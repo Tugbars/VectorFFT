@@ -31,7 +31,12 @@ python gauntlet/gauntlet.py run --group pow2 --est           # the same cells, t
    keeps the same cool-down before its first engine too, so the comparator's
    team from the correctness transform is parked by then), the caller pinned
    with its SMT sibling held, a control cell every 100 cells so a long run can
-   be checked for drift. With MKL the ratio column; without it ns and GFLOPS.
+   be checked for drift. A real cell (R2C, C2R) of 4,096 points or more writes
+   every engine's input again before each execute, outside the clock, and
+   times each execute alone, as a caller would run it: back to back, an
+   execute reads what the one before left in the plane. Smaller real cells,
+   and the other cells, run their executes back to back.
+   With MKL the ratio column; without it ns and GFLOPS.
    Correctness is measured on every cell (roundtrip error in the csv; `verify`
    checks the forward transform against a long-double reference).
 3. **report** -- `report.md` in the run directory: every cell with how it was
