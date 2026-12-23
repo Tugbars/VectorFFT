@@ -132,6 +132,13 @@ version can change how a function behaves, so compile your program again with ea
   data cache (with 48 KB of it: such as 64 x 15, or the planes of 15 x 15 x 15). The
   measuring planner times this form too; a transform whose choice is already in the wisdom
   keeps that choice.
+- Real forward transforms (R2C) of rank 3 to 7 out of place on several threads. A thread
+  writes each plane of the spectrum into memory that the other threads hold from the pass
+  before, and it now asks for that memory before it transforms the rows of the plane, where
+  it waited for it piece by piece while it wrote. Transforms whose last extent is 36 or 40
+  gain most, such as 16 x 16 x 36, 4 x 128 x 40 or 4 x 16 x 16 x 36: on several threads they
+  ran slower with the rows several at a time than with each row alone, and are now faster
+  than that. Other last extents with rows several at a time gain too.
 
 ## 0.95.0 beta (2026-12-16)
 

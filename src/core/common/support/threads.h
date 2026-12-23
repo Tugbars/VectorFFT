@@ -249,6 +249,7 @@ typedef struct {
 static _thread_pool_worker_t _thread_pool_slots[THREAD_POOL_MAX_DISPATCH];
 static _thread_pool_worker_t *_thread_pool_workers = _thread_pool_slots;
 static volatile int _thread_pool_needed = 0;                //!< how many workers are needed: the rest sleep
+static volatile int _thread_pool_in_run = 0;                //!< 1 while thread_pool_run has work handed out
 static int _thread_pool_live[THREAD_POOL_MAX_DISPATCH + 1]; //!< the plans that live, by thread count
 
 
@@ -858,6 +859,7 @@ static inline void thread_pool_run(int T, void (*fn)(void *),
         _thread_pool_scope_hold(pin);
     }
     _thread_pool_lock();
+    _thread_pool_in_run = 1;
     for (int t = 1; t < T && t <= _thread_pool_nworkers; t++) {
         _thread_pool_dispatch(&_thread_pool_slots[nd], fn, base + (size_t)t * elem);
         nd++;
@@ -865,8 +867,14 @@ static inline void thread_pool_run(int T, void (*fn)(void *),
     fn(base);
     if (nd)
         _thread_pool_wait_n(nd);
+    _thread_pool_in_run = 0;
     _thread_pool_unlock();
 }
+/*! Tells whether the pool has work handed out: a share that asks runs beside the other shares
+ *  of one threaded execute, on memory that their cores hold as well. The caller's own share
+ *  sees it too. A plan that another thread of the program runs at that moment, by itself, sees
+ *  it as well: the answer steers a prefetch, never a result. */
+static inline int thread_pool_in_run(void) { return _thread_pool_in_run; }
 
 //! @}
 

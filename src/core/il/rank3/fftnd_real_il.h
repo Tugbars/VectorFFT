@@ -265,20 +265,21 @@ static inline int _ilndr_payonce_ax1(int blu, int tpc)
 
 /*! Fetches the cache lines of a spectrum plane for writing, before the row pass of a worker
  *  writes the plane. On several threads a plane out of place lies in lines that other cores
- *  hold: the workers of axis 0, which cuts the volume across the planes, wrote or read them
- *  last. A core asks for the line of a store only when the store is about to leave its store
- *  buffer, a few lines at a time, and a rows kernel writes its bins behind a run of stack
- *  stores. Its lines then arrive few at a time; behind the kernels that spill most, those of
- *  36 and 40 points, one at a time, and the wait is several times the work of the kernel.
- *  Asked for before the row pass, the lines arrive together (_il2d_row_own in
- *  il/rank2/il2d_tier.h; a line that is only shared costs the same, so a read prefetch gains
- *  nothing).
+ *  hold: the workers of the pass across the planes (axis 0; under a plan of a higher rank, its
+ *  first axis) wrote or read them last. A core asks for the line of a store only when the
+ *  store is about to leave its store buffer, a few lines at a time, and a rows kernel writes
+ *  its bins behind a run of stack stores. Its lines then arrive few at a time; behind the
+ *  kernels that spill most, those of 36 and 40 points, one at a time, and the wait is several
+ *  times the work of the kernel. Asked for before the row pass, the lines arrive together
+ *  (_il2d_row_own in il/rank2/il2d_tier.h). A build whose target has no PREFETCHW asks with
+ *  a read prefetch, and gains the same here.
  *
- *  Only on a plane that fits the L1 cache, so that its lines are still there when the row pass
- *  writes them. Not on one thread: the lines are then the caller's own. */
-static inline void _ilndr_plane_own(const vfft_ilndr_t *d, double *pl)
+ *  Only where the policy says so (vfft_policy_ilndr_owns): on a large plane the fetch costs
+ *  more than the wait. cf is the 2D child that runs the plane, and nq the planes of the range
+ *  of this worker. */
+static inline void _ilndr_plane_own(const vfft_ilndr_t *d, const struct vfft_plan_s *cf, double *pl, int nq)
 {
-    if ((long)(2 * d->plane * sizeof(double)) <= vfft_cpu_l1d_bytes())
+    if (vfft_policy_ilndr_owns((long)(2 * d->plane * sizeof(double)), nq, d->N[2], cf->il2d_rx_lm != NULL))
         _il2d_row_own(pl, 2 * d->plane);
 }
 /*! The planes [q_lo, q_hi) of the child structure: the 2D real plan, from each real plane to
@@ -293,15 +294,18 @@ static void _ilndr_planes_child_range(const vfft_ilndr_t *d, struct vfft_plan_s 
     for (q = q_lo; q < q_hi; q++)
     {
         if (own)
-            _ilndr_plane_own(d, dst + 2 * (size_t)q * d->plane);
+            _ilndr_plane_own(d, cf, dst + 2 * (size_t)q * d->plane, q_hi - q_lo);
         _vfft_exec6((vfft_plan)cf, VFFT_FORWARD, (double *)(x + (size_t)q * rp), NULL,
                      dst + 2 * (size_t)q * d->plane, NULL);
     }
 }
-//! The same over all the planes, on the child of the plan.
+/*! The same over all the planes, on the child of the plan: the plane pass of one thread. Its
+ *  planes are the caller's own, and nothing is fetched, unless the plan runs as one share of a
+ *  threaded execute: a block of a plan of a higher rank, whose first axis leaves the planes
+ *  with its workers as axis 0 does here. */
 static void _ilndr_planes_child(const vfft_ilndr_t *d, const double *x, double *dst)
 {
-    _ilndr_planes_child_range(d, d->cf, x, dst, 0, d->N[0], 0);
+    _ilndr_planes_child_range(d, d->cf, x, dst, 0, d->N[0], !d->ip && thread_pool_in_run());
 }
 /*! The planes [q_lo, q_hi) of the pay-once structure: the row pass of the child, and then the
  *  plain chain of axis 1, in place. own: out of place, the plane of the private volume is
@@ -324,7 +328,7 @@ static void _ilndr_planes_payonce_range(const vfft_ilndr_t *d, struct vfft_plan_
         else
         {
             if (own)
-                _ilndr_plane_own(d, pl);
+                _ilndr_plane_own(d, cf, pl, q_hi - q_lo);
             _il2d_real_rows_fwd(cf, x + (size_t)q * rp, pl);
         }
         _il2d_col_stages(pl, pl, d->N[1], (size_t)d->hp3, 0, a->nst, a->R, a->L, a->f, a->tf, 0);

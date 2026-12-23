@@ -1510,6 +1510,30 @@ static inline int vfft_policy_ilndr_strip_w(int N1, size_t plane)
     return (int)w;
 }
 
+/*! Tells whether the plane pass of an R2C volume out of place fetches a spectrum plane for
+ *  writing before its row pass, on several threads (_ilndr_plane_own in
+ *  il/rank3/fftnd_real_il.h). A plane within the L1 cache: there the fetch is faster or
+ *  level, by a fifth on planes within half of it. On a larger plane it costs more than it
+ *  saves, up to a fifth at eight threads.
+ *
+ *  The rows kernels of 36 and 40 points wait longest for a line that another core holds:
+ *  without the fetch they run half again slower wherever the planes of one worker lie
+ *  together within twice the L1, at 2, 4 and 8 threads alike, and the fetch then gains a
+ *  third. So under them a larger plane is fetched too while the planes of the worker's range
+ *  are within that.
+ *
+ *  @param plane_bytes  the bytes of one spectrum plane
+ *  @param nq           the planes of the worker's range
+ *  @param n3           the real extent of the plane
+ *  @param rows_kernel  whether the row pass of the plane is the rows kernel */
+static inline int vfft_policy_ilndr_owns(long plane_bytes, int nq, int n3, int rows_kernel)
+{
+    const long l1 = vfft_cpu_l1d_bytes();
+    if (plane_bytes <= l1)
+        return 1;
+    return rows_kernel && (n3 == 36 || n3 == 40) && (long long)plane_bytes * nq <= 2LL * l1;
+}
+
 //! The largest volume, in bytes, whose threaded 3D race includes the serial form.
 #define VFFT_POLICY_ILND_SERIAL_MAX_BYTES (512L * 1024L)
 /*! Tells whether the serial form takes part in the threaded race of a 3D plan
