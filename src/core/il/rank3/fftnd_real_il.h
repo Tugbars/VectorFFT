@@ -268,18 +268,16 @@ static inline int _ilndr_payonce_ax1(int blu, int tpc)
  *  hold: the workers of the pass across the planes (axis 0; under a plan of a higher rank, its
  *  first axis) wrote or read them last. A core asks for the line of a store only when the
  *  store is about to leave its store buffer, a few lines at a time, and a rows kernel writes
- *  its bins behind a run of stack stores. Its lines then arrive few at a time; behind the
- *  kernels that spill most, those of 36 and 40 points, one at a time, and the wait is several
- *  times the work of the kernel. Asked for before the row pass, the lines arrive together
- *  (_il2d_row_own in il/rank2/il2d_tier.h). A build whose target has no PREFETCHW asks with
- *  a read prefetch, and gains the same here.
+ *  its bins behind a run of stack stores, so its lines arrive few at a time. Asked for
+ *  before the row pass, the lines arrive together (_il2d_row_own in il/rank2/il2d_tier.h). A
+ *  build whose target has no PREFETCHW asks with a read prefetch, and gains the same here.
  *
- *  Only where the policy says so (vfft_policy_ilndr_owns): on a large plane the fetch costs
- *  more than the wait. cf is the 2D child that runs the plane, and nq the planes of the range
- *  of this worker. */
-static inline void _ilndr_plane_own(const vfft_ilndr_t *d, const struct vfft_plan_s *cf, double *pl, int nq)
+ *  Only where the policy says so (vfft_policy_ilndr_owns): on a plane larger than the L1
+ *  cache the fetch costs more than the wait. The rows kernels of 36 and 40 points, which
+ *  spill most and waited longest, ask for the rows of each iteration themselves. */
+static inline void _ilndr_plane_own(const vfft_ilndr_t *d, double *pl)
 {
-    if (vfft_policy_ilndr_owns((long)(2 * d->plane * sizeof(double)), nq, d->N[2], cf->il2d_rx_lm != NULL))
+    if (vfft_policy_ilndr_owns((long)(2 * d->plane * sizeof(double))))
         _il2d_row_own(pl, 2 * d->plane);
 }
 /*! The planes [q_lo, q_hi) of the child structure: the 2D real plan, from each real plane to
@@ -294,7 +292,7 @@ static void _ilndr_planes_child_range(const vfft_ilndr_t *d, struct vfft_plan_s 
     for (q = q_lo; q < q_hi; q++)
     {
         if (own)
-            _ilndr_plane_own(d, cf, dst + 2 * (size_t)q * d->plane, q_hi - q_lo);
+            _ilndr_plane_own(d, dst + 2 * (size_t)q * d->plane);
         _vfft_exec6((vfft_plan)cf, VFFT_FORWARD, (double *)(x + (size_t)q * rp), NULL,
                      dst + 2 * (size_t)q * d->plane, NULL);
     }
@@ -328,7 +326,7 @@ static void _ilndr_planes_payonce_range(const vfft_ilndr_t *d, struct vfft_plan_
         else
         {
             if (own)
-                _ilndr_plane_own(d, cf, pl, q_hi - q_lo);
+                _ilndr_plane_own(d, pl);
             _il2d_real_rows_fwd(cf, x + (size_t)q * rp, pl);
         }
         _il2d_col_stages(pl, pl, d->N[1], (size_t)d->hp3, 0, a->nst, a->R, a->L, a->f, a->tf, 0);
