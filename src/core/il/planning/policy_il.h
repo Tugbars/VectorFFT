@@ -874,21 +874,24 @@ static inline int vfft_policy_races(const vfft_cell_t *c)
  * length with a prime factor above the chain radices whose Bluestein inner transform passes
  * VFFT_POLICY_INNER_MAX_N. The first and the third kind have no 1D plan at all. A length of
  * the second kind may still have one through the prime engine (Bluestein's method while
- * 2N - 1 stays within VFFT_POLICY_INNER_MAX_N, or Rader's method), and is refused as a row
- * all the same. The creates of rank 2 and 3 ask this before they measure their other axes,
- * so that such a request is refused at once and under its own name, and not after minutes
- * inside the create of its rows.
+ * 2N - 1 stays within VFFT_POLICY_INNER_MAX_N, or Rader's method). The measuring create
+ * refuses it as a row all the same: it asks this before it measures its other axes, so that
+ * such a request is refused at once and under its own name, and not after minutes inside the
+ * create of its rows. A plan made by formulas measures nothing, and takes such a row
+ * wherever a 1D plan serves the length (vfft_policy_c2c_1d_served).
  *
- * @param N  the row length
+ * @param N         the row length
+ * @param measured  1 for the measuring create; 0 for a plan made by formulas (the estimate,
+ *                  and the create that builds its plan from the rows of the estimate)
  * @return the reason, or NULL when the length may be served
  */
-static inline const char *vfft_policy_c2c_row_refused(int N)
+static inline const char *vfft_policy_c2c_row_refused(int N, int measured)
 {
     if (N < 2048 || (N & (N - 1)) == 0)
         return vfft_policy_c2c_1d_served(N) ? NULL
                : N < 2                      ? "a length below 2 (no 1D plan of one point)"
                                             : "a power of two above 16777216 (past the four-step's reach)";
-    if ((long)N > (long)VFFT_K1_IL_PLAN_ODD_MAX_N && !vfft_k1fs_band_t(N, 1))
+    if ((long)N > (long)VFFT_K1_IL_PLAN_ODD_MAX_N && !vfft_k1fs_band_t(N, 1) && (measured || !vfft_policy_c2c_1d_served(N)))
         return (long)N > (long)VFFT_K1FS_MAX_N
                    ? "a non-power-of-two length above 16777216 (past the four-step's reach)"
                    : "a non-power-of-two length above 262144 with no four-step split (no divisor pair with both sides in "

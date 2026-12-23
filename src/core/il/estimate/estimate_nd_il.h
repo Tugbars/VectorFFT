@@ -1791,7 +1791,7 @@ static inline int est_plan_2d_rt(const est_machine_t *m, int N1, int N2, unsigne
     if (N1 < 1 || N2 < 2)
         return est_refuse(why, whylen, "%dx%d: estimate plans a first axis of at least 1 point and rows of at least 2",
                           N1, N2);
-    if ((rowno = vfft_policy_c2c_row_refused(N2)) != NULL)
+    if ((rowno = vfft_policy_c2c_row_refused(N2, 0)) != NULL)
         return est_refuse(why, whylen, "%dx%d: its rows at the last axis N = %d have no 1D engine: %s", N1, N2, N2, rowno);
     out->N1 = N1;
     out->N2 = N2;
@@ -2175,7 +2175,7 @@ static inline int est_plan_3d_r(const est_machine_t *m, int N1, int N2, int N3, 
         return -1;
     if (N1 < 2 || N2 < 2 || N3 < 2)
         return est_refuse(why, whylen, "%dx%dx%d: estimate plans every axis of at least 2 points", N1, N2, N3);
-    if ((rowno = vfft_policy_c2c_row_refused(N3)) != NULL)
+    if ((rowno = vfft_policy_c2c_row_refused(N3, 0)) != NULL)
         return est_refuse(why, whylen, "%dx%dx%d: its rows at the last axis N = %d have no 1D engine: %s", N1, N2, N3,
                           N3, rowno);
     out->N1 = N1;

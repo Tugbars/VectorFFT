@@ -35,6 +35,13 @@ version can change how a function behaves, so compile your program again with ea
   order. `vfft_info()` gives the sizes and the stride of the shape that was named. Two requests
   are still refused, each with its reason: a real transform whose last extent is 1, and a
   shape of one point in all.
+- Transforms of rank 2 to 7 whose last extent is above 262,144 points, is not a power of two
+  and cannot be split in two by the large-transform method, such as 4 x 262,147, 16 x 524,287
+  or 2 x 3 x 262,202: complex (C2C) and, at an odd last extent, real (R2C, C2R). Until now such
+  a request was refused, although a 1D transform of that length is served. With the estimate,
+  the default planner: one transform or a batch of either geometry, out of place and in place,
+  on one thread or several, up to a last extent of 16,777,216 points. The measuring planner
+  (`VFFT_FLAG_PATIENT`) still refuses it, at once.
 
 ### Faster
 

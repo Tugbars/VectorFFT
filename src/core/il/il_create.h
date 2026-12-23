@@ -44,15 +44,16 @@
  * complex transform of half the length; that one cannot be built when N/2 has a prime factor
  * above 47 and its Bluestein length passes the limit.
  *
- * @param N  the last extent
+ * @param N         the last extent
+ * @param measured  as for vfft_policy_c2c_row_refused
  * @return NULL when the rows can be served, else the reason
  */
-static const char *_il_real_row_refused(int N)
+static const char *_il_real_row_refused(int N, int measured)
 {
     if (N < 2)
         return "a real length below 2";
     if (N & 1)
-        return vfft_policy_c2c_row_refused(N);
+        return vfft_policy_c2c_row_refused(N, measured);
     if (vfft_policy_prime_cell_unservable(N / 2))
         return "an even length whose composite half has a prime factor above 47 and a Bluestein inner past the 33554432 inner ceiling";
     return NULL;
@@ -82,8 +83,9 @@ static vfft_plan _vfft_il_create(const vfft_cfg_t *cfg,
     if (cfg->dims >= 2)
     {
         const int Nr = cfg->n[cfg->dims - 1];
-        const char *why = cfg->transform == VFFT_C2C ? vfft_policy_c2c_row_refused(Nr)
-                        : _il_real_row_refused(Nr);
+        const int measured = !vfft_replaying(); //! the build of an estimate plan measures nothing
+        const char *why = cfg->transform == VFFT_C2C ? vfft_policy_c2c_row_refused(Nr, measured)
+                        : _il_real_row_refused(Nr, measured);
         if (why)
         {
             char shape[96];

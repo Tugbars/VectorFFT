@@ -196,7 +196,7 @@ static inline int est__preflight_2d(const est_plan2d_t *p, char *why, size_t why
     const int n1ccs = vfft_il_rowt_fn(p->N2, 0) && vfft_il_rowt_fn(p->N2, 1);
     const int rowk = vfft_il_row_fn(p->N2, 0) && vfft_il_row_fn(p->N2, 1);
     char w2[400];
-    if (p->N1 < 1 || p->N2 < 2 || vfft_policy_c2c_row_refused(p->N2))
+    if (p->N1 < 1 || p->N2 < 2 || vfft_policy_c2c_row_refused(p->N2, 0))
         return est_refuse(why, whylen, "%dx%d is not a 2D cell the door serves", p->N1, p->N2);
     if (est__preflight_col(&p->col, w2, sizeof w2))
         return est_refuse(why, whylen, "%dx%d: %s", p->N1, p->N2, w2);
@@ -273,7 +273,7 @@ static inline int est__preflight_3d(const est_plan3d_t *p, char *why, size_t why
 {
     char w2[400];
     int sp[8], n, i, in = 0, inmt = 0;
-    if (p->N1 < 2 || p->N2 < 2 || p->N3 < 2 || vfft_policy_c2c_row_refused(p->N3))
+    if (p->N1 < 2 || p->N2 < 2 || p->N3 < 2 || vfft_policy_c2c_row_refused(p->N3, 0))
         return est_refuse(why, whylen, "%dx%dx%d is not a 3D cell the door serves", p->N1, p->N2, p->N3);
     if ((p->s != 1 && p->s != 2) || (p->nf != 1 && p->nf != 2) || (p->nf == 1 && p->nsw) || (p->nf == 2 && p->col.wl))
         return est_refuse(why, whylen, "%dx%dx%d: s=%d nf=%d nsw=%d wl=%d", p->N1, p->N2, p->N3, p->s, p->nf, p->nsw,
@@ -332,7 +332,7 @@ static inline int est__preflight_rn(const est_planrn_t *p, char *why, size_t why
     const long long block = est__rn_block(p);
     int sp[8], n, i, in = 0, inmt = 0;
     est_shape_text(p->n, p->rank, 0, sh, sizeof sh);
-    if (p->rank < 4 || p->rank > 7 || vfft_policy_c2c_row_refused(p->n[p->rank - 1]))
+    if (p->rank < 4 || p->rank > 7 || vfft_policy_c2c_row_refused(p->n[p->rank - 1], 0))
         return est_refuse(why, whylen, "%s is not a cell the rank-N door serves", sh);
     for (i = 0; i < p->rank; i++)
         if (p->n[i] < 2)
