@@ -247,14 +247,19 @@ static void _exec_zrb(struct vfft_plan_s *h, const double *sre, double *dre)
 }
 
 /*! Tells whether an odd N has a real Bluestein: N is above the lengths of the one-kernel
- *  transform, has no real flat chain, and its inner transform (M >= (3N - 1)/2, il/real/zrb.h)
- *  is within what the prime engine can build. Above that limit no inner plan exists, so the
- *  create refuses at once, and not after a search that cannot succeed. */
+ *  transform, has no real flat chain, is within the last 1D length, and its inner transform
+ *  (M >= (3N - 1)/2, il/real/zrb.h) is within what the create can build.
+ *
+ *  A plan built from the rows of the estimate (a replay) takes an inner transform up to the
+ *  last length of one, VFFT_K1FS_INNER_MAX_N, as the complex Bluestein does: at the last odd
+ *  length the inner transform is of 25,165,822 points or more, which that limit holds. The
+ *  measuring create stops at VFFT_K1FS_MAX_N, an odd length of 11,184,811: past it the sweep
+ *  of its inner plans runs for more than twenty minutes, so it refuses at once. */
 static int _zrb_ok(int N)
 {
-    //! The largest inner transform: the limit of the four-step.
-    return (N & 1) && N > VFFT_ZRM_MAX_N && !_zrf_has_chain(N) &&
-           (3L * N - 1) / 2 <= (long)VFFT_K1FS_MAX_N;
+    const long inner_max = vfft_replaying() ? (long)VFFT_K1FS_INNER_MAX_N : (long)VFFT_K1FS_MAX_N;
+    return (N & 1) && N > VFFT_ZRM_MAX_N && !_zrf_has_chain(N) && N <= VFFT_K1FS_MAX_N &&
+           (3L * N - 1) / 2 <= inner_max;
 }
 
 /*! Reads VFFT_ZRF. Returns 1 when it names a chain (as 9.9.5), which may be followed by "/t"

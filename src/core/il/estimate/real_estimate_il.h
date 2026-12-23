@@ -339,7 +339,8 @@ static inline int est_zrb_inner(const est_machine_t *m, long long M, est_inner_t
 /*! The length M of the real Bluestein: the smallest 2^a q, with q of 1, 3, 5, 7, 9 and 15,
  *  that is at least N + (N - 1)/2 (vfft_zrb_min_m in il/real/zrb.h) and for which an inner
  *  plan can be built. The candidates are those of the code (il/real/odd_build.h): 2^a q
- *  with a >= 2, a power of two of at least 16, up to 2^24. Fills the recipe; returns 0, or
+ *  with a >= 2, a power of two of at least 16, up to 2^25, the last length of an inner
+ *  transform (VFFT_K1FS_INNER_MAX_N). Fills the recipe; returns 0, or
  *  -1 with the reason. */
 static inline int est_zrb(const est_machine_t *m, long long N, est_real_recipe_t *o, char *why, size_t whylen)
 {
@@ -348,10 +349,10 @@ static inline int est_zrb(const est_machine_t *m, long long N, est_real_recipe_t
     long long cand[200], M;
     int nc = 0, i, j, a, r;
     for (i = 0; i < 6; i++)
-        for (a = 2; a <= 24; a++)
+        for (a = 2; a <= 25; a++)
         {
             M = (long long)q[i] << a;
-            if (M > VFFT_K1FS_MAX_N) break;
+            if (M > VFFT_K1FS_INNER_MAX_N) break;
             if (M >= mn && (q[i] != 1 || M >= 16) && nc < 200) cand[nc++] = M;
         }
     for (i = 1; i < nc; i++)
@@ -377,7 +378,7 @@ static inline int est_zrb(const est_machine_t *m, long long N, est_real_recipe_t
             o->zrb.mt = 0; //! the threaded form is set in est_real
             return 0;
         }
-    return est_refuse(why, whylen, "real N = %lld: no zrb length up to 2^24 has an inner (sketch 6)", N);
+    return est_refuse(why, whylen, "real N = %lld: no zrb length up to 2^25 has an inner (sketch 6)", N);
 }
 
 //! Defined below.
@@ -424,11 +425,11 @@ static inline int est_real(const est_machine_t *m, long long N, int c2r, int ip,
             snprintf(o->eng, sizeof o->eng, "zrm");
             return 0;
         }
-        //! The real Bluestein; refused when (3N - 1)/2 exceeds 2^24, as in _zrb_ok.
+        //! The real Bluestein; refused above the last 1D length, and when (3N - 1)/2 exceeds 2^25, as in _zrb_ok.
         if (vfft_policy_prime_cell((int)N))
         {
-            if ((3 * N - 1) / 2 > VFFT_K1FS_MAX_N)
-                return est_refuse(why, whylen, "real N = %lld: zrb's (3N - 1)/2 passes 2^24 (sketch 6)", N);
+            if (N > VFFT_K1FS_MAX_N || (3 * N - 1) / 2 > VFFT_K1FS_INNER_MAX_N)
+                return est_refuse(why, whylen, "real N = %lld: an odd length above 16777216, the last length of the real Bluestein (sketch 6)", N);
             if (est_zrb(m, N, o, why, whylen)) return -1;
             /* The threaded form: the rule of the complex prime engine, with the bound read at
              * the length M of the convolution (est_inner_mt). An inner ZTURN-T without tiles
@@ -1077,7 +1078,7 @@ static inline int est__preflight_real(const est_real_recipe_t *rc, const est_req
          * plans of its child. */
         if (d.kind == 4)
         {
-            if (!est__split_of(rc->zrb.shape, &n1, &n2) || (long)n1 * n2 != rc->zrb.M || !vfft_k1fs_band(rc->zrb.M))
+            if (!est__split_of(rc->zrb.shape, &n1, &n2) || (long)n1 * n2 != rc->zrb.M || !vfft_k1fs_inner_band(rc->zrb.M))
                 return est_refuse(why, whylen, "zrb's four-step inner %s is not M=%d in the band", rc->zrb.shape, rc->zrb.M);
             if (rc->zrb.M < vfft_zrb_min_m(N))
                 return est_refuse(why, whylen, "zrb's M=%d is below (3N-1)/2 = %d at N=%d (zrb.h:59,87)", rc->zrb.M,

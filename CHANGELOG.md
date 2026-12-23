@@ -42,6 +42,14 @@ version can change how a function behaves, so compile your program again with ea
   the default planner: one transform or a batch of either geometry, out of place and in place,
   on one thread or several, up to a last extent of 16,777,216 points. The measuring planner
   (`VFFT_FLAG_PATIENT`) still refuses it, at once.
+- Real transforms (R2C, C2R) of an odd length from 11,184,813 to 16,777,215 points that has a
+  large prime factor, such as 12,000,017 or 16,777,213. Until now such a request was refused:
+  the method that serves a long odd length of this kind stopped where its inner transform
+  passed 16,777,216 points. With the estimate, the default planner, it now takes an inner
+  transform of up to 33,554,432 points, as the complex transform does: one transform or a
+  contiguous batch, out of place and in place, on one thread or several. A DCT-II or DCT-III of
+  such a length is served with it. The measuring planner (`VFFT_FLAG_PATIENT`) still refuses
+  these lengths, at once, and its message now names the default planner.
 
 ### Faster
 
