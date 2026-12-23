@@ -149,6 +149,12 @@ version can change how a function behaves, so compile your program again with ea
   gain most, such as 16 x 16 x 36, 4 x 128 x 40 or 4 x 16 x 16 x 36: on several threads they
   ran slower with the rows several at a time than with each row alone, and are now faster
   than that. Other last extents with rows several at a time gain too.
+- Real transforms whose last extent is 36 or 40 (R2C and C2R of rank 2 to 7, out of place). The
+  kernel that transforms the rows several at a time now asks for the memory of the rows it is
+  about to write before it computes them, where it waited for that memory piece by piece while
+  it wrote. The transform is faster on one thread too. On several threads a backward transform
+  (C2R) whose result the program reads before it runs the next one gains most: it ran slower
+  with the rows several at a time than with each row alone, and is now faster than that.
 
 ## 0.95.0 beta (2026-12-16)
 

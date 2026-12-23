@@ -110,6 +110,7 @@ let run (argv : string array) : unit =
   let cil_conj = ref false in      (* --cil-conj: the cosine and sine parts (Cx_conj, 2026-11-11) *)
   let cil_lazy = ref false in      (* --cil-lazy: the pending real scales (Cx_lazy, 2026-11-11) *)
   let cil_rowloop = ref false in   (* --cil-rowloop: the in-kernel row loop (2026-09-23) *)
+  let cil_own = ref false in       (* --cil-own: a rows kernel asks for the rows that an iteration stores *)
   let cil_form_tag = ref false in
   (* --cil-log3: source the T2 mid's VTW2 records sparsely (load the
      power-of-two legs, derive the rest). Full-IL, same table layout. *)
@@ -395,6 +396,8 @@ let run (argv : string array) : unit =
     then cil_lazy := true
     else if arg = "--cil-rowloop"
     then cil_rowloop := true
+    else if arg = "--cil-own"
+    then cil_own := true
     else if arg = "--cil-form-tag"
     then cil_form_tag := true
     else if arg = "--cil-log3"
@@ -736,6 +739,7 @@ let run (argv : string array) : unit =
                   (try Some (int_of_string a, int_of_string b) with
                    | _ -> failwith "gen_main: --cil-split m.p: expected two integers")
                 | _ -> failwith "gen_main: --cil-split m.p: expected exactly m.p"))
+           ~own:!cil_own
            ~kind:(Real_il.kind_of_string !cil_kind)
            ~dir:(if !cil_bwd then Real_il.Bwd else Real_il.Fwd)
            ~radix:n

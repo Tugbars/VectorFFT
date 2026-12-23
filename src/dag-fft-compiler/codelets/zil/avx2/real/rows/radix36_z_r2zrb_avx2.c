@@ -16,6 +16,12 @@
  *   residue modulo 12, and parks their half spectra in the array S[] of the function; pass 2
  *   combines them into the bins 0..18 of the row, and stores. The transform in one piece holds
  *   more values at once than the registers take.
+ *   At the top of each iteration of the main loop the lines of the 4 rows that it stores are
+ *   asked for, for writing (PREFETCHW; the function is compiled with it). An iteration computes
+ *   all its rows and then stores them in one run, and a core asks for the line of a store only as
+ *   the store nears the head of its store buffer: a line that another core holds would be waited
+ *   for, one line after the other. Asked for first, the lines travel while the iteration
+ *   computes.
  *
  * Figures, one iteration of the main loop: 4 rows
  *   register width         256 bits (ymm): 4 doubles in a register, 16 registers
@@ -23,10 +29,10 @@
  *   shuffles               148
  *   loads / stores         72 / 76
  *   values alive at once   47 at most, in the order written
- *   stack, GCC 16.2 -O3    155 stores, 162 reads (whole function, widest registers, S[] included)
+ *   stack, GCC 16.2 -O3    157 stores, 163 reads (whole function, widest registers, S[] included)
  *
  * Made by
- *   gen_radix.exe 36 --cil-r2zr --cil-split 12.3 --isa avx2 --uarch raptor_lake_avx2 --emit-c
+ *   gen_radix.exe 36 --cil-r2zr --cil-split 12.3 --cil-own --isa avx2 --uarch raptor_lake_avx2 --emit-c
  */
 #include <immintrin.h>
 #include <stddef.h>
@@ -88,7 +94,7 @@ static const __m256d _ZW8_s = { -0, 0, -0, 0 };
 static const __m256d _ZW9_c = { 0.8660254037844386, 0.8660254037844386, 0.8660254037844386, 0.8660254037844386 };
 static const __m256d _ZW9_s = { -0, 0, -0, 0 };
 
-__attribute__((target("avx2,fma")))
+__attribute__((target("avx2,fma,prfchw")))
 void radix36_z_r2zrb_fwd_avx2(
     const double *            zin,
     const double *            zin_unused,
@@ -101,6 +107,14 @@ void radix36_z_r2zrb_fwd_avx2(
     size_t k = 0;
     double S[144];  /* the half spectra between the two passes */
     for (; k + 4 <= count; k += 4) {
+        { /* the lines of the 4 rows that this iteration stores are asked for now, for writing */
+            size_t r, j;
+            for (r = 0; r < 4; r++) {
+                const double *y = &zout[2*(((size_t)k + r)*OLs)];
+                for (j = 0; j < 38; j += 8) __builtin_prefetch(y + j, 1, 3);
+                __builtin_prefetch(y + 37, 1, 3);
+            }
+        }
         { /* four rows, pass 1 */
         const __m256d z0 = _mm256_loadu_pd(&zin[(size_t)k*Ls + 0]);
         const __m256d z1 = _mm256_loadu_pd(&zin[((size_t)k + 1)*Ls + 0]);

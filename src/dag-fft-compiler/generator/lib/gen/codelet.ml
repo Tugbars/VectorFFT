@@ -188,6 +188,9 @@ type kind =
       ; transposed : bool (* --cil-t2csgt / --cil-t2csgnt: the transposed backward tails *)
       ; herm : bool (* --cil-t2csgh / --cil-t2csght: the Hermitian edge (the real flat DIT's last stage) *)
       ; st128 : bool (* --cil-st128: the n1c column leaf's plane stores as two 128-bit halves (tag h) *)
+      ; own : bool
+        (* --cil-own: a rows kernel (r2zr) asks, at the top of an iteration of its main loop, for
+           the lines of the rows that the iteration stores (real_il.ml own_rows) *)
       ; rowloop : bool
         (* --cil-rowloop (2026-09-23): the in-kernel ROW LOOP -- one call runs the
            stage over count/Ls rows (in pitch Gs, out pitch OGs); the 2D tier's
@@ -447,6 +450,7 @@ let of_argv ?(strict = true) (argv : string list) : t =
   and herm = ref false
   and st128 = ref false
   and rowloop = ref false
+  and own = ref false
   and port = ref 0 in
   let k1_r1 = ref None
   and k1_il = ref false
@@ -616,6 +620,9 @@ let of_argv ?(strict = true) (argv : string list) : t =
       go tl
     | "--cil-rowloop" :: tl ->
       rowloop := true;
+      go tl
+    | "--cil-own" :: tl ->
+      own := true;
       go tl
     | "--cil-n1ccs" :: tl ->
       (* n1c with column-stride addressing (2026-09-23): lane k = ONE WHOLE
@@ -847,6 +854,7 @@ let of_argv ?(strict = true) (argv : string list) : t =
         ; herm = !herm
         ; st128 = !st128
         ; rowloop = !rowloop
+        ; own = !own
         ; form_tag = !cil_form_tag
         ; port = !port
         }
@@ -1003,7 +1011,7 @@ let to_argv (c : t) : string list =
     @ emitc
   | Strided_r2c -> n @ [ "--strided-r2c" ] @ g (m.dir = Bwd) "--bwd" @ isa @ emitc
   | N1_oop_strided -> n @ [ "--oop-strided" ] @ isa @ emitc
-  | Cil { form; tangent; conj; lazy_; blocked; oddct; split; split3; turn; pre_tw; colstride; gen2; grouploop; transposed; herm; st128; rowloop; form_tag; port } ->
+  | Cil { form; tangent; conj; lazy_; blocked; oddct; split; split3; turn; pre_tw; colstride; gen2; grouploop; transposed; herm; st128; rowloop; own; form_tag; port } ->
     n
     @ [ (match form with
          | Cil_n1 -> "--cil-n1"
@@ -1041,6 +1049,7 @@ let to_argv (c : t) : string list =
     @ (match split3 with
        | None -> []
        | Some (a, b, c) -> [ "--cil-split3"; Printf.sprintf "%d.%d.%d" a b c ])
+    @ g own "--cil-own"
     @ (match turn with
        | None -> []
        | Some Turnst -> [ "--cil-turnst" ]

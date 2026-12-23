@@ -881,6 +881,54 @@ let rows_split_check (radix : int) (split : (int * int) option) : unit =
 
 let rows_tag (split : (int * int) option) : string = if split = None then "" else "b"
 
+(* THE ROWS THAT AN ITERATION STORES, ASKED FOR AT ITS TOP (--cil-own).
+
+   A rows kernel computes a whole iteration and then stores its rows in one run, behind the
+   stores of its own to the stack. A core asks for the line of a store only as the store nears
+   the head of its store buffer, so where another core holds the lines of the output, the run
+   waits for them one line after the other. That is the case on several threads: in R2C out of
+   place the pass along the first axis leaves every plane with all the workers, and in C2R a
+   caller that reads its result leaves it with the calling core. With the request the lines of
+   an iteration travel while it computes.
+
+   The request is PREFETCHW, and the function is compiled with it whatever the build's target
+   is. A read prefetch does not serve: a line that this core still holds shared (it wrote the
+   line, another core read it) is not fetched by a read, and the store waits for the ownership
+   all the same; measured, C2R with a read prefetch runs slower than with none.
+
+   The kernels of 36 and 40 points take the option (corpus.ml). Their iteration puts more
+   stores of its own ahead of the run than the others do, they wait longest, and with the
+   request they are faster or level on every real transform measured, on one thread too. The
+   shorter kernels do not take it: with it, C2R out of place runs slower on volumes of many
+   planes.
+
+   [first] is the C expression of the first double of row k + r, [reals] the doubles of a row. *)
+let own_rows ~(vw : int) ~(first : string) ~(reals : int) : string =
+  String.concat
+    ""
+    [ Printf.sprintf "        { /* the lines of the %d rows that this iteration stores are asked for now, for writing */\n" vw
+    ; "            size_t r, j;\n"
+    ; Printf.sprintf "            for (r = 0; r < %d; r++) {\n" vw
+    ; Printf.sprintf "                const double *y = %s;\n" first
+    ; Printf.sprintf "                for (j = 0; j < %d; j += 8) __builtin_prefetch(y + j, 1, 3);\n" reals
+    ; Printf.sprintf "                __builtin_prefetch(y + %d, 1, 3);\n" (reals - 1)
+    ; "            }\n"
+    ; "        }\n"
+    ]
+;;
+
+(* What the header of a kernel says of the request. *)
+let own_rows_doc (vw : int) : string =
+  Printf.sprintf
+    "At the top of each iteration of the main loop the lines of the %d rows that it stores are \
+     asked for, for writing (PREFETCHW; the function is compiled with it). An iteration computes \
+     all its rows and then stores them in one run, and a core asks for the line of a store only \
+     as the store nears the head of its store buffer: a line that another core holds would be \
+     waited for, one line after the other. Asked for first, the lines travel while the iteration \
+     computes."
+    vw
+;;
+
 (* ═══════════════════════════════════════════════════════════════
    THE REAL ROWS: r2zr (2026-10-01; the row pass of a real plane)
 
@@ -933,7 +981,7 @@ let rows_tag (split : (int * int) option) : string = if split = None then "" els
      four rows' 128-bit slots a vector), and stores eight samples of a row per
      vector, the sample pairs past the last whole block as per-row quarters.
    ═══════════════════════════════════════════════════════════════ *)
-let emit_rows_fwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
+let emit_rows_fwd ~(radix : int) ~(split : (int * int) option) ~(own : bool) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   let vw = isa.Isa.vec_width in
   if vw <> 4 && vw <> 8 then failwith "real_il: r2zr is emitted for the 256- and 512-bit ISAs only";
   if radix < 4 then failwith "real_il: r2zr needs a radix >= 4";
@@ -1268,7 +1316,8 @@ let emit_rows_fwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(
                 p
                 m
                 h
-            ])));
+            ])
+        @ if own then [ own_rows_doc vw ] else []));
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (emit_const_decls isa tbl);
   Buffer.add_string buf "\n";
@@ -1277,7 +1326,7 @@ let emit_rows_fwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(
     (Abi.z11_signature
        ~alias_tolerant:true   (* in place: zin == zout (see the header above) *)
        ~symbol:(Printf.sprintf "radix%d_z_r2zr%s_fwd_%s" radix tag isa.Isa.name)
-       ~target_attr:(Isa.cx_target_attr isa)
+       ~target_attr:(Isa.cx_target_attr isa ^ if own then ",prfchw" else "")
        ());
   Buffer.add_string buf "    (void)zin_unused; (void)zout_unused; (void)tw_re; (void)tw_im; (void)Gs; (void)OGs;\n";
   Buffer.add_string buf "    size_t k = 0;\n";
@@ -1287,6 +1336,7 @@ let emit_rows_fwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(
       buf
       (Printf.sprintf "    double S[%d];  /* the half spectra between the two passes */\n" (!slots * vw));
   Buffer.add_string buf (Printf.sprintf "    for (; k + %d <= count; k += %d) {\n" vw vw);
+  if own then Buffer.add_string buf (own_rows ~vw ~first:"&zout[2*(((size_t)k + r)*OLs)]" ~reals:(2 * (radix / 2 + 1)));
   Buffer.add_buffer buf body_w;
   Buffer.add_string buf "    }\n";
   if wide8
@@ -1331,7 +1381,7 @@ let emit_rows_fwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(
    its own bins): every iteration loads its rows' bins before it stores,
    no iteration reads a row another wrote, the planes not __restrict__.
    ═══════════════════════════════════════════════════════════════ *)
-let emit_rows_bwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
+let emit_rows_bwd ~(radix : int) ~(split : (int * int) option) ~(own : bool) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   let vw = isa.Isa.vec_width in
   if vw <> 4 && vw <> 8 then failwith "real_il: r2zr is emitted for the 256- and 512-bit ISAs only";
   if radix < 4 then failwith "real_il: r2zr needs a radix >= 4";
@@ -1667,7 +1717,8 @@ let emit_rows_bwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(
                 m
                 m
                 p
-            ])));
+            ])
+        @ if own then [ own_rows_doc vw ] else []));
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf (emit_const_decls isa tbl);
   Buffer.add_string buf "\n";
@@ -1676,7 +1727,7 @@ let emit_rows_bwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(
     (Abi.z11_signature
        ~alias_tolerant:true   (* in place: zin == zout (see the header above) *)
        ~symbol:(Printf.sprintf "radix%d_z_r2zr%s_bwd_%s" radix tag isa.Isa.name)
-       ~target_attr:(Isa.cx_target_attr isa)
+       ~target_attr:(Isa.cx_target_attr isa ^ if own then ",prfchw" else "")
        ());
   Buffer.add_string buf "    (void)zin_unused; (void)zout_unused; (void)tw_re; (void)tw_im; (void)Gs; (void)OGs;\n";
   Buffer.add_string buf "    size_t k = 0;\n";
@@ -1686,6 +1737,7 @@ let emit_rows_bwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(
       buf
       (Printf.sprintf "    double S[%d];  /* the half spectra between the two passes */\n" (!slots * vw));
   Buffer.add_string buf (Printf.sprintf "    for (; k + %d <= count; k += %d) {\n" vw vw);
+  if own then Buffer.add_string buf (own_rows ~vw ~first:"&zout[((size_t)k + r)*OLs]" ~reals:radix);
   Buffer.add_buffer buf body_w;
   Buffer.add_string buf "    }\n";
   if wide8
@@ -1705,10 +1757,10 @@ let emit_rows_bwd ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(
   Buffer.contents buf
 ;;
 
-let emit_rows ~(dir : dir) ~(radix : int) ~(split : (int * int) option) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
+let emit_rows ~(dir : dir) ~(radix : int) ~(split : (int * int) option) ~(own : bool) ~(isa : Isa.t) ~(uarch : Uarch.t) : string =
   match dir with
-  | Fwd -> emit_rows_fwd ~radix ~split ~isa ~uarch
-  | Bwd -> emit_rows_bwd ~radix ~split ~isa ~uarch
+  | Fwd -> emit_rows_fwd ~radix ~split ~own ~isa ~uarch
+  | Bwd -> emit_rows_bwd ~radix ~split ~own ~isa ~uarch
 ;;
 
 (* ═══════════════════════════════════════════════════════════════
@@ -1959,8 +2011,9 @@ let emit_rleaf ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) : s
   Buffer.contents buf
 ;;
 
-let emit ?(split : (int * int) option) ~(kind : kind) ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) () : string =
+let emit ?(split : (int * int) option) ?(own = false) ~(kind : kind) ~(dir : dir) ~(radix : int) ~(isa : Isa.t) ~(uarch : Uarch.t) () : string =
   if split <> None && kind <> R2zr then failwith "real_il: a split (--cil-split) is the rows kind's (r2zr) only";
+  if own && kind <> R2zr then failwith "real_il: the request for the rows (--cil-own) is the rows kind's (r2zr) only";
   if Isa.is_f32 isa
   then
     failwith
@@ -1972,5 +2025,5 @@ let emit ?(split : (int * int) option) ~(kind : kind) ~(dir : dir) ~(radix : int
   | T2m -> emit_top ~untangle:false ~dir ~radix ~isa ~uarch
   | R2z -> emit_leaf ~dir ~radix ~isa ~uarch
   | R1c -> emit_rleaf ~dir ~radix ~isa ~uarch
-  | R2zr -> emit_rows ~dir ~radix ~split ~isa ~uarch
+  | R2zr -> emit_rows ~dir ~radix ~split ~own ~isa ~uarch
 ;;

@@ -2493,9 +2493,9 @@ let zil_pure_cells : (string * string list) list =
   ; ( "radix32_z_r2zrb_avx2.c"
     , [ "32"; "--cil-r2zr"; "--cil-split"; "4.8"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix36_z_r2zrb_avx2.c"
-    , [ "36"; "--cil-r2zr"; "--cil-split"; "12.3"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+    , [ "36"; "--cil-r2zr"; "--cil-split"; "12.3"; "--cil-own"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix40_z_r2zrb_avx2.c"
-    , [ "40"; "--cil-r2zr"; "--cil-split"; "5.8"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+    , [ "40"; "--cil-r2zr"; "--cil-split"; "5.8"; "--cil-own"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix18_z_r2zrb_bwd_avx2.c"
     , [ "18"; "--cil-r2zr"; "--cil-split"; "6.3"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix20_z_r2zrb_bwd_avx2.c"
@@ -2519,9 +2519,9 @@ let zil_pure_cells : (string * string list) list =
   ; ( "radix32_z_r2zrb_bwd_avx2.c"
     , [ "32"; "--cil-r2zr"; "--cil-split"; "4.8"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix36_z_r2zrb_bwd_avx2.c"
-    , [ "36"; "--cil-r2zr"; "--cil-split"; "12.3"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+    , [ "36"; "--cil-r2zr"; "--cil-split"; "12.3"; "--cil-own"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix40_z_r2zrb_bwd_avx2.c"
-    , [ "40"; "--cil-r2zr"; "--cil-split"; "5.8"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
+    , [ "40"; "--cil-r2zr"; "--cil-split"; "5.8"; "--cil-own"; "--cil-bwd"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix3_z_r1c_avx2.c"
     , [ "3"; "--cil-r1c"; "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] )
   ; ( "radix3_z_r1c_bwd_avx2.c"

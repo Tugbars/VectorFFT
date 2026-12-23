@@ -91,6 +91,37 @@ on average, most in place and least for the forward out of place on 64 rows
 or more, where 40 is level. At 48 the best form (8 x 6) is slower than the
 1D engine there, by 3 to 9 %, and faster elsewhere; 48 has no kernel.
 
+## The kernels of 36 and 40 points ask for the rows they store: `--cil-own`
+
+A rows kernel computes a whole iteration, four rows, and then stores them in
+one run, behind the stores of its own to the stack. A core asks for the line
+of a store only as the store nears the head of its store buffer, so where
+another core holds the lines of the output, the run waits for them one line
+after the other. On several threads that is the usual case: in R2C out of
+place the pass along the first axis leaves every plane with all the workers,
+and in C2R a caller that reads its result leaves it with the calling core.
+The kernels of 36 and 40 points put the most stores of their own ahead of
+the run and waited longest: a threaded volume ran slower with them than with
+its rows one at a time.
+
+With `--cil-own` the kernel asks, at the top of an iteration, for the lines
+of the four rows that the iteration stores, for writing, and they travel
+while it computes (`real_il.ml`: `own_rows`). The request is PREFETCHW, and
+the function carries the `prfchw` target, so a build for other machines
+holds the same instruction. A read prefetch does not serve: it does not
+fetch a line that the core still holds shared, and C2R ran slower with one
+than with no request.
+
+Timed in one program against the same kernels without the request
+(i9-14900KF; real transforms of rank 2 to 5 on 1, 2, 4 and 8 threads, with
+and without a caller that reads the output between two executes): out of
+place the transform is faster in every class, on one thread by a tenth or
+more, and by three tenths on average where a caller reads the output of a
+small C2R volume; in place it is level. The kernels of 4 to 32 points were
+timed with the request too and do not take it: they are level where nobody
+reads the output, and C2R out of place is 5 to 17 % slower on volumes of
+many planes (64 x 64 x 24).
+
 ## Why it exists
 
 In the row pass of a real plane the rows are a batch, and across a batch the
