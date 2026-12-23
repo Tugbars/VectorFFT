@@ -26,6 +26,16 @@ version can change how a function behaves, so compile your program again with ea
   kernel over all the transforms of the batch; a longer one runs two transforms of the batch
   as one complex transform.
 
+- Extents of 1 at rank 2 to 7, such as 64 x 1 x 64, 1 x 8 x 8, 8 x 8 x 1 or 4 x 1 x 4 x 8: complex
+  transforms (C2C), and real ones (R2C, C2R) whose last extent is above 1. Until now such a
+  request was refused, except C2C of 1 x N. An axis of one point transforms nothing, and the
+  data lies as the data of the shape without it, so the plan is that of the shape without it:
+  one transform or a batch of either geometry, out of place and in place, on one thread or
+  several, with the estimate and with the measuring planner. For interleaved data in natural
+  order. `vfft_info()` gives the sizes and the stride of the shape that was named. Two requests
+  are still refused, each with its reason: a real transform whose last extent is 1, and a
+  shape of one point in all.
+
 ### Faster
 
 - With the estimate, the default planner: complex transforms (C2C) of a prime length N between

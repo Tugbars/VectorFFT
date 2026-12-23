@@ -436,6 +436,9 @@ struct vfft_plan_s
     vfft_real *own_plane;                  //!< a buffer that the plan owns; vfft_destroy frees it. No code sets it
     //! The row pitch in doubles that the plan chose; vfft_info reports it as the stride.
     size_t own_pitch;
+    /*! The rank that the caller named, where it is above the rank of the plan: the extents of 1
+     *  of the request were dropped (_vfft_api_translate in vfft_api.h). 0 otherwise. */
+    int api_rank;
     /*! The R2C form on a skewed plane (il/rank2/il2d_real_pitch.h): on, its scratch plane, its
      *  row pitch. */
     int il2d_rcsk_on;

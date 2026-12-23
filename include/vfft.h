@@ -218,7 +218,10 @@ extern "C"
   {
     vfft_transform_t transform;
     int rank;                   /**< 0 or 1 = 1D; 2 to 7 (real-to-real: 1D only) */
-    int n[7];                   /**< the extents; the last axis is contiguous */
+    int n[7];                   /**< the extents; the last axis is contiguous. At rank 2 to 7 an extent
+                                     may be 1 (interleaved data, natural order): the transform is that
+                                     of the shape without it. Not the last extent of R2C or C2R, and
+                                     not every extent at once. */
     size_t howmany;             /**< the batch count K; 0 or 1 = one transform */
     vfft_layout_t layout;
     vfft_placement_t placement;

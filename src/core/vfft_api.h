@@ -371,6 +371,44 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     c->destroy_input = (p->flags & VFFT_FLAG_DESTROY_INPUT) != 0 ||
                        (p->transform == VFFT_C2R && !(p->flags & VFFT_FLAG_PRESERVE_INPUT));
     c->owned_buffers = (p->flags & VFFT_FLAG_OWN_PITCH) != 0;
+    /* Extents of 1. An axis of one point transforms nothing, and the data of a shape with such
+     * an axis lies exactly as the data of the shape without it: N1 x 1 x N3 is N1 x N3 in
+     * memory, for one transform and for either geometry of a batch. So the plan is that of the
+     * shape without those axes, at its lower rank. Only for interleaved data in natural order:
+     * a scrambled order belongs to the shape that the caller named, and the split layout and a
+     * pitch of the plan's own choice are not served this way.
+     *
+     * Two requests stay refused. A real transform whose last extent is 1: the half spectrum is
+     * cut along the last axis, and with one point there the other axes carry a complex
+     * transform of real data, which no real plan here runs. And a shape of one point in all,
+     * where there is nothing to transform. */
+    if (rank >= 2 && c->layout == VFI_LAYOUT_IL && c->order == VFI_ORDER_DEFAULT && !c->owned_buffers &&
+        (p->transform == VFFT_C2C || p->transform == VFFT_R2C || p->transform == VFFT_C2R))
+    {
+        int m[7], k = 0, i;
+        for (i = 0; i < rank; i++)
+            if (c->n[i] != 1)
+                m[k++] = c->n[i];
+        if (k < rank)
+        {
+            if (k == 0)
+            {
+                _vfft_warn("vfft_create: every extent is 1: a transform of one point has nothing to compute (its output "
+                           "is its input)");
+                return 0;
+            }
+            if (p->transform != VFFT_C2C && c->n[rank - 1] == 1)
+            {
+                _vfft_warn("vfft_create: VFFT_%s with a last extent of 1 is not served: the last axis is the real one, "
+                           "and with one point there the other axes are a complex transform of real data (ask for "
+                           "VFFT_C2C on the other extents, with zero imaginary parts)", _vfft_tname(p->transform));
+                return 0;
+            }
+            memset(c->n, 0, sizeof c->n);
+            memcpy(c->n, m, sizeof(int) * (size_t)k);
+            c->dims = k;
+        }
+    }
     /* The name in wisdom_dir is checked for both planners. The estimate reads no store, so
      * none is opened for it and only the name is checked; the opener of the measuring
      * planner's store checks the name itself. */
@@ -464,6 +502,9 @@ __attribute__((noinline)) static vfft_plan _vfft_create_checked(const vfft_confi
     if (h)
     {
         size_t a, b;
+        //! The rank that the caller named, where extents of 1 were dropped from it.
+        if (c.dims < (config->rank < 1 ? 1 : config->rank))
+            h->api_rank = config->rank;
         //! The sizes that the overlap check reads; 0 when unknown, which checks nothing.
         _vfft_api_sizes(h, &a, &b);
         h->span_in = a * sizeof(vfft_real);
@@ -684,6 +725,11 @@ static size_t _vfft_api_stride(const struct vfft_plan_s *h)
     const int real = (h->transform == VFFT_R2C || h->transform == VFFT_C2R);
     if (h->own_pitch)
         return h->own_pitch;        //! the pitch that the plan chose (VFFT_FLAG_OWN_PITCH)
+    /* A real plan in place of one axis whose caller named a rank of 2 or more (the other
+     * extents were 1): the padded row of that axis, as a plan of the rank that was named
+     * reports it. */
+    if (real && h->layout == VFI_LAYOUT_IL && h->placement == VFFT_INPLACE && h->api_rank >= 2 && h->N2 == 0 && !h->lm)
+        return 2 * ((size_t)h->N / 2 + 1);
     //! Rank 4 to 7 in place, one transform or contiguous transforms: the padded row of the last extent.
     if (real && h->layout == VFI_LAYOUT_IL && h->placement == VFFT_INPLACE && h->N4 > 0 && (!h->lm || h->K <= 1))
     {
