@@ -263,27 +263,51 @@ static inline int _ilndr_payonce_ax1(int blu, int tpc)
 
 //! The R2C passes.
 
+/*! Fetches the cache lines of a spectrum plane for writing, before the row pass of a worker
+ *  writes the plane. On several threads a plane out of place lies in lines that other cores
+ *  hold: the workers of axis 0, which cuts the volume across the planes, wrote or read them
+ *  last. A core asks for the line of a store only when the store is about to leave its store
+ *  buffer, a few lines at a time, and a rows kernel writes its bins behind a run of stack
+ *  stores. Its lines then arrive few at a time; behind the kernels that spill most, those of
+ *  36 and 40 points, one at a time, and the wait is several times the work of the kernel.
+ *  Asked for before the row pass, the lines arrive together (_il2d_row_own in
+ *  il/rank2/il2d_tier.h; a line that is only shared costs the same, so a read prefetch gains
+ *  nothing).
+ *
+ *  Only on a plane that fits the L1 cache, so that its lines are still there when the row pass
+ *  writes them. Not on one thread: the lines are then the caller's own. */
+static inline void _ilndr_plane_own(const vfft_ilndr_t *d, double *pl)
+{
+    if ((long)(2 * d->plane * sizeof(double)) <= vfft_cpu_l1d_bytes())
+        _il2d_row_own(pl, 2 * d->plane);
+}
 /*! The planes [q_lo, q_hi) of the child structure: the 2D real plan, from each real plane to
- *  its spectrum plane in dst. */
+ *  its spectrum plane in dst. own: the spectrum plane is fetched for writing first
+ *  (_ilndr_plane_own). */
 static void _ilndr_planes_child_range(const vfft_ilndr_t *d, struct vfft_plan_s *cf, const double *x, double *dst,
-                                      int q_lo, int q_hi)
+                                      int q_lo, int q_hi, int own)
 {
     //! In place, the padded plane lies where its spectrum plane goes.
     const size_t rp = d->ip ? 2 * d->plane : (size_t)d->N[1] * (size_t)d->N[2];
     int q;
     for (q = q_lo; q < q_hi; q++)
+    {
+        if (own)
+            _ilndr_plane_own(d, dst + 2 * (size_t)q * d->plane);
         _vfft_exec6((vfft_plan)cf, VFFT_FORWARD, (double *)(x + (size_t)q * rp), NULL,
                      dst + 2 * (size_t)q * d->plane, NULL);
+    }
 }
 //! The same over all the planes, on the child of the plan.
 static void _ilndr_planes_child(const vfft_ilndr_t *d, const double *x, double *dst)
 {
-    _ilndr_planes_child_range(d, d->cf, x, dst, 0, d->N[0]);
+    _ilndr_planes_child_range(d, d->cf, x, dst, 0, d->N[0], 0);
 }
 /*! The planes [q_lo, q_hi) of the pay-once structure: the row pass of the child, and then the
- *  plain chain of axis 1, in place. */
+ *  plain chain of axis 1, in place. own: out of place, the plane of the private volume is
+ *  fetched for writing first (_ilndr_plane_own). */
 static void _ilndr_planes_payonce_range(const vfft_ilndr_t *d, struct vfft_plan_s *cf, const double *x, double *V,
-                                        int q_lo, int q_hi)
+                                        int q_lo, int q_hi, int own)
 {
     const size_t rp = (size_t)d->N[1] * (size_t)d->N[2];
     const vfft_ilcol_t *a = &d->ax1;
@@ -298,14 +322,18 @@ static void _ilndr_planes_payonce_range(const vfft_ilndr_t *d, struct vfft_plan_
             _il2d_real_rows_fwd(cf, pl, pl);
         }
         else
+        {
+            if (own)
+                _ilndr_plane_own(d, pl);
             _il2d_real_rows_fwd(cf, x + (size_t)q * rp, pl);
+        }
         _il2d_col_stages(pl, pl, d->N[1], (size_t)d->hp3, 0, a->nst, a->R, a->L, a->f, a->tf, 0);
     }
 }
 //! The same over all the planes.
 static void _ilndr_planes_payonce(const vfft_ilndr_t *d, const double *x, double *V)
 {
-    _ilndr_planes_payonce_range(d, d->cf, x, V, 0, d->N[0]);
+    _ilndr_planes_payonce_range(d, d->cf, x, V, 0, d->N[0], 0);
 }
 /*! One strip of axis 0: the columns [c0, c0 + w) of every plane go to the strip scratch, the
  *  plain chain runs there, and row q goes to plane perm[q] (NULL: q), at the output columns
@@ -856,11 +884,12 @@ static void _ilndr_mt_tramp(void *v)
     switch (a->mode)
     {
     case 0:
-        //! R2C: the planes [lo, hi), on the clone of this worker.
+        /* R2C: the planes [lo, hi), on the clone of this worker. Out of place, each plane is
+         * fetched for writing before its row pass (_ilndr_plane_own). */
         if (a->arm == 2)
-            _ilndr_planes_payonce_range(d, cf, a->in, a->out, (int)a->lo, (int)a->hi);
+            _ilndr_planes_payonce_range(d, cf, a->in, a->out, (int)a->lo, (int)a->hi, !d->ip);
         else
-            _ilndr_planes_child_range(d, cf, a->in, a->out, (int)a->lo, (int)a->hi);
+            _ilndr_planes_child_range(d, cf, a->in, a->out, (int)a->lo, (int)a->hi, !d->ip);
         break;
     case 1:
         //! R2C: axis 0 over the row blocks [lo, hi), from the volume of the planes (z or V) to z.
