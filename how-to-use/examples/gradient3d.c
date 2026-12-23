@@ -55,10 +55,11 @@
  *
  *     ./gradient3d
  *
- * It plans with the estimate (VFFT_FLAG_ESTIMATE in its configuration): nothing is measured,
- * and no wisdom is read or saved. To plan by measuring instead, delete that line: the first run
- * then measures what the wisdom of this CPU lacks and saves the winners, and later runs read
- * them (User Guide, chapter 10). In the repository the root CMake build compiles it as well.
+ * It plans with the estimate, the default, which VFFT_FLAG_ESTIMATE in its configuration
+ * names: nothing is measured, and no wisdom is read or saved. To plan by measuring instead,
+ * write VFFT_FLAG_PATIENT in its place: the first run then measures what the wisdom of this
+ * CPU lacks and saves the winners, and later runs read them (User Guide, chapter 10). In the
+ * repository the root CMake build compiles it as well.
  */
 #include <math.h>
 #include <stdio.h>
@@ -98,7 +99,7 @@ static vfft_plan plan_in_place(vfft_transform_t t)
     c.rank = 3;
     c.n[0] = c.n[1] = c.n[2] = N;
     c.placement = VFFT_PLACEMENT_IN;
-    c.flags = VFFT_FLAG_ESTIMATE; /* the estimate; delete this line to plan by measuring */
+    c.flags = VFFT_FLAG_ESTIMATE; /* the default; VFFT_FLAG_PATIENT plans by measuring */
     p = vfft_create(&c);
     if (!p)
         fprintf(stderr, "gradient3d: vfft_create(%s): %s\n",

@@ -132,16 +132,16 @@ the tree is a native engine, a dash a refusal by contract.
   wisdom; nothing is converted between them. The split layout serves c2c; the
   real and real-to-real transforms run interleaved.
 - **Both placements**, in place and out of place, for every transform in the
-  tree up to 3D; at 4D to 7D c2c in both, r2c and c2r out of place.
+  tree.
 - **Order is a contract of interleaved c2c**: natural by default, scrambled on
   request up to 3D, each served by its own writers. Split c2c and the real and
   real-to-real transforms are natural by construction.
 - **Any length, 1D to 7D, batches, threads** in the interleaved layout; the split
   layout serves 1D to 3D at the lengths its footnote lists.
-- **Two ways to plan**, measuring by default or `VFFT_FLAG_ESTIMATE`. The
-  estimate plans interleaved c2c, r2c and c2r in 1D to 7D (c2c at 2D and above in
-  natural order), their batches and threads, and the eight real-to-real
-  transforms; a split plan is always measured.
+- **Two ways to plan**, the estimate by default or measuring with
+  `VFFT_FLAG_PATIENT`. The estimate plans interleaved c2c, r2c and c2r in 1D to
+  7D, their batches and threads, and the eight real-to-real transforms; a split
+  plan is always measured.
 
 ![Two ways to plan](src/tools/plots/vectorfft-planning.svg)
 

@@ -1,6 +1,6 @@
 # VectorFFT User Guide
 
-This folder holds the user guide of VectorFFT v0.7 beta. The guide shows you how to build and
+This folder holds the user guide of VectorFFT v0.95 beta. The guide shows you how to build and
 install the library, how to call it from C and C++ through `vfft.h`, and how to move a program
 written for Intel MKL's DFTI interface to it. Every program in the guide was compiled against
 the installed library and run before the guide quotes what it printed.
@@ -49,10 +49,10 @@ cd build-examples
 ```
 
 In PowerShell, run `.\poisson3d.exe`. Each example checks its own result, and its last line ends
-in `PASS`. The examples plan with the estimate
-(`VFFT_FLAG_ESTIMATE` in their configurations): they measure nothing and read or save no wisdom.
-Delete that line in an example to plan by measuring: the library then keeps the winners it
-measures in its wisdom folder, `<prefix>/share/vectorfft/wisdom/`, in the folder of your CPU,
+in `PASS`. The examples plan with the estimate, the default, which `VFFT_FLAG_ESTIMATE` names
+in their configurations: they measure nothing and read or save no wisdom.
+Write `VFFT_FLAG_PATIENT` in its place in an example to plan by measuring: the library then
+keeps the winners it measures in its wisdom folder, `<prefix>/share/vectorfft/wisdom/`, in the folder of your CPU,
 which needs a `<prefix>` you can write (Chapter 10 of the guide). On Windows, a program built with MinGW-w64 needs
 `libwinpthread-1.dll`, from the compiler's `bin` folder, on `PATH` or beside it, unless it is
 linked with `-static` (Appendix A of the guide).

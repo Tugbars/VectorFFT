@@ -35,7 +35,7 @@ A chapter file never states its own number. Each file name starts with the file'
 | appb | `appB_troubleshooting.md` | Troubleshooting | V (Appendix B) |
 | appc | `appC_building.md` | Building and installing VectorFFT | V (Appendix C) |
 
-The title page ("VectorFFT", "User Guide", "v0.7 beta") and the contents come from
+The title page ("VectorFFT", "User Guide", "v0.95 beta") and the contents come from
 `book.yml`; nobody writes them. Names a chapter owns, all lower case:
 
 - **labels**: `<key>-<kind>-<name>`, kind one of `sec`, `eq`, `fig`, `tbl`:
@@ -75,28 +75,30 @@ another chapter's files; report what you need instead.
   `VFFT_FLAG_EXHAUSTIVE`, `vfft_diagnostics.h`. Chapter 18 lists them once, as not
   part of this release; Table C.2 also names the installed `vfft_diagnostics.h`,
   as not part of this release.
-- **Planning.** A create plans one of two ways. Measuring is the default, and
-  `VFFT_FLAG_PATIENT` names it: a create that misses wisdom measures for seconds, up to minutes
-  for the largest configurations, and saves the winner; later creates are served at once.
-  `VFFT_FLAG_RECALIBRATE` measures again; `VFFT_FLAG_EXHAUSTIVE` is refused. The estimate,
-  `VFFT_FLAG_ESTIMATE`, is the other way: it plans `VFFT_C2C`, `VFFT_R2C` and `VFFT_C2R` at
-  ranks 1 to 7 and the eight real-to-real transforms in 1D by formulas, measures nothing, reads and saves no wisdom, and refuses what it
-  cannot plan (`ch10-sec-estimate`). Present it as the other method, for programs that must not
-  measure or must not touch a wisdom store; never give a reason why measuring is the default,
-  never recommend the estimate first, and say nothing about how long an estimate create takes.
+- **Planning.** A create plans one of two ways. The estimate is the default, and
+  `VFFT_FLAG_ESTIMATE` names it: it plans `VFFT_C2C`, `VFFT_R2C` and `VFFT_C2R` at ranks 1 to 7
+  and the eight real-to-real transforms in 1D by formulas, measures nothing, reads and saves no
+  wisdom, and refuses what it cannot plan (`ch10-sec-estimate`). Measuring is the other way,
+  and `VFFT_FLAG_PATIENT` selects it: a create that misses wisdom measures for seconds, up to
+  minutes for the largest configurations, and saves the winner; later creates are served at
+  once (`ch10-sec-cost`). `VFFT_FLAG_RECALIBRATE` measures again; `VFFT_FLAG_EXHAUSTIVE` is
+  refused; a create of the split layout measures without a flag. Present measuring as the
+  other method, for programs that may measure a configuration once and keep its wisdom in a
+  store; never give a reason why the estimate is the default, and say nothing about how long
+  an estimate create takes.
   The four examples of Part III plan with the estimate (`VFFT_FLAG_ESTIMATE` in their
   configurations, the owner's choice): their chapters say so once and give "Plan by measuring"
   as a variant.
   Every DFTI commit plans with the estimate (`ch16-sec-run`).
 - **Wisdom folder.** The library comes with its own wisdom folder, one folder per CPU
   (`wisdom/` beside the library in the ready-built download; `src/wisdom/` in the sources;
-  `<prefix>/share/vectorfft/wisdom/` installed), and with no store named it
-  picks the folder of this CPU by itself, serves from it and saves into it. A program is run
-  with no setup: never tell the reader to create an empty directory or to set
+  `<prefix>/share/vectorfft/wisdom/` installed), and with no store named a create that
+  measures picks the folder of this CPU by itself, serves from it and saves into it. A program
+  is run with no setup: never tell the reader to create an empty directory or to set
   `VFFT_WISDOM_DIR` in order to run a program. Naming a store (`wisdom_dir`,
   `VFFT_WISDOM_DIR`) is a special case that Chapter 10 explains once
   (`ch10-sec-own-store`); other chapters say it in one sentence and refer there.
-- **Version.** Write "v0.7 beta". No listing prints `vfft_info().version`.
+- **Version.** Write "v0.95 beta". No listing prints `vfft_info().version`.
 - **Chapter 1 makes it work.** Its reader wants the library running at once and will not read
   paragraphs (owner, 2026-11-15). It gives the shortest route only: the ready-built download,
   a program to copy, one compiler line for each system, what the program prints, the wisdom
@@ -276,7 +278,7 @@ uncoloured, with a dark rule at its left.
 
 The languages are `sh` (Git Bash or Linux), `powershell`, `cmake`, `text`, `ini`, `json`.
 A `text` block is what a program printed, quoted by hand (the store line with its
-placeholder, Section 10.2): the page shows it as an output, never as code to type.
+placeholder, Section 10.3): the page shows it as an output, never as code to type.
 C is never typed into a chapter: it comes from a listing or an excerpt of an example. Lines
 stay within 80 columns (the build warns; the PDF wraps longer ones). Indented code blocks
 and raw HTML are not used.
@@ -324,7 +326,7 @@ The C style is the examples' style, and the harness compiles with
 - a last line that ends in `PASS` or `FAIL`, and `return pass ? 0 : 1;`;
 - no timings, addresses, paths, user names or `vfft_info().version` in the output;
 - no `wisdom_dir`: a listing uses the library's wisdom folder, as a reader's program does (the
-  harness runs it on a fresh copy, section 9); naming a store is Section 10.3's, in words.
+  harness runs it on a fresh copy, section 9); naming a store is Section 10.4's, in words.
 
 A point about C++ is made by a `.cpp` listing (C++11, `vfft_config_t cfg = {};`, the
 `vfft_malloc()` result cast).
@@ -344,11 +346,11 @@ It prints {output}`ch07_r2c_in_place`.
 
 The block quotes standard output (or standard error) verbatim; the inline form is for an
 output of one line. Quote standard error only where what the library prints is the subject
-(Chapters 10 and 11, Appendix B). Standard error holds the store line, which names the
-harness's copy of the store, not the reader's: where you show it, write the lines in a `text`
-block, copied from the `.err` file, with the store line as `[wisdom2] <the folder of this
-CPU>: <n> record(s) loaded, writable` (Section 10.2 explains it). The build fails when a
-listing changed after its last harness run.
+(Chapters 10 and 11, Appendix B). The standard error of a program that measures holds the
+store line, which names the harness's copy of the store, not the reader's: where you show
+it, write the lines in a `text` block, copied from the `.err` file, with the store line as
+`[wisdom2] <the folder of this CPU>: <n> record(s) loaded, writable` (Section 10.3 explains
+it). The build fails when a listing changed after its last harness run.
 
 ### Excerpts of the examples
 
@@ -403,13 +405,13 @@ The terms, in the header's words; use each with this meaning only:
 | Term | Meaning |
 | --- | --- |
 | plan | what `vfft_create()` returns (`vfft_plan`): one configuration committed to one plan, measured or chosen by the estimate, execute-ready; it owns what it allocated until `vfft_destroy()` |
-| create | the call `vfft_create()`: it checks the configuration, plans it, then builds the plan; by default it serves the configuration from wisdom or measures it on a miss and saves the winner, and with `VFFT_FLAG_ESTIMATE` it chooses the plan by formulas |
-| estimate | `VFFT_FLAG_ESTIMATE`: planning by formulas from the lengths and this machine's caches and vector width, with nothing measured and no wisdom read or saved |
+| create | the call `vfft_create()`: it checks the configuration, plans it, then builds the plan; by default it chooses the plan by formulas, and with `VFFT_FLAG_PATIENT` it serves the configuration from wisdom or measures it on a miss and saves the winner |
+| estimate | the default, which `VFFT_FLAG_ESTIMATE` names: planning by formulas from the lengths and this machine's caches and vector width, with nothing measured and no wisdom read or saved |
 | execute | the call `vfft_execute()`: it runs a plan on your buffers, and allocates, measures and decides nothing |
 | wisdom | the record of the plan that won when a configuration was measured |
 | wisdom folder | the folder of wisdom that comes with the library, with one folder in it for each CPU: `wisdom/` beside the library in the ready-built download, `src/wisdom/` in the sources, `<prefix>/share/vectorfft/wisdom/` once installed |
-| store | the directory a create reads wisdom from and saves winners into: the folder of this CPU in the library's wisdom folder, or a directory that `wisdom_dir` or `VFFT_WISDOM_DIR` names |
-| miss | a create whose configuration has no wisdom in the store: it measures, then saves the winner |
+| store | the directory a create that measures reads wisdom from and saves winners into: the folder of this CPU in the library's wisdom folder, or a directory that `wisdom_dir` or `VFFT_WISDOM_DIR` names |
+| miss | a create that plans by measuring and finds no wisdom for its configuration in the store: it measures, then saves the winner |
 | refusal | a configuration or call the library does not serve: `vfft_create()` returns `NULL`, and `vfft_error()` says why; nothing is converted and nothing falls back |
 | natural order | `VFFT_ORDER_NATURAL`, the default: bin $k$ at position $k$ |
 | half spectrum | what `VFFT_R2C` writes and `VFFT_C2R` reads: bins $0$ to $N/2$ of the last axis |

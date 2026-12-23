@@ -38,21 +38,20 @@ REQUESTS = [("in", "place"), ("out of", "place"), ("scrambled", "order"),
             ("batch,", "contiguous"), ("batch,", "lane-major"), ("threads", None)]
 LEAVES = [
     ("interleaved", "1D, 2D, 3D", ["c2c"], True, [S, S, S, S, S, S], {}, None),
-    ("interleaved", "1D, 2D, 3D", ["r2c"], True, [S, S, R, S, S, S], {4: "a"}, None),
-    ("interleaved", "1D, 2D, 3D", ["c2r"], True, [S, S, R, S, S, S], {4: "a"}, None),
+    ("interleaved", "1D, 2D, 3D", ["r2c"], True, [S, S, R, S, S, S], {}, None),
+    ("interleaved", "1D, 2D, 3D", ["c2r"], True, [S, S, R, S, S, S], {}, None),
     ("interleaved", "4D to 7D", ["c2c"], True, [S, S, R, S, S, S], {}, None),
-    ("interleaved", "4D to 7D", ["r2c"], True, [R, S, R, S, S, S], {4: "a"}, None),
-    ("interleaved", "4D to 7D", ["c2r"], True, [R, S, R, S, S, S], {4: "a"}, None),
-    ("split", "1D", ["c2c"], True, [S, S, R, S, S, S], {}, "b"),
-    ("split", "2D, 3D", ["c2c"], True, [S, S, R, R, R, S], {}, "b"),
-    ("real-to-real", "1D", ["DCT-I to DCT-IV,", "DST-I to DST-IV"], False, [S, S, S, R, R, S], {2: "c"}, None),
+    ("interleaved", "4D to 7D", ["r2c"], True, [S, S, R, S, S, S], {}, None),
+    ("interleaved", "4D to 7D", ["c2r"], True, [S, S, R, S, S, S], {}, None),
+    ("split", "1D", ["c2c"], True, [S, S, R, S, S, S], {}, "a"),
+    ("split", "2D, 3D", ["c2c"], True, [S, S, R, R, R, S], {}, "a"),
+    ("real-to-real", "1D", ["DCT-I to DCT-IV,", "DST-I to DST-IV"], False, [S, S, S, R, R, S], {2: "b"}, None),
 ]
 NOTES = [   # (letter, the note's lines; $...$ is Computer Modern mathtext)
-    ("a", ["a lane-major batch of real arrays needs an even last extent of at least 4, every other extent at least 2"]),
-    ("b", ["the split layout serves, in 1D, the powers of two from 16 to 262144 and the lengths $2^a m$ up to 262144,",
+    ("a", ["the split layout serves, in 1D, the powers of two from 16 to 262144 and the lengths $2^a m$ up to 262144,",
            "$a \\geq 4$ and $m$ one of 3, 5, 7, 9 and 15; in 2D and 3D, such a last extent up to 131072, every other",
            "extent a product of two to seven of the factors 3, 4, 5, 7, 8, 9 and 15"]),
-    ("c", ["a real-to-real transform asked in scrambled order runs in natural order"]),
+    ("b", ["a real-to-real transform asked in scrambled order runs in natural order"]),
 ]
 
 def mpath(s, size, fname=None):

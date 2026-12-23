@@ -15,8 +15,8 @@
  * and VFFT_BACKWARD is the unnormalized inverse: the same sum over k with W_N^{-kn} returns
  * N1 N2 N3 x[n1,n2,n3]. A real x has X[k1,k2,k3] = X*[((-k1))_N1, ((-k2))_N2, ((-k3))_N3], so
  * the R2C plan writes only 0 <= k3 <= N3/2: N1 x N2 x (N3/2 + 1) (re, im) pairs, row-major,
- * bin k at index k. The C2R plan reads them back and, out of place and without
- * VFFT_FLAG_DESTROY_INPUT, leaves them intact.
+ * bin k at index k. The C2R plan reads them back and, out of place, may overwrite them;
+ * created with VFFT_FLAG_PRESERVE_INPUT, it leaves them intact.
  *
  * The solve. Bin k of an axis of N points over a length L has the angular wavenumber
  * kappa = 2pi k~/L (k~ = k for k <= N/2, k - N above), and lap becomes a product with -|kappa|^2:
@@ -49,10 +49,11 @@
  *
  *     ./poisson3d
  *
- * It plans with the estimate (VFFT_FLAG_ESTIMATE in its configuration): nothing is measured,
- * and no wisdom is read or saved. To plan by measuring instead, delete that line: the first run
- * then measures what the wisdom of this CPU lacks and saves the winners, and later runs read
- * them (User Guide, chapter 10). In the repository the root CMake build compiles it as well.
+ * It plans with the estimate, the default, which VFFT_FLAG_ESTIMATE in its configuration
+ * names: nothing is measured, and no wisdom is read or saved. To plan by measuring instead,
+ * write VFFT_FLAG_PATIENT in its place: the first run then measures what the wisdom of this
+ * CPU lacks and saves the winners, and later runs read them (User Guide, chapter 10). In the
+ * repository the root CMake build compiles it as well.
  */
 #include <math.h>
 #include <stdio.h>
@@ -110,7 +111,7 @@ static vfft_plan plan3d(vfft_transform_t transform)
     c.n[0] = N1;
     c.n[1] = N2;
     c.n[2] = N3;
-    c.flags = VFFT_FLAG_ESTIMATE; /* the estimate; delete this line to plan by measuring */
+    c.flags = VFFT_FLAG_ESTIMATE; /* the default; VFFT_FLAG_PATIENT plans by measuring */
     p = vfft_create(&c);
     if (!p) /* read it now: the next create clears it */
         fprintf(stderr, "poisson3d: vfft_create: %s\n", vfft_error());
