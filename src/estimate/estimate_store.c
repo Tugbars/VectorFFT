@@ -32,6 +32,7 @@ int main(int argc, char **argv)
     m.l3 = vfft_cpu_l3_bytes();
     m.cores = vfft_topology()->ncores;
     m.l1d_ways = (int)vfft_cpu_l1d_ways();
+    m.l2_ways = (int)vfft_cpu_l2_ways();
     printf("# machine: lanes %d, L1d %ld (%d-way), L2 %ld, L3 %ld, cores %d\n", m.lanes, m.l1d, m.l1d_ways, m.l2, m.l3,
            m.cores);
 

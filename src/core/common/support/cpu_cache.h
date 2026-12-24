@@ -135,6 +135,7 @@ typedef struct {
     long     line_bytes;  //!< the line of the L1 data cache, in bytes; 64 when it was not read
     long     l2_used;     //!< the L2 size to use, under the rule of l1d_used
     long     l2_seen;     //!< the level-2 data or unified cache as reported; 0 = none
+    long     l2_ways;     //!< the ways of that cache; 0 = not reported
     long     l3_seen;     //!< the level-3 unified cache as reported; 0 = none
     int      smt;         //!< the logical CPUs of a physical core; 1 = one, 0 = unknown
     int      vendor;      //!< VFFT_CPU_VENDOR_*: the form of CPUID that gave the sizes
@@ -161,7 +162,7 @@ static inline void _vfft_cpu_walk_cache_leaf(vfft_cpu_cache_t *o, unsigned leaf)
         const long sets  = (long)(r[2] + 1);
         const long size  = ways * parts * line * sets;
         if (level == 1 && ctype == 1) { o->l1d_seen = size; o->l1d_ways = ways; o->line_bytes = line; }
-        if (level == 2 && (ctype == 1 || ctype == 3)) o->l2_seen = size;
+        if (level == 2 && (ctype == 1 || ctype == 3)) { o->l2_seen = size; o->l2_ways = ways; }
         if (level == 3 && ctype == 3)                 o->l3_seen = size;
     }
 }
@@ -206,6 +207,7 @@ static inline void _vfft_cpu_os_fill(vfft_cpu_cache_t *o)
                     o->l1d_ways = (long)c->Associativity;
                 } else if (c->Level == 2 && data && o->l2_seen == 0) {
                     o->l2_seen = (long)c->CacheSize;
+                    o->l2_ways = (long)c->Associativity;
                 } else if (c->Level == 3 && data && o->l3_seen == 0) {
                     o->l3_seen = (long)c->CacheSize;
                 }
@@ -247,7 +249,10 @@ static inline void _vfft_cpu_os_fill(vfft_cpu_cache_t *o)
 #ifdef _SC_LEVEL1_DCACHE_SIZE
     if (o->l1d_seen == 0 && (v = sysconf(_SC_LEVEL1_DCACHE_SIZE)) > 0)  o->l1d_seen = v;
     if (o->l1d_ways == 0 && (v = sysconf(_SC_LEVEL1_DCACHE_ASSOC)) > 0) o->l1d_ways = v;
-    if (o->l2_seen == 0  && (v = sysconf(_SC_LEVEL2_CACHE_SIZE)) > 0)   o->l2_seen = v;
+    if (o->l2_seen == 0  && (v = sysconf(_SC_LEVEL2_CACHE_SIZE)) > 0) {
+        o->l2_seen = v;
+        if ((v = sysconf(_SC_LEVEL2_CACHE_ASSOC)) > 0) o->l2_ways = v;
+    }
     if (o->l3_seen == 0  && (v = sysconf(_SC_LEVEL3_CACHE_SIZE)) > 0)   o->l3_seen = v;
 #endif
     //! sysfs is the source that works on ARM, where the sysconf of glibc answers 0.
@@ -269,8 +274,11 @@ static inline void _vfft_cpu_os_fill(vfft_cpu_cache_t *o)
             o->l1d_seen = size;
             snprintf(path, sizeof path, "%s/ways_of_associativity", base);
             o->l1d_ways = _vfft_cpu_sysfs_long(path);
-        } else if (level == 2 && o->l2_seen == 0) o->l2_seen = size;
-        else if (level == 3 && o->l3_seen == 0)   o->l3_seen = size;
+        } else if (level == 2 && o->l2_seen == 0) {
+            o->l2_seen = size;
+            snprintf(path, sizeof path, "%s/ways_of_associativity", base);
+            o->l2_ways = _vfft_cpu_sysfs_long(path);
+        } else if (level == 3 && o->l3_seen == 0) o->l3_seen = size;
     }
     if (o->smt == 0) {
         /* The CPUs that share core 0: the entries of thread_siblings_list, "0,6" or "0-1".
@@ -414,7 +422,7 @@ static inline void _vfft_cpu_cache_read(vfft_cpu_cache_t *o)
     /* is_pcore starts at 1: a host without CPUID knows no kinds of core, and a core of no
      * known kind is usable, as core_type == 0 is below. On x86 the CPUID part sets it again. */
     o->is_pcore = 1; o->discovered = 0; o->geometry_ok = 1;
-    o->l2_seen = 0; o->vendor = VFFT_CPU_VENDOR_UNKNOWN;
+    o->l2_seen = 0; o->l2_ways = 0; o->vendor = VFFT_CPU_VENDOR_UNKNOWN;
 
 #if VFFT_CPU_HAVE_CPUID
     _vfft_cpuid(0, 0, r);
@@ -580,6 +588,20 @@ static inline long vfft_cpu_l1d_ways(void)
 
 //! Returns the L2 size that every sizing rule must use, in bytes: the l2= of the identity.
 static inline long vfft_cpu_l2_bytes(void) { return vfft_cpu_cache()->l2_used; }
+
+/*! Returns the ways of the L2 cache under the same rule: what was read on a performance core
+ *  whose geometry agrees with its label. 0 = unknown: the read was on an efficiency core, or
+ *  was bad, or gave no ways, or the build has -DVFFT_L1D_DISCOVER=0. */
+static inline long vfft_cpu_l2_ways(void)
+{
+    const vfft_cpu_cache_t *c = vfft_cpu_cache();
+#if VFFT_L1D_DISCOVER
+    return (c->l2_seen > 0 && c->is_pcore && c->geometry_ok) ? c->l2_ways : 0;
+#else
+    (void)c;
+    return 0;
+#endif
+}
 
 /*! Returns the size of the shared L3, in bytes; 0 = not reported, and a caller must then
  *  decide without it. It never sizes the work of one core: it answers only whether the

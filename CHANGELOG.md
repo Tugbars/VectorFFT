@@ -170,6 +170,20 @@ version can change how a function behaves, so compile your program again with ea
   it wrote. The transform is faster on one thread too. On several threads a backward transform
   (C2R) whose result the program reads before it runs the next one gains most: it ran slower
   with the rows several at a time than with each row alone, and is now faster than that.
+- With the estimate: lane-major batches (`howmany` above 1) of 1D complex transforms (C2C) in
+  natural order whose length is a power of two from 32,768 points up, or has a large power of
+  two in it, such as 3,328, 24,576 or 393,216 points; and lane-major batches of rank 2 and 3
+  with such a length as their last extent, or as their first extent over few values, such as
+  4 x 65,536 or 65,536 x 4. The steps of such a transform read rows that lie a power of two
+  apart, and a CPU cache keeps only a few rows at such distances. The transform is now divided
+  so that a step reads no more rows at once than the cache keeps; before, a step lost rows it
+  still needed and read them again. The division follows the size and the ways of the CPU's
+  L1 and L2 caches. On one thread or several, out of place and in place.
+- With the estimate, on two threads: 2D complex transforms (C2C) whose sides have no prime
+  factor above 7 and whose data is larger than the CPU's L1 data cache and at most twice its
+  size, such as 64 x 64, 16 x 256 or 70 x 64 with 48 KB of it. They now stay on one thread;
+  before, they ran on two, where the second thread cost more time than it saved. With three
+  threads or more nothing changes.
 
 ## 0.95.0 beta (2026-12-16)
 

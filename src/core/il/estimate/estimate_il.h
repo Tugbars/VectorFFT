@@ -72,6 +72,10 @@ typedef struct est_machine_s
      *  L1 cache of a column chain, and for the first radix of that chain (est__l1_ways
      *  and est_col_lead in il/estimate/estimate_nd_il.h). */
     int l1d_ways;
+    /*! vfft_cpu_l2_ways(); 0 when it is not reported. It is for the sets of the L2 cache in the
+     *  natural pass of a lane-major batch (est__l2_ways and est__lm_crowd in
+     *  il/estimate/estimate_nd_il.h). */
+    int l2_ways;
 } est_machine_t;
 
 /*! The request, which is the key of the row. The values are those of

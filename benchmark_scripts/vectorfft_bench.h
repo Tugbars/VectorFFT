@@ -165,6 +165,7 @@ static void vs_machine(est_machine_t *m)
     m->l3 = vfft_cpu_l3_bytes();
     m->cores = vfft_topology()->ncores;
     m->l1d_ways = (int)vfft_cpu_l1d_ways();
+    m->l2_ways = (int)vfft_cpu_l2_ways();
 }
 
 /* the rows a VFFT_FLAG_ESTIMATE create puts in its private store for this cell at one thread (ip: in place; the 2D

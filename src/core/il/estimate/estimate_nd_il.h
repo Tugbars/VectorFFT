@@ -397,6 +397,17 @@ typedef struct est_plan3d_s
  * the thread count falls. A column of the prime engine keeps the general bound: its
  * threaded pass shares the Rader stage over the few columns of the plane.
  *
+ * Two workers (two threads, or a plane that only two can share). A plane whose sides have
+ * the prime factors 2, 3, 5 and 7 only runs serial too while the half that the second
+ * worker takes off the calling thread fits the L1 cache: up to twice the L1d, the bound of
+ * a plan of rank 3 at two workers (est__threads_rankn). Two workers save half of the serial
+ * time at most, and the lines of that half go to another core and come back for the next
+ * pass: on these planes, which have the least work for each byte, that costs more than it
+ * saves until the half exceeds the L1 cache. A plane with a larger factor has more work
+ * for the same bytes, and some of them are faster threaded from the L1d on: they keep the
+ * bounds above. So do three workers or more: three quarters of the work leave the calling
+ * thread for the same hand-out, and the planes just above the L1 cache are faster threaded.
+ *
  * A plan that stays serial at T > 1 is the plan of the request of one thread
  * (est_mt_2d_serial_1t): the plan that the threaded rules would leave is slower. */
 #define EST_ND_MT_SERIAL_2D_L1_DIV 2       //!< the general serial bound: L1d / 2
@@ -527,6 +538,18 @@ static inline long long est__l1_way(const est_machine_t *m)
 {
     return (long long)m->l1d / est__l1_ways(m);
 }
+/*! The ways of the L2 cache; 8 where the CPU reports none. That is a small count, so a chain
+ *  is taken to crowd the L2 sooner there, and never later. */
+static inline long long est__l2_ways(const est_machine_t *m)
+{
+    return m->l2_ways > 0 ? m->l2_ways : 8;
+}
+/*! The bytes that one way of the L2 cache holds. It is 128 KiB at 2 MiB of 16 ways, and at
+ *  1 MiB of 8 ways. */
+static inline long long est__l2_way(const est_machine_t *m)
+{
+    return (long long)m->l2 / est__l2_ways(m);
+}
 /*! Tells whether a stage of the column chain R of N, on rows of w complex values, puts more
  *  lines into one set of the L1 data cache than the cache has ways. Stage s reads R[s] legs
  *  that are N / (R[0] .. R[s]) rows apart (il/rank2/il2d_cols.h). They fall into
@@ -564,6 +587,111 @@ static inline int est__col_crowds(const est_machine_t *m, int N, const int *R, i
             return 1;
     }
     return 0;
+}
+/*! What the natural pass of a lane-major batch does to the sets of the L1 and of the L2, on
+ *  the chain R of N over rows of w complex values. The pass (the transposed pass,
+ *  il/rank1/lm_batch_il.h) has one phase for each stage. The last stage gathers: it reads R
+ *  legs that are N / R rows apart in the source, in the order of the permutation, and writes
+ *  R rows one after another. Every stage s before it then runs in place, on R[s] legs that
+ *  are N / (R[0] .. R[s]) rows apart. These are the legs that est__col_crowds counts in the
+ *  lane-major way (lm = 1), and its rule for a set holds at the L2 as at the L1: legs that
+ *  are a power of two apart fall into one set once their distance reaches the bytes of one
+ *  way, R min(lowbit(distance), way) / way of them.
+ *
+ *  A phase that puts more legs into a set than the cache has ways loses a line between the
+ *  vector loads and the stores that touch it, and fetches it again:
+ *
+ *    gather2  1 where the legs of the gather exceed the ways of the L2. Its lines come back
+ *             from the L3 or from the memory, and no prefetch follows the order of the
+ *             permutation. The gather is the longest phase of the pass, and takes about
+ *             twice as long then
+ *    stages2  the stages in place that exceed the ways of the L2. Each takes about twice as
+ *             long
+ *    stages1  the stages in place that exceed the ways of the L1, and the rows that the
+ *             gather writes where they do. A line that such a phase loses was written, so it
+ *             goes to the L2 and comes back for the next store: the stage takes more than
+ *             twice as long while the plane is within the L3, and little longer where the
+ *             plane streams from the memory
+ *    gather1  1 where the legs of the gather exceed the ways of the L1. The gather only reads
+ *             them, so a lost line costs one more read of the L2: a tenth of the gather or so
+ *
+ *  The counts order the chains, in that order (est__lm_crowd_lt). No time is computed from
+ *  them. How much a lost line costs belongs to the machine; that a line of the L2 costs more
+ *  than one of the L1, a line that was written more than one that was read, and the gather
+ *  more than a stage, holds on any.
+ *
+ *  gather1 is counted only where the caller asks for it (est__lm_least_crowded). It is the
+ *  smallest of the four costs, and less than what another order of the radices can cost:
+ *  7168 as 8.8.8.14, whose gather exceeds the ways of the L1 by two legs, is faster than
+ *  8.16.8.7, which fills no set. */
+typedef struct { int gather2, stages2, stages1, gather1; } est__lm_crowd_t;
+//! Fills the counts of a chain.
+static inline void est__lm_crowd(const est_machine_t *m, int N, const int *R, int nst, long long w, est__lm_crowd_t *k)
+{
+    const long long way1 = est__l1_way(m), ways1 = est__l1_ways(m);
+    const long long way2 = est__l2_way(m), ways2 = est__l2_ways(m);
+    long long L = N;
+    int s;
+    k->gather2 = k->stages2 = k->stages1 = k->gather1 = 0;
+    //! The legs of each stage; for the last stage, the rows that the gather writes, one row apart.
+    for (s = 0; s < nst; s++)
+    {
+        L /= R[s];
+        {
+            const long long st = 16 * L * w, low = st & -st;
+            k->stages1 += (long long)R[s] * (low < way1 ? low : way1) > ways1 * way1;
+            k->stages2 += (long long)R[s] * (low < way2 ? low : way2) > ways2 * way2;
+        }
+    }
+    //! The legs of the gather, N / R rows apart.
+    if (nst > 1)
+    {
+        const long long st = 16 * (long long)(N / R[nst - 1]) * w, low = st & -st;
+        k->gather1 = (long long)R[nst - 1] * (low < way1 ? low : way1) > ways1 * way1;
+        k->gather2 = (long long)R[nst - 1] * (low < way2 ? low : way2) > ways2 * way2;
+    }
+}
+//! Tells whether the counts a crowd the sets less than the counts b.
+static inline int est__lm_crowd_lt(const est__lm_crowd_t *a, const est__lm_crowd_t *b)
+{
+    if (a->gather2 != b->gather2) return a->gather2 < b->gather2;
+    if (a->stages2 != b->stages2) return a->stages2 < b->stages2;
+    if (a->stages1 != b->stages1) return a->stages1 < b->stages1;
+    return a->gather1 < b->gather1;
+}
+/*! Leaves in Q the chains of P whose natural pass of a lane-major batch crowds the sets the
+ *  least (est__lm_crowd). A long power of two has no chain that fills no set within the
+ *  stages of the list; there Q keeps the gather within the ways of the L2 first. Q is empty
+ *  only where P is.
+ *
+ *  gather1 = 1 counts the legs of the gather at the L1 too: where a chain of P fills no set,
+ *  Q is then the chains that fill none, as est__col_crowds tells them. That is the rule of
+ *  est__col_chain_r. gather1 = 0 leaves them out, for a caller whose own order of the chains
+ *  decides among the rest (est__col_unbanded_r). */
+static inline void est__lm_least_crowded(const est_machine_t *m, int N, long long w, int gather1, const est_pool_t *P,
+                                         est_pool_t *Q)
+{
+    est__lm_crowd_t best, k;
+    int i;
+    Q->n = 0;
+    for (i = 0; i < P->n; i++)
+    {
+        est__lm_crowd(m, N, P->c[i], P->len[i], w, &k);
+        if (!gather1)
+            k.gather1 = 0;
+        if (i == 0 || est__lm_crowd_lt(&k, &best))
+            best = k;
+    }
+    for (i = 0; i < P->n; i++)
+    {
+        est__lm_crowd(m, N, P->c[i], P->len[i], w, &k);
+        if (!gather1)
+            k.gather1 = 0;
+        if (est__lm_crowd_lt(&k, &best) || est__lm_crowd_lt(&best, &k))
+            continue;
+        memcpy(Q->c[Q->n], P->c[i], sizeof Q->c[0]);
+        Q->len[Q->n++] = P->len[i];
+    }
 }
 /*! Tells whether one vector load fills a whole cache line. The check of the sets
  *  (est__col_chain_r) avoids a stage whose loads put more lines into one set of the L1
@@ -902,7 +1030,12 @@ static inline int est__pick_smooth_wide(const est_machine_t *m, int N, long long
  *
  *  The natural pass of a lane-major batch (EST_ND_R_LMSET): the check of the sets counts in
  *  the lane-major way of est__col_crowds, with both instruction sets (see
- *  EST_ND_VEC_FILLS_LINE). On a pass that runs on one thread (EST_ND_R_LMONE), where the
+ *  EST_ND_VEC_FILLS_LINE), and at the L2 as at the L1: the chains are those that crowd the
+ *  sets the least (est__lm_least_crowded). They are the chains that fill no set where one
+ *  exists. A long power of two has none within the stages of the list, and the choice of
+ *  est__pick_r alone gives it a gather of radix 32 or 64 over legs that are megabytes apart:
+ *  more lines in one set of the L2 than it has ways, and a pass that is much slower. On a
+ *  pass that runs on one thread (EST_ND_R_LMONE), where the
  *  check reads the plane, one stage is taken while it fills no set, whatever the size of
  *  the plane: it is one pass over the plane, where a chain is two or more. On several
  *  threads two stages are faster, so one stage is the form of one thread only.
@@ -955,12 +1088,15 @@ static inline int est__col_chain_r(const est_machine_t *m, int N, long long w, i
     if (filt)
     {
         Q.n = 0;
-        for (i = 0; i < P.n; i++)
-            if (!est__col_crowds(m, N, P.c[i], P.len[i], w, lm))
-            {
-                memcpy(Q.c[Q.n], P.c[i], sizeof Q.c[0]);
-                Q.len[Q.n++] = P.len[i];
-            }
+        if (lm)
+            est__lm_least_crowded(m, N, w, /*gather1=*/1, &P, &Q);
+        else
+            for (i = 0; i < P.n; i++)
+                if (!est__col_crowds(m, N, P.c[i], P.len[i], w, 0))
+                {
+                    memcpy(Q.c[Q.n], P.c[i], sizeof Q.c[0]);
+                    Q.len[Q.n++] = P.len[i];
+                }
         if (Q.n && est_is_pow2(N) && N >= (1 << est_s1(m)))
         {
             for (i = 0; i < Q.n; i++)
@@ -1473,21 +1609,33 @@ static inline int est_col_plan(const est_machine_t *m, int N, long long w, int n
 }
 /*! Gives the column c the chain of a walk without bands (as est_blu_chain chooses: est__pick
  *  for wide rows, without a single stage). A chain with a Rader stage, a Bluestein column,
- *  and an N without such a chain keep theirs. Returns 1 when the chain was replaced, and 0
- *  when it was kept. */
-static inline int est__col_unbanded(const est_machine_t *m, est_col_t *c)
+ *  and an N without such a chain keep theirs. lmsets = 1, for the natural pass of a
+ *  lane-major batch whose plane the check of the sets reads: the choice is made among the
+ *  chains that crowd the sets the least (est__lm_least_crowded, without the legs of the
+ *  gather at the L1). That changes nothing where no stage of the chain of est__pick fills a
+ *  set, which is most lengths. A length with a large power of two in it has legs that are a
+ *  power of two apart, as a power of two has, and takes a chain that keeps them within the
+ *  ways. Returns 1 when the chain was replaced, and 0 when it was kept. */
+static inline int est__col_unbanded_r(const est_machine_t *m, est_col_t *c, int lmsets)
 {
-    est_pool_t P;
+    est_pool_t P, Q;
     int R[8], k;
     if (c->blu > 0 || c->rd_n)
         return 0;
     est__pool(c->N, &P);
-    if ((k = est__pick(&P, NULL, 0, c->N, m, c->w, c->nat, /*wide=*/1, /*single=*/0, R)) < 1)
+    if (lmsets)
+        est__lm_least_crowded(m, c->N, c->w, /*gather1=*/0, &P, &Q);
+    if ((k = est__pick(lmsets ? &Q : &P, NULL, 0, c->N, m, c->w, c->nat, /*wide=*/1, /*single=*/0, R)) < 1)
         return 0;
     memcpy(c->R, R, sizeof(int) * (size_t)k);
     c->nst = k;
     est__col_forms(c->R, c->nst, c->forms, sizeof c->forms);
     return 1;
+}
+//! The same, with the choice among all the chains.
+static inline int est__col_unbanded(const est_machine_t *m, est_col_t *c)
+{
+    return est__col_unbanded_r(m, c, 0);
 }
 /*! The band width of one wide stage. The banded walk sweeps the whole plane once for each
  *  stage before the stage of the band, and runs the rest band by band, with the row pass
@@ -1929,9 +2077,19 @@ static inline int est__serial_2d_div(int N1, int N2, int T)
         return 1;
     return EST_ND_MT_SERIAL_2D_L1_DIV;
 }
+//! Tells whether a 2D plan runs threaded at T: past the serial bound, described above.
 static inline int est__threads_2d(const est_machine_t *m, int N1, int N2, int T)
 {
-    return T > 1 && 16LL * N1 * N2 > m->l1d / est__serial_2d_div(N1, N2, T);
+    const long long bytes = 16LL * N1 * N2;
+    long long w = T;
+    if (N1 < w)
+        w = N1;
+    if (N2 < w)
+        w = N2;
+    if (T < 2 || bytes <= m->l1d / est__serial_2d_div(N1, N2, T))
+        return 0;
+    //! Two workers, sides of factors up to 7: the half that leaves the caller has to exceed the L1d.
+    return w > 2 || !(est__smooth7(N1) && est__smooth7(N2)) || bytes > 2LL * m->l1d;
 }
 /*! The count of lanes from which a column through the turned prime pass threads at T > 1. The
  *  threaded form of the create runs the 1D plans on min(T, lanes) workers, and its turns by

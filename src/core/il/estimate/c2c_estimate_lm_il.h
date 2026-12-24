@@ -32,8 +32,9 @@
  *   the column pass  est_col_plan_r at w = the lanes (K, N2 K, N2 N3 K): natural for a
  *                    request of natural order (vfft_policy_lm_axis_nat), and without bands
  *                    (the creates run none). The check of the sets of a natural pass
- *                    counts in the lane-major way (EST_ND_R_LMSET; est__col_crowds in
- *                    il/estimate/estimate_nd_il.h), and on one thread one stage is allowed
+ *                    counts in the lane-major way, at the L1 and at the L2 (EST_ND_R_LMSET;
+ *                    est__lm_crowd in il/estimate/estimate_nd_il.h): the chains that crowd
+ *                    the sets the least. On one thread one stage is allowed
  *                    (EST_ND_R_LMONE). At rank 1, above the L1 cache: the chain of a walk
  *                    without bands, except for a natural power of two that the check of
  *                    the sets reads. A column with a Rader stage: the Bluestein with the
@@ -82,7 +83,14 @@
  * the other one is slower there. A natural power of two on rows within one way of the L1
  * cache keeps the chain of the check of the sets too. It is the same pass as the first
  * axis of a 2D or 3D batch over those rows and lanes, and that chain, counted in the
- * lane-major way (est__col_crowds), is the faster one. */
+ * lane-major way (est__col_crowds), is the faster one.
+ *
+ * The other natural lengths on such rows take the chain of the walk without bands among the
+ * chains that crowd the sets the least (est__col_unbanded_r). A length with a large power of
+ * two in it (3 x 2^17, 13 x 2^8) has legs that are a power of two apart in most stages, as a
+ * power of two has. The chain of est__pick alone starts it with its odd radix, or ends it
+ * on a gather of 22 or 26 legs, and puts more of them into one set than the cache has
+ * ways. */
 #define EST_LM_STRIP_MIN 8 //!< the strip that has to fit the L2, in lanes
 
 //! The row of a lane-major batch, with the token in [brackets].
@@ -332,7 +340,7 @@ static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n,
      * way, as the first axis of a 2D or 3D batch over the same rows and lanes. */
     if (rank == 1 && (opts & EST_LM_UNB) && 16LL * N1 * lanes > m->l1d &&
         !(nat && est_is_pow2(N1) && est__col_set_reach(m, N1, lanes)))
-        (void)est__col_unbanded(m, &out->col);
+        (void)est__col_unbanded_r(m, &out->col, nat && est__col_set_reach(m, N1, lanes));
     //! A batch of rank 2 or more, and a real batch read in pairs, thread two passes.
     passes = (rank >= 2 || (opts & EST_LM_PAIR)) ? 2 : 1;
     if ((opts & EST_LM_TPC) && out->col.rd_n > 0 &&
