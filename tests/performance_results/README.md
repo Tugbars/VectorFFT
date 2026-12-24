@@ -190,7 +190,7 @@ lane-major ones.
 |  | Prime above 47 | 2.83x (8) | 3.05x (4) | 3.52x (8) | 4.60x (4) |
 |  | Prime factor above 47 | 2.60x (4) | 1.87x (1) | 4.38x (4) | 5.69x (1) |
 
-## Real transforms at 1, 4 and 8 threads
+## Real transforms at 1, 2, 4 and 8 threads
 
 > **Competitor:** Intel oneMKL 2025.3, at the same thread count  
 > **Records:** the `_r2c` and `_c2r` files of the three folders above (`gauntlet_2d_r2c_mt8_est.csv` for the planes'
@@ -207,21 +207,27 @@ The two libraries' outputs differ by at most 3.6e-15 in R2C and 6.3e-15 in C2R.
 | Transform | Rank | Threads | Cells | Geomean speedup | Median speedup | At or above parity |
 |---|---|---|---|---|---|---|
 | R2C | 1D | 1 | 180 | 2.02x | 1.82x | 97% |
+|  |  | 2 | 180 | 2.38x | 2.25x | 97% |
 |  |  | 4 | 180 | 2.75x | 2.33x | 98% |
 |  |  | 8 | 180 | 2.95x | 2.34x | 95% |
 |  | 2D | 1 | 145 | 2.11x | 1.94x | 98% |
+|  |  | 2 | 145 | 1.80x | 1.74x | 90% |
 |  |  | 4 | 145 | 1.84x | 1.75x | 92% |
 |  |  | 8 | 145 | 1.77x | 1.61x | 91% |
 |  | 3D | 1 | 85 | 2.13x | 1.86x | 91% |
+|  |  | 2 | 85 | 2.00x | 1.72x | 92% |
 |  |  | 4 | 85 | 1.83x | 1.64x | 85% |
 |  |  | 8 | 85 | 1.90x | 1.52x | 94% |
 | C2R | 1D | 1 | 180 | 1.94x | 1.83x | 94% |
+|  |  | 2 | 180 | 2.34x | 2.24x | 97% |
 |  |  | 4 | 180 | 2.71x | 2.30x | 97% |
 |  |  | 8 | 180 | 2.91x | 2.27x | 94% |
 |  | 2D | 1 | 145 | 2.16x | 1.91x | 99% |
+|  |  | 2 | 145 | 1.93x | 1.90x | 97% |
 |  |  | 4 | 145 | 1.87x | 1.82x | 95% |
 |  |  | 8 | 145 | 1.81x | 1.73x | 95% |
 |  | 3D | 1 | 85 | 2.51x | 2.35x | 100% |
+|  |  | 2 | 85 | 2.16x | 2.08x | 99% |
 |  |  | 4 | 85 | 1.99x | 1.79x | 98% |
 |  |  | 8 | 85 | 2.03x | 1.67x | 96% |
 
