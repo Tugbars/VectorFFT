@@ -1,0 +1,5 @@
+N1,N2,N3,plan,path,vfft_ns,mkl_ns,vfft_gflops,ratio_vs_mkl,rt_err,route,engaged,flip
+64,64,64,z:r2c3d,nat-oop,57880,67807,203.809,1.172,4.195e-16,plane+child,257,0
+64,64,64,z:r2c3d,nat-oop,58220,87487,202.619,1.503,4.195e-16,plane+child,264,1
+64,64,64,z:r2c3d,nat-oop,56960,68780,207.101,1.208,4.195e-16,plane+child,168,0
+64,64,64,z:r2c3d,nat-oop,57853,65733,203.903,1.136,4.195e-16,plane+child,161,1
