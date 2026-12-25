@@ -2,16 +2,16 @@
 
 run: `regression_2d_avx2_2026-12-24`  contract: 2D r2c interleaved, natural, out of place, K=1_r2c_mt8_est  cells: 145 listed, 145 benched, comparator: MKL DFTI 2D (out of place)
 
-control cell 64x64: 6 readings, 0.840..0.963
+control cell 64x64: 10 readings, 0.820..0.981
 
-threaded plans that ran serial (engaged = 0 at both flips): 10: 10x30, 16x16, 17x16, 18x16, 34x6, 35x7, 4x64, 64x4, 8x30, 9x30
+threaded plans that ran serial (engaged = 0 at both flips): 12: 10x30, 16x16, 17x16, 18x16, 256x16, 34x6, 35x7, 3x125, 4x64, 64x4, 8x30, 9x30
 
 
 ## every shape
 
 ```
        shape  N1 factors   route  served       ours ns     cmp ns       x   GFLOPS   rt err
-       3x125  3            chain  -                729       1520    1.98     11.0  3.9e-16
+       3x125  3            chain  -                376       1685    4.10     21.3  3.9e-16
         4x64  2^2          chain  -                130        407    3.13     39.5  1.5e-16
         8x30  2^3          chain  -                104        363    3.42     45.5  3.3e-16
         8x31  2^3          chain  -                721       1011    1.31      6.8  3.3e-16
@@ -79,7 +79,7 @@ threaded plans that ran serial (engaged = 0 at both flips): 10: 10x30, 16x16, 17
      135x510  3^3.5        chain  -              22610      28926    1.21    122.3  6.2e-16
      135x511  3^3.5        chain  -              40209     143881    3.56     68.9  7.6e-16
     135x8177  3^3.5        chain  -             324988    1345737    4.09    170.5  9.3e-16
-      256x16  2^8          chain  -               4785       8500    1.58     25.7  3.0e-16
+      256x16  2^8          chain  -               2988       9912    3.04     41.1  3.0e-16
      256x256  2^8          chain  -              33113      29645    0.89     79.2  4.1e-16
     256x4096  2^8          chain  -             230713     333269    1.31    227.2  4.6e-16
      257x256  257          chain  -              32543      65904    2.02     80.9  7.2e-16
@@ -162,8 +162,8 @@ threaded plans that ran serial (engaged = 0 at both flips): 10: 10x30, 16x16, 17
 ## by route (worse of the two flips)
 ```
                               cells   <0.8   <1.0    p10    med    p90   gmean
- chain                          145      1     13   1.04   1.61   3.57    1.77
- ALL                            145      1     13   1.04   1.61   3.57    1.77
+ chain                          145      1     13   1.04   1.62   3.57    1.79
+ ALL                            145      1     13   1.04   1.62   3.57    1.79
 ```
 
 
@@ -172,9 +172,9 @@ threaded plans that ran serial (engaged = 0 at both flips): 10: 10x30, 16x16, 17
                               cells   <0.8   <1.0    p10    med    p90   gmean
  even column                     45      1      7   0.98   1.50   3.57    1.75
  odd column                      39      0      2   1.06   1.56   3.60    1.75
- pow2 column                     33      0      4   0.92   1.31   3.53    1.55
- prime column                    28      0      0   1.60   2.01   3.75    2.14
- ALL                            145      1     13   1.04   1.61   3.57    1.77
+ pow2 column                     33      0      4   0.92   1.31   3.53    1.58
+ prime column                    28      0      0   1.60   2.05   4.08    2.20
+ ALL                            145      1     13   1.04   1.62   3.57    1.79
 ```
 
 
@@ -183,10 +183,10 @@ threaded plans that ran serial (engaged = 0 at both flips): 10: 10x30, 16x16, 17
                               cells   <0.8   <1.0    p10    med    p90   gmean
  > 65536 points                  95      0      3   1.16   1.89   3.85    1.91
  4097..65536                     28      0      7   0.87   1.33   2.05    1.34
- 1025..4096                       8      1      3   0.67   1.24   1.58    1.14
- 257..1024                        7      0      0   1.35   2.23   3.56    2.21
+ 1025..4096                       8      1      3   0.67   1.24   3.04    1.24
  <= 256 points                    7      0      0   1.21   3.35   3.91    2.60
- ALL                            145      1     13   1.04   1.61   3.57    1.77
+ 257..1024                        7      0      0   1.35   2.93   4.10    2.45
+ ALL                            145      1     13   1.04   1.62   3.57    1.79
 ```
 
 

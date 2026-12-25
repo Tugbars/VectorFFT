@@ -196,7 +196,8 @@ lane-major ones.
 
 > **Competitor:** Intel oneMKL 2025.3, at the same thread count  
 > **Records:** the `_r2c` and `_c2r` files of the three folders above (`gauntlet_2d_r2c_mt8_est.csv` for the planes'
-> R2C at 8 threads)  
+> R2C at 8 threads); the planes whose plan commit 8209c3a3 changes, 12 at 2 threads and 2 at 4 and at 8 threads in
+> each direction, timed again with it on 2026-12-25  
 > **Contract:** real-to-complex (R2C) and complex-to-real (C2R) FP64, the spectrum interleaved, natural order, out of
 > place, K = 1  
 > **Cells:** the test's three files, each cell the shape of the real array  
@@ -213,9 +214,9 @@ The two libraries' outputs differ by at most 3.6e-15 in R2C and 6.3e-15 in C2R.
 |  |  | 4 | 180 | 2.75x | 2.33x | 98% |
 |  |  | 8 | 180 | 2.95x | 2.34x | 95% |
 |  | 2D | 1 | 145 | 2.11x | 1.94x | 98% |
-|  |  | 2 | 145 | 1.80x | 1.74x | 90% |
-|  |  | 4 | 145 | 1.84x | 1.75x | 92% |
-|  |  | 8 | 145 | 1.77x | 1.61x | 91% |
+|  |  | 2 | 145 | 1.89x | 1.80x | 94% |
+|  |  | 4 | 145 | 1.85x | 1.80x | 92% |
+|  |  | 8 | 145 | 1.79x | 1.62x | 91% |
 |  | 3D | 1 | 85 | 2.13x | 1.86x | 91% |
 |  |  | 2 | 85 | 2.00x | 1.72x | 92% |
 |  |  | 4 | 85 | 1.83x | 1.64x | 85% |
@@ -225,9 +226,9 @@ The two libraries' outputs differ by at most 3.6e-15 in R2C and 6.3e-15 in C2R.
 |  |  | 4 | 180 | 2.71x | 2.30x | 97% |
 |  |  | 8 | 180 | 2.91x | 2.27x | 94% |
 |  | 2D | 1 | 145 | 2.16x | 1.91x | 99% |
-|  |  | 2 | 145 | 1.93x | 1.90x | 97% |
-|  |  | 4 | 145 | 1.87x | 1.82x | 95% |
-|  |  | 8 | 145 | 1.81x | 1.73x | 95% |
+|  |  | 2 | 145 | 2.01x | 1.93x | 99% |
+|  |  | 4 | 145 | 1.90x | 1.83x | 96% |
+|  |  | 8 | 145 | 1.83x | 1.73x | 95% |
 |  | 3D | 1 | 85 | 2.51x | 2.35x | 100% |
 |  |  | 2 | 85 | 2.16x | 2.08x | 99% |
 |  |  | 4 | 85 | 1.99x | 1.79x | 98% |
