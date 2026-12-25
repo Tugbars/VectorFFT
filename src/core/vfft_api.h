@@ -217,6 +217,11 @@ static int _vfft_api_estimates(const vfft_config_t *p)
  * @param c  the internal request to fill
  * @return 1; 0 when the configuration is refused, with the reason recorded
  */
+/* The two structs of the interface keep their size from one release to the next. A program
+ * compiled against an older vfft.h hands a newer library structs of the size it was compiled
+ * with, so a new field takes one of the reserved words, and none is added behind them. */
+_Static_assert(sizeof(void *) != 8 || (sizeof(vfft_config_t) == 128 && sizeof(vfft_info_t) == 128),
+               "vfft_config_t and vfft_info_t are 128 bytes each: a new field takes a reserved word");
 static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
 {
     const unsigned known = VFFT_FLAG_PATIENT | VFFT_FLAG_EXHAUSTIVE | VFFT_FLAG_RECALIBRATE |
@@ -254,6 +259,19 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     {
         _vfft_warn("vfft_create: unknown flag bits 0x%x", p->flags & ~known);
         return 0;
+    }
+    /* The room for later versions. A word that is set is either a struct that was not zeroed,
+     * or a field of a newer vfft.h, which this library does not have: refused, not ignored. */
+    {
+        size_t i, any = 0;
+        for (i = 0; i < sizeof p->reserved / sizeof p->reserved[0]; i++)
+            any |= p->reserved[i];
+        if (any)
+        {
+            _vfft_warn("vfft_create: a reserved word of the configuration is not zero: zero the struct before setting "
+                       "its fields; a field of a newer vfft.h is not served by this library");
+            return 0;
+        }
     }
     if (p->flags & VFFT_FLAG_EXHAUSTIVE)
     {

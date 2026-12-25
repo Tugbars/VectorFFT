@@ -177,7 +177,7 @@ static int front_load(void)
                                (LPCSTR)&anchor, &me) && me)
             l = GetModuleFileNameA(me, path, (DWORD)sizeof path);
         if (!l || l >= sizeof path - 32)
-            return front_fail("the folder of libvfft.dll could not be told%s%s", "", "");
+            return front_fail("the folder of the library could not be told%s%s", "", "");
         for (p = path; *p; p++)
             if (*p == '\\' || *p == '/')
                 cut = p;
@@ -185,7 +185,7 @@ static int front_load(void)
         h = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!h)
             return front_fail("%s could not be loaded: keep libvfft_avx2.dll and libvfft_avx512.dll beside "
-                              "libvfft.dll%s", path, "");
+                              "the library that the program loads%s", path, "");
         for (i = 0; i < FRONT_N; i++)
             if (!(fn[i] = (void *)GetProcAddress(h, front_name[i])))
                 return front_fail("%s has no %s", path, front_name[i]);

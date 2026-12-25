@@ -38,6 +38,15 @@ if(POLICY CMP0126)
     cmake_policy(SET CMP0126 NEW)
 endif()
 project(VectorFFT_dag VERSION 0.95.0 LANGUAGES C)   # the library's VFFT_VERSION_STRING (src/core/common/support/env.h)
+# The number in the shared library's file name: the releases that a compiled program runs on without being
+# compiled again. From 1.0 on that is every release of one major version (libvfft.so.1, libvfft-1.dll). Before
+# 1.0 no two releases are promised to fit, so each minor version has a number of its own on Linux
+# (libvfft.so.0.95), and the Windows file carries none.
+if(PROJECT_VERSION_MAJOR GREATER 0)
+    set(VFFT_ABI_VERSION "${PROJECT_VERSION_MAJOR}")
+else()
+    set(VFFT_ABI_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+endif()
 
 # ── Top level or a subproject (PROJECT_IS_TOP_LEVEL needs CMake 3.21) ────────
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -631,7 +640,7 @@ if(VFFT_BUILD_SHARED)
     target_compile_definitions(vectorfft_vfft INTERFACE VFFT_SHARED)   # a program that links it: dllimport (VFFT_API)
     if(NOT VFFT_BUILD_FRONT AND NOT VFFT_FRONT_SUBBUILD)   # behind the front: no version in the file's name
         set_target_properties(vectorfft_vfft PROPERTIES VERSION ${PROJECT_VERSION}
-                              SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
+                              SOVERSION ${VFFT_ABI_VERSION})
     endif()
     if(WIN32)
         target_link_options(vectorfft_vfft PRIVATE -static)   # libgcc and winpthread inside: the DLL needs Windows' own DLLs alone
@@ -654,7 +663,7 @@ if(VFFT_BUILD_FRONT)
         target_compile_definitions(vectorfft_front PRIVATE VFFT_ENABLE_FLOAT)   # it passes on vfftf.h as well
     endif()
     set_target_properties(vectorfft_front PROPERTIES VERSION ${PROJECT_VERSION}
-                          SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+                          SOVERSION ${VFFT_ABI_VERSION}
                           BUILD_RPATH "\$ORIGIN" INSTALL_RPATH "\$ORIGIN")   # Linux: it finds the two in its own folder
     if(WIN32)
         target_link_options(vectorfft_front PRIVATE -static)   # it needs Windows' own DLLs alone
@@ -699,6 +708,13 @@ add_library(VectorFFT::vfft ALIAS ${_vfft_api})
 # a target name of its own (a consumer may own a target called vfft); the file is
 # libvfft.a (libvfft.so, libvfft.dll) and the exported name VectorFFT::vfft
 set_target_properties(${_vfft_api} PROPERTIES OUTPUT_NAME vfft EXPORT_NAME vfft)
+# Windows puts no version into a library's file name by itself. From 1.0 on the DLL that a program loads
+# carries the number that Linux puts behind .so, so a program never loads a library of another major version
+# in silence. The import library that a compiler reads keeps its name, libvfft.dll.a.
+get_target_property(_vfft_api_type ${_vfft_api} TYPE)
+if(WIN32 AND _vfft_api_type STREQUAL "SHARED_LIBRARY" AND NOT VFFT_FRONT_SUBBUILD AND PROJECT_VERSION_MAJOR GREATER 0)
+    set_target_properties(${_vfft_api} PROPERTIES RUNTIME_OUTPUT_NAME vfft-${VFFT_ABI_VERSION})
+endif()
 if(VFFT_BUILD_FRONT OR VFFT_FRONT_SUBBUILD)   # behind the front the library's file names its instruction set
     set_target_properties(vectorfft_vfft PROPERTIES OUTPUT_NAME vfft_${VFFT_ISA})
 endif()

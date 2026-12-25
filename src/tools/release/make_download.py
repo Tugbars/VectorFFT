@@ -56,10 +56,22 @@ def version():
     return m.groups()
 
 
+def abi(ver):
+    """The number in the shared library's file name (VFFT_ABI_VERSION in CMakeLists.txt): the major version from
+    1.0 on, and major.minor before it, where no two releases are promised to fit."""
+    return ver[0] if int(ver[0]) >= 1 else "%s.%s" % (ver[0], ver[1])
+
+
+def dll(ver):
+    """The Windows library that a program loads: it carries that number from 1.0 on."""
+    return "libvfft-%s.dll" % abi(ver) if int(ver[0]) >= 1 else "libvfft.dll"
+
+
 def readme(ver, with_float):
-    lib = "libvfft.dll, libvfft_avx2.dll, libvfft_avx512.dll" if WINDOWS else "libvfft.so, libvfft_avx2.so, libvfft_avx512.so"
+    vt = ver.split(".")
+    lib = ("%s, libvfft_avx2.dll, libvfft_avx512.dll" % dll(vt)) if WINDOWS else "libvfft.so, libvfft_avx2.so, libvfft_avx512.so"
     lines = [
-        "VectorFFT %s (beta), ready built, for %s x64" % (ver, "Windows" if WINDOWS else "Linux"),
+        "VectorFFT %s%s, ready built, for %s x64" % (ver, " (beta)" if int(vt[0]) < 1 else "", "Windows" if WINDOWS else "Linux"),
         "",
         "Needs a CPU with AVX2 and FMA (Intel Core since 2013, any AMD Ryzen) and GCC" + (" (MinGW-w64)." if WINDOWS else "."),
         "",
@@ -80,7 +92,7 @@ def readme(ver, with_float):
         "",
         "In this folder",
         "  vfft.h              the header your program includes",
-        "  %-19s the library your program links" % ("libvfft.dll" if WINDOWS else "libvfft.so"),
+        "  %-19s the library your program links" % (dll(vt) if WINDOWS else "libvfft.so"),
         "  libvfft_avx2, libvfft_avx512   the two libraries it loads from, by what your CPU runs",
     ]
     if WINDOWS:
@@ -92,6 +104,7 @@ def readme(ver, with_float):
         "  wisdom              the measured plans, one folder for each CPU",
         "  check.c, " + ("check.bat, check.exe" if WINDOWS else "check.sh") + "   the check of step 1",
         "",
+        ("A newer %s.x replaces these files as they are: your program need not be compiled again." % vt[0]) if int(vt[0]) >= 1 else
         "This is a beta: when you replace these files with a newer version, compile your program again.",
         "",
         "The guide: https://github.com/Tugbars/VectorFFT (how-to-use/VectorFFT-Guide.pdf, Chapter 1).",
@@ -108,7 +121,7 @@ def stage(build, out, ver, with_float):
         shutil.rmtree(out)
     out.mkdir(parents=True)
     if WINDOWS:
-        names = ["libvfft.dll", "libvfft.dll.a", "libvfft_avx2.dll", "libvfft_avx512.dll"]
+        names = [dll(ver), "libvfft.dll.a", "libvfft_avx2.dll", "libvfft_avx512.dll"]
     else:
         names = ["libvfft.so.%s" % v, "libvfft_avx2.so", "libvfft_avx512.so"]
     for n in names:
@@ -117,8 +130,8 @@ def stage(build, out, ver, with_float):
             raise SystemExit("make_download: the build has no %s" % n)
         shutil.copy2(src, out / n)
     if not WINDOWS:     # the names a program is linked and started with
-        os.symlink("libvfft.so.%s" % v, out / ("libvfft.so.%s.%s" % (major, minor)))
-        os.symlink("libvfft.so.%s.%s" % (major, minor), out / "libvfft.so")
+        os.symlink("libvfft.so.%s" % v, out / ("libvfft.so.%s" % abi(ver)))
+        os.symlink("libvfft.so.%s" % abi(ver), out / "libvfft.so")
     for h in ["vfft.h", "vfft_diagnostics.h"] + (["vfftf.h"] if with_float else []):
         shutil.copy2(ROOT / "include" / h, out / h)
     shards = 0

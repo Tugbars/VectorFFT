@@ -213,6 +213,12 @@ extern "C"
    *
    * A zeroed struct with n[0] set is one 1D C2C transform of n[0] points,
    * interleaved, out of place, natural order, one thread, planned by formulas.
+   * Zero the whole struct before you set its fields (vfft_config_t c = {0};).
+   * The words of `reserved` are room for the fields of later versions: a later
+   * library gives one of them a meaning, and zero is the value at which it
+   * changes nothing, so a program compiled against this header runs on that
+   * library as it is. vfft_create() refuses a configuration whose reserved
+   * words are not zero.
    */
   typedef struct
   {
@@ -241,6 +247,7 @@ extern "C"
                                      written does not fail the create: the winner is kept
                                      for this process only, and one [wisdom2] line on
                                      stderr says so */
+    size_t reserved[6];         /**< zero: the room for later versions */
   } vfft_config_t;
 
   /* ── create, execute, destroy ───────────────────────────────────────── */
@@ -339,6 +346,7 @@ extern "C"
                                real plan of rank 2 to 7: the doubles from one row to the
                                next. The tight value unless VFFT_FLAG_OWN_PITCH let the plan
                                choose; read it, never compute it. */
+    size_t reserved[8];   /**< zero: the room for the facts of later versions */
   } vfft_info_t;
 
   /**

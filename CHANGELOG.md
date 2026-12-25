@@ -204,6 +204,14 @@ version can change how a function behaves, so compile your program again with ea
   - An even last extent with a prime factor above 47, such as 25 x 122: threads above 12 KB,
     where it waited for 24 KB.
 
+### Changed: adjust your program
+
+- `vfft_config_t` and `vfft_info_t` have room for later versions: words named `reserved` at
+  their end, six and eight of them, so both structs are larger (128 bytes each on a 64-bit
+  system). Compile your program again. Zero a `vfft_config_t` before you set its fields
+  (`vfft_config_t c = {0};`), as the header has always asked: `vfft_create()` now refuses a
+  configuration whose reserved words are not zero, and says so through `vfft_error()`.
+
 ### Performance results
 
 - `tests/performance_results/README.md` holds a new run of the regression test on the Intel
