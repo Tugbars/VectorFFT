@@ -187,6 +187,22 @@ version can change how a function behaves, so compile your program again with ea
   size, such as 64 x 64, 16 x 256 or 70 x 64 with 48 KB of it. They now stay on one thread;
   before, they ran on two, where the second thread cost more time than it saved. With three
   threads or more nothing changes.
+- With the estimate, on several threads: small 2D real transforms (R2C, C2R). A transform now
+  stays on one thread until the threads save more than it costs to hand them the data, and
+  where that is depends on its rows. With 48 KB of L1 data cache, counted in the bytes of the
+  spectrum, 16 x N1 x (N2 / 2 + 1):
+  - Rows that run several at a time (a last extent of 4 to 16, a composite number from 18 to
+    32, 36 or 40) beside a first extent with no prime factor above 7, such as 256 x 16 or
+    192 x 30: one thread up to 96 KB on 2 threads, 64 KB on 4 and about 55 KB on 8. Before,
+    such a transform threaded above 24 KB, and lost the fast row pass with it.
+  - On 2 threads, every other transform with an even last extent, such as 64 x 64 or
+    16 x 256: one thread up to 48 KB, where it threaded above 24 KB.
+  - An odd last extent from 17 points: the rows of a composite one, such as 3 x 125 or
+    8 x 63, run on one thread while the transform does; before, they were handed to the
+    threads on any transform, however small. Such a transform now threads above 12 KB (24 KB
+    on 2 threads), where it threaded its columns above 24 KB.
+  - An even last extent with a prime factor above 47, such as 25 x 122: threads above 12 KB,
+    where it waited for 24 KB.
 
 ### Performance results
 

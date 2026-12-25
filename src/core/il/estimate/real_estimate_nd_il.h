@@ -17,12 +17,12 @@
  *                     On a Bluestein column: the turned prime pass by est__real_tpc, tpc
  *                     (or tpc_c2r), with its 1D plan under tpc_
  *   the band          wl = 0, no bands. At T > 1 the threaded choices of the column, cmt,
- *                     mtarm and msw, by the rule of est_mt_2d: threaded above half of the
- *                     L1 cache, as strips at the width of est__msw_2d; only in a form that
- *                     runs threaded at T (_il2d_cols_mt_kind)
+ *                     mtarm and msw, by the rule of est_mt_2d: threaded above the serial
+ *                     bound (est__real_2d_serial), as strips at the width of est__msw_2d;
+ *                     only in a form that runs threaded at T (_il2d_cols_mt_kind)
  *   the row pass      rx: the rows kernel (lm) where it exists, else the plain row pass
- *                     (door); and rxs. At T > 1 the rows kernel only within half of the
- *                     L1 cache, and then on one thread (rxw)
+ *                     (door); and rxs. At T > 1 the rows kernel only within the serial
+ *                     bound, and then on one thread (rxw)
  *   the column plan   cx: strided on a natural chain, else plain; and cxs
  *   one thread        the walk with the row pass folded in, tf (above the L2); the real
  *                     axis, raxis (n2); the skewed pass, csk (0); the pitch of the work
@@ -76,8 +76,8 @@ typedef struct est_plan2dr_s
     int tcmt;                //!< T > 1, even N2: the way of the row batch; -1: not written
     int rxw;                 //!< [rxw (_c2r)] T > 1: 1 runs the row pass on one thread
 } est_plan2dr_t;
-/*! The longest row, in bins (two cache lines), on which the row pass of an odd N2 runs serial
- *  at T > 1, on a plane that the rule of the column keeps serial too (est_plan_2d_real). */
+/*! The longest row of a prime N2, in bins (two cache lines), on which the row pass runs serial
+ *  at T > 1, on a plane that the serial bound keeps serial (est_plan_2d_real). */
 #define EST_REAL_RXW_BINS 8
 
 /*! Tells whether the estimate takes the rows kernel at N2: the lengths of its kernels, with
@@ -257,10 +257,54 @@ struct est_plan2dr_s;
 //! Defined below.
 static inline int est_plan_rax_real(const est_machine_t *m, struct est_plan2dr_s *p, char *why, size_t whylen);
 
-/*! The recipe of one 2D real plane, from the machine, the plane and the request. The rules
- *  stand inside, each at its choice. Returns 0, or -1 with the reason. Pure. */
-static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c2r, int ip, int T, est_plan2dr_t *p,
-                                   char *why, size_t whylen)
+/*! Tells whether a 2D real plane of N1 x N2 runs serial at T: one thread, or a plane within
+ *  the serial bound. The bound is on the spectrum, 16 N1 (N2/2 + 1) bytes, and w is the
+ *  workers that can take part, min(T, N1, N2/2 + 1):
+ *
+ *    rows on the rows kernel   while the part that the team takes off the calling thread,
+ *                              (w - 1) / w of the spectrum, fits the L1d: twice the L1d on two
+ *                              workers, 8/7 of it on eight. For a first extent whose prime
+ *                              factors are 2, 3, 5 and 7 only
+ *    even rows of the prime    L1d / 4
+ *    engine
+ *    an odd N2 without the     L1d / 4, and L1d / 2 on two workers
+ *    rows kernel
+ *    every other plane         L1d / 2, and the L1d on two workers
+ *
+ *  Why. A threaded plane hands its rows and its columns to the team, and the lines of both
+ *  passes go to other cores and come back: that is worth it once the serial plan takes a few
+ *  microseconds more than the hand-out. How many bytes that is follows the work for each
+ *  byte. The rows kernel does the least: it transforms a row in each lane of a vector, and
+ *  only the plan of one thread has it (est_plan_2d_real), so the threads have to beat a plan
+ *  two to three times faster than theirs. Beside a column with a larger prime factor the
+ *  column pass is the larger part of the work, and such a plane keeps the general bound. The
+ *  row pass of an odd N2 and the rows of the prime engine do several times the work of a
+ *  chain for the same bytes. Two workers save half of the serial time at most, where more
+ *  save three quarters and up, so their bound is twice as high; the prime engine pays from
+ *  its bound on two workers too. */
+static inline int est__real_2d_serial(const est_machine_t *m, int N1, int N2, int T)
+{
+    const long long hp1 = N2 / 2 + 1, bytes = 16LL * N1 * hp1;
+    long long w = T, b;
+    if (T <= 1)
+        return 1;
+    if (N1 < w)
+        w = N1;
+    if (hp1 < w)
+        w = hp1;
+    if (est__rows_lm_ok(N2) && est__smooth7(N1))
+        return bytes * (w - 1) <= (long long)m->l1d * w;
+    if (!(N2 & 1) && vfft_policy_prime_cell(N2))
+        return bytes <= m->l1d / 4;
+    b = m->l1d / (((N2 & 1) && !est__rows_lm_ok(N2)) ? 4 : 2);
+    return bytes <= (w == 2 ? 2 * b : b);
+}
+/*! The recipe of one 2D real plane, from the machine, the plane and the request, with the
+ *  answer of the serial bound given: serial = 1 keeps every pass of a request at T > 1 on one
+ *  thread (est__real_2d_serial; nothing reads it at T = 1). The rules stand inside, each at
+ *  its choice. Returns 0, or -1 with the reason. Pure. */
+static inline int est__plan_2d_real_s(const est_machine_t *m, int N1, int N2, int c2r, int ip, int T, int serial,
+                                      est_plan2dr_t *p, char *why, size_t whylen)
 {
     const long long hp1 = N2 / 2 + 1, bytes = 16LL * N1 * hp1;
     const int c2r128wide = c2r && T <= 1 && N1 == 128 && bytes > (long long)m->l2 * 5 / 8;
@@ -269,10 +313,10 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
      * has the size of the plane, fit the L3. The create runs that plain column as the matched
      * partition, with one sweep of the plane for each stage. Above the L3, the one sweep of
      * the strips is faster. */
-    const int tallmt = T > 1 && N1 != 2 && bytes > m->l1d / 2 && N1 >= 4LL * N2;
+    const int tallmt = T > 1 && N1 != 2 && !serial && N1 >= 4LL * N2;
     const int tallplain = tallmt && (m->l3 <= 0 || 2 * bytes <= (long long)m->l3);
     //! The threads of the column: one where the plane is within the bound of the threaded column.
-    const int Tc = T > 1 && bytes > m->l1d / 2 ? T : 1;
+    const int Tc = T > 1 && !serial ? T : 1;
     char dummy[1];
     if (!why || !whylen) { why = dummy; whylen = sizeof dummy; }
     why[0] = 0;
@@ -362,7 +406,7 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
     p->wl = 0;
     p->cmt = p->mtarm = p->msw = 0;
     //! The rule of est_mt_2d for the column, at the bytes of the real plane: threaded, as strips.
-    if (p->T > 1 && N1 != 2 && bytes > m->l1d / 2)
+    if (p->T > 1 && N1 != 2 && !serial)
     {
         /* When the threaded column runs plain. A Rader column of one stage on a plane above the
          * L3 runs plain: the create walks one stage by ranges of lanes, one range for each of
@@ -414,10 +458,10 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
     {
         /* The rows kernel on one thread, in either placement, at an odd N2 as at an even one:
          * it is much faster than the plain row pass. At T > 1 too where the plane is within
-         * half of the L1 cache, and then on one thread (rxw = 1; see the note at rxw, below).
+         * the serial bound, and then on one thread (rxw = 1; see the note at rxw, below).
          * Else at T > 1 the plain row pass: the rows kernel split over the threads is
          * several times slower on small planes. */
-        const int lm = (p->T == 1 || bytes <= m->l1d / 2) && est__rows_lm_ok(N2);
+        const int lm = (p->T == 1 || serial) && est__rows_lm_ok(N2);
         snprintf(p->rx, sizeof p->rx, "%s", lm ? "lm" : "door");
         snprintf(p->rxs, sizeof p->rxs, "any");
         {
@@ -472,20 +516,22 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
         /* The row pass on one thread at T (rxw = 1).
          *
          * An odd N2. Its row pass runs serial (no copies for the workers,
-         * il/rank2/il2d_real_plan.h) where a row has at most EST_REAL_RXW_BINS bins, and the
-         * column pass stays serial too (the plane within half of the L1 cache, the rule
-         * above). There the hand-out to the team moves the plane to other cores and back,
-         * for rows with little work. Longer rows gain from the threads.
+         * il/rank2/il2d_real_plan.h) on a plane that the serial bound keeps serial, where N2
+         * is not a prime, or a row has at most EST_REAL_RXW_BINS bins. There the hand-out to
+         * the team moves the plane to other cores and back, for rows with little work: the
+         * rows of a composite N2 run a chain, and threaded they take up to four times as
+         * long on such a plane. The rows of a longer prime run several times the work of a
+         * chain each, and gain from the threads from a few rows on.
          *
-         * The rows kernel. Where the plane is within half of the L1 cache, its column pass
-         * and its row batch already run serial at T > 1 (the rule of the column above, and
-         * tcmt below). The rows kernel runs on one thread there too, so the plan never hands
-         * work to the pool, and takes the executor of the plan of one thread
-         * (_il2d_real_never_forks in il/il_execute.h). The two planes of the plan stay in the
-         * L1 cache of one core. It is much faster than the plain row pass, which calls a 1D
-         * real plan for each row. Above half of the L1 cache the plan threads. */
+         * The rows kernel. Where the plane is within the serial bound, its column pass and
+         * its row batch already run serial at T > 1 (the rule of the column above, and tcmt
+         * below). The rows kernel runs on one thread there too, so the plan never hands work
+         * to the pool, and takes the executor of the plan of one thread
+         * (_il2d_real_never_forks in il/il_execute.h). It is much faster than the plain row
+         * pass, which calls a 1D real plan for each row. Above the bound the plan threads. */
         p->rxw = p->T > 1 && (!strcmp(p->rx, "lm") ||
-                              ((N2 & 1) && strcmp(p->rx, "door") && hp1 <= EST_REAL_RXW_BINS && bytes <= m->l1d / 2));
+                              ((N2 & 1) && strcmp(p->rx, "door") && serial &&
+                               (hp1 <= EST_REAL_RXW_BINS || !vfft_policy_is_prime(N2))));
     }
     //! The column plan; a Bluestein column has none (il/rank2/il2d_real_plan.h).
     if (p->col.blu <= 0)
@@ -537,7 +583,7 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
          * threaded rows, and larger ones with serial rows. */
         if (p->T > 1)
         {
-            p->tcmt = bytes <= m->l1d / 2 ? 0 : est_batch_whole(m, (size_t)(16 * hp1), (size_t)N1, p->T);
+            p->tcmt = serial ? 0 : est_batch_whole(m, (size_t)(16 * hp1), (size_t)N1, p->T);
             if (p->tcmt == 1 && !est__real_copies(&p->rp, ip) && est__real_zr2c(m, N2, c2r, ip, p->T, &p->rp, why, whylen))
                 /* Whole rows for each thread need the copies of the batch. The real ZTURN-T in
                  * place owns one scratch plane and gets none (_tc_inner_mt_safe in vfft.c), so
@@ -553,6 +599,16 @@ static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c
             return -1;
     }
     return 0;
+}
+
+/*! The recipe of one 2D real plane, from the machine, the plane and the request: that of
+ *  est__plan_2d_real_s, with the answer of the serial bound. Returns 0, or -1 with the
+ *  reason. Pure. */
+static inline int est_plan_2d_real(const est_machine_t *m, int N1, int N2, int c2r, int ip, int T, est_plan2dr_t *p,
+                                   char *why, size_t whylen)
+{
+    return est__plan_2d_real_s(m, N1, N2, c2r, ip, T, m && N1 >= 1 && N2 >= 2 && est__real_2d_serial(m, N1, N2, T), p, why,
+                               whylen);
 }
 
 /*! The recipe of the real axis on N1 (raxis = n1, il/rank2/il2d_real_axis.h; R2C, one thread,
