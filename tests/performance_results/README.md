@@ -17,7 +17,8 @@ itself. A cell takes the worse of its two engine orders. Each folder holds the g
 > **Competitor:** Intel oneMKL 2025.3, at the same thread count  
 > **Records:** [`regression_1d_avx2_2026-12-24`](regression_1d_avx2_2026-12-24/),
 > [`regression_2d_avx2_2026-12-24`](regression_2d_avx2_2026-12-24/),
-> [`regression_3d_avx2_2026-12-24`](regression_3d_avx2_2026-12-24/) (2026-12-23 and 24, the library of commit 0d572edd)  
+> [`regression_3d_avx2_2026-12-24`](regression_3d_avx2_2026-12-24/) (2026-12-23 and 24, the library of commit 0d572edd;
+> the cells whose plan commit 85eb8e07 changes, timed again with it on 2026-12-25: 8 planes at 2 threads)  
 > **Contract:** complex-to-complex FP64, interleaved, natural order, out of place, K = 1  
 > **Cells:** the test's three files: 180 lengths from 8 to 2^24, 145 planes and 85 volumes  
 > **Method:** both engines timed in two arms with the engine order flipped; a control cell (4,096, 64 x 64 and
@@ -35,7 +36,7 @@ lengths 8,388,617 and 16,777,213 at 2.0e-14 and 1.9e-14.
 |  | 4 | 180 | 1.94x | 1.73x | 96% |
 |  | 8 | 180 | 1.94x | 1.65x | 92% |
 | 2D | 1 | 145 | 1.77x | 1.71x | 94% |
-|  | 2 | 145 | 1.52x | 1.52x | 83% |
+|  | 2 | 145 | 1.56x | 1.52x | 85% |
 |  | 4 | 145 | 1.64x | 1.57x | 87% |
 |  | 8 | 145 | 1.67x | 1.59x | 91% |
 | 3D | 1 | 85 | 2.12x | 2.00x | 99% |
@@ -110,9 +111,9 @@ the class of N1.
 |  | Odd | 1.81x (42) | 1.57x (42) | 1.66x (42) | 1.52x (42) |
 |  | Prime above 47 | 1.75x (38) | 2.39x (38) | 3.22x (38) | 3.89x (38) |
 |  | Prime factor above 47 | 2.70x (36) | 2.06x (36) | 2.22x (36) | 2.30x (36) |
-| 2D | Power of two | 1.55x (33) | 1.39x (33) | 1.46x (33) | 1.46x (33) |
-|  | 2^a × odd | 1.52x (32) | 1.23x (32) | 1.34x (32) | 1.37x (32) |
-|  | Odd | 1.65x (33) | 1.36x (33) | 1.51x (33) | 1.56x (33) |
+| 2D | Power of two | 1.55x (33) | 1.47x (33) | 1.46x (33) | 1.46x (33) |
+|  | 2^a × odd | 1.52x (32) | 1.25x (32) | 1.34x (32) | 1.37x (32) |
+|  | Odd | 1.65x (33) | 1.40x (33) | 1.51x (33) | 1.56x (33) |
 |  | Prime above 47 | 2.16x (26) | 1.90x (26) | 1.98x (26) | 2.11x (26) |
 |  | Prime factor above 47 | 2.42x (21) | 2.20x (21) | 2.39x (21) | 2.31x (21) |
 | 3D | Power of two | 1.78x (18) | 1.54x (18) | 1.47x (18) | 1.62x (18) |
@@ -131,7 +132,7 @@ geomean speedup (cells).
 |  | 2 to 36 MiB | 1.98x (40) | 2.06x (40) | 2.46x (40) | 2.69x (40) |
 |  | past 36 MiB | 2.28x (23) | 1.89x (23) | 1.89x (23) | 1.67x (23) |
 | 2D | up to 48 KiB | 1.78x (14) | 1.74x (14) | 1.82x (14) | 1.93x (14) |
-|  | 48 KiB to 2 MiB | 1.74x (61) | 1.28x (61) | 1.48x (61) | 1.54x (61) |
+|  | 48 KiB to 2 MiB | 1.74x (61) | 1.35x (61) | 1.48x (61) | 1.54x (61) |
 |  | 2 to 36 MiB | 1.94x (35) | 1.90x (35) | 1.97x (35) | 2.10x (35) |
 |  | past 36 MiB | 1.66x (35) | 1.57x (35) | 1.56x (35) | 1.45x (35) |
 | 3D | up to 48 KiB | 4.38x (10) | 4.26x (10) | 3.93x (10) | 5.66x (10) |
@@ -143,13 +144,14 @@ geomean speedup (cells).
 
 > **Competitor:** Intel oneMKL 2025.3, one thread, on the same layout  
 > **Records:** the `_k4` and `_k8` files of the three folders above (`gauntlet_2d_k8_lm_est.csv` for a lane-major batch
-> of 8 planes)  
+> of 8 planes); the 1D lane-major batches whose plan commit 85eb8e07 changes, 8 lengths at K = 4 and 10 at K = 8,
+> timed again with it on 2026-12-25  
 > **Contract:** complex-to-complex FP64, interleaved, natural order, out of place, a batch of K = 4 or 8 transforms,
 > one thread; contiguous (one transform after the other) or lane-major (element i of transform t at position i K + t)  
 > **Cells:** the test's three files, every cell whose K transforms fit in 2^24 points  
 > **Method:** as above; the lane-major batches against MKL on the same lane-major layout (`ratio_mirror`)
 
-Against MKL's batch on the contiguous layout instead (`ratio_home`), the lane-major batches read 1.71x to 2.12x at the
+Against MKL's batch on the contiguous layout instead (`ratio_home`), the lane-major batches read 1.73x to 2.12x at the
 geometric mean. The two libraries' outputs differ by at most 2.6e-14 in the contiguous batches and 2.8e-14 in the
 lane-major ones.
 
@@ -163,8 +165,8 @@ lane-major ones.
 |  |  | 8 | 110 | 1.83x | 1.73x | 94% |
 |  | 3D | 4 | 66 | 2.03x | 1.83x | 98% |
 |  |  | 8 | 51 | 2.07x | 1.78x | 100% |
-| Lane-major | 1D | 4 | 162 | 1.87x | 1.81x | 82% |
-|  |  | 8 | 153 | 2.01x | 1.96x | 88% |
+| Lane-major | 1D | 4 | 162 | 1.89x | 1.81x | 83% |
+|  |  | 8 | 153 | 2.03x | 1.95x | 89% |
 |  | 2D | 4 | 110 | 2.46x | 2.29x | 97% |
 |  |  | 8 | 110 | 2.28x | 2.18x | 100% |
 |  | 3D | 4 | 66 | 4.30x | 3.92x | 100% |
@@ -174,8 +176,8 @@ lane-major ones.
 
 | Rank | Class | Contiguous, K = 4 | Contiguous, K = 8 | Lane-major, K = 4 | Lane-major, K = 8 |
 |---|---|---|---|---|---|
-| 1D | Power of two | 1.07x (20) | 1.05x (19) | 1.14x (20) | 1.26x (19) |
-|  | 2^a × odd | 1.62x (38) | 1.58x (36) | 1.57x (38) | 1.66x (36) |
+| 1D | Power of two | 1.07x (20) | 1.05x (19) | 1.24x (20) | 1.36x (19) |
+|  | 2^a × odd | 1.62x (38) | 1.58x (36) | 1.57x (38) | 1.67x (36) |
 |  | Odd | 1.67x (38) | 1.65x (36) | 1.81x (38) | 1.91x (36) |
 |  | Prime above 47 | 1.77x (34) | 1.75x (32) | 1.90x (34) | 2.04x (32) |
 |  | Prime factor above 47 | 2.63x (32) | 2.55x (30) | 3.21x (32) | 3.52x (30) |

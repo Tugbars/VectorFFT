@@ -197,7 +197,8 @@ version can change how a function behaves, so compile your program again with ea
   folders, are removed. New in it: the tables of single transforms have 2 threads beside 1, 4
   and 8, and the real transforms (R2C, C2R) of rank 1 to 3 have a table of their own at 1, 2,
   4 and 8 threads. The results on the AMD Ryzen 7 9800X3D and those of rank 4 to 7 are as
-  they were. The run was taken before the last two changes under Faster, above.
+  they were. The cells whose plan the last two changes under Faster alter were timed again
+  with them, on 2026-12-25.
 
 ## 0.95.0 beta (2026-12-16)
 
