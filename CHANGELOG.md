@@ -178,12 +178,28 @@ version can change how a function behaves, so compile your program again with ea
   apart, and a CPU cache keeps only a few rows at such distances. The transform is now divided
   so that a step reads no more rows at once than the cache keeps; before, a step lost rows it
   still needed and read them again. The division follows the size and the ways of the CPU's
-  L1 and L2 caches. On one thread or several, out of place and in place.
+  L1 and L2 caches. On one thread or several, out of place and in place. Real transforms
+  (R2C, C2R) whose first extent is a power of two from 32,768 points up, over few values,
+  gain in the same way: lane-major batches of rank 2 and 3, such as 65,536 x 8 or 131,072 x 4,
+  and one transform of rank 4 to 7, such as 65,536 x 2 x 2 x 4.
 - With the estimate, on two threads: 2D complex transforms (C2C) whose sides have no prime
   factor above 7 and whose data is larger than the CPU's L1 data cache and at most twice its
   size, such as 64 x 64, 16 x 256 or 70 x 64 with 48 KB of it. They now stay on one thread;
   before, they ran on two, where the second thread cost more time than it saved. With three
   threads or more nothing changes.
+
+### Performance results
+
+- `tests/performance_results/README.md` holds a new run of the regression test on the Intel
+  Core i9-14900KF, with the estimate against Intel MKL, taken on 2026-12-23 and 24. Its
+  records are the folders `regression_1d_avx2_2026-12-24`, `regression_2d_avx2_2026-12-24`
+  and `regression_3d_avx2_2026-12-24`; the run of 2026-11-20 and 21 on that CPU, and its
+  folders, are removed. New in it: the tables of single transforms have 2 threads beside 1, 4
+  and 8, and the real transforms (R2C, C2R) of rank 1 to 3 have a table of their own at 1, 2,
+  4 and 8 threads. The results on the AMD Ryzen 7 9800X3D and those of rank 4 to 7 are as
+  they were. The run was taken before the last two changes under Faster, above; for those,
+  the page has a section of its own, with the times before and after on 2,903 lane-major
+  batches and on 28 planes, in the folder `lane_major_chains_avx2_2026-12-25`.
 
 ## 0.95.0 beta (2026-12-16)
 

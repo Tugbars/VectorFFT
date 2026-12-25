@@ -8,7 +8,7 @@ planner's runs are not in the folder.
 
 Every speedup on this page is VectorFFT's speedup over its section's competitor (MKL on the 14900KF, FFTW on the
 9800X3D), the competitor's time divided by VectorFFT's: 2.00x means VectorFFT runs in half of the competitor's time,
-and a figure below 1.00x means the competitor is faster. Only the thread columns of Table 9 compare VectorFFT with
+and a figure below 1.00x means the competitor is faster. Only the thread columns of Table 9 and the last section compare VectorFFT with
 itself. A cell takes the worse of its two engine orders. Each folder holds the gauntlet's csv and report of each run in it (`gauntlet_mt4_est.csv` and
 `report_mt4_est.md` at 4 threads, `gauntlet_2d_k8_lm_est.csv` for a lane-major batch of 8 planes, and so on).
 
@@ -324,3 +324,62 @@ one-thread csv files of the `_9800x3d` folders.
 Complex and real transforms of rank 4 to 7 with estimate plans: one transform against MKL at 1, 4 and 8 threads,
 batches of 4 and 8 transforms (contiguous and lane-major) against MKL at 1 and 8 threads, and one transform against
 FFTW at one thread. These runs are not part of the regression test; their tables are on the page above.
+
+## Lane-major batches before and after commit 85eb8e07
+
+> **Compared:** VectorFFT with itself on the 14900KF: the estimate's plan before the commit against its plan after it  
+> **Records:** [`lane_major_chains_avx2_2026-12-25`](lane_major_chains_avx2_2026-12-25/) (2026-12-25)  
+> **Contract:** complex-to-complex FP64, interleaved, natural order, out of place, a lane-major batch of K 1D
+> transforms  
+> **Cells:** 266 lengths from 8 to 8,680,203 (the test's lengths, every power of two, and lengths with a large power
+> of two in them, such as 13 x 2^8 and 3 x 2^17) at K = 2, 3, 4, 5, 6, 8, 12, 16, 24, 32, 64, 128 and 256, up to
+> 300 MiB of data: 2,903 cells, listed with both chains in `chains_of_every_cell.csv`  
+> **Method:** the two plans in one program, timed in turns on the same buffers, nine rounds or more, the median; the
+> plan before is the same recipe with the chain that the estimate chose before
+
+The commit changes how the estimate divides the column pass of a lane-major batch into stages (its chain). It counts
+the rows that a stage reads a power of two apart against the ways of the L1 and L2 caches, and takes the chains that
+keep them within the ways. 652 of the 2,903 cells get another chain: the powers of two from 32,768 points up, and the
+lengths with a large power of two in them. The other 2,251 plans are the same as before. A speedup in this section is
+the time before divided by the time after: above 1.00x the plan after is the faster one.
+
+**Table 10.** One thread: the 652 cells whose chain changed (`chains_1_thread.csv`), by the class of the length and by
+the batch's bytes against the caches.
+
+| Length | Data | Cells | Geomean speedup | Faster by 3% or more | Slower by 3% or more |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Power of two | up to 2 MiB | 1 | 1.39x | 1 | 0 |
+|  | 2 to 36 MiB | 36 | 1.27x | 33 | 0 |
+|  | past 36 MiB | 36 | 1.23x | 32 | 1 |
+| 2^a × odd, a at least 8 | up to 2 MiB | 83 | 1.41x | 83 | 0 |
+|  | 2 to 36 MiB | 272 | 1.26x | 258 | 3 |
+|  | past 36 MiB | 194 | 1.15x | 168 | 3 |
+| Other lengths | up to 2 MiB | 2 | 1.01x | 0 | 0 |
+|  | 2 to 36 MiB | 18 | 1.23x | 15 | 1 |
+|  | past 36 MiB | 10 | 1.07x | 8 | 2 |
+| **All** |  | **652** | **1.24x** | **598** | **10** |
+
+The cells range from 0.88x to 1.83x. At 8 threads, on the 129 changed cells of K = 8 and K = 32
+(`chains_8_threads.csv`), the plan after is 1.09x faster by the best readings and 1.03x by the medians; 63 cells are
+faster by 5% or more on both, and 9 slower.
+
+**Table 11.** Seven of the cells against MKL at one thread, with the regression test's bench and its method (the worse
+of the two engine orders; `against_mkl.csv`).
+
+| Batch | Speedup over MKL before | Speedup over MKL after |
+| --- | ---: | ---: |
+| 65,536 × 8 | 1.43x | 1.78x |
+| 131,072 × 8 | 0.76x | 1.13x |
+| 262,144 × 8 | 0.68x | 0.92x |
+| 393,216 × 8 | 1.49x | 1.71x |
+| 524,288 × 4 | 0.61x | 0.79x |
+| 524,288 × 8 | 0.60x | 0.76x |
+| 1,048,576 × 8 | 0.75x | 0.95x |
+
+The same commit keeps a 2D complex transform on one thread, at two threads, while its data is at most twice the L1d
+and its sides have no prime factor above 7. Of 28 planes of 61 to 128 KiB timed at two threads before and after
+(`planes_2_threads.csv`), 14 change from threaded to serial: they are 1.12x faster at the geometric mean, from 0.92x
+to 1.81x. At four threads no plan changes.
+
+Tables 1 to 6 were measured before this commit: their lane-major 1D batches and their 2D transforms at 2 threads are
+those of the plans before.
