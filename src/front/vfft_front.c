@@ -71,6 +71,7 @@ static char *front_empty(char *buf, size_t n)
     R(long, vfft_ilnd_mt_passes, (void), (), 0)                                                                       \
     R(long, vfft_ilfd_mt_passes, (void), (), 0)                                                                       \
     R(long, vfft_ztt_mt_passes, (void), (), 0)                                                                        \
+    R(long, vfft_zcp_mt_passes, (void), (), 0)                                                                        \
     R(long, vfft_zfsr_mt_passes, (void), (), 0)                                                                       \
     R(long, vfft_zttr_mt_passes, (void), (), 0)                                                                       \
     R(long, vfft_zrf_mt_passes, (void), (), 0)                                                                        \

@@ -69,6 +69,7 @@
 #include "il/planning/chain_search.h" // the measured search for the factorization of a flat chain
 #include "common/support/zalloc.h"    // aligned allocation, for the planes of the work area
 #include "ztt.h"                      // ZTURN-T
+#include "il/planning/zcp_shapes.h"   // ZCP: its plan, and the shapes that a length has
 #include "il_prime.h"                 // the prime engine; after ztt.h, which it uses as an inner transform
 #include "cpu_cache.h"                // the cache sizes of this CPU
 
@@ -106,7 +107,7 @@ static inline void _il_dp_sleep_ms(int ms)
 //! The candidates kept when remembered results are measured again.
 #define VFFT_IL_DP_BEAM_PATIENT  8
 //! The most candidates kept for the race at T threads (the fam field of the work area).
-#define VFFT_IL_DP_FAM_MAX       128
+#define VFFT_IL_DP_FAM_MAX       256
 //! The most tile widths kept for one chain. No code reads it.
 #define VFFT_IL_DP_TILE_KEEP     16
 
@@ -176,6 +177,7 @@ typedef struct
     int    il_rd_n, il_rdw;
     int    il_zt[7];               //!< ZTURN-T: the chain of radices
     int    il_zt_n;                //!< ZTURN-T: the number of stages; else 0
+    vfft_zcp_shape_t il_zc;        //!< ZCP: its form, its chain and its blocks; nf 0 for the other engines
     /*! The kernel forms. A kernel exists in several forms, plain and blocked, and which is
      *  fastest has to be measured. The pair packs one form code for each of its two kernels
      *  (VFFT_IL_KV_PACK, il/rank1/il2p.h), the three-stage chain three (VFFT_IL_C3KV_PACK).
@@ -208,6 +210,29 @@ typedef struct
     int            n_top;
     vfft_il_cand_t top[VFFT_IL_DP_TOPK_MAX];
 } vfft_il_dp_entry_t;
+
+//! Puts the shape of ZCP into the fields of a row.
+static inline void _zcp_to_row(vfft_oop_il_entry_t *e, const vfft_zcp_shape_t *z)
+{
+    int s;
+    for (s = 0; s < z->nf; s++) e->il_zc[s] = z->chain[s];
+    e->il_zc_n = z->nf;
+    e->il_line = z->line;
+    e->il_tw = z->tile;
+    e->il_group = z->group;
+}
+//! Reads it back; nf is 0 when the row has none. Nothing is checked here: the create refuses what cannot run.
+static inline void _zcp_of_row(vfft_zcp_shape_t *z, const vfft_oop_il_entry_t *e)
+{
+    int s;
+    memset(z, 0, sizeof *z);
+    if (e->il_zc_n < 1 || e->il_zc_n > VFFT_ZCP_MAX_NF) return;
+    z->nf = e->il_zc_n;
+    for (s = 0; s < z->nf; s++) z->chain[s] = e->il_zc[s];
+    z->line = e->il_line;
+    z->tile = e->il_tw;
+    z->group = e->il_group;
+}
 
 struct _il_dp_built_s; //!< a built candidate; defined below
 /*!
@@ -266,11 +291,11 @@ typedef struct
     int role_bwd, role_key;
 
     /*! The candidates for the race at T threads (_k1_il_t_race, il/rank1/k1_commit.h), kept
-     *  from the last race that measured in full. Kept are every candidate that passed of an
-     *  engine with threaded forms (ZTURN-T, the flat chain), in the order of the heats; the
-     *  best of each engine without them (the three-stage chain, the pair, the one-kernel
-     *  transform: their time does not change with T); and the best four-step, whose race at T
-     *  goes over all of its splits itself. The one-thread rank must not filter here: a
+     *  from the last race that measured in full. Kept are every candidate that passed of ZTURN-T
+     *  and of the flat chain, and every shape of ZCP that can thread, in the order of the heats;
+     *  the best of each engine without threaded forms (the three-stage chain, the pair, the
+     *  one-kernel transform: their time does not change with T); and the best four-step, whose
+     *  race at T goes over all of its splits itself. The one-thread rank must not filter here: a
      *  candidate that is second on one thread can be first on several. One slot for each
      *  order ([0] natural, [1] scrambled), with the key of the remembered results. A pass
      *  that only measures remembered candidates again does not fill it. */
@@ -458,6 +483,7 @@ typedef struct _il_dp_built_s
     vfft_oop11_fn       monob; //!< its backward kernel; NULL when the form has none
     vfft_ilfd_plan_t   *ifd;   //!< the flat chain
     vfft_ztt_plan_t    *ztt;   //!< ZTURN-T
+    vfft_zcp_plan_t    *zcp;   //!< ZCP
     vfft_k1fs_plan_t   *fs;    //!< the four-step
     vfft_ilprime_plan_t *ilp;  //!< the prime engine: lent by _k1pr_ctx, never freed here
 } _il_dp_built_t;
@@ -568,6 +594,13 @@ static int _il_dp_build(int N, const vfft_il_cand_t *c, _il_dp_built_t *b, int i
         vfft_ztt_bind(b->ztt, inplace); //! in place: the drivers that work on one plane
         return 0;
     }
+    if (c->route == VFFT_K1_IL_ZCP)
+    {
+        /* vfft_zcp_plan_create holds the rules of ZCP. One thread here; the race at T threads
+         * builds the threaded plan itself (_k1t_build). */
+        b->zcp = vfft_zcp_plan_create(N, &c->il_zc, 1, inplace);
+        return b->zcp ? 0 : -1;
+    }
     /* vfft_k1fs_create holds the rules of the four-step and creates its 2D child plan, in the
      * store that the caller of the race prepared (_k1fs_ctx), for one thread. */
     if (c->route == VFFT_K1_IL_FS)
@@ -614,6 +647,7 @@ static void _il_dp_free(_il_dp_built_t *b)
     if (b->i3) vfft_il3p_destroy(b->i3);
     if (b->ifd) vfft_ilfd_destroy(b->ifd);
     if (b->ztt) vfft_ztt_destroy(b->ztt);
+    vfft_zcp_plan_destroy(b->zcp);
     if (b->fs) vfft_k1fs_destroy(b->fs);
     //! The plan of the prime engine is lent (_k1pr_ctx): not freed here.
     memset(b, 0, sizeof(*b));
@@ -656,6 +690,9 @@ static int _il_dp_exec_io(const vfft_il_cand_t *c, const _il_dp_built_t *b,
     case VFFT_K1_IL_ZTT:
         if (bwd) vfft_ztt_execute_bwd(b->ztt, in, out);  //! the backward driver, on twiddles of the opposite sign
         else     vfft_ztt_execute_fwd(b->ztt, in, out);
+        return 0;
+    case VFFT_K1_IL_ZCP:
+        vfft_zcp_plan_execute(b->zcp, bwd, in, out);
         return 0;
     case VFFT_K1_IL_FS:
         if (bwd) vfft_k1fs_execute_bwd(b->fs, in, out);
@@ -978,6 +1015,7 @@ static long _il_dp_bin_of(const vfft_il_cand_t *c, int N, long idx)
     case VFFT_K1_IL_2P_PURE:
     case VFFT_K1_IL_CHAIN3:
     case VFFT_K1_IL_PRIME:          //! the prime engine writes natural order
+    case VFFT_K1_IL_ZCP:            //! and so does ZCP
         return idx;                 //! natural order
     case VFFT_K1_IL_ZTT:
         if (!c->il_scr) return idx; //! natural order
@@ -1449,6 +1487,7 @@ typedef struct
     int             n;
     int             dropped;
     int             flat; //!< 1 when the flat chain takes part: its search runs once the reference of the length exists
+    int             role; //!< set by the caller: 1 when the candidates are for the complex child of R2C and C2R
 } vfft_il_cand_sink_t;
 
 //! Adds a candidate, or counts it as dropped when the list is full.
@@ -1713,6 +1752,24 @@ static void _il_dp_enumerate_ztt_ord(int N, vfft_il_cand_sink_t *s, int scr)
 static void _il_dp_enumerate_ztt(int N, vfft_il_cand_sink_t *s)
 {
     _il_dp_enumerate_ztt_ord(N, s, 0);
+}
+
+/*! Lists ZCP: the shapes of the length (vfft_zcp_shapes). A list that does not fit the array is
+ *  reported as dropped candidates, which refuses the length. */
+static void _il_dp_enumerate_zcp(int N, vfft_il_cand_sink_t *s)
+{
+    static vfft_zcp_shape_t z[VFFT_ZCP_SHAPES_MAX]; //! static: large for the stack, and one create plans at a time
+    vfft_il_cand_t c;
+    const int n = vfft_zcp_shapes(N, vfft_cpu_l1d_bytes(), vfft_cpu_l2_bytes(), z, VFFT_ZCP_SHAPES_MAX);
+    int i;
+    memset(&c, 0, sizeof c);
+    c.route = VFFT_K1_IL_ZCP;
+    for (i = 0; i < n && i < VFFT_ZCP_SHAPES_MAX; i++)
+    {
+        c.il_zc = z[i];
+        _il_dp_push(s, &c);
+    }
+    if (n > VFFT_ZCP_SHAPES_MAX) s->dropped += n - VFFT_ZCP_SHAPES_MAX;
 }
 
 /*!
@@ -2059,6 +2116,8 @@ static void _il_dp_enumerate(int N, int ord, vfft_il_cand_sink_t *s)
         //! The flat chain is searched later: _il_dp_flat_search.
         case VFFT_FAM_FLAT:    s->flat = 1;                          break;
         case VFFT_FAM_ZTT:     _il_dp_enumerate_ztt_ord(N, s, scr);  break;
+        //! The complex child of R2C and C2R runs in executors of its own (il/real/zr2c.h), which ZCP does not have.
+        case VFFT_FAM_ZCP:     if (!s->role) _il_dp_enumerate_zcp(N, s); break;
         case VFFT_FAM_FS:      _il_dp_enumerate_fs(N, s, scr);       break;
         case VFFT_FAM_PRIME:   _il_dp_enumerate_prime(N, s);        break;
         default:                                                     break;
@@ -2123,10 +2182,17 @@ typedef struct { vfft_il_dp_context_t *ctx; int N, ord, verbose, nheat; vfft_il_
 static void _il_dp_cand_str(const vfft_il_cand_t *c, char *s, size_t sz)
 {
     int off = 0, i;
-    const char *r = c->route == VFFT_K1_IL_ZTT ? "ztt" : c->route == VFFT_K1_IL_FS ? "fs" : c->route == VFFT_K1_IL_FLAT ? "flat"
+    const char *r = c->route == VFFT_K1_IL_ZTT ? "ztt" : c->route == VFFT_K1_IL_ZCP ? "zcp"
+                  : c->route == VFFT_K1_IL_FS ? "fs" : c->route == VFFT_K1_IL_FLAT ? "flat"
                   : c->route == VFFT_K1_IL_PRIME ? "prime" : c->route == VFFT_K1_IL_CHAIN3 ? "chain3"
                   : c->route == VFFT_K1_IL_2P_PURE ? "pair" : c->route == VFFT_K1_IL_MONO ? "mono" : "?";
     off += snprintf(s + off, sz - (size_t)off, "%s", r);
+    if (c->route == VFFT_K1_IL_ZCP)
+    {
+        char zs[80];
+        snprintf(s + off, sz - (size_t)off, " %s", vfft_zcp_shape_text(&c->il_zc, zs, sizeof zs));
+        return;
+    }
     if (c->route == VFFT_K1_IL_FLAT)
         for (i = 0; i < c->il_fl_n && off < (int)sz - 8; i++) off += snprintf(s + off, sz - (size_t)off, "%c%d", i ? '.' : ' ', c->il_fl[i]);
     else if (c->il_zt_n)
@@ -2339,7 +2405,7 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
     }
     else
     {
-        vfft_il_cand_sink_t sink = { cand, 0, 0, 0 };
+        vfft_il_cand_sink_t sink = { cand, 0, 0, 0, ctx->role_run != NULL };
         _il_dp_enumerate(N, ord, &sink);
         ncand = sink.n;
         want_flat = sink.flat;
@@ -2426,12 +2492,14 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
         {
             /* The log prints the chain itself and not only its length: two chains of five stages
              * can differ by less than two percent, and the log must tell them apart. */
-            char ch[VFFT_ZTT_MAX_NF * 3 + 1];
+            char ch[80];
             int  cn = 0;
             //! ZTURN-T carries its chain in il_zt.
             for (int s = 0; s < cand[i].il_zt_n; s++)
                 cn += snprintf(ch + cn, sizeof ch - (size_t)cn, "%s%d",
                                s ? "." : "", cand[i].il_zt[s]);
+            if (cand[i].route == VFFT_K1_IL_ZCP) //! its text names its blocks too
+                cn = vfft_zcp_shape_text(&cand[i].il_zc, ch, sizeof ch)[0] != 0;
             if (!cn) snprintf(ch, sizeof ch, "-");
             /* The tile width is printed too: two candidates that differ only in it would
              * otherwise print the same, and a log that cannot tell its candidates apart cannot
@@ -2445,7 +2513,8 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
             fprintf(stderr, "  [il-dp] N=%d ord=%d route=%d eng=%s %dx%d "
                     "chain=%s%s -> %.1f ns (gate %.1e)\n",
                     N, ord, cand[i].route,
-                    cand[i].route == VFFT_K1_IL_ZTT ? "ztt" : cand[i].route == VFFT_K1_IL_FS ? "fs"
+                    cand[i].route == VFFT_K1_IL_ZTT ? "ztt" : cand[i].route == VFFT_K1_IL_ZCP ? "zcp"
+                    : cand[i].route == VFFT_K1_IL_FS ? "fs"
                     : cand[i].route == VFFT_K1_IL_PRIME ? (_k1pr_ctx.plan && _k1pr_ctx.plan->method ? "rader" : "bluestein") : "-",
                     cand[i].R1, cand[i].R2, ch,
                     wbuf, cand[i].cost_ns, gerr);
@@ -2463,23 +2532,31 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
         (void)_il_dp_race_bwd(ctx, N, &cand[0], verbose);
 
     /* A full race: the candidates for the race at T threads are kept (the fam field), in the
-     * order of the heats: every candidate of ZTURN-T and of the flat chain, and the best of
-     * each other engine. */
+     * order of the heats: every candidate of ZTURN-T and of the flat chain, every shape of ZCP
+     * that can thread, and the best of each other engine. A shape of ZCP that cannot thread is
+     * kept when it is the engine's best on one thread. */
     if (!e)
     {
         const int o = (ord != VFFT_IL_ORD_NATURAL);
-        int cnt[16], i;
+        int cnt[16], i, left = 0;
         memset(cnt, 0, sizeof cnt);
         ctx->fam_n[o] = 0;
-        for (i = 0; i < nlive && ctx->fam_n[o] < VFFT_IL_DP_FAM_MAX; i++)
+        for (i = 0; i < nlive; i++)
         {
             const int r = cand[i].route;
-            const int threads = (r == VFFT_K1_IL_ZTT || r == VFFT_K1_IL_FLAT);
+            const int threads = (r == VFFT_K1_IL_ZTT || r == VFFT_K1_IL_FLAT ||
+                                 (r == VFFT_K1_IL_ZCP && vfft_zcp_plan_legal(N, &cand[i].il_zc, 2)));
             if (cand[i].cost_ns >= 1e17 || r < 0 || r >= 16 || (!threads && cnt[r] >= 1))
                 continue;
             cnt[r]++;
-            ctx->fam[o][ctx->fam_n[o]++] = cand[i];
+            if (ctx->fam_n[o] < VFFT_IL_DP_FAM_MAX)
+                ctx->fam[o][ctx->fam_n[o]++] = cand[i];
+            else
+                left++;
         }
+        if (left)
+            fprintf(stderr, "[il-dp] N=%d ord=%d: the race at T threads has room for %d candidates; %d more, the "
+                            "slowest on one thread, are left out\n", N, ord, VFFT_IL_DP_FAM_MAX, left);
         ctx->fam_N[o] = N;
         ctx->fam_ip[o] = ctx->inplace;
         ctx->fam_role[o] = ctx->role_key;
@@ -2572,6 +2649,8 @@ static int vfft_il_dp_emit_wisdom(vw2_store_t *st, int N, int inplace,
                 e.il_zt_n = nat->il_zt_n;
                 e.il_tw = nat->il_tw;
             }
+            if (nat->route == VFFT_K1_IL_ZCP)
+                _zcp_to_row(&e, &nat->il_zc);
             e.ns = nat->cost_ns;
             if (vw2_oop_bank_k1_il(st, &e) == VW2_OK)
                 lines++;

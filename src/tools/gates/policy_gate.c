@@ -270,6 +270,7 @@ static int _ref_pool_natural(int N, int with_flat, int oddband, vfft_fam_t *out,
     int n = 0;
     if (pow2 && N >= 2048)
     {
+        if (with_flat && vfft_zcp_band(N)) REF_PUSH(VFFT_FAM_ZCP);   /* natural order only */
         if (N <= VFFT_ZTT_MAX_N) REF_PUSH(VFFT_FAM_ZTT);
         if (vfft_k1fs_band(N))   REF_PUSH(VFFT_FAM_FS);
         return n;
@@ -287,6 +288,7 @@ static int _ref_pool_natural(int N, int with_flat, int oddband, vfft_fam_t *out,
     REF_PUSH(VFFT_FAM_PAIR);
     REF_PUSH(VFFT_FAM_CHAIN3);
     if (with_flat && !pow2 && !oddband) REF_PUSH(VFFT_FAM_FLAT);   /* 2026-09-22: every non-pow2 cell but the odd band's */
+    if (with_flat && vfft_zcp_band(N)) REF_PUSH(VFFT_FAM_ZCP);
     if (_ref_ztt_registry_has(N)) REF_PUSH(VFFT_FAM_ZTT);
     if (with_flat && _ref_prime_cell(N)) REF_PUSH(VFFT_FAM_PRIME);   /* the prime cell: the lengths no chain carries (owner, 2026-10-02) */
     return n;
@@ -738,14 +740,15 @@ int main(void)
          * count is a key axis, so no replay-at-T law remains to compare); nothing to check here */
         (void)bt; (void)rt; (void)bad_t;
 
-        /* L6, every one of the 2^7 presence combinations, against all THREE
+        /* L6, every one of the 2^7 presence combinations of the engines that these
+         * references know (ZCP, which they do not, is absent), against all THREE
          * doors' spellings -- including the refusal, which is the negation */
         for (m = 0; m < 128; m++)
         {
             const int a = (m >> 0) & 1, b = (m >> 1) & 1, c = (m >> 2) & 1,
                       d = (m >> 3) & 1, e = (m >> 4) & 1, f = (m >> 5) & 1,
                       g = (m >> 6) & 1;
-            const int pol = vfft_policy_k1_engine_present(a, b, c, d, e, f, g);
+            const int pol = vfft_policy_k1_engine_present(a, b, c, d, e, 0, f, g);
             if (pol != _ref_engine_present_oop(a, b, c, g, d, e, f)) bad_e++;
             if (pol != _ref_have_k1_ip(b, c, d, e, f, a, g)) bad_e++;
             if ((pol == 0) != (_ref_ip_refusal(b, c, g, d, e, f, a) != 0)) bad_e++;

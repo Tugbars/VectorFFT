@@ -34,6 +34,7 @@
 #define _vfft_pq_mt_count _vfftf_pq_mt_count
 #define _vfft_scope_count _vfftf_scope_count
 #define _vfft_tc_mt_dispatch_count _vfftf_tc_mt_dispatch_count
+#define _vfft_zcp_mt_count _vfftf_zcp_mt_count
 #define _vfft_zfsr_mt_count _vfftf_zfsr_mt_count
 #define _vfft_zr2c_fold_mt_count _vfftf_zr2c_fold_mt_count
 #define _vfft_zrb_mt_count _vfftf_zrb_mt_count
@@ -61,6 +62,7 @@
 #define vfft_wisdom_identity vfftf_wisdom_identity
 #define vfft_wisdom_report vfftf_wisdom_report
 #define vfft_wisdom_reread vfftf_wisdom_reread
+#define vfft_zcp_mt_passes vfftf_zcp_mt_passes
 #define vfft_zfsr_mt_passes vfftf_zfsr_mt_passes
 #define vfft_zr2c_fold_mt_passes vfftf_zr2c_fold_mt_passes
 #define vfft_zrb_mt_passes vfftf_zrb_mt_passes

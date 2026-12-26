@@ -70,6 +70,12 @@ typedef struct
 static void _tc_mt_tramp(void *v)
 {
     _tc_mt_arg *a = (_tc_mt_arg *)v;
+    //! ZCP takes the whole share in one call: its short functions run many transforms at a time.
+    if (a->p->k1zcp)
+    {
+        vfft_zcp_plan_execute_batch(a->p->k1zcp, a->dir == VFFT_BACKWARD, a->s + a->t0 * a->sn, a->d + a->t0 * a->dn, a->tc);
+        return;
+    }
     /* The batch was called with one buffer, and the inner plan's kernels are declared restrict:
      * every transform runs on the plan's in-place kernels (k1_alias). */
     if (a->s == a->d && a->p->k1_alias)
@@ -189,6 +195,29 @@ static void _ztt_serve(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *z
 static int _k1x_ztt(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
 {
     _ztt_serve(h, dir, zin, zout);
+    return 0;
+}
+//! ZCP. A plan for several threads runs on the pool, whose workers are started first.
+static int _k1x_zcp(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
+{
+    if (h->k1zcp->T > 1)
+        _vfft_pool_arm(h->k1zcp->T);
+    vfft_zcp_plan_execute(h->k1zcp, dir == VFFT_BACKWARD, zin, zout);
+    return 0;
+}
+/*! A contiguous batch over ZCP, one transform after another on the calling thread: one call for
+ *  all of them. */
+static int _k1x_zcp_batch(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
+{
+    vfft_zcp_plan_execute_batch(h->tcb->k1zcp, dir == VFFT_BACKWARD, zin, zout, h->K);
+    return 0;
+}
+//! A lane-major batch over ZCP, as _k1x_zcp.
+static int _k1x_zcv(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
+{
+    if (h->lmz->T > 1)
+        _vfft_pool_arm(h->lmz->T);
+    vfft_zcv_plan_execute(h->lmz, dir == VFFT_BACKWARD, zin, zout);
     return 0;
 }
 //! The four-step. Its 2D child plan runs on the plan's workers, so they are started first.
@@ -339,7 +368,8 @@ static int _k1x_zr2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin
  *
  * vfft_execute jumps to k1_go and does not test what comes back, so only an executor that
  * always completes the call may stand there. The one-kernel transform gets an entry for each
- * direction, which saves the branch on dir. A real plan computes one direction: its other
+ * direction, which saves the branch on dir, and so does ZCP where a function runs the whole
+ * transform. A real plan computes one direction: its other
  * entry stays NULL, so a call in the wrong direction leaves the fast path and is refused,
  * with the reason, by the general path.
  *
@@ -352,6 +382,11 @@ static vfft_plan _k1_bind_go(struct vfft_plan_s *h)
                            : h->k1_exec == _k1x_mono ? _k1x_mono_f : h->k1_exec;
     h->k1_go[VFFT_BACKWARD] = h->transform == VFFT_R2C ? NULL
                             : h->k1_exec == _k1x_mono ? _k1x_mono_b : h->k1_exec;
+    if (h->k1zcp && vfft_zcp_plan_entry(h->k1zcp, 0))
+    {
+        h->k1_go[VFFT_FORWARD] = vfft_zcp_plan_entry(h->k1zcp, 0);
+        h->k1_go[VFFT_BACKWARD] = vfft_zcp_plan_entry(h->k1zcp, 1);
+    }
     return (vfft_plan)h;
 }
 /*!
@@ -578,8 +613,14 @@ static int _lm2d_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zi
  */
 static int _k1_exec_never_forks(const struct vfft_plan_s *h)
 {
+    if (h->lmz)
+        return h->lmz->T <= 1;
     if (h->lm) //! a lane-major batch: the 1D passes hand out work only where the plan chose the threaded pass
         return h->N2 == 0 && !h->il2d_col.colmt;
+    if (h->k1zcp)
+        return h->k1zcp->T <= 1;
+    if (h->k1_exec == _k1x_zcp_batch) //! bound only where the batch runs serially
+        return 1;
     //! The engines without a threaded form, and those that are bound here only in their serial form.
     if (h->k1_exec == _k1x_mono || h->k1_exec == _k1x_il2p || h->k1_exec == _k1x_il3p ||
         h->k1_exec == _k1x_zrm || h->k1_exec == _k1x_zrp ||
@@ -651,13 +692,14 @@ static int _il2d_real_never_forks(const struct vfft_plan_s *h)
  * Choosing the executor here, once, on the way out of the interleaved create (vfft.c), is
  * what lets an execute run with no branch on the kind of plan.
  * @verbatim
- *   a lane-major batch                 its column pass, both directions
+ *   a lane-major batch                 its column pass or its ZCP plan, both directions
  *   a 2D real plan that never forks    the two passes, in the form the plan was built for
  *   a 2D complex plan on one thread    its walk
  *   one 1D complex transform           its engine
+ *   a contiguous batch of them         its loop, where the engine is ZCP and the loop is serial
  * @endverbatim
- * Every other plan keeps the general path: a contiguous batch, a batch of planes, rank 3 and
- * above, and the 2D plans that thread. k1_go, the entry that vfft_execute jumps to, is set
+ * Every other plan keeps the general path: the other contiguous batches, a batch of planes, rank 3
+ * and above, and the 2D plans that thread. k1_go, the entry that vfft_execute jumps to, is set
  * only where the executor never declines. The 2D real executors decline a call whose buffers
  * do not fit the plan's placement.
  *
@@ -674,7 +716,7 @@ static vfft_plan _vfft_k1_bind_exec(vfft_plan hp)
     //! A lane-major batch: its column pass, both directions. It never declines.
     if (h->lm)
     {
-        h->k1_exec = h->N2 > 0 ? _lm2d_exec : _lm_exec;
+        h->k1_exec = h->lmz ? _k1x_zcv : h->N2 > 0 ? _lm2d_exec : _lm_exec;
         h->k1_go[VFFT_FORWARD] = h->k1_go[VFFT_BACKWARD] = h->k1_exec;
         return hp;
     }
@@ -713,6 +755,12 @@ static vfft_plan _vfft_k1_bind_exec(vfft_plan hp)
         return hp;
     }
     if (h->transform != VFFT_C2C || h->layout != (int)VFI_LAYOUT_IL) return hp;
+    if (h->tcb && h->tcb->k1zcp && h->tcb->k1zcp->T <= 1 && !h->tc_mt)
+    {
+        h->k1_exec = _k1x_zcp_batch;
+        h->k1_go[VFFT_FORWARD] = h->k1_go[VFFT_BACKWARD] = _k1x_zcp_batch;
+        return hp;
+    }
     if (h->K != 1 || h->N2 > 0 || h->tcb || h->pq_inner || h->ilnd) return hp;
     if (h->placement == VFFT_OUTOFPLACE)
     {
@@ -741,6 +789,7 @@ static vfft_plan _vfft_k1_bind_exec(vfft_plan hp)
         case VFFT_K1_IL_CHAIN3:  if (h->k1il3p) h->k1_exec = _k1x_il3p; break;
         case VFFT_K1_IL_FLAT:    if (h->k1ilfd) h->k1_exec = _k1x_ilfd; break;
         case VFFT_K1_IL_ZTT:     if (h->k1ztt)  h->k1_exec = _k1x_ztt;  break;
+        case VFFT_K1_IL_ZCP:     if (h->k1zcp)  h->k1_exec = _k1x_zcp;  break;
         case VFFT_K1_IL_FS:      if (h->k1fs)   h->k1_exec = _k1x_fs;   break;
         case VFFT_K1_IL_PRIME:   if (h->k1ilpr) h->k1_exec = _k1x_ilpr; break;
         default: break;
@@ -753,6 +802,7 @@ static vfft_plan _vfft_k1_bind_exec(vfft_plan hp)
     else if (h->k1il3p) h->k1_exec = _k1x_il3p;
     else if (h->k1ilfd) h->k1_exec = _k1x_ilfd;
     else if (h->k1ztt) h->k1_exec = _k1x_ztt;
+    else if (h->k1zcp) h->k1_exec = _k1x_zcp;
     else if (h->k1fs) h->k1_exec = _k1x_fs;
     else if (h->k1ilpr) h->k1_exec = _k1x_ilpr;
     return _k1_bind_go(h);
@@ -825,6 +875,11 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
             }
             thread_pool_run(n, _tc_mt_tramp, a, sizeof a[0]);
             _vfft_tc_mt_dispatch_count += n - 1; //! one for each worker dispatched
+            return;
+        }
+        if (h->tcb->k1zcp && h->tcb->k1zcp->T <= 1)
+        {
+            _k1x_zcp_batch(h, dir, sre, d);
             return;
         }
         /* The batch was called with one buffer over an out-of-place inner plan whose kernels
@@ -1223,7 +1278,7 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
         }
         /* The other engines. Each may run with zin == zout: it works in its own scratch and
          * writes the output in its last stage. */
-        if (h->k1il2p || h->k1il3p || h->k1ilpr || h->k1ilfd || h->k1ztt || h->k1fs)
+        if (h->k1il2p || h->k1il3p || h->k1ilpr || h->k1ilfd || h->k1ztt || h->k1zcp || h->k1fs)
         {
             vfft_real *zo = dre ? dre : (vfft_real *)sre;
             if (h->k1il2p)
@@ -1247,6 +1302,10 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
             else if (h->k1ztt)
             {
                 _ztt_serve(h, dir, sre, zo);
+            }
+            else if (h->k1zcp)
+            {
+                _k1x_zcp(h, dir, sre, zo);
             }
             else if (h->k1fs)
             {
@@ -1311,6 +1370,13 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
                 if (h->k1ztt)
                 {
                     _ztt_serve(h, dir, sre, dre);
+                    return;
+                }
+                break; //! to the report at the end
+            case VFFT_K1_IL_ZCP:
+                if (h->k1zcp)
+                {
+                    _k1x_zcp(h, dir, sre, dre);
                     return;
                 }
                 break; //! to the report at the end

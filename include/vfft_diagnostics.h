@@ -73,6 +73,11 @@ extern "C"
   /* ZTURN-T's threaded arm (the staged walk sectioned): threaded executes
    * actually run; raced per T at create, VFFT_ZTT_MT=0|1|2 pins. */
   VFFT_API long vfft_ztt_mt_passes(void);
+  /* ZCP (ZTURN-T with conjugate-pair twiddles, 1D powers of two): threaded
+   * executes of one transform or of one lane-major batch; a contiguous
+   * batch that runs one transform after another counts each. A serial run
+   * leaves it unchanged. */
+  VFFT_API long vfft_zcp_mt_passes(void);
   /* the real four-step's fused order sweeps (1D r2c/c2r from 2^20): sweeps
    * cut across the pool's workers; a serial sweep leaves it unchanged. */
   VFFT_API long vfft_zfsr_mt_passes(void);

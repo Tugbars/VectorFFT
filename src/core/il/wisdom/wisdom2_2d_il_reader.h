@@ -23,6 +23,10 @@
  *               the strip width of the serial walk without bands; the threaded form, and
  *               the width of its strips
  *   tpc=        the turned prime column pass
+ *   zcp=, ztile=, zlanes=, zthr=, zph=
+ *               a lane-major 1D batch that runs on ZCP and not on the column pass: its chain, its
+ *               tile, the lanes at a time, its threads, and 1 where they cut the transform
+ *               (il/rank1/zcv.h)
  *   rx=, rxs=   the row engine of a real plan (il/rank2/il2d_real_plan.h)
  *   s=, cmts=, cmtp=
  *               rank 3 and above: the structure of the plan, the structure of its threaded
@@ -262,6 +266,31 @@ static inline void vw2__ilcol_measure(vw2_store_t *st, const vw2_key_t *k, doubl
         }
 }
 
+//! Starts a new row: an empty record with the key of the column pass.
+static inline void vw2__ilcol_rec_new(vw2_rec_t *r, const vw2_ilcol_key_t *ck)
+{
+    memset(r, 0, sizeof *r);
+    vw2__2d_rec_key(r, ck->real ? VW2_T_R2C : VW2_T_C2C, ck->rank, ck->n0, (int)ck->n1, (int)ck->n2, ck->ord,
+                    /*migrated=*/0, /*ord_blind=*/0, VW2_LAY_IL, ck->nthreads);
+    //! Rank 4 to 7: the extents after the third.
+    if (ck->rank > 3)
+    {
+        int i;
+        for (i = 3; i < ck->rank && i < VW2_MAX_DIMS; i++)
+            r->key.n[i] = ck->nx[i - 3];
+    }
+    //! The rows of the lane-major batches, as in vw2__ilcol_key.
+    if (ck->lm)
+    {
+        if (ck->rank >= 3) r->key.q = (int64_t)ck->q;
+        else if (ck->rank == 2) { r->key.n[2] = 0; r->key.q = (int64_t)ck->n2; }
+        else { r->key.rank = 1; r->key.n[1] = 0; r->key.q = (int64_t)ck->n1; }
+        r->key.lay = VW2_LAY_LM;
+    }
+    if (ck->ip)
+        r->key.pl = VW2_PL_IP; //! the in-place real plan has a row of its own
+}
+
 /*!
  * @brief Records the chain of one axis and the choices measured with it.
  *
@@ -328,26 +357,7 @@ static inline int vw2_ilcol_chain_bank(vw2_store_t *st, const vw2_ilcol_key_t *c
         return VW2_OK;
         }
     }
-    memset(r, 0, sizeof *r);
-    vw2__2d_rec_key(r, ck->real ? VW2_T_R2C : VW2_T_C2C, ck->rank, ck->n0, (int)ck->n1, (int)ck->n2, ck->ord,
-                    /*migrated=*/0, /*ord_blind=*/0, VW2_LAY_IL, ck->nthreads);
-    //! Rank 4 to 7: the extents after the third.
-    if (ck->rank > 3)
-    {
-        int i;
-        for (i = 3; i < ck->rank && i < VW2_MAX_DIMS; i++)
-            r->key.n[i] = ck->nx[i - 3];
-    }
-    //! The rows of the lane-major batches, as in vw2__ilcol_key.
-    if (ck->lm)
-    {
-        if (ck->rank >= 3) r->key.q = (int64_t)ck->q;
-        else if (ck->rank == 2) { r->key.n[2] = 0; r->key.q = (int64_t)ck->n2; }
-        else { r->key.rank = 1; r->key.n[1] = 0; r->key.q = (int64_t)ck->n1; }
-        r->key.lay = VW2_LAY_LM;
-    }
-    if (ck->ip)
-        r->key.pl = VW2_PL_IP; //! the in-place real plan has a row of its own
+    vw2__ilcol_rec_new(r, ck);
     if (vw2_rec_set(r, 1, vw2__ilcol_tok(ck, "chain", tn, sizeof tn), b) != VW2_OK) {
         vw2_rec_free(r);
         fprintf(stderr, "[wisdom2] il2d chain bank refused (token)\n");
@@ -397,6 +407,135 @@ static inline int vw2_2d_il_chain_bank(vw2_store_t *st, int N1, int N2,
     vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T };
     return vw2_ilcol_chain_bank(st, &ck, Rs, nst, wl, tf, ro, cmt, cmtt, blu, ns);
 }
+
+/*!
+ * @name A lane-major 1D batch on ZCP
+ *
+ * The plan of such a batch is either the column pass, with the tokens above, or ZCP
+ * (il/rank1/zcv.h). The token zcp= names the engine and its chain. A row that has it and a chain=
+ * was measured with both engines, and ZCP won; the choices of the column pass stay beside it.
+ * @{
+ */
+
+//! How ZCP runs a batch, as its row holds it.
+typedef struct
+{
+    int R[8], nst; //!< the chain: one factor is a kernel of the whole length, two are the two passes
+    int tile;      //!< the points of a tile; 0 for none
+    int lanes;     //!< the lanes that go through the stages at a time; 0 without stages
+    int threads;   //!< its threads
+    int phases;    //!< 1: the threads cut the transform, and not the lanes
+} vw2_ilcol_zcp_t;
+
+//! Reads it. Returns 1 when the row names ZCP and its chain reads, else 0.
+static inline int vw2_ilcol_zcp_lookup(const vw2_store_t *s, const vw2_ilcol_key_t *ck, vw2_ilcol_zcp_t *z)
+{
+    vw2_key_t k;
+    const vw2_rec_t *r;
+    const char *v;
+    memset(z, 0, sizeof *z);
+    vw2__ilcol_key(ck, &k);
+    r = vw2_lookup(s, &k);
+    v = r ? vw2_rec_get(r, "zcp") : NULL;
+    if (!v) return 0;
+    while (*v && z->nst < 8)
+    {
+        char *end;
+        const long f = strtol(v, &end, 10);
+        if (end == v || f < 2 || f > INT_MAX) return 0;
+        z->R[z->nst++] = (int)f;
+        v = *end == '.' ? end + 1 : end;
+        if (*end && *end != '.') return 0;
+    }
+    if (!z->nst || *v) return 0;
+    z->tile = vw2_ilcol_tok_geti(s, ck, "ztile", 0);
+    z->lanes = vw2_ilcol_tok_geti(s, ck, "zlanes", 0);
+    z->threads = vw2_ilcol_tok_geti(s, ck, "zthr", 1);
+    z->phases = vw2_ilcol_tok_geti(s, ck, "zph", 0);
+    return 1;
+}
+
+/*! Records it: on the row that the column pass made, whose measure becomes ns, or on a new row. ns <= 0
+ *  records no measure. Returns VW2_OK, or -1. */
+static inline int vw2_ilcol_zcp_bank(vw2_store_t *st, const vw2_ilcol_key_t *ck, const vw2_ilcol_zcp_t *z, double ns)
+{
+    static const char *const name[4] = { "ztile", "zlanes", "zthr", "zph" };
+    const int val[4] = { z->tile, z->lanes, z->threads, z->phases };
+    char chain[64], vb[24];
+    vw2_key_t k;
+    int i, off = 0;
+    for (i = 0; i < z->nst && off < (int)sizeof chain - 12; i++)
+        off += snprintf(chain + off, sizeof chain - (size_t)off, "%s%d", i ? "." : "", z->R[i]);
+    if (!off) return -1;
+    vw2__ilcol_key(ck, &k);
+    if (vw2_lookup(st, &k))
+    {
+        if (vw2_update_field(st, &k, "zcp", chain) != VW2_OK) return -1;
+        for (i = 0; i < 4; i++)
+        {
+            snprintf(vb, sizeof vb, "%d", val[i]);
+            if (vw2_update_field(st, &k, name[i], vb) != VW2_OK) return -1;
+        }
+        if (ns > 0.0) vw2__ilcol_measure(st, &k, ns);
+        return VW2_OK;
+    }
+    {
+        vw2_rec_t rec;
+        const char *why = NULL;
+        int bad;
+        vw2__ilcol_rec_new(&rec, ck);
+        bad = vw2_rec_set(&rec, 1, "zcp", chain) != VW2_OK;
+        for (i = 0; i < 4; i++)
+        {
+            snprintf(vb, sizeof vb, "%d", val[i]);
+            bad |= vw2_rec_set(&rec, 1, name[i], vb) != VW2_OK;
+        }
+        if (bad)
+        {
+            vw2_rec_free(&rec);
+            why = "token";
+        }
+        else if (!vw2__2d_tail(&rec, ns, "race", NULL, &why))
+            return vw2__2d_bank(st, &rec, 0);
+        fprintf(stderr, "[wisdom2] lane-major ZCP bank refused (%s)\n", why ? why : "?");
+        return -1;
+    }
+}
+
+/*! Takes the chain off a row that this process recorded: for a create that failed before both engines
+ *  were measured. The row then serves nothing, so the next create measures them. */
+static inline void vw2_ilcol_chain_drop(vw2_store_t *st, const vw2_ilcol_key_t *ck)
+{
+    vw2_key_t k;
+    int i;
+    vw2__ilcol_key(ck, &k);
+    for (i = 0; i < st->nrec; i++)
+        if (st->rec[i].own && vw2_key_eq(&st->rec[i].key, &k))
+        {
+            vw2__rec_del(&st->rec[i], "chain");
+            st->rec[i].own = 0;
+        }
+}
+
+/*! Takes ZCP off a row, whose plan is then the column pass again: a new measurement, or a cut that
+ *  this build cannot run. Returns 1 when the row named ZCP. */
+static inline int vw2_ilcol_zcp_drop(vw2_store_t *st, const vw2_ilcol_key_t *ck)
+{
+    static const char *const name[5] = { "zcp", "ztile", "zlanes", "zthr", "zph" };
+    vw2_key_t k;
+    int i, t;
+    vw2__ilcol_key(ck, &k);
+    for (i = 0; i < st->nrec; i++)
+        if (vw2_key_eq(&st->rec[i].key, &k) && !st->poisoned[st->rec[i].shard] && vw2_rec_get(&st->rec[i], "zcp"))
+        {
+            for (t = 0; t < 5; t++) vw2__rec_del(&st->rec[i], name[t]);
+            st->dirty[st->rec[i].shard] = 1;
+            st->rec[i].own = 1;
+            return 1;
+        }
+    return 0;
+}
+//! @}
 
 /*! Reads one integer token of the row of a 2D complex plan: the strip width of the serial
  *  walk without bands (sw=), and the threaded form with the width of its strips (mtarm=,

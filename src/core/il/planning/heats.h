@@ -42,7 +42,7 @@ typedef void (*vfft_heat_fn)(void *hctx, const int *idx, int n, double *ns);
  * @param n      how many
  * @param cap    the most candidates in one heat; kept between 2 and VFFT_HEATS_MAX
  * @param keep   how many of the last heat to return
- * @param carry  how many of each earlier heat go on; at least 1
+ * @param carry  how many of each earlier heat go on; kept between 1 and half of cap
  * @param top    receives the best of the last heat, the fastest first
  * @param topns  receives their times in that heat; may be NULL
  * @param heats  counts the heats that run; the caller sets it to 0
@@ -59,6 +59,9 @@ static int vfft_heats_run(vfft_heat_fn heat, void *hctx, const int *idx, int n, 
         cap = VFFT_HEATS_MAX;
     if (cap < 2)
         cap = 2;
+    //! At most half of a heat goes on. Else a round could keep every candidate, and no heat would be the last.
+    if (carry > cap / 2)
+        carry = cap / 2;
     if (carry < 1)
         carry = 1;
     if (!surv || !next)

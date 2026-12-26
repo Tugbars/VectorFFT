@@ -21,7 +21,7 @@
  *   rank 2        il/rank2/fft2d_create_il.h     one transform, complex or real;
  *                                                a contiguous batch of them
  *                 il/rank2/lm_batch2d_il.h       a lane-major batch of complex transforms
- *   rank 1        il/rank1/lm_batch_il.h         a lane-major batch of complex transforms
+ *   rank 1        il/rank1/lm_zcp.h              a lane-major batch of complex transforms
  *                 il/rank1/c2c_ip_create_il.h    one complex transform in place
  *                 il/rank1/c2c_oop_create_il.h   one complex transform out of place
  * @endverbatim
@@ -136,7 +136,7 @@ static vfft_plan _vfft_il_create(const vfft_cfg_t *cfg,
         return _vfft_create_2d_il(cfg, W, K);
     }
     if (K > 1 && cfg->transform == VFFT_C2C && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-        return _vfft_create_lm_il(cfg, W, N, K); //! a lane-major batch of 1D complex transforms
+        return _vfft_create_lm1d_il(cfg, W, N, K); //! a lane-major batch of 1D complex transforms
 #else
     /* The float library: the 2D complex plan that a four-step builds as its child (vfft_api.h
      * refuses every 2D request from a caller), and the lane-major batch of 1D transforms. */
@@ -145,7 +145,7 @@ static vfft_plan _vfft_il_create(const vfft_cfg_t *cfg,
     if (cfg->dims >= 2)
         return NULL;
     if (K > 1 && cfg->transform == VFFT_C2C && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-        return _vfft_create_lm_il(cfg, W, N, K); //! a lane-major batch of 1D complex transforms
+        return _vfft_create_lm1d_il(cfg, W, N, K); //! a lane-major batch of 1D complex transforms
 #endif
     if (cfg->transform == VFFT_C2C && cfg->placement == VFFT_INPLACE)
         return _c2c_ip_create_il(cfg, W, N, K);  //! one complex transform in place

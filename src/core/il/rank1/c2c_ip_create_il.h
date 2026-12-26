@@ -56,6 +56,7 @@ static vfft_plan _c2c_ip_create_il(const vfft_cfg_t *cfg,
     vfft_ilfd_plan_t *ifd = NULL;         //! the flat chain
     vfft_k1fs_plan_t *fs = NULL;          //! the four-step
     vfft_ztt_plan_t *ztt = NULL;          //! ZTURN-T
+    vfft_zcp_plan_t *zcp = NULL;          //! ZCP
     vfft_oop11_fn mono_f = 0, mono_b = 0; //! the kernels of the one-kernel transform
     vfft_ilprime_plan_t *ilp = NULL;
     int have_k1 = 0, mode = VFFT_IL_NAT_UNSET;
@@ -85,14 +86,14 @@ static vfft_plan _c2c_ip_create_il(const vfft_cfg_t *cfg,
     //! The engine: read from the configuration's in-place row, or measured in place and recorded.
     if (!vfft_dev_switch("VFFT_NO_NAT_ILP"))
     {
-        int stale = _k1_il_candidate(W, cfg, N, &il2, &il3, &ifd, &ztt, &fs, &ilp);
+        int stale = _k1_il_candidate(W, cfg, N, &il2, &il3, &ifd, &ztt, &zcp, &fs, &ilp);
         //! Out of memory in the measurement: refused with that reason.
         if (stale < 0)
         {
             free(h);
             return NULL;
         }
-        if (!il2 && !il3 && !ifd && !ztt && !fs && !ilp &&
+        if (!il2 && !il3 && !ifd && !ztt && !zcp && !fs && !ilp &&
             _k1_il_mono_candidate(W, cfg, N, &mono_f, &mono_b) < 0)
             stale = 1;
         /* The stored row is stale: measure once more, and the winner replaces the row. The
@@ -104,22 +105,23 @@ static vfft_plan _c2c_ip_create_il(const vfft_cfg_t *cfg,
             if (ilp) vfft_ilprime_destroy(ilp);
             if (ifd) vfft_ilfd_destroy(ifd);
             if (ztt) vfft_ztt_destroy(ztt);
+            vfft_zcp_plan_destroy(zcp);
             if (fs) vfft_k1fs_destroy(fs);
-            il2 = NULL; il3 = NULL; ilp = NULL; ifd = NULL; ztt = NULL; fs = NULL;
+            il2 = NULL; il3 = NULL; ilp = NULL; ifd = NULL; ztt = NULL; zcp = NULL; fs = NULL;
             mono_f = mono_b = 0;
             fprintf(stderr, "[wisdom2] c2c N=%d in place: the banked row does not build in this "
                             "library -- the cell is raced from scratch\n", N);
             rcfg = *cfg;
             rcfg.recalibrate = 1;
             cfg = &rcfg;
-            stale = _k1_il_candidate(W, cfg, N, &il2, &il3, &ifd, &ztt, &fs, &ilp);
+            stale = _k1_il_candidate(W, cfg, N, &il2, &il3, &ifd, &ztt, &zcp, &fs, &ilp);
             //! Out of memory in the second measurement: refused with that reason.
             if (stale < 0)
             {
                 free(h);
                 return NULL;
             }
-            if (!il2 && !il3 && !ifd && !ztt && !fs && !ilp &&
+            if (!il2 && !il3 && !ifd && !ztt && !zcp && !fs && !ilp &&
                 _k1_il_mono_candidate(W, cfg, N, &mono_f, &mono_b) < 0)
                 stale = 1;
             if (stale)
@@ -128,12 +130,12 @@ static vfft_plan _c2c_ip_create_il(const vfft_cfg_t *cfg,
         }
         if (ztt) vfft_ztt_bind(ztt, 1); //! in place, ZTURN-T works in its own plane
         //! A length above the limit of the race: the prime engine, unmeasured.
-        if (!il2 && !il3 && !ifd && !ztt && !fs && !mono_f && !ilp && (N & (N - 1)) != 0)
+        if (!il2 && !il3 && !ifd && !ztt && !zcp && !fs && !mono_f && !ilp && (N & (N - 1)) != 0)
             ilp = _ilprime_create_banked(W, cfg, N, NULL, _vfft_plan_threads(cfg));
         have_k1 = vfft_policy_k1_engine_present(
             /* mono   */ mono_f != 0,   /* in place, the kernels are already looked up */
             /* pair   */ il2 != NULL, /* chain3 */ il3 != NULL,
-            /* flat   */ ifd != NULL, /* ztt    */ ztt != NULL,
+            /* flat   */ ifd != NULL, /* ztt    */ ztt != NULL, /* zcp */ zcp != NULL,
             /* fs     */ fs != NULL,  /* prime  */ ilp != NULL);
     }
 
@@ -148,26 +150,28 @@ static vfft_plan _c2c_ip_create_il(const vfft_cfg_t *cfg,
         h->k1ilpr = ilp;
         h->k1ilfd = ifd;
         h->k1ztt = ztt;
+        h->k1zcp = zcp;
         h->k1fs = fs;
         h->k1_mono_ilf = mono_f;
         h->k1_mono_ilb = mono_b;
-        il2 = NULL; il3 = NULL; ilp = NULL; ifd = NULL; ztt = NULL; fs = NULL;
+        il2 = NULL; il3 = NULL; ilp = NULL; ifd = NULL; ztt = NULL; zcp = NULL; fs = NULL;
         if (getenv("VFFT_NAT_LOG"))
             fprintf(stderr, "[ipil] N=%d: %s ILP (%s)\n", N,
                     "attach",
                     h->k1il2p ? "il2p" : h->k1il3p ? "il3p" : h->k1ilfd ? "flat"
-                              : h->k1ztt ? "ztt" : h->k1fs ? "fs" : h->k1_mono_ilf ? "mono" : "ilprime");
+                              : h->k1ztt ? "ztt" : h->k1zcp ? "zcp" : h->k1fs ? "fs" : h->k1_mono_ilf ? "mono" : "ilprime");
     }
     if (il2) vfft_il2p_destroy(il2);
     if (il3) vfft_il3p_destroy(il3);
     if (ilp) vfft_ilprime_destroy(ilp);
     if (ifd) vfft_ilfd_destroy(ifd);
     if (ztt) vfft_ztt_destroy(ztt);
+    vfft_zcp_plan_destroy(zcp);
     if (fs) vfft_k1fs_destroy(fs);
     if (!vfft_policy_k1_engine_present(
             /* mono   */ h->k1_mono_ilf != 0,
             /* pair   */ h->k1il2p != NULL, /* chain3 */ h->k1il3p != NULL,
-            /* flat   */ h->k1ilfd != NULL, /* ztt    */ h->k1ztt != NULL,
+            /* flat   */ h->k1ilfd != NULL, /* ztt    */ h->k1ztt != NULL, /* zcp */ h->k1zcp != NULL,
             /* fs     */ h->k1fs != NULL,   /* prime  */ h->k1ilpr != NULL))
     {
         _vfft_warn("vfft_create: in-place C2C N=%d with layout=INTERLEAVED has no "

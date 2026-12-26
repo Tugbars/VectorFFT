@@ -136,7 +136,7 @@ this table. A term joins the table when the first file that needs it is written.
 | --- | --- |
 | kernel | a generated function that computes one small DFT, or one pass of a larger one, on vectors of the CPU's width |
 | layout | how a complex array is stored: interleaved (`re, im` pairs in one array) or split (one array of `re`, one of `im`) |
-| engine | one way of computing a whole 1D transform; each has its own file and its own plan type. The 1D complex engines: the one-kernel transform, the pair, the three-stage chain, the flat chain, ZTURN-T, the four-step, the prime engine |
+| engine | one way of computing a whole 1D transform; each has its own file and its own plan type. The 1D complex engines: the one-kernel transform, the pair, the three-stage chain, the flat chain, ZTURN-T, ZCP, the four-step, the prime engine |
 | row (of wisdom) | one record of the wisdom store: a configuration and the choices measured for it |
 | race | a timed comparison of candidate plans, run by a create that finds no row |
 | bank | to record the winner of a race in the wisdom store |

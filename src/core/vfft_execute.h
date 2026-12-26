@@ -438,7 +438,8 @@ static void _vfft_exec6(vfft_plan h, vfft_dir_t dir,
  * What a plan owns depends on what kind of plan it is, and the function takes the kinds in
  * turn:
  * @verbatim
- *   h->lm         a lane-major batch: its column pass and, above rank 1, its child plan
+ *   h->lm         a lane-major batch: its column pass, or its ZCP plan, and above rank 1 its child
+ *                 plan
  *   h->pq_inner   a batch of 2D planes: the inner plan and the clones for the worker threads
  *   h->ilnd       an interleaved C2C plan of rank 3 and above: its axes, child and row plan
  *   h->ilndr      an interleaved real plan of rank 3: its axes, child plan, volume and scratch
@@ -474,6 +475,7 @@ void vfft_destroy(vfft_plan h)
             vfft_destroy((vfft_plan)h->lm_row);
             vfft_child_store_free(h->lm_rowS);
         }
+        vfft_zcv_plan_destroy(h->lmz);
         _il2d_col_free(&h->il2d_col);
         vfft_aligned_free(h->lm_W);
         vfft_aligned_free(h->lm_gscr);
@@ -571,6 +573,7 @@ void vfft_destroy(vfft_plan h)
     vfft_ilprime_destroy(h->k1ilpr);
     vfft_ilfd_destroy(h->k1ilfd);
     vfft_ztt_destroy(h->k1ztt);
+    vfft_zcp_plan_destroy(h->k1zcp);
     vfft_k1fs_destroy(h->k1fs);
     vfft_zts_destroy(h->zts);            //! ZTURN-T of the split library (split/rank1/zts.h)
 #ifdef VFFT_SPLIT_BLUESTEIN

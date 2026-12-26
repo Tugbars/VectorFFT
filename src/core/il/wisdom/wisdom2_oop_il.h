@@ -7,8 +7,8 @@
  *
  * vfft_oop_il_entry_t holds what a request for one interleaved transform is served from: the
  * engine (il_route), the pair, the radices of the chain of three, the radices, the forms and
- * the tile of the flat chain, the chain of ZTURN-T, and the kernel forms (il_kv). The
- * functions here read and write interleaved rows only:
+ * the tile of the flat chain, the chain of ZTURN-T, the chain and the blocks of ZCP, and the
+ * kernel forms (il_kv). The functions here read and write interleaved rows only:
  * @verbatim
  *   the row of one transform   eng=k1 role=comp lay=il; and the interleaved fields of a row
  *                              from before format 1.2, which has no layout
@@ -40,12 +40,17 @@ typedef struct {
     int    il_fl[10];    //!< the radices of the flat chain (il_flat=)
     int    il_fl_n;
     char   il_flf[24];   //!< the form letter of each stage (il_forms=)
-    int    il_tw;        //!< the measured tile (flat chain, ZTURN-T); 0 = none
+    int    il_tw;        //!< the measured tile (flat chain, ZTURN-T, ZCP); 0 = none
     int    il_rd[8];     //!< the inner chain of its Rader stage (il_rd=)
     int    il_rd_n;
     int    il_rdw;       //!< the width of its window (il_rdw=); 0 = the default
     int    il_zt[7];     //!< the chain of ZTURN-T (il_ztt=)
     int    il_zt_n;
+    int    il_zc[8];     //!< the chain of ZCP (il_zcp=): {N} a function of its own, {N1, N2} two passes
+    int    il_zc_n;
+    int    il_line;      //!< its line blocks (il_line=), in points; 0 = none
+    int    il_group;     //!< its groups of tiles (il_group=), in points; 0 = none
+    int    il_mt;        //!< at T threads: the threaded form of ZCP (il_mt=); 0 = it runs on one thread
     int    place_ip;     //!< 1 = the row with place=ip
     int    nthreads;     //!< the thread count of the plan (1.3)
     int    ord_scr;      //!< 1 = the row with ord=scr
@@ -105,10 +110,10 @@ static inline int vfft_zr2c_kv_set(int kv, int slot, int route)
  * below compares the names with the enum. With a stated size of MAX + 1 the check would
  * compare the macro with itself, and pass with a NULL in the table: the very fault that it
  * is there to catch. */
-#define VW2_OOP_IL_ROUTE_MAX VFFT_K1_IL_FS
+#define VW2_OOP_IL_ROUTE_MAX VFFT_K1_IL_ZCP
 static const char *vw2_oop_il_name[] = { //!< its length comes from the names: see above
     //! 4 is the number of a retired engine.
-    "none", "legacy3p", "legacy2p", "mono", "-", "2p", "chain3", "prime", "flat", "ztt", "fs"
+    "none", "legacy3p", "legacy2p", "mono", "-", "2p", "chain3", "prime", "flat", "ztt", "fs", "zcp"
 };
 //! Fails the build when the table of names and the enum differ in length.
 typedef char vw2__il_name_table_is_complete[
@@ -198,6 +203,15 @@ static inline int vw2_oop_lookup_k1_il_cell(const vw2_store_t *s, int N, int wan
                 const int nzt = vw2__oop_split_ints(vw2_rec_get(ri, "il_ztt"), zt, 7);
                 if (nzt >= 2) { memcpy(e->il_zt, zt, sizeof(int) * (size_t)nzt); e->il_zt_n = nzt;
                                 e->il_tw = vw2__oop_geti(ri, "il_tw", 0); } //! the measured tile
+            }
+            //! ZCP: its chain, its blocks, and whether it runs threaded.
+            {
+                int zc[8];
+                const int nzc = vw2__oop_split_ints(vw2_rec_get(ri, "il_zcp"), zc, 8);
+                if (nzc >= 1) { memcpy(e->il_zc, zc, sizeof(int) * (size_t)nzc); e->il_zc_n = nzc; }
+                e->il_line = vw2__oop_geti(ri, "il_line", 0);
+                e->il_group = vw2__oop_geti(ri, "il_group", 0);
+                e->il_mt = vw2__oop_geti(ri, "il_mt", 0);
             }
             //! K and ns are the numbers of this interleaved row (ran=, ns=).
             e->K = (size_t)vw2__oop_geti(ri, "ran", 1);
@@ -483,6 +497,19 @@ static inline int vw2_oop_rec_k1_il(vw2_rec_t *r,
         }
         VW2__OB_SET(1, "il_ztt", ztb);
         if (e->il_tw > 0) { char twb[16]; snprintf(twb, sizeof twb, "%d", e->il_tw); VW2__OB_SET(1, "il_tw", twb); }
+    }
+    if (e->k1_il_route == VFFT_K1_IL_ZCP && e->il_zc_n >= 1) {
+        char zcb[64], nb[16]; //! ZCP: the chain and its blocks are the result
+        size_t off = 0;
+        for (i = 0; i < e->il_zc_n; i++) {
+            int rr = snprintf(zcb + off, sizeof zcb - off, "%s%d", i ? "." : "", e->il_zc[i]);
+            if (rr < 0 || (size_t)rr >= sizeof zcb - off) break;
+            off += (size_t)rr;
+        }
+        VW2__OB_SET(1, "il_zcp", zcb);
+        if (e->il_line > 0) { snprintf(nb, sizeof nb, "%d", e->il_line); VW2__OB_SET(1, "il_line", nb); }
+        if (e->il_tw > 0) { snprintf(nb, sizeof nb, "%d", e->il_tw); VW2__OB_SET(1, "il_tw", nb); }
+        if (e->il_group > 0) { snprintf(nb, sizeof nb, "%d", e->il_group); VW2__OB_SET(1, "il_group", nb); }
     }
     //! Measured forms are written even when the code is 0.
     if (e->il_kv || e->il_kv_raced) {

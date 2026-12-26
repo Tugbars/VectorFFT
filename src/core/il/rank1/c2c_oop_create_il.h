@@ -311,10 +311,17 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     }
     if (ilr == VFFT_K1_IL_ZTT && !ztt)
         ilr = VFFT_K1_IL_NONE; //! the route names only a plan that was built
+    //! ZCP. It is built only from a row: its form, its chain and its blocks.
+    vfft_zcp_plan_t *zcp = NULL;
+    if (ilr == VFFT_K1_IL_ZCP && !il2p && !il3p && !ilfd && !ztt && !vfft_dev_switch("VFFT_NO_IL2P") &&
+        cfg->layout == VFI_LAYOUT_IL && ki && !scr_req)
+        zcp = _k1zcp_replay(ki, N, _vfft_plan_threads(cfg), 0);
+    if (ilr == VFFT_K1_IL_ZCP && !zcp)
+        ilr = VFFT_K1_IL_NONE; //! the route names only a plan that was built
     /* The four-step: the row's split, with its 2D child plan rebuilt from the same row
      * (_k1fs_replay). */
     vfft_k1fs_plan_t *fs = NULL;
-    if (ilr == VFFT_K1_IL_FS && !il2p && !il3p && !ilfd && !ztt && !vfft_dev_switch("VFFT_NO_IL2P") &&
+    if (ilr == VFFT_K1_IL_FS && !il2p && !il3p && !ilfd && !ztt && !zcp && !vfft_dev_switch("VFFT_NO_IL2P") &&
         cfg->layout == VFI_LAYOUT_IL && ki && ki->il_R1 > 0 && ki->il_R2 > 0 &&
         (long)ki->il_R1 * (long)ki->il_R2 == (long)N)
         fs = _k1fs_replay(W, cfg, N, scr_req, 0, ki);
@@ -326,7 +333,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
      * the race: a row that names it rebuilds it, with the plan that the race just built when
      * there is one. A length above the limit of the race gets it unmeasured. */
     if ((ilr == VFFT_K1_IL_NONE || ilr == VFFT_K1_IL_PRIME) &&
-        !il2p && !il3p && !ilfd && !ztt && !fs &&
+        !il2p && !il3p && !ilfd && !ztt && !zcp && !fs &&
         (N & (N - 1)) != 0 &&
         !vfft_dev_switch("VFFT_NO_IL2P") &&
         cfg->layout == VFI_LAYOUT_IL)
@@ -382,8 +389,8 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
             /* mono   */ ilr == VFFT_K1_IL_MONO && cfg->layout == VFI_LAYOUT_IL,
             /* pair   */ il2p && cfg->layout == VFI_LAYOUT_IL,
             /* chain3 */ il3p != NULL, /* flat */ ilfd != NULL,
-            /* ztt    */ ztt != NULL,  /* fs   */ fs != NULL,
-            /* prime  */ ilpr != NULL))
+            /* ztt    */ ztt != NULL,  /* zcp  */ zcp != NULL,
+            /* fs     */ fs != NULL,   /* prime */ ilpr != NULL))
     {
         struct vfft_plan_s *hk =
             (struct vfft_plan_s *)calloc(1, sizeof *hk);
@@ -403,6 +410,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
             hk->k1ilpr = ilpr;
             hk->k1ilfd = ilfd;
             hk->k1ztt = ztt;
+            hk->k1zcp = zcp;
             hk->k1fs = fs;
             //! The one-kernel transform: the kernel form that the row names, else form 0.
             {
@@ -419,6 +427,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     vfft_ilprime_destroy(ilpr);
     vfft_ilfd_destroy(ilfd);
     vfft_ztt_destroy(ztt);
+    vfft_zcp_plan_destroy(zcp);
     vfft_k1fs_destroy(fs); //! every engine that was built is released
     return NULL;
 }

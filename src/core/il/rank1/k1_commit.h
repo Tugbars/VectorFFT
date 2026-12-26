@@ -167,6 +167,7 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                              vfft_il3p_plan_t **il3p_out,
                              vfft_ilfd_plan_t **ilfd_out,
                              vfft_ztt_plan_t **ztt_out,
+                             vfft_zcp_plan_t **zcp_out,
                              vfft_k1fs_plan_t **fs_out,
                              vfft_ilprime_plan_t **ilp_out); //!< defined below
 
@@ -1272,6 +1273,34 @@ static vfft_k1fs_plan_t *_k1fs_replay(struct vfft_wisdom_s *W, const vfft_cfg_t 
 static int _k1fs_row_stale(struct vfft_wisdom_s *W, int N, int scr, int ip, int T, const vfft_oop_il_entry_t *ke);
 static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int T); //!< defined below
 /*!
+ * @brief Builds the ZCP plan that a row names, with its threaded form.
+ *
+ * Whether the transform uses the threads of a row at T is part of its choice at T
+ * (_k1_il_t_race): il_mt says so, and nothing more is measured. Without the token it runs on one
+ * thread, as a row that was copied from the one-thread row says.
+ *
+ * @param ke  the row
+ * @param N   the length
+ * @param T   the thread count of the plan
+ * @param ip  1 for a request in place
+ * @return the plan; NULL when the row's shape cannot run
+ */
+static vfft_zcp_plan_t *_k1zcp_replay(const vfft_oop_il_entry_t *ke, int N, int T, int ip)
+{
+    vfft_zcp_shape_t z;
+    vfft_zcp_plan_t *p;
+    _zcp_of_row(&z, ke);
+    p = vfft_zcp_plan_create(N, &z, T > 1 && ke->il_mt > 0 ? T : 1, ip);
+    if (p && getenv("VFFT_NAT_LOG"))
+    {
+        char text[80];
+        fprintf(stderr, "[k1zcp] N=%d: replay ZCP %s on %d thread(s) src=wisdom\n", N,
+                vfft_zcp_shape_text(&z, text, sizeof text), T > 1 && ke->il_mt > 0 ? T : 1);
+    }
+    return p;
+}
+
+/*!
  * @brief Builds the engine of a 1D complex plan from the row of its request.
  *
  * A request has one row: its length, its order, its placement and its thread count are the
@@ -1296,6 +1325,7 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
  * @param il3p_out  receives the three-stage chain, or NULL
  * @param ilfd_out  receives the flat chain; pass NULL when the caller cannot use one
  * @param ztt_out   receives the ZTURN-T plan; pass NULL when the caller cannot use one
+ * @param zcp_out   receives the ZCP plan; pass NULL when the caller cannot use one
  * @param fs_out    receives the four-step; pass NULL when the caller cannot use one
  * @param ilp_out   receives the prime engine; pass NULL when the caller cannot use one
  * @return 0 when the plan is the one that the row names, or when there is no row. 1 when the
@@ -1310,6 +1340,7 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                              vfft_il3p_plan_t **il3p_out,
                              vfft_ilfd_plan_t **ilfd_out,
                              vfft_ztt_plan_t **ztt_out,
+                             vfft_zcp_plan_t **zcp_out,
                              vfft_k1fs_plan_t **fs_out,
                              vfft_ilprime_plan_t **ilp_out)
 {
@@ -1317,6 +1348,7 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     *il3p_out = NULL;
     if (ilfd_out) *ilfd_out = NULL;
     if (ztt_out) *ztt_out = NULL;
+    if (zcp_out) *zcp_out = NULL;
     if (fs_out) *fs_out = NULL;
     if (ilp_out) *ilp_out = NULL;
     //! VFFT_NO_IL2P switches this function off: no plan comes back.
@@ -1510,6 +1542,13 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             return 0;
         }
     }
+    //! The row names ZCP: its form, its chain and its blocks are built as written.
+    if (ke && ke->k1_il_route == VFFT_K1_IL_ZCP && zcp_out)
+    {
+        *zcp_out = _k1zcp_replay(ke, N, T, ip_req);
+        if (*zcp_out)
+            return 0;
+    }
     /* The row names a four-step: its split is built with its child plan from the row
      * (_k1fs_replay), in the placement and at the thread count of the request. */
     if (ke && ke->k1_il_route == VFFT_K1_IL_FS && fs_out && ke->il_R1 > 0 && ke->il_R2 > 0 &&
@@ -1522,12 +1561,13 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             return 0;
         }
     }
-    /* A row that names one kernel, a three-stage chain, a flat chain, a ZTURN-T chain or a
+    /* A row that names one kernel, a three-stage chain, a flat chain, a ZTURN-T chain, ZCP or a
      * four-step, and that arrives here, was not built. What follows is not the row's plan, and
      * the return value says so. */
     if (ke && (ke->k1_il_route == VFFT_K1_IL_MONO || ke->k1_il_route == VFFT_K1_IL_CHAIN3 ||
                (ke->k1_il_route == VFFT_K1_IL_FLAT && ilfd_out) ||
                (ke->k1_il_route == VFFT_K1_IL_ZTT && ztt_out) ||
+               (ke->k1_il_route == VFFT_K1_IL_ZCP && zcp_out) ||
                (ke->k1_il_route == VFFT_K1_IL_FS && fs_out)))
         stale = 1;
     /* The pair: the radices of the row. Without them, of all pairs that have kernels, the one
@@ -2239,7 +2279,9 @@ static vfft_k1fs_plan_t *_k1fs_mt_split_race(vfft_k1fs_plan_t *p, struct vfft_wi
 typedef struct
 {
     vfft_il_cand_t c;     //!< the engine and its factorization, as the planner describes a candidate
-    int mt;               //!< its threaded form at T, for ZTURN-T and the flat chain: 0 serial, 1 blocks, 2 tiles
+    /*! Its threaded form at T. ZTURN-T and the flat chain: 0 serial, 1 blocks, 2 tiles. ZCP: 0 one
+     *  thread, 1 all of them. */
+    int mt;
     size_t tw;            //!< the tile width of the form in tiles
     double ns;            //!< the time of one run at T in that form, in nanoseconds
     _il_dp_built_t b;     //!< the built plan
@@ -2283,6 +2325,33 @@ static void _k1t_arm_free(_k1t_arm_t *a)
     a->fs = NULL;
     a->ilp = NULL;
     memset(&a->b, 0, sizeof a->b);
+}
+/*! Times the two ZCP plans of one shape against each other: the candidate's, on one thread, and
+ *  `all`, on T. Returns 1 when the threads are faster. */
+static int _k1t_zcp_threads(const _k1t_arm_t *a, vfft_zcp_plan_t *all, int N)
+{
+    _k1t_arm_t one = *a, many = *a;
+    const vfft_race_arm_t arms[2] = { { "one thread", _k1t_arm_run, &one }, { "all threads", _k1t_arm_run, &many } };
+    _k1fs_mt_rst_t rs;
+    double ns[2], t;
+    int reps;
+    many.b.zcp = all;
+    rs.dst = a->zo; rs.src = a->zi; rs.nb = (size_t)2 * N * sizeof(vfft_real);
+    if (a->ip) memcpy(a->zo, a->zi, rs.nb);
+    _k1t_arm_run(&one);
+    t = vfft_now_ns();
+    _k1t_arm_run(&one);
+    t = vfft_now_ns() - t;
+    reps = (int)(VFFT_IL_DP_HEAT_SAMPLE_NS / (t > 1.0 ? t : 1.0));
+    if (reps < 2) reps = 2;
+    if (reps > 1 << 16) reps = 1 << 16;
+    {
+        //! One of the two is threaded: no pause before the race.
+        const vfft_race_proto_t proto = { 5, reps, VFFT_RACE_MEDIAN, 1, 2, a->ip ? _k1fs_mt_reseed : NULL,
+                                          a->ip ? &rs : NULL, 0 };
+        vfft_race_run(&proto, arms, 2, ns);
+    }
+    return ns[1] < ns[0];
 }
 /*!
  * @brief Builds a candidate in the placement of the request and gives it its threaded form.
@@ -2360,6 +2429,23 @@ static int _k1t_build(_k1t_arm_t *a, int N, int T, int ip, vfft_real *zi, vfft_r
                 p->mt = 0;
         }
     }
+    else if (a->b.zcp)
+    {
+        //! A plan of its own for each: on one thread, and on T where the shape can thread.
+        vfft_zcp_plan_t *all = race || a->mt ? vfft_zcp_plan_create(N, &a->c.il_zc, T, ip) : NULL;
+        if (race)
+            a->mt = all && _k1t_zcp_threads(a, all, N);
+        if (all && a->mt)
+        {
+            vfft_zcp_plan_destroy(a->b.zcp);
+            a->b.zcp = all;
+        }
+        else
+        {
+            vfft_zcp_plan_destroy(all);
+            a->mt = 0;
+        }
+    }
     else
         a->mt = 0;
     return 1;
@@ -2422,8 +2508,8 @@ static double _k1t_time(_k1t_arm_t *a)
  *      candidate of an engine that has threaded forms, and the best of each engine that has
  *      none. The one-thread rank removes no candidate that can use the threads.
  *   2. Each is built and measures its own threaded forms at T: ZTURN-T and the flat chain as
- *      serial, blocks, and tiles at every width; the four-step over all of its splits, on a
- *      private store. A three-stage chain, a pair and a one-kernel transform run as they do
+ *      serial, blocks, and tiles at every width; ZCP on one thread and on all; the four-step over
+ *      all of its splits, on a private store. A three-stage chain, a pair and a one-kernel transform run as they do
  *      on one thread. Each is checked against the planner's reference, and timed in its
  *      fastest form.
  *   3. The fastest VFFT_K1T_FINAL of each engine meet in a final at T.
@@ -2447,9 +2533,9 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
     vfft_il_dp_context_t *ctx = &_k1_il_dp_ctx;
     const size_t nb = (size_t)2 * N * sizeof(vfft_real);
     vfft_il_cand_t *list = NULL;
-    _k1t_arm_t *cand = NULL, fin[3 * VFFT_K1T_FINAL + 4], *win = NULL;
-    vfft_race_arm_t arms[3 * VFFT_K1T_FINAL + 4];
-    double ns[3 * VFFT_K1T_FINAL + 4], scale;
+    _k1t_arm_t *cand = NULL, fin[4 * VFFT_K1T_FINAL + 4], *win = NULL;
+    vfft_race_arm_t arms[4 * VFFT_K1T_FINAL + 4];
+    double ns[4 * VFFT_K1T_FINAL + 4], scale;
     vfft_real *zorig = NULL, *zref = NULL, *zi = NULL, *zo = NULL;
     int nl, nl2, nc = 0, nfin = 0, i, j, threads = 0, best = 0, rc = 0, verbose = getenv("VFFT_NAT_LOG") != NULL;
     int have_prime = 0;
@@ -2479,7 +2565,8 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
     nl = (_k1_il_dp_ctx_ready && ctx->fam_N[0] == N && ctx->fam_ip[0] == ip && ctx->fam_role[0] == 0) ? ctx->fam_n[0] : 0;
     for (i = 0; i < nl; i++)
         threads |= (ctx->fam[0][i].route == VFFT_K1_IL_ZTT || ctx->fam[0][i].route == VFFT_K1_IL_FLAT ||
-                    ctx->fam[0][i].route == VFFT_K1_IL_FS);
+                    ctx->fam[0][i].route == VFFT_K1_IL_FS ||
+                    (ctx->fam[0][i].route == VFFT_K1_IL_ZCP && vfft_zcp_plan_legal(N, &ctx->fam[0][i].il_zc, T)));
     nl2 = nl + (primeT ? 2 : 0); //! that class adds its two: the four-step and the prime engine
     if (primeT)
         threads = 1;
@@ -2679,6 +2766,8 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
             e.il_zt_n = c->il_zt_n;
             e.il_tw = c->il_tw;
         }
+        if (!win->fs && c->route == VFFT_K1_IL_ZCP)
+            _zcp_to_row(&e, &c->il_zc);
         e.ns = ns[best];
         if (vw2_oop_bank_k1_il(&W->vw2, &e) == VW2_OK &&
             (r = vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, 0, ip ? VW2_PL_IP : VW2_PL_OOP, T)) != NULL)

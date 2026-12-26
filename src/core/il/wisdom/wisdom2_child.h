@@ -288,7 +288,9 @@ fail:
  *   c<c>_          candidate c, from 1 in the order of the race: its whole stored plan, as
  *                  the rows of a child under this prefix (c1_k1=<key>, c1_1_il_route=...).
  *                  Candidate 1 is the winner of the race, with everything that its create
- *                  recorded. The others carry the row of their engine and, for a pair or a
+ *                  recorded; or, where ZCP won and the rows can run as the two passes of a
+ *                  pair, the first pair (_il2d_shortlist_pair_first, il/rank2/il2d_tier.h).
+ *                  The others carry the row of their engine and, for a pair or a
  *                  chain of three, their own measured backward forms
  *                  (_k1_il_shortlist_stores, il/rank1/k1_commit.h).
  * @endverbatim

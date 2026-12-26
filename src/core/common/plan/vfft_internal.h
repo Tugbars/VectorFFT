@@ -167,6 +167,8 @@ struct vfft_plan_s
     vfft_ilfd_plan_t *k1ilfd;
     //! ZTURN-T (il/rank1/ztt.h).
     vfft_ztt_plan_t *k1ztt;
+    //! ZTURN-T with conjugate-pair twiddles, at a power of two (il/rank1/zcp_plan.h).
+    vfft_zcp_plan_t *k1zcp;
     /*! The four-step: N = N1 x N2 as a 2D transform with a twiddle between its two passes
      *  (il/rank1/k1_fourstep.h). */
     struct vfft_k1fs_s *k1fs;
@@ -208,6 +210,9 @@ struct vfft_plan_s
     //! @{
     //! 1: the plan is a lane-major batch.
     int lm;
+    /*! A 1D complex batch on ZCP (il/rank1/zcv.h), which then has no column pass: il2d_col is empty.
+     *  Else NULL. */
+    vfft_zcv_plan_t *lmz;
     //! A real batch: the length of its pass, M = N / 2; N for a batch in pairs.
     int lm_M;
     /*! 1: a real batch at an odd N or N = 2 (il/rank1/lm_pair_il.h). Without lm_short, its
@@ -247,7 +252,8 @@ struct vfft_plan_s
      *  created from the same request. A clone is built only from a plan that may run on a pool
      *  thread, and kept only when it gives the same bits as the first plan (_tc_inner_mt_safe
      *  and _tc_clone_equiv, vfft.c). Fewer clones mean fewer threads, never two different
-     *  plans in one batch. */
+     *  plans in one batch. The last step of the create sets the forms that ZCP has for a batch
+     *  (_tc_batch_forms). */
     //! @{
     //! The clones, tcbw_n of them. NULL: the batch runs as a serial loop.
     struct vfft_plan_s **tcbw;

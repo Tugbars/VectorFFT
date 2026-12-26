@@ -71,6 +71,9 @@ enum
  *   FS        10   the four-step (il/rank1/k1_fourstep.h): the long transforms, as a 2D
  *                  transform with a twiddle between its two passes; both orders and both
  *                  placements. The split comes from the row.
+ *   ZCP       11   ZTURN-T with conjugate-pair twiddles (il/rank1/zcp_plan.h): powers of two
+ *                  from 8 to 16777216 points; natural order. The form, a function of its own,
+ *                  a chain or two passes, comes from the row, and there is no default.
  * @endverbatim
  */
 enum
@@ -84,7 +87,8 @@ enum
     VFFT_K1_IL_PRIME = 7,
     VFFT_K1_IL_FLAT = 8,
     VFFT_K1_IL_ZTT = 9,
-    VFFT_K1_IL_FS = 10
+    VFFT_K1_IL_FS = 10,
+    VFFT_K1_IL_ZCP = 11
 };
 
 /*!

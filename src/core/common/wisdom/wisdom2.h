@@ -463,6 +463,11 @@ static const vw2_field_t vw2_fields[] = {
     { "il_flat", VW2_FC_STRUCTURAL }, { "il_forms", VW2_FC_LOCAL }, { "il_tw", VW2_FC_LOCAL },
     //! ZTURN-T: the chain is the whole result.
     { "il_ztt",  VW2_FC_STRUCTURAL },
+    //! ZCP: the chain. Its line blocks and its groups follow the caches, as its tile (il_tw) does.
+    { "il_zcp",  VW2_FC_STRUCTURAL }, { "il_line", VW2_FC_LOCAL }, { "il_group", VW2_FC_LOCAL },
+    //! ZCP on a lane-major batch: the chain, then how the batch is cut into pieces and threads.
+    { "zcp",     VW2_FC_STRUCTURAL },
+    { "ztile",   VW2_FC_LOCAL }, { "zlanes", VW2_FC_LOCAL }, { "zthr", VW2_FC_LOCAL }, { "zph", VW2_FC_LOCAL },
     /* ZTURN-T of the split library (eng=zts, at the natural request of the split layout): chain=
      * above is the result, and the tile follows the caches. */
     //! ZTURN-T of the split library: the blocked column form of the lane-major batch.

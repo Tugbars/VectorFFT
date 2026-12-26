@@ -5110,6 +5110,37 @@ static int _il2d_shortlist_t(const vfft_cfg_t *cc)
     return cc->transform == VFFT_R2C ? VW2_T_R2C : cc->transform == VFFT_C2R ? VW2_T_C2R
                                                                              : VW2_T_C2C;
 }
+/*! Puts the first pair of a shortlist of row plans in front, where ZCP won the race of 1D
+ *  transforms. Rows of 256 points can run as the two passes of a pair over chunks of rows (ro=3),
+ *  and the race of the plane has that form only when the row plan is a pair with kernels for such
+ *  chunks (radix 4, 8 or 16: _il2d_rowloop_twin). ZCP stays on the list: where the plane keeps one
+ *  call of the row plan for each row, it is timed there (_il2d_child_final). Rows that the row
+ *  kernel serves without a race (vfft_policy_il2d_row_fixed) keep their order. Returns 1 when the
+ *  order changed. */
+static int _il2d_shortlist_pair_first(struct vfft_wisdom_s **cand, int n, int N)
+{
+    int k;
+    if (vfft_policy_il2d_row_fixed(N, vfft_il_row_fn(N, 0) != NULL, vfft_il_row_split(N)))
+        return 0;
+    for (k = 0; k < n; k++)
+    {
+        const vw2_rec_t *r = vw2__oop_k1_scan_pl(&cand[k]->vw2, N, VW2_LAY_IL, 0, VW2_PL_IP, 1);
+        const char *route = r ? vw2_rec_get(r, "il_route") : NULL, *split = r ? vw2_rec_get(r, "il_pair") : NULL;
+        int R1 = 0, R2 = 0;
+        if (!route || (k == 0 && strcmp(route, vw2_oop_il_name[VFFT_K1_IL_ZCP])))
+            return 0;
+        if (!strcmp(route, vw2_oop_il_name[VFFT_K1_IL_2P_PURE]) && split && sscanf(split, "%d.%d", &R1, &R2) == 2 &&
+            R1 <= 16 && R2 <= 16)
+        {
+            struct vfft_wisdom_s *pair = cand[k];
+            for (; k > 0; k--)
+                cand[k] = cand[k - 1];
+            cand[0] = pair;
+            return 1;
+        }
+    }
+    return 0;
+}
 /*!
  * @brief Creates the child plan of one pass: from the row of its parent, from the shortlist,
  *        or by a race.
@@ -5166,17 +5197,31 @@ static struct vfft_plan_s *_il2d_child_create(struct vfft_wisdom_s *W, const vff
     if (vfft_child_store_raced_q1(*S))
     {
         struct vfft_wisdom_s *cand[VFFT_SHORTLIST_MAX];
-        int n = 0, k;
+        int n = 0, k, pair = 0;
         cand[0] = vfft_child_store_q1(*S);
         if (cand[0])
         {
             n = 1;
             if (t == VW2_T_C2C && cc->howmany <= 1)
+            {
                 n += _k1_il_shortlist_stores(N, ip, cand + 1, VFFT_SHORTLIST_MAX - 1);
+                pair = ip && Tc == 1 && _il2d_shortlist_pair_first(cand, n, N);
+            }
             if (vfft_shortlist_put(&SW->vw2, t, N, ip, Tc, cand, n) && scfg)
                 _vw2_persist(SW, scfg);
             for (k = 0; k < n; k++)
-                vfft_child_store_free(cand[k]);
+                if (k || !pair)
+                    vfft_child_store_free(cand[k]);
+            if (pair)
+            {
+                //! The child of this plane starts from the new first candidate too.
+                vfft_destroy(p);
+                vfft_child_store_free(*S);
+                *S = cand[0];
+                cc->wisdom = (vfft_wisdom *)*S;
+                cc->recalibrate = 0; //! its row was measured a moment ago, and must not be measured again
+                p = (struct vfft_plan_s *)_vfft_create_cfg(cc);
+            }
         }
         if (getenv("VFFT_IL2D_LOG"))
             fprintf(stderr, "[il2d] shortlist %s N=%d (%s): raced here, %d candidate(s) banked\n",
@@ -7744,7 +7789,8 @@ static void _il2d_rfw_race_1t(struct vfft_plan_s *h, struct vfft_wisdom_s *W, co
 /* The final of a child plan, in the plane (il/wisdom/wisdom2_child.h). The 1D plan that the
  * form of the plan runs (the row plan; the row plan of the skewed form, with a call for each
  * row; the turn plan) was created from the first candidate of the shortlist: the winner of
- * the 1D race at its length. The other candidates of that shortlist now take its place in
+ * the 1D race at its length, or for rows of 256 points the first pair, where ZCP won
+ * (_il2d_shortlist_pair_first). The other candidates of that shortlist now take its place in
  * turn, each on a store of its own and with clones of its own for the workers, and all are
  * timed on the whole forward transform of the plan as it stands, with its chain, its walk
  * and its threaded form, at its thread count: the minimum of 7 alternated samples of about
