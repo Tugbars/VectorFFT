@@ -53,6 +53,9 @@ version can change how a function behaves, so compile your program again with ea
 
 ### Faster
 
+- Transforms and batches that run on several threads: handing the work to the threads costs
+  less, which shows most in batches of short transforms and in small planes. Results are the
+  same bit for bit.
 - With the estimate, the default planner: complex transforms (C2C) of a prime length N between
   262,144 and 8,388,608 points where N - 1 has no prime factor above 47, such as 268,913,
   786,433 or 2,099,521, and real transforms (R2C, C2R) of twice such a length. They now run as

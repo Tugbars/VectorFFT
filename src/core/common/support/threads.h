@@ -119,6 +119,9 @@ static inline double _thread_pool_now_ms(void) {
 /*! A store that is ordered before every later load (XCHG is a full fence on x86). The
  *  handshake between a worker that goes to sleep and a thread that wakes it needs that. */
 static inline void _thread_pool_store(volatile int *p, int v) { InterlockedExchange((volatile LONG *)p, (LONG)v); }
+/*! A store that comes after every store before it, and nothing more. x86 keeps its stores in
+ *  order, so it is enough that the compiler does. */
+static inline void _thread_pool_publish(volatile int *p, int v) { _ReadWriteBarrier(); *p = v; }
 #elif defined(__linux__)
 static pthread_mutex_t _thread_pool_cs = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static inline void _thread_pool_lock(void)   { pthread_mutex_lock(&_thread_pool_cs); }
@@ -128,11 +131,13 @@ static inline double _thread_pool_now_ms(void) {
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
 }
 static inline void _thread_pool_store(volatile int *p, int v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
+static inline void _thread_pool_publish(volatile int *p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 #else
 static inline void _thread_pool_lock(void) {}
 static inline void _thread_pool_unlock(void) {}
 static inline double _thread_pool_now_ms(void) { return 0.0; }
 static inline void _thread_pool_store(volatile int *p, int v) { *p = v; }
+static inline void _thread_pool_publish(volatile int *p, int v) { *p = v; }
 #endif
 
 /*! The block time: how long an idle worker spins before it sleeps, in milliseconds. It is a
@@ -248,9 +253,12 @@ typedef struct {
 //! The slots never move: a worker thread keeps a pointer to its slot for its whole life.
 static _thread_pool_worker_t _thread_pool_slots[THREAD_POOL_MAX_DISPATCH];
 static _thread_pool_worker_t *_thread_pool_workers = _thread_pool_slots;
-static volatile int _thread_pool_needed = 0;                //!< how many workers are needed: the rest sleep
 static volatile int _thread_pool_in_run = 0;                //!< 1 while thread_pool_run has work handed out
 static int _thread_pool_live[THREAD_POOL_MAX_DISPATCH + 1]; //!< the plans that live, by thread count
+/*! needed: how many workers are needed; the rest sleep. Every idle worker reads it at each turn
+ *  of its spin, so it has cache lines of its own. A write to anything else on the same line
+ *  would have to take the line back from all of them, at every hand-out. */
+static struct { char before[128]; volatile int needed; char after[124]; } _thread_pool_idle;
 
 
 //! Pins the calling thread to one logical CPU; a negative number leaves it where it is.
@@ -271,10 +279,11 @@ static inline void _thread_pool_pin_to_core(int core_id) {
  *
  * The handshake with the thread that hands out work must not lose a wake. The worker stores
  * parked = 1 and then reads `done` again; the other thread stores done = 0 and then reads
- * `parked`. Both stores are full fences, so at least one of the two sees the store of the
- * other, and the event keeps a wake that comes before the wait. The guards of the worker
- * sleep when they see it asleep; when it wakes, it wakes them, on its own thread, so that a
- * hand-out pays nothing for them (_vfft_guard_poke, common/support/sibling_guard.h).
+ * `parked`. A full fence stands between the two on either side, so at least one of them sees
+ * the store of the other, and the event keeps a wake that comes before the wait. The guards
+ * of the worker sleep when they see it asleep; when it wakes, it wakes them, on its own
+ * thread, so that a hand-out pays nothing for them (_vfft_guard_poke,
+ * common/support/sibling_guard.h).
  *
  * @param w  the worker
  */
@@ -329,7 +338,7 @@ static void _thread_pool_worker_body(_thread_pool_worker_t *w) {
         double t0 = -1.0;
         unsigned spins = 0;
         while (w->done && !w->shutdown) {
-            if (w->index >= _thread_pool_needed) { //! nothing needs this worker: it sleeps at once
+            if (w->index >= _thread_pool_idle.needed) { //! nothing needs this worker: it sleeps at once
                 _thread_pool_park(w);
                 t0 = -1.0; spins = 0;
                 continue;
@@ -671,7 +680,7 @@ static void _thread_pool_recount(void) {
     int need = 0;
     for (int T = THREAD_POOL_MAX_DISPATCH; T >= 2; T--)
         if (_thread_pool_live[T] > 0) { need = T - 1; break; }
-    _thread_pool_store(&_thread_pool_needed, need);
+    _thread_pool_store(&_thread_pool_idle.needed, need);
 }
 
 /*! Makes n - 1 workers alive and counted as needed, until the next release counts again. A
@@ -681,7 +690,7 @@ static void _thread_pool_recount(void) {
  *  vfft.c), and an execute runs on them. */
 static void thread_pool_ensure(int n) {
     if (n > THREAD_POOL_MAX_DISPATCH) n = THREAD_POOL_MAX_DISPATCH;
-    if (n - 1 <= _thread_pool_nworkers && n - 1 <= _thread_pool_needed)
+    if (n - 1 <= _thread_pool_nworkers && n - 1 <= _thread_pool_idle.needed)
         return; //! the common case: no lock
     _thread_pool_lock();
     if (n - 1 > _thread_pool_nworkers) {
@@ -715,8 +724,8 @@ static void thread_pool_ensure(int n) {
                                                                   &_thread_pool_slots[0].parked, busy);
         _thread_pool_nworkers = alive;
     }
-    if (n - 1 > _thread_pool_needed)
-        _thread_pool_store(&_thread_pool_needed, n - 1);
+    if (n - 1 > _thread_pool_idle.needed)
+        _thread_pool_store(&_thread_pool_idle.needed, n - 1);
     _thread_pool_unlock();
     /* A measurement scope that starts the pool holds its guards; it waits for them outside the
      * lock. */
@@ -755,7 +764,7 @@ static inline void thread_pool_resize(int n) {
     _thread_pool_lock();
     _thread_pool_nthreads = n;
     _thread_pool_recount();
-    if (n <= 1 && _thread_pool_needed == 0)
+    if (n <= 1 && _thread_pool_idle.needed == 0)
         _thread_pool_destroy();
     _thread_pool_unlock();
 }
@@ -777,8 +786,7 @@ static inline void thread_pool_resize(int n) {
  *                               The one hand-out: threads 1 to T - 1 each run fn on their
  *                               share, the caller runs fn on share 0 itself, and then waits.
  * @endverbatim
- * _thread_pool_dispatch and _thread_pool_wait_all are the parts of a hand-out, for benches
- * outside src/core. Engines go through thread_pool_run.
+ * Engines go through thread_pool_run.
  * @{
  */
 
@@ -802,17 +810,6 @@ static inline int thread_pool_workers_for(int plan_nthreads) {
     return T < 1 ? 1 : T;
 }
 
-/*! Hands work to one worker and does not wait. A worker that spins sees `done` go to 0; one
- *  that sleeps is woken. */
-static inline void _thread_pool_dispatch(_thread_pool_worker_t *w,
-                                          void (*func)(void *), void *arg) {
-    w->func = func;
-    w->arg = arg;
-    //! This wakes a worker that spins; the store is a full fence before `parked` is read.
-    _thread_pool_store(&w->done, 0);
-    _thread_pool_wake(w);
-}
-
 //! Spins until the first n workers have finished: the shortest wait there is.
 static inline void _thread_pool_wait_n(int n) {
     for (int i = 0; i < n; i++) {
@@ -825,9 +822,6 @@ static inline void _thread_pool_wait_n(int n) {
         }
     }
 }
-//! Spins until every worker has finished.
-static inline void _thread_pool_wait_all(void) { _thread_pool_wait_n(_thread_pool_nworkers); }
-
 /*!
  * @brief Hands out work to T threads and waits for all of it.
  *
@@ -845,7 +839,7 @@ static inline void _thread_pool_wait_all(void) { _thread_pool_wait_n(_thread_poo
 static inline void thread_pool_run(int T, void (*fn)(void *),
                                    void *args, size_t elem) {
     char *base = (char *)args;
-    int nd = 0;
+    int nd;
     if (T <= 1) {
         fn(base);
         return;
@@ -860,13 +854,23 @@ static inline void thread_pool_run(int T, void (*fn)(void *),
     }
     _thread_pool_lock();
     _thread_pool_in_run = 1;
-    for (int t = 1; t < T && t <= _thread_pool_nworkers; t++) {
-        _thread_pool_dispatch(&_thread_pool_slots[nd], fn, base + (size_t)t * elem);
-        nd++;
+    nd = T - 1 < _thread_pool_nworkers ? T - 1 : _thread_pool_nworkers;
+    /* All the work goes out before the first look at who sleeps. The handshake of
+     * _thread_pool_park needs one full fence between the two, and the last store is that fence
+     * for all the workers: one fence for each worker would make the later workers start later. */
+    for (int i = 0; i < nd; i++) {
+        _thread_pool_worker_t *w = &_thread_pool_slots[i];
+        w->func = fn;
+        w->arg = base + (size_t)(i + 1) * elem;
+        if (i + 1 < nd)
+            _thread_pool_publish(&w->done, 0); //! a worker that spins starts here
+        else
+            _thread_pool_store(&w->done, 0);
     }
+    for (int i = 0; i < nd; i++)
+        _thread_pool_wake(&_thread_pool_slots[i]);
     fn(base);
-    if (nd)
-        _thread_pool_wait_n(nd);
+    _thread_pool_wait_n(nd);
     _thread_pool_in_run = 0;
     _thread_pool_unlock();
 }
