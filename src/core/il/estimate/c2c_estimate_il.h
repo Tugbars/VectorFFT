@@ -203,9 +203,18 @@ static inline int est__fs_row_recipe(const char *fs, est_recipe_t *rr)
         else if (!strcmp(nm, "il_forms")) snprintf(rr->il_flf, sizeof rr->il_flf, "%s", v);
         else if (!strcmp(nm, "il_tw")) rr->il_tw = atoi(v);
         else if (!strcmp(nm, "il_ztt") && (n = vw2__oop_split_ints(v, a, VFFT_ZTT_MAX_NF)) >= 2) { memcpy(rr->il_zt, a, sizeof(int) * (size_t)n); rr->il_zt_n = n; }
+        else if (!strcmp(nm, "il_zcp") && (n = vw2__oop_split_ints(v, a, VFFT_ZCP_MAX_NF)) >= 1) { memcpy(rr->il_zc.chain, a, sizeof(int) * (size_t)n); rr->il_zc.nf = n; }
+        else if (!strcmp(nm, "il_line")) rr->il_zc.line = atoi(v);
+        else if (!strcmp(nm, "il_group")) rr->il_zc.group = atoi(v);
         else if (!strcmp(nm, "il_kv")) rr->il_kv = atoi(v);
         else if (!strcmp(nm, "il_rd") && (n = vw2__oop_split_ints(v, a, VFFT_ILRD_MAX_NST < 10 ? VFFT_ILRD_MAX_NST : 10)) >= 1) { memcpy(rr->il_rd, a, sizeof(int) * (size_t)n); rr->il_rd_n = n; }
         else if (!strcmp(nm, "il_rdw")) rr->il_rdw = atoi(v);
+    }
+    //! The tile width has one token for all engines, and ZCP keeps it in its shape.
+    if (rr->k1_il_route == VFFT_K1_IL_ZCP)
+    {
+        rr->il_zc.tile = rr->il_tw;
+        rr->il_tw = 0;
     }
     return have;
 }
@@ -381,6 +390,8 @@ static inline int est__preflight(const est_recipe_t *rc, const est_request_t *rq
         vfft_ztt_destroy(p);
         return 0;
     }
+    case VFFT_K1_IL_ZCP:
+        return 0; //! est__c2c_shape asked the engine itself: a legal shape has all its kernels
     case VFFT_K1_IL_FS:
     {
         /* A nested create: the range and the split, the condition of the super-band form
@@ -474,6 +485,10 @@ static inline int est__check_plan(const struct vfft_plan_s *h, const est_recipe_
     case VFFT_K1_IL_CHAIN3: ok = h->k1il3p != NULL; break;
     case VFFT_K1_IL_FLAT: ok = h->k1ilfd != NULL; if (ok) got_mt = h->k1ilfd->mt; break;
     case VFFT_K1_IL_ZTT: ok = h->k1ztt != NULL; if (ok) got_mt = h->k1ztt->mt; break;
+    case VFFT_K1_IL_ZCP:
+        ok = h->k1zcp != NULL && vfft_zcp_shape_same(&h->k1zcp->shape, &rc->il_zc);
+        if (ok) got_mt = h->k1zcp->T > 1;
+        break;
     case VFFT_K1_IL_PRIME: ok = h->k1ilpr != NULL; if (ok) got_mt = h->k1ilpr->mt; break;
     case VFFT_K1_IL_FS:
         ok = h->k1fs != NULL && h->k1fs->N1 == (T > 1 ? rc->il_mt : rc->il_R1);

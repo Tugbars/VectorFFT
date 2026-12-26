@@ -122,6 +122,9 @@ static const char *st_check_c2c(long long N, const est_recipe_t *r, int scr)
         if (est_is_pow2(N) && N < VFFT_POLICY_ZTT_MIN_N) return "ztt: below the floor";
         if (r->il_mt == 2 && !(r->il_tw && N / r->il_tw >= 2)) return "ztt: TILES without 2 tiles";
         return NULL;
+    case VFFT_K1_IL_ZCP:
+        if (scr) return "zcp: scrambled order";
+        return vfft_zcp_plan_legal((int)N, &r->il_zc, r->il_mt ? 2 : 1) ? NULL : "zcp: the shape does not run";
     case VFFT_K1_IL_FS:
     {   /* the prime sides (2026-11-20): sides from VFFT_K1FS_PSIDE_MIN, the band at the recipe's T (il_mt: threaded),
          * the row plan in the rp_ spelling (fs_rp_k1=) */

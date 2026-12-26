@@ -169,7 +169,11 @@ typedef struct est_plan3d_s
  *                     engine without a race (vfft_policy_il2d_row_fixed: every N2 with a
  *                     kernel up to half the count of the vector registers, 16 with AVX2
  *                     and 64 with AVX-512, except 25 and 27; and every split form)
- *   the two passes    elsewhere, up to N2 = EST_ND_ROWB2_MAX, in chunks of EST_ND_RBK KB
+ *   the two passes    elsewhere, up to N2 = EST_ND_ROWB2_MAX, in chunks of EST_ND_RBK KB. They
+ *                     are those of a pair; a power of two takes its pair for them
+ *                     (est__rows_2d)
+ *   the row plan      every other N2: the plan of N2 as a transform of its own, on each
+ *                     row
  */
 #define EST_ND_CSK_MAX 16     //!< the skewed pass: the largest N1
 #define EST_ND_CSK_ODD_MAX 31 //!< the skewed pass: the largest odd N1, on long rows
@@ -1822,10 +1826,35 @@ static inline int est__ro_2d_r(const est_plan2d_t *p, unsigned rules)
         return est__rowb2_form(&p->rp) ? 3 : rowk ? 2 : 0;
     return 0;
 }
-//! The same with no rule on.
-static inline int est__ro_2d(const est_plan2d_t *p)
+/*! Sets how the rows of the plan p run (ro), with the row plan that this needs (rp); all other
+ *  fields that est__ro_2d_r reads are set, and rp is the plan of N2 as a transform of its own.
+ *
+ *  The two passes are those of a pair, and a power of two is a pair only in this role: as a
+ *  transform of its own it is ZCP. So where the two passes are chosen, the row plan becomes the
+ *  pair of N2.
+ *
+ *  The rule ROWS. Above the L1 cache, the row plan for each row writes its first pass into cold
+ *  lines; the two passes write it into a chunk that stays in the L1 cache, two independent rows in
+ *  a call. */
+static inline void est__rows_2d(const est_machine_t *m, est_plan2d_t *p, unsigned rules)
 {
-    return est__ro_2d_r(p, 0u);
+    const int N2 = p->N2;
+    est_recipe_t pair;
+    int other = 0; //!< 1: the pair is another plan than rp
+    if (p->rp.k1_il_route == VFFT_K1_IL_ZCP && N2 >= 16 && N2 <= 512 && est__pair_pow2(N2, &pair, NULL, 0) == 0)
+        other = est__rowb2_form(&pair);
+    if (other)
+    {
+        const est_recipe_t alone = p->rp;
+        p->rp = pair;
+        pair = alone;
+    }
+    p->ro = p->turn ? 0 : est__ro_2d_r(p, rules);
+    if ((rules & EST_ND_2D_R_ROWS) && p->csk && N2 > EST_ND_ROWB2_MAX && est__rowb2_form(&p->rp) &&
+        16LL * p->N1 * (3LL * N2 + 8) > (long long)m->l1d)
+        p->ro = 3;
+    if (other && p->ro != 3)
+        p->rp = pair; //! not the two passes: the plan of N2 as it was
 }
 
 /*! Tells whether the plane of p takes the skewed pass; its column and has_csk are set. Without
@@ -1976,13 +2005,7 @@ static inline int est_plan_2d_rt(const est_machine_t *m, int N1, int N2, unsigne
         out->turn = out->has_turn && !out->csk && !out->has_csk && N2 <= EST_ND_TURN_N2_R;
     else
         out->turn = out->has_turn && !out->csk && N1 >= EST_ND_TURN_N1 && N2 <= EST_ND_TURN_N2;
-    out->ro = out->turn ? 0 : est__ro_2d_r(out, rules);
-    /* ROWS. Above the L1 cache, the row plan for each row writes its first pass into cold
-     * lines; the two passes write it into a chunk that stays in the L1 cache, two independent
-     * rows in a call. */
-    if ((rules & EST_ND_2D_R_ROWS) && out->csk && N2 > EST_ND_ROWB2_MAX && est__rowb2_form(&out->rp) &&
-        16LL * N1 * (3LL * N2 + 8) > (long long)m->l1d)
-        out->ro = 3;
+    est__rows_2d(m, out, rules);
     out->rbk = EST_ND_RBK;
     out->sw = 0;
     out->col.wl = est_wl_2d_r(m, &out->col, N2, out->csk, out->turn, EST_ND_2D_PLANE_DIV, rules);
@@ -2142,7 +2165,7 @@ static inline void est_mt_2d(const est_machine_t *m, int T, est_plan2d_t *p)
             if ((tile = est__tile_chain_2d(m, T, p)) != 0 || p->col.rd_n)
             {
                 p->turn = 0;
-                p->ro = est__ro_2d(p);
+                est__rows_2d(m, p, 0u);
             }
             else
                 p->col = keep;

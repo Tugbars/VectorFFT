@@ -56,7 +56,8 @@ static inline void est_print_c2c(est_sb_t *s, const est_recipe_t *rc, const est_
     est_c2c_tokens(s, rc, "");
     if (T > 1)
     {
-        if (rc->k1_il_route == VFFT_K1_IL_FLAT || rc->k1_il_route == VFFT_K1_IL_ZTT || rc->k1_il_route == VFFT_K1_IL_PRIME)
+        if (rc->k1_il_route == VFFT_K1_IL_FLAT || rc->k1_il_route == VFFT_K1_IL_ZTT || rc->k1_il_route == VFFT_K1_IL_ZCP ||
+            rc->k1_il_route == VFFT_K1_IL_PRIME)
         {
             est_sb_add(s, " il_mt=%d", rc->il_mt);
             if (rc->k1_il_route == VFFT_K1_IL_FLAT && rc->il_mt == 2) est_sb_add(s, " il_mt_tw=%d", rc->il_mt_tw);

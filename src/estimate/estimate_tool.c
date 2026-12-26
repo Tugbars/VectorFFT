@@ -305,6 +305,9 @@ static void est_brief_c2c(char *b, size_t n, const est_recipe_t *rc, int T)
         if (T > 1) snprintf(b, n, "ztt %s tw=%d mt=%d", s, rc->il_tw, rc->il_mt);
         else snprintf(b, n, "ztt %s tw=%d", s, rc->il_tw);
         return;
+    case VFFT_K1_IL_ZCP:
+        snprintf(b, n, "zcp %s%s", vfft_zcp_shape_text(&rc->il_zc, s, sizeof s), T > 1 && rc->il_mt ? " mt" : "");
+        return;
     case VFFT_K1_IL_FS:
         if (T > 1) snprintf(b, n, "fs %dx%d mt=%d", rc->il_R1, rc->il_R2, rc->il_mt);
         else snprintf(b, n, "fs %dx%d kv=%d", rc->il_R1, rc->il_R2, rc->il_kv);

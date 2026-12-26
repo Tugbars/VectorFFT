@@ -114,7 +114,7 @@ static void banked_tokens(const char *store, int N, char *out, size_t cap)
     if (!l) { snprintf(out, cap, "(no row)"); return; }
     const char *e = strchr(l, '\n');
     const char *p = strchr(l, '|') + 1;
-    const char *want[] = { "il_route=", "il_pair=", "il_ztt=", "il_tw=", "il_chain=", "il_flat=", "fs_chain=", "fs_wl=", "fs_row_il_route=", "fs_row_il_ztt=", "fs_row_il_pair=" };
+    const char *want[] = { "il_route=", "il_pair=", "il_ztt=", "il_zcp=", "il_line=", "il_tw=", "il_group=", "il_chain=", "il_flat=", "fs_chain=", "fs_wl=", "fs_row_il_route=", "fs_row_il_ztt=", "fs_row_il_zcp=", "fs_row_il_pair=" };
     for (size_t w = 0; w < sizeof want / sizeof want[0]; w++)
     {
         const char *t = strstr(p, want[w]);
@@ -137,6 +137,7 @@ static void est_tokens(const est_recipe_t *rc, char *out, size_t cap)
         for (int i = 0; i < rc->il_zt_n; i++) snprintf(s + strlen(s), sizeof s - strlen(s), "%s%d", i ? "." : "", rc->il_zt[i]);
         snprintf(out, cap, "ztt %s tw=%d", s, rc->il_tw);
         return;
+    case VFFT_K1_IL_ZCP: snprintf(out, cap, "zcp %s", vfft_zcp_shape_text(&rc->il_zc, s, sizeof s)); return;
     case VFFT_K1_IL_FS: snprintf(out, cap, "fs %dx%d %.60s", rc->il_R1, rc->il_R2, rc->fs); return;
     case VFFT_K1_IL_FLAT:
         for (int i = 0; i < rc->il_fl_n; i++) snprintf(s + strlen(s), sizeof s - strlen(s), "%s%d", i ? "." : "", rc->il_fl[i]);

@@ -97,7 +97,7 @@ typedef struct est_request_s
 typedef struct est_recipe_s
 {
     /*! [il_route] The engine, VFFT_K1_IL_* (common/abi/route_ids.h): MONO, 2P_PURE, CHAIN3,
-     *  FLAT, ZTT, FS or PRIME. */
+     *  FLAT, ZTT, ZCP, FS or PRIME. */
     int k1_il_route;
     /*! [il_pair] The pair: R1 is the second pass, and R2 the first. The three-stage chain:
      *  R1 = A B and R2 is its first pass, as the planner records it
@@ -120,6 +120,8 @@ typedef struct est_recipe_s
      *  its super-band form [il_mtsb]. */
     int il_zt[VFFT_ZTT_MAX_NF];
     int il_zt_n;
+    //! [il_zcp il_line il_tw il_group] ZCP: the shape of the transform (il/rank1/zcp_plan.h).
+    vfft_zcp_shape_t il_zc;
     /*! [il_kv] The kernel forms of the forward plan; always written (il_kv_raced = 1). The
      *  pair: second pass | first pass << 4. The three-stage chain: A | B << 4 | first pass
      *  << 8. Else 0. */
@@ -128,8 +130,8 @@ typedef struct est_recipe_s
      *  or of a three-stage chain (first pass << 8). */
     int il_bkv;
     /*! [il_mt] T > 1. The flat chain, ZTURN-T and the prime engine: the threaded form, 0
-     *  serial, 1 blocks, 2 tiles (il/rank1/k1_commit.h). The four-step: the N1 of
-     *  its split at T. */
+     *  serial, 1 blocks, 2 tiles (il/rank1/k1_commit.h). ZCP: 1 where the transform uses the
+     *  threads, 0 where it stays on one. The four-step: the N1 of its split at T. */
     int il_mt;
     /*! [il_mt_tw] T > 1, the width of the form by tiles: that of the flat chain; for ZTURN-T,
      *  its tile width on one thread, or the span that a chain without tiles takes at T. */
@@ -1291,6 +1293,14 @@ static inline void est_c2c_tokens(est_sb_t *s, const est_recipe_t *r, const char
         est_sb_chain(s, r->il_zt, r->il_zt_n);
         if (r->il_tw > 0) est_sb_add(s, " %sil_tw=%d", pfx, r->il_tw);
     }
+    if (r->k1_il_route == VFFT_K1_IL_ZCP)
+    {
+        est_sb_add(s, " %sil_zcp=", pfx);
+        est_sb_chain(s, r->il_zc.chain, r->il_zc.nf);
+        if (r->il_zc.line > 0) est_sb_add(s, " %sil_line=%d", pfx, r->il_zc.line);
+        if (r->il_zc.tile > 0) est_sb_add(s, " %sil_tw=%d", pfx, r->il_zc.tile);
+        if (r->il_zc.group > 0) est_sb_add(s, " %sil_group=%d", pfx, r->il_zc.group);
+    }
     est_sb_add(s, " %sil_kv=%d", pfx, r->il_kv);
 }
 /*! Writes the tokens of the row dir=bwd (vw2_oop_rec_k1_bwd in il/wisdom/wisdom2_oop_il.h),
@@ -1308,9 +1318,9 @@ static inline void est_bwd_tokens(est_sb_t *s, const est_recipe_t *r, const char
  *  EST_FS_ODD_MAX; 16 N > L3, as vfft_policy_exceeds_l3 in common/policy/policy_cache.h. It
  *  applies when the split N1 x N2 of one thread is not the short row part, or when its row
  *  part is a multiple of 256 and a banded stage of a power of two exceeds
- *  EST_FS_BAND_RADIX_MAX. The new split has a row part whose plan is ZTURN-T (the row plan
- *  that est_fs_child writes: natural order, in place), and a column chain with at most one
- *  25 that has a band. Among those: the fewest wide stages, then the fewest stages, then
+ *  EST_FS_BAND_RADIX_MAX. The new split has a row part whose plan is ZTURN-T, or ZCP from 1024
+ *  points on (the row plan that est_fs_child writes: natural order, in place), and a column
+ *  chain with at most one 25 that has a band. Among those: the fewest wide stages, then the fewest stages, then
  *  the longest row. The function replaces N1 and N2 and returns 1 (the column chain of the
  *  child then takes the 25); 0 leaves them. */
 static inline int est_fs_far(const est_machine_t *m, long long N, int *N1, int *N2)
@@ -1341,7 +1351,8 @@ static inline int est_fs_far(const est_machine_t *m, long long N, int *N1, int *
         int wl, cut = 0;
         if (N % d || e < VFFT_K1FS_SIDE_MIN || e > VFFT_K1FS_SIDE_MAX || e % 16 || vfft_policy_prime_cell((int)e)) continue;
         if (!(nst = est_fs_col_chain25(d, c, 1, est_fs_cap(d, 1)))) continue;
-        if (est_c2c(m, e, 0, 1, 1, 1, &row, why, sizeof why) != 0 || row.k1_il_route != VFFT_K1_IL_ZTT) continue;
+        if (est_c2c(m, e, 0, 1, 1, 1, &row, why, sizeof why) != 0) continue;
+        if (row.k1_il_route != VFFT_K1_IL_ZTT && (row.k1_il_route != VFFT_K1_IL_ZCP || e < 1024)) continue;
         for (i = 0, big = 0; i < nst; i++)
             if (c[i] > big) big = c[i];
         if (big > EST_FS_COL_RADIX_MAX || !(wl = est_fs_wl(m, c, nst, d, e, 1))) continue;
@@ -1752,6 +1763,20 @@ static inline int est__child_flat(long long n)
     return vfft_policy_admits(&cell, VFFT_FAM_FLAT);
 }
 
+/*! The recipe of a power of two as a pair, 16 to 512 points: the split of est_pair_mid_pow2, with
+ *  the kernel forms of both directions. Returns 0, or -1 with the reason. */
+static inline int est__pair_pow2(long long N, est_recipe_t *o, char *why, size_t whylen)
+{
+    memset(o, 0, sizeof *o);
+    o->k1_il_route = VFFT_K1_IL_2P_PURE;
+    o->il_R1 = est_pair_mid_pow2(N);
+    o->il_R2 = (int)(N / o->il_R1);
+    if (!est_pair_legal(N, o->il_R1, o->il_R2))
+        return est_refuse(why, whylen, "N = %lld: the pair %d.%d is not legal", N, o->il_R1, o->il_R2);
+    o->il_kv = est_nib_fwd(o->il_R1, 0) | est_nib_fwd(o->il_R2, 1) << 4;
+    o->il_bkv = est_nib_bwd(o->il_R1, 0) | est_nib_bwd(o->il_R2, 1) << 4;
+    return 0;
+}
 /*! The recipe of a 1D complex transform. The first test that holds decides the engine, and
  *  T > 1 adds its threaded form. scr: scrambled order. ip: in place. T: the thread count of
  *  the plan, which keys its row, sets the threaded form, and decides whether the four-step
@@ -1789,6 +1814,16 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
      * at a prime N, which the create builds without a race (il/rank1/c2c_oop_create_il.h). */
     if (N < 2 || (N > VFFT_K1FS_MAX_N && !child && !vfft_policy_is_prime((int)N)))
         return est_refuse(why, whylen, "N = %lld is outside 2..%d and is not prime", N, VFFT_K1FS_MAX_N);
+    /* 1b. ZCP, at the powers of two in natural order (vfft_zcp_band: a build without its kernels
+     * has none). It takes less time than each engine below at these lengths, in either placement,
+     * in a contiguous batch and on several threads. The child of a real transform keeps the
+     * engines below: the executors of zr2c are written for their plans (il/real/zr2c.h). */
+    if (!scr && !child && vfft_zcp_band(N))
+    {
+        o->k1_il_route = VFFT_K1_IL_ZCP;
+        o->il_mt = vfft_zcp_shape_of((int)N, tt, ip, m->l1d, m->l2, &o->il_zc) > 1;
+        return 0;
+    }
     //! 2. The one-kernel transform, when N has no pair, or N <= 10.
     if (est_in(est_n1_list, EST_NELEM(est_n1_list), N) && !est_radix_spills((int)N) && (!est_pair_shape(N, &R1, &R2) || N <= 10))
     {
@@ -1873,7 +1908,8 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
         }
         return est_prime_route(m, N, T, o, why, whylen);
     }
-    //! 4. A power of two.
+    /* 4. A power of two that ZCP does not take: scrambled order, the child of a real transform, or any
+     * order in a build without its kernels. */
     if (est_is_pow2(N))
     {
         const int n = est_lg(N);
@@ -1881,16 +1917,7 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
         if (N >= (1LL << 19)) return est_fs_route(m, N, scr, T, o, why, whylen);
         //! 4b. The pair (est_pair_mid_pow2).
         if (N < VFFT_POLICY_ZTT_MIN_N || (!scr && N >= 32 && N <= 512))
-        {
-            o->k1_il_route = VFFT_K1_IL_2P_PURE;
-            o->il_R1 = est_pair_mid_pow2(N);
-            o->il_R2 = (int)(N / o->il_R1);
-            if (!est_pair_legal(N, o->il_R1, o->il_R2))
-                return est_refuse(why, whylen, "N = %lld: the pair %d.%d is not legal", N, o->il_R1, o->il_R2);
-            o->il_kv = est_nib_fwd(o->il_R1, 0) | est_nib_fwd(o->il_R2, 1) << 4;
-            o->il_bkv = est_nib_bwd(o->il_R1, 0) | est_nib_bwd(o->il_R2, 1) << 4;
-            return 0;
-        }
+            return est__pair_pow2(N, o, why, whylen);
         //! 4c. ZTURN-T.
         if (scr) k = est_ztt_scr(m, n, c, &tw);
         else if (!ip) k = est_ztt_nat_oop_h(m, n, c, &tw, NULL);
@@ -2100,8 +2127,11 @@ static inline int est_plan_1d(const est_machine_t *m, const est_request_t *rq, e
         return -1;
     if (T == 1 && out->k1_il_route == VFFT_K1_IL_FLAT)
         est_rader_window(rq->N, out);
+    /* A transform that ZCP keeps on one thread at T leaves the other threads idle in the first way. They
+     * take whole transforms then, whatever their size, unless the whole batch is below the floor. */
     if (rq->howmany > 1 && T > 1 && est_c2c_copies(out))
-        out->tcmt = whole;
+        out->tcmt = whole || (out->k1_il_route == VFFT_K1_IL_ZCP && !out->il_mt &&
+                              16.0 * (double)rq->N * (double)rq->howmany >= EST_BATCH_FLOOR);
     return 0;
 }
 
@@ -2260,6 +2290,15 @@ static inline int est__c2c_shape(const est_recipe_t *rc, int n, int *R1, int *R2
             return est_refuse(why, whylen, "the ZTURN-T chain of %d stages does not multiply to %d (2..%d stages)",
                               rc->il_zt_n, n, VFFT_ZTT_MAX_NF);
         return 0;
+    case VFFT_K1_IL_ZCP:
+        //! A legal shape has all its kernels; a threaded one is legal alike at every thread count.
+        if (!vfft_zcp_plan_legal(n, &rc->il_zc, rc->il_mt > 0 ? 2 : 1))
+        {
+            char z[96];
+            return est_refuse(why, whylen, "the ZCP shape %s does not run %d points%s",
+                              vfft_zcp_shape_text(&rc->il_zc, z, sizeof z), n, rc->il_mt > 0 ? " on several threads" : "");
+        }
+        return 0;
     case VFFT_K1_IL_FS:
         if (*R1 < 4 || *R2 < 4 || (long)*R1 * *R2 != n)
             return est_refuse(why, whylen, "the four-step split %dx%d is not a split of %d", *R1, *R2, n);
@@ -2365,6 +2404,8 @@ static inline int est_put_rows(vw2_store_t *st, const est_recipe_t *rc, const es
         e.il_zt_n = rc->il_zt_n;
         e.il_tw = rc->il_tw;
     }
+    if (route == VFFT_K1_IL_ZCP)
+        _zcp_to_row(&e, &rc->il_zc);
     e.il_kv = rc->il_kv;
     e.il_kv_raced = 1;
     if (vw2_oop_bank_k1_il(st, &e) != VW2_OK)
@@ -2373,8 +2414,9 @@ static inline int est_put_rows(vw2_store_t *st, const est_recipe_t *rc, const es
     if (!r)
         return est_refuse(why, whylen, "the c2c row is not the door's after banking (its key holds another row)");
     key = r->key;
-    //! The threaded form on the row of T: the flat chain with its width, ZTURN-T, the prime engine.
-    if (T > 1 && (route == VFFT_K1_IL_FLAT || route == VFFT_K1_IL_ZTT || route == VFFT_K1_IL_PRIME))
+    //! The threaded form on the row of T: the flat chain with its width, ZTURN-T, ZCP, the prime engine.
+    if (T > 1 && (route == VFFT_K1_IL_FLAT || route == VFFT_K1_IL_ZTT || route == VFFT_K1_IL_ZCP ||
+                  route == VFFT_K1_IL_PRIME))
     {
         snprintf(b, sizeof b, "%d", rc->il_mt);
         if (vw2_update_field(st, &key, "il_mt", b) != VW2_OK)

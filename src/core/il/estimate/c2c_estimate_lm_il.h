@@ -51,6 +51,11 @@
  *                    walk, which is the one threaded form of a turned column
  *   the child        the lane-major recipe of the lower rank, on one thread, in natural
  *                    order, in place
+ *   ZCP              a batch of rank 1 in natural order that ZCP has (vfft_zcp_band_lanes: a
+ *                    power of two, K = 4, 8, 16, 32 or 64) runs on it, cut as
+ *                    vfft_zcv_cut_of says (il/planning/zcp_shapes.h). It then has none of
+ *                    the choices above. The first axis of a batch of rank 2 or more, and
+ *                    the passes of a real batch, stay on the column pass
  * @endverbatim
  * The build (est_build_lm) takes the steps of il/estimate/c2c_estimate_nd_il.h: the trial
  * build, the rows into a store that is held in memory, the create on those rows
@@ -101,6 +106,8 @@ typedef struct est_planlm_s
     size_t K;          //!< the batch: K transforms side by side
     int T;             //!< the threads: 1; or T > 1: nthreads=T and the threaded choices
     int nat;           //!< 1: natural order; 0: scrambled (rank 1 only)
+    int zcp;           //!< 1: rank 1, on ZCP. The fields of the column pass, col to tpcp, are then unused
+    vfft_zcv_cut_t zc; //!< [zcp ztile zlanes zthr zph] how ZCP runs the batch
     est_col_t col;     //!< the first axis: the column pass at w = the lanes, no bands
     int sw;            //!< [sw] the tile of lanes of the serial pass; 0: the walk
     int cmt;           //!< [cmt] T > 1: the column pass threaded (1) or serial (0)
@@ -272,12 +279,15 @@ static inline void est__lm_team(const est_machine_t *m, est_planlm_t *p, long lo
  *   EST_LM_PAIR the pass of a real batch whose lanes are read in pairs: its plan threads the
  *               separation of the pairs as a pass of its own, so the serial bound counts
  *               two threaded passes (est__lm_serial_bytes)
+ *   EST_LM_ZCP  ZCP, for a complex batch of rank 1 that it has. The passes of a real batch run
+ *               through the column pass and leave the option out
  */
 #define EST_LM_TPC 1
 #define EST_LM_UNB 2
 #define EST_LM_MT 4
 #define EST_LM_ONE 8
 #define EST_LM_PAIR 16
+#define EST_LM_ZCP 32
 //! The recipe with options, for rank 1 to 7 and the shape as n[0 .. rank - 1]. Defined below.
 static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n, size_t K, int T, int nat,
                                  int opts, est_planlm_t *out, char *why, size_t whylen);
@@ -300,7 +310,7 @@ static inline int est__plan_lm(const est_machine_t *m, int rank, int N1, int N2,
 static inline int est_plan_lm_n(const est_machine_t *m, int rank, const int *n, size_t K, int T, int nat,
                                 est_planlm_t *out, char *why, size_t whylen)
 {
-    return est__plan_lm_n(m, rank, n, K, T, nat, EST_LM_TPC | EST_LM_UNB, out, why, whylen);
+    return est__plan_lm_n(m, rank, n, K, T, nat, EST_LM_TPC | EST_LM_UNB | EST_LM_ZCP, out, why, whylen);
 }
 //! The body of the recipe: see the file header, and the options above.
 static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n, size_t K, int T, int nat,
@@ -329,6 +339,12 @@ static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n,
     out->K = K;
     out->T = T > 1 ? T : 1;
     out->nat = nat;
+    if ((opts & EST_LM_ZCP) && rank == 1 && nat && vfft_zcp_band_lanes(N1, K))
+    {
+        out->zcp = 1;
+        vfft_zcv_cut_of(N1, K, out->T, m->l1d, m->l2, &out->zc);
+        return 0;
+    }
     lanes = est__lm_lanes(out); //! in 64 bits: the count may exceed the range of an int
     //! A natural pass: the sets counted in the lane-major way; on one thread, one stage is allowed.
     if (nat)
@@ -387,6 +403,13 @@ static inline int est__preflight_lm(const est_planlm_t *p, char *why, size_t why
     const long long lanes = est__lm_lanes(p);
     int lad[6], n, i, in;
     est__lm_shape(p, sh, sizeof sh);
+    if (p->zcp)
+    {
+        if (p->rank != 1 || !p->nat || p->child || p->zc.threads > p->T || !vfft_zcv_cut_legal(p->N1, p->K, &p->zc))
+            return est_refuse(why, whylen, "the lane-major batch %s T=%d: ZCP does not run the cut %s", sh, p->T,
+                              vfft_zcv_cut_text(&p->zc, w2, sizeof w2));
+        return 0;
+    }
     if (est__preflight_col(&p->col, w2, sizeof w2))
         return est_refuse(why, whylen, "the lane-major batch %s: %s", sh, w2);
     if (p->col.N != p->N1 || p->col.w != lanes || p->col.nat != p->nat || p->col.wl)
@@ -498,6 +521,14 @@ static inline int est_put_rows_lm(vw2_store_t *st, const est_planlm_t *p, char *
     char sh[64];
     est__lm_key(&ck, p);
     est__lm_shape(p, sh, sizeof sh);
+    if (p->zcp)
+    {
+        vw2_ilcol_zcp_t row;
+        _lmz_to_row(&row, &p->zc);
+        if (vw2_ilcol_zcp_bank(st, &ck, &row, 0.0) != VW2_OK)
+            return est_refuse(why, whylen, "the lane-major batch %s: its row was refused by the store's writers", sh);
+        return 0;
+    }
     if (est__put_lm_row(st, &ck, p, sh, why, whylen))
         return -1;
     vw2__ilcol_key(&ck, &key);
@@ -553,6 +584,15 @@ static inline int est__check_lm(const struct vfft_plan_s *h, const est_planlm_t 
     if (!h || !h->lm || h->N != p->N1 || h->N2 != p->N2 || h->N3 != p->N3 || h->N4 != p->Nx[0] || h->N5 != p->Nx[1] ||
         h->N6 != p->Nx[2] || h->N7 != p->Nx[3] || h->K != p->K)
         return est_refuse(why, whylen, "the door built no lane-major batch %s", sh);
+    if (p->zcp || h->lmz)
+    {
+        char got[96], want[96];
+        if (p->zcp && h->lmz && h->nthreads == p->T && vfft_zcv_cut_same(&h->lmz->cut, &p->zc))
+            return 0;
+        return est_refuse(why, whylen, "the lane-major batch %s T=%d: the door serves %s, the recipe %s", sh, p->T,
+                          h->lmz ? vfft_zcv_cut_text(&h->lmz->cut, got, sizeof got) : "the column pass",
+                          p->zcp ? vfft_zcv_cut_text(&p->zc, want, sizeof want) : "the column pass");
+    }
     if (est__check_lm_pass(h, p, sh, why, whylen))
         return -1;
     if (p->child)
