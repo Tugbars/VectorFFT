@@ -308,14 +308,14 @@ def main():
 
         wrapped = [s for m in members if m in specs for s in specs[m]]
         order = members + [m + WRAP_SUFFIX for m in members if specs.get(m)]
-        rsp = os.path.join(work, 'members.rsp')
-        with open(rsp, 'w') as f:
-            f.write('\n'.join(os.path.join(work, m).replace('\\', '/') for m in order))
+        with open(os.path.join(work, 'members.rsp'), 'w') as f:
+            f.write('\n'.join(order))      # bare names, read in the folder that holds them: a path may contain a space
         tmp = archive + '.%d.tmp' % os.getpid()
         if os.path.exists(tmp):
             os.remove(tmp)
         # llvm-ar (icx) writes the COFF archive format, the one lld-link and link.exe both read
-        run([ar] + (['--format=coff'] if 'llvm-ar' in os.path.basename(ar).lower() else []) + ['rcs', tmp, '@' + rsp])
+        run([ar] + (['--format=coff'] if 'llvm-ar' in os.path.basename(ar).lower() else []) + ['rcs', tmp, '@members.rsp'],
+            cwd=work)
         os.replace(tmp, archive)
         print('align_kernel_stacks: %s: %d kernels aligned in %d of %d objects (%d analysed, %d from the cache)%s'
               % (os.path.basename(archive), len(wrapped), sum(1 for m in specs if specs[m]), len(specs), len(todo),

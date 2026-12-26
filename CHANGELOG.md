@@ -218,6 +218,12 @@ version can change how a function behaves, so compile your program again with ea
   (`vfft_config_t c = {0};`), as the header has always asked: `vfft_create()` now refuses a
   configuration whose reserved words are not zero, and says so through `vfft_error()`.
 
+### Fixed
+
+- On Windows with GCC the build stopped at the step that aligns the kernels' stack frames when
+  the path of the build folder contained a space, such as C:/Users/First Last/VectorFFT/build.
+  It now builds there.
+
 ### Performance results
 
 - `tests/performance_results/README.md` holds a new run of the regression test on the Intel
