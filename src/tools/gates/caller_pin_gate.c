@@ -521,7 +521,7 @@ int main(int argc, char **argv)
     }
 
     /* M: plans created with T=8 whose raced verdict is serial never fork, so a call costs what the T=1
-     * plan's does: the entry arms the pin, and only a fork-join places it */
+     * plan's does: the create enters such a plan directly, without the pin */
     {
         static const int MN[2] = { 64, 1024 };
         int k;

@@ -565,6 +565,51 @@ static int _k2x_il2d_c2r_d2ks(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_
 static int _lm_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
 //! Defined in il/rank2/lm_batch2d_il.h.
 static int _lm2d_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
+/*!
+ * @brief Tells whether the stored executor of a 1D plan runs on the calling thread alone.
+ *
+ * A plan created for several threads often runs on one: its engine has no threaded form, or the
+ * planner found one thread faster. Its execute needs no pin for the calling thread
+ * (_vfft_k1_go_mt, vfft_api.h), and setting and clearing the pin takes as long as a transform
+ * of 8 points. An executor that is not named here may fork, and keeps the pin.
+ *
+ * @param h  the plan, with its executor stored
+ * @return 1 when an execute of the plan never hands out work; 0 when it may
+ */
+static int _k1_exec_never_forks(const struct vfft_plan_s *h)
+{
+    if (h->lm) //! a lane-major batch: the 1D passes hand out work only where the plan chose the threaded pass
+        return h->N2 == 0 && !h->il2d_col.colmt;
+    //! The engines without a threaded form, and those that are bound here only in their serial form.
+    if (h->k1_exec == _k1x_mono || h->k1_exec == _k1x_il2p || h->k1_exec == _k1x_il3p ||
+        h->k1_exec == _k1x_zrm || h->k1_exec == _k1x_zrp ||
+        h->k1_exec == _k1x_zrf_fwd || h->k1_exec == _k1x_zrf_bwd)
+        return 1;
+    if (h->k1_exec == _k1x_zrb_fwd || h->k1_exec == _k1x_zrb_bwd)
+        return !_ilprime_inner_threads(&h->zrb->inner); //! a four-step inside may thread
+    //! The engines that thread where their threaded form was chosen.
+    if (h->k1_exec == _k1x_ztt)
+        return h->k1ztt->mt <= 0;
+    if (h->k1_exec == _k1x_ilfd)
+        return h->k1ilfd->mt <= 0;
+    if (h->k1_exec == _k1x_ilpr)
+        return h->k1ilpr->mt <= 0 && !_ilprime_inner_threads(&h->k1ilpr->inner);
+    if (h->k1_exec == _k1x_zttr)
+        return h->zttr->mt <= 0;
+    if (h->k1_exec == _k1x_zr2c)
+        return !h->zr2c_fold_mt && !_zr2c_kid_threaded(h->zr2c_kid);
+#ifndef VFFT_FLOAT // the float library has no real-to-real transforms
+    //! A real-to-real transform is as serial as the transforms inside it: its own passes do not thread.
+    if (h->dst)
+        return (!h->dst->r2c || _k1_exec_never_forks(h->dst->r2c)) &&
+               (!h->dst->c2r || _k1_exec_never_forks(h->dst->c2r));
+    if (h->type1)
+        return !h->type1->r2c || _k1_exec_never_forks(h->type1->r2c);
+    if (h->type4)
+        return !h->type4->fft || _k1_exec_never_forks(h->type4->fft);
+#endif
+    return 0;
+}
 //! Defined below.
 static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir, vfft_real *sre, vfft_real *sim, vfft_real *dre, vfft_real *dim);
 /*!

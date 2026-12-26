@@ -501,7 +501,8 @@ static inline int thread_pool_worker_on(int c) {
  * caller. But the calling thread is the application's, and runs wherever the system puts it,
  * while it runs a full share of every hand-out: each one ends at the pace of its slowest
  * thread, and a caller on an efficiency core, or on the sibling CPU of a worker, slows them
- * all. So the execute of a plan created for more than one thread marks its thread here; the
+ * all. So the execute of a plan created for more than one thread marks its thread here, unless
+ * create found that the plan never hands out work (_k1_exec_never_forks, il/il_execute.h); the
  * first hand-out of that execute pins the thread to the caller's core
  * (_thread_pool_caller_place, from thread_pool_run); and the execute puts the affinity back
  * when it returns (thread_pool_caller_release).

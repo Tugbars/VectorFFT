@@ -53,6 +53,9 @@ version can change how a function behaves, so compile your program again with ea
 
 ### Faster
 
+- A 1D plan (one transform, or a lane-major batch) created for several threads whose work is so
+  small that one thread does all of it: it is now called as fast as a plan created for one
+  thread. Results are the same bit for bit.
 - Transforms and batches that run on several threads: handing the work to the threads costs
   less, which shows most in batches of short transforms and in small planes. Results are the
   same bit for bit.

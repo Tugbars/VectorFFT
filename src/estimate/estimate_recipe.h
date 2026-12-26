@@ -51,8 +51,8 @@ static inline int est_plan_any(const est_machine_t *m, const est_request_t *rq, 
  * translation of the request; real through this folder's real build, which uses the library's
  * detectors (est__meter_read, est__replay). Both refuse when a create-steering VFFT_* variable is set
  * (REPLAY_API 1.3), count the library's clock reads (the tool's VFFT_CLOCK_PROBE: a read means the
- * create measured, EST_MEASURED), and arm the caller's pin of a T > 1 plan as vfft_create does
- * (vfft_api.h). */
+ * create measured, EST_MEASURED), and arm the caller's pin of a plan that may hand out work, as
+ * vfft_create does (vfft_api.h). */
 static inline struct vfft_plan_s *est_build_any_ex(const est_any_recipe_t *rc, const est_request_t *rq, char *why,
                                                    size_t whylen, est_build_report_t *rep);
 static inline struct vfft_plan_s *est_build_any(const est_any_recipe_t *rc, const est_request_t *rq, char *why,

@@ -419,9 +419,11 @@ static inline void _vfft_execute_door(vfft_plan h, vfft_dir_t dir,
  *                             (common/support/threads.h).
  *   the pin                   An execute does not pin the calling thread. For a plan with
  *                             more than one thread, the public entry arms a pin
- *                             (thread_pool_caller_arm, common/support/threads.h). The first
- *                             hand-out of the execute applies it, and the entry restores
- *                             the affinity of the thread when the execute returns.
+ *                             (thread_pool_caller_arm, common/support/threads.h), unless
+ *                             create found that the plan never hands out work
+ *                             (_k1_exec_never_forks, il/il_execute.h). The first hand-out
+ *                             of the execute applies the pin, and the entry restores the
+ *                             affinity of the thread when the execute returns.
  * @endverbatim
  */
 static void _vfft_exec6(vfft_plan h, vfft_dir_t dir,

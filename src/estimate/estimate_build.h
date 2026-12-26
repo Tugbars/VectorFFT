@@ -13,7 +13,7 @@
  * - the environment guard (REPLAY_API section 1.3): a VFFT_* variable steers what a create builds (an env
  *   pin beats a banked row, e.g. VFFT_ZRP in zrp_build.h:971-985, VFFT_IL_KV in k1_commit.h:131-140),
  *   so every VFFT_* name refuses the build, except the ones that only log or only name a store.
- * - the caller's pin of a T > 1 plan, as vfft_create arms it (vfft_api.h).
+ * - the caller's pin of a plan that may hand out work, as vfft_create arms it (vfft_api.h).
  *
  * THE INCLUDER (REPLAY_API section 1.2): one TU that defines
  *     static long est_clock_reads;
@@ -221,7 +221,8 @@ static inline struct vfft_plan_s *est_build_any_ex(const est_any_recipe_t *rc, c
         est_refuse(why, whylen, "the create read the library's clock %ld time(s): the recipe did not replay as written",
                    est_clock_reads - c0);
     }
-    if (h && h->nthreads > 1)   /* the caller's pin, as the public create arms it (vfft_api.h) */
+    /* the caller's pin, as the public create arms it (vfft_api.h) */
+    if (h && h->nthreads > 1 && !_k1_exec_never_forks(h))
         for (i = VFFT_FORWARD; i <= VFFT_BACKWARD; i++)
             if (h->k1_go[i])
             {

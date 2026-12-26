@@ -181,8 +181,9 @@ struct vfft_plan_s
     int (*k1_exec)(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
     /*! The entry of each direction that vfft_execute jumps to. It is set only where the
      *  executor never declines: to the executor itself, or to a form of it without the branch
-     *  on the direction. A plan created for several threads keeps the entry in k1_go_mt and
-     *  puts _vfft_k1_go_mt here, which pins the calling thread around it (vfft_api.h). */
+     *  on the direction. A plan that may hand out work to the pool keeps the entry in
+     *  k1_go_mt and puts _vfft_k1_go_mt here, which arms a pin for the calling thread
+     *  around it (vfft_api.h). */
     int (*k1_go[2])(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
     int (*k1_go_mt[2])(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
     //! @}

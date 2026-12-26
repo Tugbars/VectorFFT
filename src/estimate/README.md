@@ -82,7 +82,7 @@ length the column pool cannot chain (above 2^24). It never opens `wisdom_dir`.
    private store's row count, `_def_loaded` and `_vfft_api_nstores`. Any change: the plan is destroyed
    (`EST_MEASURED`). A row the door re-banked with another payload: destroyed (`EST_REWRITTEN`).
 6. **The recipe's engine and threaded arm.** Else the plan is destroyed (`EST_SERIAL` / `EST_NOPLAN`).
-   `vfft_create` arms the caller's pin of a T > 1 plan.
+   `vfft_create` arms the caller's pin of a plan that may hand out work.
 
 **This folder's additions (`estimate_build.h`), for c2c and real alike:** the clock probe (every library
 clock read, `VFFT_CLOCK_PROBE`: a read during a build is `EST_MEASURED`), the environment guard (any

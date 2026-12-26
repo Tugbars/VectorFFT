@@ -442,7 +442,7 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
 }
 
 /*!
- * @brief The executor entry of a plan created for more than one thread.
+ * @brief The executor entry of a plan that may hand out work to the pool.
  *
  * It arms a pin for the calling thread around the executor of the plan, which is kept in
  * k1_go_mt. The first hand-out of the call places the thread on the core that the pool left
@@ -488,9 +488,9 @@ VFFT_BASELINE_FN vfft_plan vfft_create(const vfft_config_t *config)
     return _vfft_create_checked(config);
 }
 /*! The create itself. It translates the configuration, plans by measuring or by the estimate,
- *  puts _vfft_k1_go_mt before the executors of a threaded plan, and notes the sizes of the
- *  buffers, which the overlap test of vfft_execute reads. A create starts with an empty
- *  reason buffer, and leaves it empty when it succeeds. */
+ *  puts _vfft_k1_go_mt before the executors of a plan that may hand out work, and notes the
+ *  sizes of the buffers, which the overlap test of vfft_execute reads. A create starts with
+ *  an empty reason buffer, and leaves it empty when it succeeds. */
 __attribute__((noinline)) static vfft_plan _vfft_create_checked(const vfft_config_t *config)
 {
     vfft_cfg_t c;
@@ -508,7 +508,8 @@ __attribute__((noinline)) static vfft_plan _vfft_create_checked(const vfft_confi
     if (_vfft_api_translate(config, &c))
     {
         h = _vfft_api_estimates(config) ? _vfft_create_estimate(&c) : _vfft_create_cfg(&c);
-        if (h && h->nthreads > 1) //! a threaded plan's executor is entered through _vfft_k1_go_mt
+        //! The executor of a plan that may hand out work is entered through _vfft_k1_go_mt.
+        if (h && h->nthreads > 1 && !_k1_exec_never_forks(h))
             for (int d = VFFT_FORWARD; d <= VFFT_BACKWARD; d++)
                 if (h->k1_go[d])
                 {
@@ -604,8 +605,8 @@ static __attribute__((noinline)) int _vfft_api_execute_slow(vfft_plan h, vfft_di
  *
  * A plan with an executor that always completes the call (k1_go) is entered after four
  * compares, by a jump: this function keeps no stack frame, and the return value of the
- * executor is that of the call. Every other call goes to _vfft_api_execute_slow. A plan
- * created for more than one thread is entered through _vfft_k1_go_mt.
+ * executor is that of the call. Every other call goes to _vfft_api_execute_slow. A plan that
+ * may hand out work to the pool is entered through _vfft_k1_go_mt.
  *
  * @param h    the plan
  * @param dir  VFFT_FORWARD or VFFT_BACKWARD
