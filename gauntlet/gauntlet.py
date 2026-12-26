@@ -464,6 +464,9 @@ def route_of(rows):
     for k, v in rows.items():
         if "ord=nat" in k and "il_route=" in v:
             return re.search(r"il_route=(\w+)", v).group(1)
+    for k, v in rows.items():                 # a lane-major batch on ZCP: its row may keep the chain of the column pass beside it
+        if "ord=nat" in k and re.search(r"(^| )zcp=", v):
+            return "zcp"
     for k, v in rows.items():                 # the 2D tier's rows: the column engine
         if "ord=nat" in k and "chain=" in v:
             if re.search(r"\bblu=[1-9]", v):

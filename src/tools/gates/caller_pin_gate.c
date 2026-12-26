@@ -539,13 +539,13 @@ int main(int argc, char **argv)
                 free_small(&s1); free_small(&s8);
                 continue;
             }
-            z0 = vfft_ztt_mt_passes();
+            z0 = vfft_ztt_mt_passes() + vfft_zcp_mt_passes();
             time_pair(&s1, &s8, &d1, &d8);
             {
                 const double lim = d1 * 0.05 > 20.0 ? d1 * 0.05 : 20.0;
-                CHECK(vfft_ztt_mt_passes() == z0 && d8 <= d1 + lim,
+                CHECK(vfft_ztt_mt_passes() + vfft_zcp_mt_passes() == z0 && d8 <= d1 + lim,
                       "M  N=%d created at T=8, route %s, served serially (%ld threaded passes): %.1f ns a call against %.1f at T=1 "
-                      "(limit +%.0f ns)", MN[k], vfft_plan_route(s8.p), vfft_ztt_mt_passes() - z0, d8, d1, lim);
+                      "(limit +%.0f ns)", MN[k], vfft_plan_route(s8.p), vfft_ztt_mt_passes() + vfft_zcp_mt_passes() - z0, d8, d1, lim);
             }
             free_small(&s1); free_small(&s8);
         }

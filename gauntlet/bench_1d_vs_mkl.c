@@ -996,6 +996,8 @@ static void run_k1z_cell(int N, const vfft_oop_wisdom_entry_t *ze,
     /* The comparator arm is no longer MKL-only: the FFTW arm binds at runtime,
      * so this A/B runs in every build. k1z_time_cmp returns 0 when none is
      * active, which reproduces the old no-MKL behaviour (ns only, ratio 0). */
+/* the threaded executes of the engines of one complex transform */
+#define K1_ENG() (vfft_ilfd_mt_passes() + vfft_ztt_mt_passes() + vfft_zcp_mt_passes())
     k1z_first_arm_idle(cool_ms);
     if (flip)
     { /* comparator first */
@@ -1003,17 +1005,17 @@ static void run_k1z_cell(int N, const vfft_oop_wisdom_entry_t *ze,
         cachebust();
         pace(cool_ms);
         {
-            const long e0 = vfft_ilfd_mt_passes() + vfft_ztt_mt_passes();
+            const long e0 = K1_ENG();
             vns = k1z_time_vfft_cell(h, z0, S, total);
-            eng = vfft_ilfd_mt_passes() + vfft_ztt_mt_passes() - e0;
+            eng = K1_ENG() - e0;
         }
     }
     else
     { /* vfft first */
         {
-            const long e0 = vfft_ilfd_mt_passes() + vfft_ztt_mt_passes();
+            const long e0 = K1_ENG();
             vns = k1z_time_vfft_cell(h, z0, S, total);
-            eng = vfft_ilfd_mt_passes() + vfft_ztt_mt_passes() - e0;
+            eng = K1_ENG() - e0;
         }
         cachebust();
         pace(cool_ms);
@@ -2603,7 +2605,7 @@ static void run_dst_cell(int N, FILE *out, int cool_ms, int flip)
     long eng = 0;
     real_ours_t oc = { h, VFFT_FORWARD, src, g_real_ip ? src : o };
 /* the threaded executes engaged in the timed arm: the real FFT's inside the DST */
-#define DST_ENG() (vfft_ztt_mt_passes() + vfft_il2d_col_mt_passes() + vfft_ilfd_mt_passes() + vfft_zfsr_mt_passes() + vfft_zr2c_fold_mt_passes() + vfft_zttr_mt_passes() + vfft_zrf_mt_passes())
+#define DST_ENG() (vfft_ztt_mt_passes() + vfft_il2d_col_mt_passes() + vfft_ilfd_mt_passes() + vfft_zfsr_mt_passes() + vfft_zr2c_fold_mt_passes() + vfft_zttr_mt_passes() + vfft_zrf_mt_passes() + vfft_zcp_mt_passes())
     k1z_first_arm_idle(cool_ms);
     if (flip)
     {   /* comparator first */
@@ -3455,13 +3457,15 @@ static void run_kzb_cell(int N, int K, FILE *out, int cool_ms, int flip)
      * LOOP arm shares ours (it is our engine, different geometry). */
     double vns = 0, mns = 0, hns = 0, lns = 0;
     g_cell_engaged = -1;
-    /* the engagement proof at T > 1 (mt_results_need_engagement_proof): the column pass's MT counter
-     * over the timed executes; the loop arm runs its K = 1 plans serially either way */
+    /* the engagement proof at T > 1 (mt_results_need_engagement_proof): the counters of the two engines of
+     * such a batch, the column pass and ZCP, over the timed executes; the loop arm runs its K = 1 plans
+     * serially either way */
+#define KZB_ENG() (vfft_il2d_col_mt_passes() + vfft_zcp_mt_passes())
 #define KZB_OURS() do { \
         \
-        { const long e0 = vfft_il2d_col_mt_passes(); \
+        { const long e0 = KZB_ENG(); \
           vns = k1z_time_vfft(h, z0, S, total); \
-          if (T > 1) g_cell_engaged = vfft_il2d_col_mt_passes() - e0; } \
+          if (T > 1) g_cell_engaged = KZB_ENG() - e0; } \
         if (h1) { pace(g_trial_pace_ms); lns = kzb_time_loop(h1, N, K, z0h, S, total); } \
     } while (0)
 #ifdef VFFT_HAS_MKL
@@ -3490,6 +3494,7 @@ static void run_kzb_cell(int N, int K, FILE *out, int cool_ms, int flip)
     KZB_OURS();
 #endif
 #undef KZB_OURS
+#undef KZB_ENG
     double rmir = (vns > 0 && mns > 0) ? mns / vns : 0;
     double rhom = (vns > 0 && hns > 0) ? hns / vns : 0;
     /* THE number this arm exists for: our loop-over-K=1 on transform-
@@ -3937,6 +3942,7 @@ static void run_tcb_cell(int nd, const int *n, int K, FILE *out, int cool_ms, in
      * the transform-contiguous dispatches (rank 1), the plane and volume queues and their groups (ranks 2, 3), and
      * the one-transform plan's own threading where a queue's serial loop serves */
 #define TCB_ENG() (vfft_tc_mt_dispatches() + vfft_pq_mt_passes() + vfft_pq_grp_passes() + vfft_ztt_mt_passes() + \
+                   vfft_zcp_mt_passes() + \
                    vfft_ilfd_mt_passes() + vfft_ilpr_mt_passes() + vfft_il2d_col_mt_passes() + \
                    vfft_il2d_row_mt_passes() + vfft_ilnd_mt_passes())
 #define TCB_OURS() do { \
