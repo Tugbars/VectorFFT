@@ -263,14 +263,19 @@ static int _ref_prime_cell(int N)
 #define REF_PUSH(f) do { if (n < max) out[n] = (f); n++; } while (0)
 /* oddband: the natural class's own odd band when the natural pool asks
  * (_ref_ztt_odd_band_nat), the scrambled class's when the scrambled pool's
- * lower band asks (_ref_ztt_odd_band) */
-static int _ref_pool_natural(int N, int with_flat, int oddband, vfft_fam_t *out, int max)
+ * lower band asks (_ref_ztt_odd_band). zcp: 1 when ZCP may serve, which it then
+ * does alone; 0 for the scrambled class and for the child of R2C and C2R */
+static int _ref_pool_natural(int N, int with_flat, int oddband, int zcp, vfft_fam_t *out, int max)
 {
     const int pow2 = (N & (N - 1)) == 0;
     int n = 0;
+    if (zcp && vfft_zcp_band(N))
+    {
+        REF_PUSH(VFFT_FAM_ZCP);
+        return n;
+    }
     if (pow2 && N >= 2048)
     {
-        if (with_flat && vfft_zcp_band(N)) REF_PUSH(VFFT_FAM_ZCP);   /* natural order only */
         if (N <= VFFT_ZTT_MAX_N) REF_PUSH(VFFT_FAM_ZTT);
         if (vfft_k1fs_band(N))   REF_PUSH(VFFT_FAM_FS);
         return n;
@@ -288,7 +293,6 @@ static int _ref_pool_natural(int N, int with_flat, int oddband, vfft_fam_t *out,
     REF_PUSH(VFFT_FAM_PAIR);
     REF_PUSH(VFFT_FAM_CHAIN3);
     if (with_flat && !pow2 && !oddband) REF_PUSH(VFFT_FAM_FLAT);   /* 2026-09-22: every non-pow2 cell but the odd band's */
-    if (with_flat && vfft_zcp_band(N)) REF_PUSH(VFFT_FAM_ZCP);
     if (_ref_ztt_registry_has(N)) REF_PUSH(VFFT_FAM_ZTT);
     if (with_flat && _ref_prime_cell(N)) REF_PUSH(VFFT_FAM_PRIME);   /* the prime cell: the lengths no chain carries (owner, 2026-10-02) */
     return n;
@@ -298,7 +302,7 @@ static int _ref_pool(int N, int ord, vfft_fam_t *out, int max)
     const int pow2 = (N & (N - 1)) == 0;
     int n = 0;
     if (ord == VW2_ORD_NAT)
-        return _ref_pool_natural(N, 1, _ref_ztt_odd_band_nat(N), out, max);
+        return _ref_pool_natural(N, 1, _ref_ztt_odd_band_nat(N), 1, out, max);
     if (_ref_ztt_band(N))          { REF_PUSH(VFFT_FAM_ZTT);     return n; }
     if (pow2 && vfft_k1fs_band(N)) { REF_PUSH(VFFT_FAM_FS);      return n; }
     if (_ref_ztt_odd_band(N))      { REF_PUSH(VFFT_FAM_ZTT_ODD); return n; }
@@ -309,11 +313,26 @@ static int _ref_pool(int N, int ord, vfft_fam_t *out, int max)
         return n;
     }
     {   /* 2026-09-22: no longer fenced to N < 2048 or no factor of 4 */
-        n = _ref_pool_natural(N, 0, _ref_ztt_odd_band(N), out, max);
+        n = _ref_pool_natural(N, 0, _ref_ztt_odd_band(N), 0, out, max);
         if (!pow2) { if (n < max) out[n] = VFFT_FAM_FLAT; n++; }
         if (_ref_prime_cell(N)) { if (n < max) out[n] = VFFT_FAM_PRIME; n++; }   /* owner, 2026-10-02 */
     }
     return n;
+}
+/* The same list by what the transform is for (cell.use). It matters in natural order at a length of ZCP
+ * only: the rows of a plane have the pair beside ZCP, and the child of R2C and C2R has every other engine. */
+static int _ref_pool_use(int N, int ord, int use, vfft_fam_t *out, int max)
+{
+    int n = 0;
+    if (ord == VW2_ORD_NAT && vfft_zcp_band(N) && use == VFFT_FOR_REAL)
+        return _ref_pool_natural(N, 1, _ref_ztt_odd_band_nat(N), 0, out, max);
+    if (ord == VW2_ORD_NAT && vfft_zcp_band(N) && use == VFFT_FOR_ROWS)
+    {
+        REF_PUSH(VFFT_FAM_ZCP);
+        REF_PUSH(VFFT_FAM_PAIR);
+        return n;
+    }
+    return _ref_pool(N, ord, out, max);
 }
 #undef REF_PUSH
 static unsigned _fam_mask(const vfft_fam_t *v, int n)
@@ -677,6 +696,32 @@ int main(void)
                NMAX, bad_ceil ? "DIFFERS" : "equal", bad_ip ? "DIFFERS" : "equal",
                bad_oop ? "DIFFERS" : "equal", bad_rankn ? "DIFFERS" : "equal");
         nchk += (NMAX - 1) * 4;
+    }
+    {   /* the list by what the transform is for: every power of two of the 1D path, and the lengths above */
+        static const int US[3] = { VFFT_FOR_ITSELF, VFFT_FOR_REAL, VFFT_FOR_ROWS };
+        int q, iu, bad_use = 0;
+        for (q = 0; q < 24 + nn; q++)
+            for (o = 0; o < 2; o++)
+                for (iu = 0; iu < 3; iu++)
+                {
+                    const int Nx = q < 24 ? 2 << q : NS[q - 24];
+                    vfft_fam_t pm[VFFT_FAM_NFAM], pr[VFFT_FAM_NFAM];
+                    vfft_cell_t c;
+                    int nm, nr;
+                    memset(&c, 0, sizeof c);
+                    c.N = Nx; c.K = 1; c.rank = 1; c.T = 1;
+                    c.layout = VW2_LAY_IL; c.ord = o ? VW2_ORD_SCR : VW2_ORD_NAT; c.use = US[iu];
+                    nm = vfft_policy_pool(&c, pm, VFFT_FAM_NFAM);
+                    nr = _ref_pool_use(Nx, c.ord, US[iu], pr, VFFT_FAM_NFAM);
+                    if (nm != nr || _fam_mask(pm, nm) != _fam_mask(pr, nr))
+                    {
+                        if (!bad_use) printf("  *** FAIL: first list by use that differs: N=%d ord=%s use=%d\n", Nx, o ? "scr" : "nat", US[iu]);
+                        bad_use++;
+                    }
+                    nchk++;
+                }
+        if (bad_use) g_fail++;
+        printf("the list of engines by use, %d lengths x 2 orders x 3 uses: %s\n", 24 + nn, bad_use ? "DIFFERS" : "equal");
     }
     {   /* the batch laws over the request table: transform x layout x dims (1 to 3) x K x geometry x extents x
          * placement x order -- the lane-major admission and the three contiguous queue admissions */

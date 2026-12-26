@@ -45,6 +45,7 @@ struct vfft_wisdom_s
     int vw2_off_2d;        //!< the same switch for 2D rows. No code sets it
     char dir[512];         //!< the directory of the bundle; "." when none was named
     int dir_too_long;      //!< 1: the directory named did not fit dir, and the store is in memory and read-only
+    int other_cpu;         //!< 1: the store was measured on another CPU, and its rows are served as that CPU's
 };
 
 struct vfft_zr2c_kid_s; //!< the complex transform inside a real one (il/real/zr2c_build.h)

@@ -141,8 +141,8 @@ as linked `.c` files; they include no core headers.
 - **c2c out-of-place, split**: `split/oop/oop_auto.h` champions.
 - **c2c K=1, interleaved**: `il/rank1/` (il2p pair / il3p chain3, the flat DIT,
   ZTURN-T, ZCP, the four-step, IL primes), raced by `il/planning/dp_planner_il.h`.
-  ZCP (`zcp_plan.h`, `zcv.h` for lane-major batches) runs the powers of two in
-  natural order; its kernels exist for AVX2 in double precision.
+  ZCP (`zcp_plan.h`, `zcv.h` for lane-major batches) alone runs the powers of two in
+  natural order where its kernels exist: AVX2, in double precision.
 - **r2c/c2r**: `split/real/r2c_dispatch.h` / `c2r_dispatch.h`; interleaved
   K=1: even N in the real door `il/real/zrp_build.h` (zr2c, the pair, ZTT-r,
   the mono, the four-step), odd N in the door's odd race `il/real/odd_build.h`

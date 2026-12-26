@@ -61,8 +61,16 @@ version can change how a function behaves, so compile your program again with ea
   and the powers of two inside long lengths that the library splits in two. The results can
   differ from the earlier ones in the last bits.
   - With the estimate, the default planner, they are used at once.
-  - The measuring planner compares them with the other methods. A result that the wisdom already
-    holds stays valid and is still served; `VFFT_FLAG_RECALIBRATE` measures it again.
+  - The measuring planner tries nothing else for one transform or a contiguous batch, so it has
+    fewer plans to measure. A stored result that names an earlier method is measured again once,
+    by the first create that needs it. Where the new result cannot be saved, and where the wisdom
+    was measured on another CPU, the stored one is still used.
+  - Every other stored result stays valid and is still served: those of lane-major batches, those
+    of 2D and 3D transforms, and how a contiguous batch uses its threads. `VFFT_FLAG_RECALIBRATE`
+    measures them again.
+- The measuring planner takes less time for a 1D complex transform: it measures only the order that
+  the request names. Until now it measured natural and scrambled order together. The other
+  order is measured when a request names it for the first time.
 - A 1D plan (one transform, or a lane-major batch) created for several threads whose work is so
   small that one thread does all of it: it is now called as fast as a plan created for one
   thread. Results are the same bit for bit.

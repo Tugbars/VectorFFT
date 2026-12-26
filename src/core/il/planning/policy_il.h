@@ -676,14 +676,18 @@ static inline const char *vfft_policy_fam_name(vfft_fam_t f)
  * engines of another range.
  * @verbatim
  *   Natural order
- *     a power of two from 2048       ZCP; ZTURN-T up to its limit, 262144; the four-step from
- *                                    its lowest length
+ *     a power of two that ZCP has    ZCP alone, with every chain and block that it lists; for
+ *                                    the rows of a plane (VFFT_FOR_ROWS) the pair too. The
+ *                                    child of R2C and C2R (VFFT_FOR_REAL) has the two lines
+ *                                    below instead
+ *     another power of two from      ZTURN-T up to its limit, 262144; the four-step from its
+ *     2048                           lowest length
  *     not a power of two, and the    the four-step and the flat chain; the prime engine too
  *     four-step can split it         when a prime factor is above the chain radices
  *     every other N                  the one-kernel transform, the pair and the three-stage
- *                                    chain; ZCP and ZTURN-T where they serve N; the flat chain when
- *                                    N is not a power of two and ZTURN-T does not serve it;
- *                                    the prime engine when a prime factor needs it
+ *                                    chain; ZTURN-T where it serves N; the flat chain when N is
+ *                                    not a power of two and ZTURN-T does not serve it; the
+ *                                    prime engine when a prime factor needs it
  *
  *   Scrambled order: only engines that write scrambled order themselves
  *     a power of two in the range    ZTURN-T alone
@@ -699,13 +703,21 @@ static inline const char *vfft_policy_fam_name(vfft_fam_t f)
  *     two below 2048                 scrambled form when N is not a power of two
  *     any other power of two         nothing: refused
  * @endverbatim
- * Why the map looks like this. At powers of two from 2048 the pairs lose everywhere, so they
- * are left out. ZCP exists in some builds only, and in natural order only; ZTURN-T, to its
- * limit, and the four-step, from there on, serve every build and both orders. The prime engine
- * serves the lengths that no chain can hold: those with a prime factor above the chain radices. Where such a length is
- * composite and the four-step can split it, with the prime on one side, the four-step and
- * the flat chain are measured first, and the prime engine on the whole length only when
- * neither builds (_k1_il_plan_race_ex, il/rank1/k1_commit.h).
+ * Why the map looks like this. ZCP does the work of ZTURN-T with fewer operations and fewer
+ * twiddles, and at the long lengths it makes two passes over the memory. At each length that it
+ * has, it takes less time than every other engine, on one thread and on several, so nothing is
+ * measured against it. It has natural order only, and only some builds have it
+ * (vfft_zcp_band). The other engines serve the rest: ZTURN-T, to its limit, and the four-step,
+ * from there on, exist in every build and in both orders. Two kinds of a larger plan run a
+ * power of two in a way that ZCP does not have. The child of R2C and C2R runs in executors
+ * that are written for the plans of the other engines (il/real/zr2c.h). The rows of a plane may
+ * run as the two passes of a pair, over chunks of rows (il/rank2/il2d_tier.h), so there the
+ * pair stays on the list. At the other powers of two from 2048 the pairs lose everywhere, and
+ * are left out. The prime engine serves the lengths that no chain can hold: those with a prime
+ * factor above the chain radices. Where such a length is composite and the four-step can split
+ * it, with the prime on one side, the four-step and the flat chain are measured first, and the
+ * prime engine on the whole length only when neither builds (_k1_il_plan_race_ex,
+ * il/rank1/k1_commit.h).
  *
  * @param c    the cell
  * @param out  receives the engines, in the sequence in which they are to be listed
@@ -770,11 +782,17 @@ static inline int vfft_policy_pool(const vfft_cell_t *c, vfft_fam_t *out, int ma
         }
         return n;                                //! an empty list: the cell is refused
     }
-    //! A power of two from 2048: ZCP; ZTURN-T to its limit, the four-step above, both at the limit.
+    //! A power of two that ZCP has: ZCP alone; beside it the pair, for the rows of a plane.
+    if (vfft_zcp_band(N) && c->use != VFFT_FOR_REAL)
+    {
+        VFFT__POOL_PUSH(VFFT_FAM_ZCP);
+        if (c->use == VFFT_FOR_ROWS)
+            VFFT__POOL_PUSH(VFFT_FAM_PAIR);
+        return n;
+    }
+    //! Another power of two from 2048: ZTURN-T to its limit, the four-step above, both at the limit.
     if (pow2 && N >= 2048)
     {
-        if (vfft_zcp_band(N))
-            VFFT__POOL_PUSH(VFFT_FAM_ZCP);
         if (N <= VFFT_ZTT_MAX_N)
             VFFT__POOL_PUSH(VFFT_FAM_ZTT);
         if (vfft_k1fs_band(N))
@@ -800,8 +818,6 @@ static inline int vfft_policy_pool(const vfft_cell_t *c, vfft_fam_t *out, int ma
     VFFT__POOL_PUSH(VFFT_FAM_CHAIN3);
     if (!pow2 && !vfft_policy_ztt_odd_band_nat(N))
         VFFT__POOL_PUSH(VFFT_FAM_FLAT);  //! not a power of two, and not served by ZTURN-T
-    if (vfft_zcp_band(N))
-        VFFT__POOL_PUSH(VFFT_FAM_ZCP);
     if (vfft_policy_ztt_band(N))
         VFFT__POOL_PUSH(VFFT_FAM_ZTT);
     if (vfft_policy_prime_cell(N))

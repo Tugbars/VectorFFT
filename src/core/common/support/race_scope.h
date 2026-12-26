@@ -561,6 +561,24 @@ static inline int _vfft_scope_nosave(void)
 {
     return _vfs.depth > 0 && _vfs.flags != 0;
 }
+/*! Tells, before anything is measured, whether the winners of this thread could be saved. Inside a
+ *  scope it is the answer of that scope. Outside one it is whether the thread may be pinned to a
+ *  performance core. Whether another process holds the measurement lock is known only once the
+ *  scope is entered. */
+static inline int _vfft_scope_may_save(void)
+{
+    int k, c;
+    if (_vfs.depth > 0)
+        return !_vfs.flags;
+    if (_vfs_cfg.pin == 1)
+        return 0; //! the pin is turned off
+    if (_vfs_cfg.pin == 2)
+        return _vfs_allowed(_vfs_cfg.pin_core) && _vfs_is_pcore(_vfs_cfg.pin_core);
+    for (k = 0; (c = vfft_topo_pcore_cpu(k)) >= 0; k++)
+        if (_vfs_allowed(c) || _vfs_allowed(vfft_topo_sibling(c)))
+            return 1;
+    return 0;
+}
 
 /* Every reading of the clock in the library passes the scope: vfft_now_ns is redefined to
  * touch it first. A test that watches those readings defines VFFT_CLOCK_PROBE as an

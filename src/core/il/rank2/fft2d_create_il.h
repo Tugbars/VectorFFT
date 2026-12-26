@@ -444,7 +444,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     int il2d_tpcw_n = 0;
     void *il2d_rd0 = NULL;                 //! the engine of a Rader stage (rd0 of the descriptor)
     int il2d_axis_raced = 0;               //! 1: the race of the whole execute ran in this create
-    //! 1: the child plan is new to this plan, and the final of the child runs (_il2d_child_final).
+    /* The candidate of the shortlist that a child plan was created from. Above 0 the child is new
+     * to this plan, and its final runs (_il2d_child_final). */
     int il2d_row_due = 0, il2d_turn_due = 0, il2d_csk_due = 0;
     vfft_real *il2d_tpcscr = NULL;
     //! The column pass of a real plan: held here (il2d_rcol_own) until the plan takes it.
@@ -528,6 +529,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             rc.wisdom = (vfft_wisdom *)il2d_rowS;
             rc.wisdom_write = 0;
             rc.recalibrate = cfg->recalibrate;
+            rc.use = VFFT_FOR_ROWS; //! it may run as the two passes of a pair (ro=3, below)
             il2d_row = il2d_rowS ? _il2d_child_create(W, cfg, &rc, &il2d_rowS, &il2d_row_due) : NULL;
             if (il2d_row && !il2d_blu && !il2d_tbl_done &&
                 _il2d_build_tables(N1, il2d_nst, il2d_R,

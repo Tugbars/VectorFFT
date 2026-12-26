@@ -359,6 +359,7 @@ static void _bundle_paths(struct vfft_wisdom_s *W, const char *dir)
 {
     const char *d = (dir && dir[0]) ? dir : ".";
     W->dir_too_long = 0;
+    W->other_cpu = 0;
     /* A path too long for the bundle is never cut short: the store then opens in memory,
      * read-only, and reports it. */
     if (strlen(d) >= sizeof W->dir)
@@ -520,11 +521,14 @@ static void _bundle_load(struct vfft_wisdom_s *W)
                 else if (vw2_meta_same_cpu(W->vw2.meta, id))
                     vw2_set_meta(&W->vw2, id);
                 else
+                {
+                    W->other_cpu = 1;
                     fprintf(stderr,
                             "[wisdom2] the store '%s' was raced on another CPU (%s); this one is "
                             "(%s). Its rows are served as that machine's measurements: recalibrate, "
                             "or name a store of this CPU's own.\n",
                             W->vw2.dir, W->vw2.meta, id);
+                }
             }
         }
     }
@@ -566,6 +570,7 @@ static inline uint8_t _vw2_lay_of(const vfft_cfg_t *cfg)
 
 
 static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg);
+static int _vw2_may_save(const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg);
 
 #include "il/rank2/il2d_cols.h" // the 2D column pass: its kernels, its chains and its tables
 
@@ -649,10 +654,30 @@ static void _vw2_persist(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg)
             rc = vw2_save_banked(&W->vw2);
         }
         if (rc != VW2_OK)
+        {
+            W->vw2.cant_write = 1;
             _vfft_warn("wisdom2: verdict NOT saved (save rc=%d after %d tries) -- "
                        "the row is lost when this process exits; is the store file open elsewhere?",
                        rc, tries);
+        }
     }
+}
+/*!
+ * @brief Tells whether this create may save what it measures to the files of its store.
+ *
+ * It may when the store belongs to files that can be written, when the request carries the
+ * permission to save (see _vw2_persist), when no replay runs, and when the thread can measure
+ * under the conditions that a saved winner needs (common/support/race_scope.h). The private
+ * store of a child plan belongs to no files: it names no build (vw2.isa is 0).
+ *
+ * @param W    the bundle
+ * @param cfg  the request
+ * @return 1 when a winner of this create would be saved
+ */
+static int _vw2_may_save(const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg)
+{
+    return W->vw2.isa != 0 && W->vw2.writable && !W->vw2.cant_write && cfg->wisdom_write && !vfft_replaying() &&
+           _vfft_scope_may_save();
 }
 
 #include "il/planning/dp_planner_il.h" // the planner: builds and times the candidate plans of a 1D complex transform

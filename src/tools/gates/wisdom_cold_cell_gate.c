@@ -1,12 +1,13 @@
 /* wisdom_cold_cell_gate.c — WISDOM OR RACE, end to end, across two processes.
  *
  * The library ships a partially filled store. The contract (owner,
- * 2026-09-15): a request at any (N, layout, order, placement) whose cell is
- * not banked RACES at create, BANKS the verdict to the wisdom file, and
- * serves the banked plan; a later process REPLAYS the row without a race
- * and produces the same bits. This gate proves it at one cold N through the
- * public API only (vfft_wisdom_load / vfft_create / vfft_execute), for the
- * four interleaved K=1 cells: {natural, scrambled} x {out of place, in place}.
+ * 2026-09-15): a measuring create (VFFT_FLAG_PATIENT) at any (N, layout,
+ * order, placement) whose cell is not banked RACES, BANKS the verdict to the
+ * wisdom file, and serves the banked plan; a later process REPLAYS the row
+ * without a race and produces the same bits. This gate proves it at one cold
+ * N through the public API only (vfft_wisdom_load / vfft_create /
+ * vfft_execute), for the four interleaved K=1 cells: {natural, scrambled} x
+ * {out of place, in place}.
  *
  *   phase 1 (a fresh process on a scratch store without the cell):
  *     - create must RACE (the create-race counter moves), the store file
@@ -154,6 +155,7 @@ int main(int argc, char **argv)
             cfg.rank = 1; cfg.n[0] = N; cfg.howmany = 1;
             cfg.order = scr ? VFFT_ORDER_SCRAMBLED : VFFT_ORDER_NATURAL; cfg.layout = VFFT_LAYOUT_INTERLEAVED;
             cfg.nthreads = 1; cfg.wisdom_dir = W;
+            cfg.flags |= VFFT_FLAG_PATIENT;        /* plan by measuring */
             (void)tap_raced(N);
             p = vfft_create(&cfg);
             raced = tap_raced(N);

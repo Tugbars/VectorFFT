@@ -5072,8 +5072,9 @@ static void _il2d_clone_set_drop(struct vfft_plan_s ***arr, int *n);
  * candidates of the race are recorded at the length and the placement, and every other
  * plane starts from them. */
 
-//! Defined in il/rank1/k1_commit.h.
-static int _k1_il_shortlist_stores(int N, int inplace, struct vfft_wisdom_s **out, int max);
+//! Both are defined in il/rank1/k1_commit.h.
+static int _k1_il_shortlist_stores(int N, int inplace, int use, struct vfft_wisdom_s **out, int max);
+static int _k1_rows_renewed(const struct vfft_wisdom_s *W);
 //! Tells whether the store keeps shortlists: it names the build, and has its 2D rows on.
 static int _il2d_shortlist_on(const struct vfft_wisdom_s *W)
 {
@@ -5110,36 +5111,51 @@ static int _il2d_shortlist_t(const vfft_cfg_t *cc)
     return cc->transform == VFFT_R2C ? VW2_T_R2C : cc->transform == VFFT_C2R ? VW2_T_C2R
                                                                              : VW2_T_C2C;
 }
-/*! Puts the first pair of a shortlist of row plans in front, where ZCP won the race of 1D
- *  transforms. Rows of 256 points can run as the two passes of a pair over chunks of rows (ro=3),
- *  and the race of the plane has that form only when the row plan is a pair with kernels for such
- *  chunks (radix 4, 8 or 16: _il2d_rowloop_twin). ZCP stays on the list: where the plane keeps one
- *  call of the row plan for each row, it is timed there (_il2d_child_final). Rows that the row
- *  kernel serves without a race (vfft_policy_il2d_row_fixed) keep their order. Returns 1 when the
- *  order changed. */
-static int _il2d_shortlist_pair_first(struct vfft_wisdom_s **cand, int n, int N)
+/*! Tells whether rows of N points may run as the two passes of a pair, over chunks of rows (ro=3),
+ *  where ZCP serves the length. The kernels of such a pair have radix 4, 8 or 16
+ *  (_il2d_rowloop_twin), so N is at most 256. Rows that the row kernel serves without a race
+ *  (vfft_policy_il2d_row_fixed) have no other way. */
+static int _il2d_rows_take_pair(int N)
 {
-    int k;
-    if (vfft_policy_il2d_row_fixed(N, vfft_il_row_fn(N, 0) != NULL, vfft_il_row_split(N)))
-        return 0;
-    for (k = 0; k < n; k++)
-    {
-        const vw2_rec_t *r = vw2__oop_k1_scan_pl(&cand[k]->vw2, N, VW2_LAY_IL, 0, VW2_PL_IP, 1);
-        const char *route = r ? vw2_rec_get(r, "il_route") : NULL, *split = r ? vw2_rec_get(r, "il_pair") : NULL;
-        int R1 = 0, R2 = 0;
-        if (!route || (k == 0 && strcmp(route, vw2_oop_il_name[VFFT_K1_IL_ZCP])))
+    return vfft_zcp_band(N) && N <= 16 * 16 &&
+           !vfft_policy_il2d_row_fixed(N, vfft_il_row_fn(N, 0) != NULL, vfft_il_row_split(N));
+}
+/*! Reads candidate c of a shortlist of complex plans. Returns its engine, as il_route= names it
+ *  (VFFT_K1_IL_...), or -1 when there is no such candidate; e receives its row. */
+static int _il2d_shortlist_route(const vw2_store_t *st, int N, int ip, int T, int c, vfft_oop_il_entry_t *e)
+{
+    struct vfft_wisdom_s *S = vfft_shortlist_get(st, VW2_T_C2C, N, ip, T, c);
+    const int route = S && vw2_oop_lookup_k1_il_cell(&S->vw2, N, 0, ip, T, e) ? e->k1_il_route : -1;
+    vfft_child_store_free(S);
+    return route;
+}
+/*! Returns the candidate of the shortlist from which the row plan of a plane starts. It is 1, the
+ *  winner of the race; or, where the rows may run as the two passes of a pair, the first pair
+ *  whose kernels loop over rows: the race of the whole execute has those two passes (ro=3) only
+ *  when the row plan is such a pair. ZCP is on the list too. Where the plane keeps one call of
+ *  the row plan for each row, it is timed there (_il2d_child_final). */
+static int _il2d_shortlist_row_start(const vw2_store_t *st, int N)
+{
+    vfft_oop_il_entry_t e;
+    const int nc = _il2d_rows_take_pair(N) ? vfft_shortlist_count(st, VW2_T_C2C, N, 1, 1) : 0;
+    int c;
+    for (c = 1; c <= nc; c++)
+        if (_il2d_shortlist_route(st, N, 1, 1, c, &e) == VFFT_K1_IL_2P_PURE && e.il_R1 <= 16 && e.il_R2 <= 16)
+            return c;
+    return 1;
+}
+/*! Tells whether a shortlist names only engines that ZCP has replaced at its length, in a store
+ *  whose old rows are measured again (_k1_rows_renewed, il/rank1/k1_commit.h). */
+static int _il2d_shortlist_superseded(const struct vfft_wisdom_s *SW, int N, int ip, int T)
+{
+    vfft_oop_il_entry_t e;
+    int c, nc = 0;
+    if (vfft_zcp_band(N) && _k1_rows_renewed(SW))
+        nc = vfft_shortlist_count(&SW->vw2, VW2_T_C2C, N, ip, T);
+    for (c = 1; c <= nc; c++)
+        if (_il2d_shortlist_route(&SW->vw2, N, ip, T, c, &e) == VFFT_K1_IL_ZCP)
             return 0;
-        if (!strcmp(route, vw2_oop_il_name[VFFT_K1_IL_2P_PURE]) && split && sscanf(split, "%d.%d", &R1, &R2) == 2 &&
-            R1 <= 16 && R2 <= 16)
-        {
-            struct vfft_wisdom_s *pair = cand[k];
-            for (; k > 0; k--)
-                cand[k] = cand[k - 1];
-            cand[0] = pair;
-            return 1;
-        }
-    }
-    return 0;
+    return nc > 0;
 }
 /*!
  * @brief Creates the child plan of one pass: from the row of its parent, from the shortlist,
@@ -5147,47 +5163,67 @@ static int _il2d_shortlist_pair_first(struct vfft_wisdom_s **cand, int n, int N)
  *
  * The private store *S comes filled from the row of the parent (vfft_child_store_for). Where
  * it is empty, and the store of the shortlists holds a shortlist at the length and the
- * placement, the child is created from the first candidate of the shortlist, and nothing is
- * raced. Where there is no shortlist, the child races as a 1D transform, and the first
- * candidates of that race are recorded as the shortlist: the one race that every plane with
- * that length shares. Without a store that keeps shortlists, the child races as it would
- * alone.
+ * placement, the child is created from a candidate of the shortlist, and nothing is raced.
+ * Where there is no shortlist, the child races as a 1D transform, and the first candidates of
+ * that race are recorded as the shortlist: the one race that every plane with that length
+ * shares. Without a store that keeps shortlists, the child races as it would alone.
  *
  * @param W    the wisdom bundle of the parent
  * @param cfg  the request of the parent
- * @param cc   the request of the child; its store is set here
+ * @param cc   the request of the child; its store is set here. Its use is VFFT_FOR_ROWS for the
+ *             row plan of a plane that can run it as the two passes of a pair: that plan starts
+ *             from such a pair (_il2d_shortlist_row_start), every other child from candidate 1
  * @param S    the private store of the child; replaced by that of the candidate when the
  *             shortlist gives one
- * @param due  receives 1 when what the child holds is new to this plan (from the shortlist,
- *             or raced here): the plane then times the candidates of the shortlist in the
- *             plane (_il2d_child_final). May be NULL
+ * @param due  receives the number of the candidate that the child was created from, when what
+ *             it holds is new to this plan (from the shortlist, or raced here): the plane then
+ *             times the other candidates in the plane (_il2d_child_final). 0 when it is not
+ *             new. May be NULL
  * @return the plan; NULL when it could not be created
  */
 static struct vfft_plan_s *_il2d_child_create(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, vfft_cfg_t *cc,
                                               struct vfft_wisdom_s **S, int *due)
 {
     const int N = cc->n[0], ip = (cc->placement == VFFT_INPLACE), t = _il2d_shortlist_t(cc);
-    const int Tc = cc->nthreads > 1 ? cc->nthreads : 1; //! the child's own thread count
+    const int Tc = cc->nthreads > 1 ? cc->nthreads : 1;     //! the child's own thread count
+    const int one = t == VW2_T_C2C && cc->howmany <= 1;     //! 1: the child is one complex transform
+    const int rows = one && ip && cc->use == VFFT_FOR_ROWS; //! 1: it may run as the two passes of a pair
     const vfft_cfg_t *scfg = NULL;
     struct vfft_wisdom_s *SW = _il2d_shortlist_store(W, cfg, &scfg);
     struct vfft_plan_s *p;
-    int listed = 0;
+    int start = 0, old;
     if (due)
         *due = 0;
     if (!*S)
         return NULL;
-    if (SW && (*S)->vw2.nrec == 0 && !cfg->recalibrate)
+    /* All planes with this length share one race and one list, whichever of their plans asks first.
+     * So the race lists the pairs for every one of them where the rows of a plane need them. */
+    cc->use = SW && one && ip && Tc == 1 && _il2d_rows_take_pair(N) ? VFFT_FOR_ROWS : VFFT_FOR_ITSELF;
+    /* An old list (_il2d_shortlist_superseded) is raced again where this plan measures its row plans
+     * in any case (due), and where the new list can be saved. Elsewhere it is used as it stands:
+     * a plan of rank 3 with a complete row measures nothing, and would race the length in every
+     * process. */
+    old = SW && one && !cfg->recalibrate && (due || (scfg && _vw2_may_save(SW, scfg))) &&
+          _il2d_shortlist_superseded(SW, N, ip, Tc);
+    for (;; old = 0)
     {
-        struct vfft_wisdom_s *c1 = vfft_shortlist_get(&SW->vw2, t, N, ip, Tc, 1);
-        if (c1)
+        if (SW && (*S)->vw2.nrec == 0 && !cfg->recalibrate && !old)
         {
-            vfft_child_store_free(*S);
-            *S = c1;
-            listed = 1;
+            const int c = rows ? _il2d_shortlist_row_start(&SW->vw2, N) : 1;
+            struct vfft_wisdom_s *Sc = vfft_shortlist_get(&SW->vw2, t, N, ip, Tc, c);
+            if (Sc)
+            {
+                vfft_child_store_free(*S);
+                *S = Sc;
+                start = c;
+            }
         }
+        cc->wisdom = (vfft_wisdom *)*S;
+        p = (struct vfft_plan_s *)_vfft_create_cfg(cc);
+        if (p || !old)
+            break;
+        //! The race did not run, for want of memory: the old list serves.
     }
-    cc->wisdom = (vfft_wisdom *)*S;
-    p = (struct vfft_plan_s *)_vfft_create_cfg(cc);
     if (!p || !SW)
         return p;
     /* The 1D plan raced here: there was no shortlist yet, or its first candidate did not build
@@ -5196,42 +5232,44 @@ static struct vfft_plan_s *_il2d_child_create(struct vfft_wisdom_s *W, const vff
      * after them, for a complex plan, the next candidates of the planner. */
     if (vfft_child_store_raced_q1(*S))
     {
-        struct vfft_wisdom_s *cand[VFFT_SHORTLIST_MAX];
-        int n = 0, k, pair = 0;
+        struct vfft_wisdom_s *cand[VFFT_SHORTLIST_MAX], *Sc;
+        int n = 0, k, put = 0;
+        start = 1;
         cand[0] = vfft_child_store_q1(*S);
         if (cand[0])
         {
             n = 1;
-            if (t == VW2_T_C2C && cc->howmany <= 1)
-            {
-                n += _k1_il_shortlist_stores(N, ip, cand + 1, VFFT_SHORTLIST_MAX - 1);
-                pair = ip && Tc == 1 && _il2d_shortlist_pair_first(cand, n, N);
-            }
-            if (vfft_shortlist_put(&SW->vw2, t, N, ip, Tc, cand, n) && scfg)
+            if (one)
+                n += _k1_il_shortlist_stores(N, ip, cc->use, cand + 1, VFFT_SHORTLIST_MAX - 1);
+            put = vfft_shortlist_put(&SW->vw2, t, N, ip, Tc, cand, n);
+            if (put && scfg)
                 _vw2_persist(SW, scfg);
             for (k = 0; k < n; k++)
-                if (k || !pair)
-                    vfft_child_store_free(cand[k]);
-            if (pair)
-            {
-                //! The child of this plane starts from the new first candidate too.
-                vfft_destroy(p);
-                vfft_child_store_free(*S);
-                *S = cand[0];
-                cc->wisdom = (vfft_wisdom *)*S;
-                cc->recalibrate = 0; //! its row was measured a moment ago, and must not be measured again
-                p = (struct vfft_plan_s *)_vfft_create_cfg(cc);
-            }
+                vfft_child_store_free(cand[k]);
+        }
+        //! The row plan starts from the pair here too: it is created again, from the list.
+        if (put && rows && (k = _il2d_shortlist_row_start(&SW->vw2, N)) > 1 &&
+            (Sc = vfft_shortlist_get(&SW->vw2, t, N, ip, Tc, k)) != NULL)
+        {
+            vfft_destroy(p);
+            vfft_child_store_free(*S);
+            *S = Sc;
+            cc->wisdom = (vfft_wisdom *)*S;
+            cc->recalibrate = 0; //! its row was measured a moment ago, and must not be measured again
+            p = (struct vfft_plan_s *)_vfft_create_cfg(cc);
+            start = k;
+            //! New to this plan: they replace the row plan that the row of the plan may hold already.
+            for (k = 0; k < (*S)->vw2.nrec; k++)
+                (*S)->vw2.rec[k].own = 1;
         }
         if (getenv("VFFT_IL2D_LOG"))
             fprintf(stderr, "[il2d] shortlist %s N=%d (%s): raced here, %d candidate(s) banked\n",
                     t == VW2_T_R2C ? "r2c" : t == VW2_T_C2R ? "c2r"
                                                             : "c2c",
                     N, ip ? "in place" : "out of place", n);
-        listed = 1;
     }
     if (due)
-        *due = listed;
+        *due = start;
     return p;
 }
 
@@ -7788,9 +7826,9 @@ static void _il2d_rfw_race_1t(struct vfft_plan_s *h, struct vfft_wisdom_s *W, co
 
 /* The final of a child plan, in the plane (il/wisdom/wisdom2_child.h). The 1D plan that the
  * form of the plan runs (the row plan; the row plan of the skewed form, with a call for each
- * row; the turn plan) was created from the first candidate of the shortlist: the winner of
- * the 1D race at its length, or for rows of 256 points the first pair, where ZCP won
- * (_il2d_shortlist_pair_first). The other candidates of that shortlist now take its place in
+ * row; the turn plan) was created from one candidate of the shortlist: the winner of the 1D
+ * race at its length, or a pair, for rows that may run as its two passes
+ * (_il2d_shortlist_row_start). The other candidates of that shortlist now take its place in
  * turn, each on a store of its own and with clones of its own for the workers, and all are
  * timed on the whole forward transform of the plan as it stands, with its chain, its walk
  * and its threaded form, at its thread count: the minimum of 7 alternated samples of about
@@ -7828,9 +7866,10 @@ static void _il2d_arm_child(void *v)
  * @param cfg       the request
  * @param N1        the rows
  * @param N2        the columns
- * @param due_row   1: the row plan is new to this plan (_il2d_child_create)
- * @param due_turn  1: the turn plan is new to it
- * @param due_csk   1: the out-of-place row plan is new to it
+ * @param due_row   the candidate that the row plan was created from; 0: the row plan is not new
+ *                  to this plan (_il2d_child_create)
+ * @param due_turn  the same for the turn plan
+ * @param due_csk   the same for the out-of-place row plan
  */
 static void _il2d_child_final(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N1, int N2,
                               int due_row, int due_turn, int due_csk)
@@ -7898,14 +7937,16 @@ static void _il2d_child_final(struct vfft_plan_s *h, struct vfft_wisdom_s *W, co
     ca[0].w = *wslot;
     ca[0].wn = *wn;
     ca[0].S = *Sslot;
-    snprintf(ca[0].name, sizeof ca[0].name, "1:%s", _vfft_plan_route((vfft_plan)*slot));
+    snprintf(ca[0].name, sizeof ca[0].name, "%d:%s", due, _vfft_plan_route((vfft_plan)*slot));
     na = 1;
     /* Candidate k is created from its rows on the shortlist. A create that has to race is not
      * that candidate, and is left out. */
-    for (k = 2; k <= nc && na < VFFT_SHORTLIST_MAX; k++)
+    for (k = 1; k <= nc && na < VFFT_SHORTLIST_MAX; k++)
     {
         _il2d_child_arm_t *a = &ca[na];
         vfft_cfg_t cc;
+        if (k == due)
+            continue; //! the plan that the slot holds
         a->S = vfft_shortlist_get(&SW->vw2, VW2_T_C2C, N, ip, 1, k);
         if (!a->S)
             continue;

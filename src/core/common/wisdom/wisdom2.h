@@ -385,6 +385,10 @@ static const char *vw2_shard_name_legacy[VW2_NSHARDS] = {
  * @verbatim
  *   writable    Guards the disk: the saves and the quarantine file. A row is always accepted
  *               in memory.
+ *   cant_write  1 = vw2_open found that the directory cannot take the files of a save (it is
+ *               missing, or the user may not write there), or a save of this process
+ *               failed. The next save is still tried, and reports it. A create reads it
+ *               before it measures something only to save it.
  *   build       The id of this build. It is written as bld= on every row recorded here; ""
  *               writes none.
  *   isa         The build whose rows are the table (vw2_isa_t), set by vw2_open. It is
@@ -407,6 +411,7 @@ typedef struct {
     uint8_t    dirty[VW2_NSHARDS];    //!< 1 = the shard has changes to save
     uint8_t    present[VW2_NSHARDS];  //!< 1 = the file existed at the load
     uint8_t    writable;              //!< 1 = the disk may be written
+    uint8_t    cant_write;            //!< 1 = a save is not expected to work
     char       build[64];             //!< the id of this build, for bld=
     uint8_t    isa;                   //!< the build whose rows are the table
     uint8_t    stamp_isa;             //!< the isa= of a stamp from before 1.4
@@ -1636,6 +1641,7 @@ static inline int vw2_open(vw2_store_t *s, const char *dir, int writable)
         {
             vw2_lock_t lk = vw2__lock_ex(s->dir, 0, &cant_open);
             vw2__unlock(lk);
+            s->cant_write = (uint8_t)cant_open;
         }
         fprintf(stderr, "[wisdom2] %s: %d record(s) loaded%s%s%s\n", s->dir, s->nrec,
                 !s->writable ? ", read-only" : cant_open ? "" : ", writable",
@@ -1770,6 +1776,7 @@ static inline void vw2_repoint(vw2_store_t *s, const char *dir)
     if (!dir || !dir[0] || strlen(dir) >= sizeof s->dir) return;
     snprintf(s->dir, sizeof s->dir, "%s", dir);
     s->writable = 1;
+    s->cant_write = 0; //! not known of the new directory
     for (i = 0; i < VW2_NSHARDS; i++) {
         s->poisoned[i] = 0; //! a new directory: the poisoned marks belong to the old files
         s->dirty[i] = 1;

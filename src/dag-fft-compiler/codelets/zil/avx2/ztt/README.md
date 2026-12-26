@@ -6,11 +6,12 @@
 moved to [`../flat/odd_mid/`](../flat/odd_mid/), the engine that runs them.
 Run by `src/core/oop/ztt.h` under `il_route=ztt`, N = 2048 to 262144, with the
 tile `il_tw=`; the pow2 cells run as the fused drivers in
-`generator/generated/fused_codelets/`, which inline these stage kernels. The
-estimate gives the powers of two in natural order to [`../zcp/`](../zcp/); a
-stored row `il_route=ztt`, and a measurement that this engine wins, still run
-them here, like the lengths 2^a x odd, the scrambled order and the inner
-transforms of other engines.
+`generator/generated/fused_codelets/`, which inline these stage kernels. One
+complex transform of a power of two in natural order runs on
+[`../zcp/`](../zcp/) instead, whichever planner plans it. What still runs here:
+the lengths 2^a x odd, the scrambled order, the complex transform inside R2C and
+C2R, the inner transforms of Rader's and Bluestein's methods, and a plan whose
+stored row says `il_route=ztt`.
 
 **These files are NOT pure IL, and that is deliberate. Do not "fix" them.**
 

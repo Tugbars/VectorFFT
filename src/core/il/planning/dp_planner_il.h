@@ -45,7 +45,7 @@
  *   _il_dp_heat, _il_dp_screen              the heats that rank the candidates
  *   vfft_il_dp_plan                         the race for one configuration
  *   vfft_il_dp_emit_wisdom,
- *   vfft_il_dp_plan_and_bank                the winners as wisdom rows
+ *   vfft_il_dp_plan_and_bank                the winner as a wisdom row
  * @endverbatim
  * Where it sits: vfft.c includes it after the engines. il/rank1/k1_commit.h calls it for a
  * create that found no row, and il/real/zr2c_build.h for the complex child of a real plan.
@@ -234,6 +234,9 @@ static inline void _zcp_of_row(vfft_zcp_shape_t *z, const vfft_oop_il_entry_t *e
     z->group = e->il_group;
 }
 
+//! The role_key of the rows of a plane (VFFT_FOR_ROWS). The child of zr2c has 1 and 2.
+#define VFFT_IL_DP_KEY_ROWS 3
+
 struct _il_dp_built_s; //!< a built candidate; defined below
 /*!
  * @brief The planner's work area: the planes it measures on, the reference spectrum, and the
@@ -284,7 +287,10 @@ typedef struct
      *  is checked and its kernel forms are measured, and the forward forms, which never run,
      *  are not. role_key is part of the key of the remembered results, because one work area
      *  may serve several roles. A race in a role records nothing for the transform itself:
-     *  its caller records the result on its own row. */
+     *  its caller records the result on its own row.
+     *
+     *  The rows of a plane (VFFT_IL_DP_KEY_ROWS) have a key too, and no role_run: they are
+     *  timed as transforms of their own, but from a list of engines of their own. */
     int (*role_run)(void *role_ctx, const vfft_il_cand_t *c, const struct _il_dp_built_s *b,
                     vfft_real *zin, vfft_real *zout, int inplace);
     void *role_ctx;
@@ -409,6 +415,13 @@ static inline void vfft_il_dp_set_measure(vfft_il_dp_context_t *ctx)
 {
     ctx->believe_cached_cost = 1;
     ctx->beam = VFFT_IL_DP_BEAM_MEASURE;
+}
+/*! Sets the work area to transforms of their own (VFFT_FOR_ITSELF) or to the rows of a plane
+ *  (VFFT_FOR_ROWS). Each has a list of engines, so each has remembered results of its own. The
+ *  child of zr2c sets its role itself. */
+static inline void vfft_il_dp_set_use(vfft_il_dp_context_t *ctx, int use)
+{
+    ctx->role_key = use == VFFT_FOR_ROWS ? VFFT_IL_DP_KEY_ROWS : 0;
 }
 
 /*! Finds the remembered result of a configuration. The key is the length, the order, and the
@@ -1487,7 +1500,7 @@ typedef struct
     int             n;
     int             dropped;
     int             flat; //!< 1 when the flat chain takes part: its search runs once the reference of the length exists
-    int             role; //!< set by the caller: 1 when the candidates are for the complex child of R2C and C2R
+    int             use;  //!< set by the caller: what the transform is for, a VFFT_FOR_ value
 } vfft_il_cand_sink_t;
 
 //! Adds a candidate, or counts it as dropped when the list is full.
@@ -1924,6 +1937,10 @@ static void _il_dp_enumerate_pairs(int N, vfft_il_cand_sink_t *s)
          * backward side has them as its installed forms, and rows that name them still build. */
         const int pow2_cell = (N & (N - 1)) == 0;
         if (pow2_cell && (R1 == 64 || R2 == 64)) continue;
+        /* The rows of a plane take a pair for one use: its two passes over chunks of rows. Both
+         * of its kernels need a form that loops over rows, which radix 4, 8 and 16 have
+         * (_il2d_rowloop_twin, il/rank2/il2d_tier.h). */
+        if (s->use == VFFT_FOR_ROWS && (R1 > 16 || R2 > 16)) continue;
         memset(&c, 0, sizeof c);
         c.R1 = R1; c.R2 = R2;
         if (vfft_il2p_leaf_fn(R2, 0) && vfft_il2p_mid_fn(R1, 0))
@@ -2072,11 +2089,12 @@ static void _il_dp_enumerate_chain3(int N, vfft_il_cand_sink_t *s)
 
 
 /*! The cell that the planner asks the policy with: one transform of N, at one thread, in
- *  the interleaved layout, in scrambled order when scr is 1. Every caller of the planner gets
- *  the engines of this cell, whatever its request: so does the child of zr2c, which the real
- *  create plans here (_zr2c_kid_race in il/real/zr2c_build.h), and which the estimate gives
- *  the same engines (est__child_flat in il/estimate/estimate_il.h). */
-static inline void vfft_il_dp_cell(int N, int scr, vfft_cell_t *cell)
+ *  the interleaved layout, in scrambled order when scr is 1, for the use that a VFFT_FOR_
+ *  value names. Every caller of the planner gets the engines of this cell, whatever its
+ *  request: so does the child of zr2c, which the real create plans here (_zr2c_kid_race in
+ *  il/real/zr2c_build.h), and which the estimate gives the same engines (est__child_flat in
+ *  il/estimate/estimate_il.h). */
+static inline void vfft_il_dp_cell(int N, int scr, int use, vfft_cell_t *cell)
 {
     memset(cell, 0, sizeof *cell);
     cell->N = N;
@@ -2085,6 +2103,7 @@ static inline void vfft_il_dp_cell(int N, int scr, vfft_cell_t *cell)
     cell->T = 1;
     cell->layout = VW2_LAY_IL;
     cell->ord = scr ? VW2_ORD_SCR : VW2_ORD_NAT;
+    cell->use = use;
 }
 /*!
  * @brief Lists every candidate of a length in one order.
@@ -2096,7 +2115,7 @@ static inline void vfft_il_dp_cell(int N, int scr, vfft_cell_t *cell)
  *
  * @param N    the length
  * @param ord  the order, a vfft_il_order_t
- * @param s    receives the candidates
+ * @param s    receives the candidates; its use says what the transform is for
  */
 static void _il_dp_enumerate(int N, int ord, vfft_il_cand_sink_t *s)
 {
@@ -2104,7 +2123,7 @@ static void _il_dp_enumerate(int N, int ord, vfft_il_cand_sink_t *s)
     vfft_fam_t pool[VFFT_FAM_NFAM];
     vfft_cell_t cell;
     int np, i;
-    vfft_il_dp_cell(N, scr, &cell);
+    vfft_il_dp_cell(N, scr, s->use, &cell);
     np = vfft_policy_pool(&cell, pool, VFFT_FAM_NFAM);
     for (i = 0; i < np && i < VFFT_FAM_NFAM; i++)
         switch (pool[i])
@@ -2116,8 +2135,7 @@ static void _il_dp_enumerate(int N, int ord, vfft_il_cand_sink_t *s)
         //! The flat chain is searched later: _il_dp_flat_search.
         case VFFT_FAM_FLAT:    s->flat = 1;                          break;
         case VFFT_FAM_ZTT:     _il_dp_enumerate_ztt_ord(N, s, scr);  break;
-        //! The complex child of R2C and C2R runs in executors of its own (il/real/zr2c.h), which ZCP does not have.
-        case VFFT_FAM_ZCP:     if (!s->role) _il_dp_enumerate_zcp(N, s); break;
+        case VFFT_FAM_ZCP:     _il_dp_enumerate_zcp(N, s);           break;
         case VFFT_FAM_FS:      _il_dp_enumerate_fs(N, s, scr);       break;
         case VFFT_FAM_PRIME:   _il_dp_enumerate_prime(N, s);        break;
         default:                                                     break;
@@ -2405,7 +2423,9 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
     }
     else
     {
-        vfft_il_cand_sink_t sink = { cand, 0, 0, 0, ctx->role_run != NULL };
+        vfft_il_cand_sink_t sink = { cand, 0, 0, 0,
+                                     ctx->role_run ? VFFT_FOR_REAL
+                                     : ctx->role_key == VFFT_IL_DP_KEY_ROWS ? VFFT_FOR_ROWS : VFFT_FOR_ITSELF };
         _il_dp_enumerate(N, ord, &sink);
         ncand = sink.n;
         want_flat = sink.flat;
@@ -2571,6 +2591,14 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
         if (keep > VFFT_IL_DP_TOPK_MAX) keep = VFFT_IL_DP_TOPK_MAX;
         e->n_top = keep;
         for (int i = 0; i < keep; i++) e->top[i] = cand[i];
+        /* The rows of a plane may run as the two passes of a pair, which only the plane can time.
+         * So the best pair is remembered whatever its time as one transform. */
+        if (ctx->role_key == VFFT_IL_DP_KEY_ROWS)
+        {
+            int p = 0;
+            while (p < nlive && cand[p].route != VFFT_K1_IL_2P_PURE) p++;
+            if (p >= keep && p < nlive) e->top[keep - 1] = cand[p];
+        }
     }
     if (best) *best = cand[0];
     return cand[0].cost_ns;
@@ -2587,15 +2615,74 @@ static void _il_dp_bank_fs_child(vw2_store_t *st, int N, int scr, int inplace, c
         fprintf(stderr, "vfft: the four-step's child at N=%d (%dx%d, %s) NOT banked on its row -- the cell will re-race\n",
                 N, c->R1, c->R2, scr ? "scr" : "nat");
 }
+//! Tells whether two rows hold the same value in a field, or both hold none.
+static int _il_dp_same_field(const vw2_rec_t *a, const vw2_rec_t *b, const char *name)
+{
+    const char *x = vw2_rec_get(a, name), *y = vw2_rec_get(b, name);
+    return x && y ? strcmp(x, y) == 0 : x == y;
+}
+/*!
+ * @brief Writes the backward kernel forms of a pair or of a three-stage chain on the row of the
+ *        backward direction (dir=bwd).
+ *
+ * The row is written only when the forms were measured. A choice that was not measured must
+ * leave no row at all: a row of zeros would claim a measurement that never happened. il_bkv_raced
+ * says that the pass ran, and a result of 0, the installed forms, is then written as an explicit
+ * 0, so that a measured row can be told from a missing one.
+ *
+ * A length and a placement have one such row for both orders, and a plan uses it only when the
+ * row names the plan's own radices. So a winner of scrambled order leaves a row with other radices
+ * alone: that one serves the plan of natural order.
+ *
+ * @param st       the store
+ * @param N        the length
+ * @param inplace  1 for the row of the in-place placement
+ * @param scr      1 for a winner of scrambled order
+ * @param c        the winner
+ * @return the number of rows written
+ */
+static int _il_dp_bank_bwd(vw2_store_t *st, int N, int inplace, int scr, const vfft_il_cand_t *c)
+{
+    vw2_rec_t br;
+    const vw2_rec_t *old;
+    const char *why = NULL;
+    if (!c->il_bkv_raced || (c->route != VFFT_K1_IL_2P_PURE && c->route != VFFT_K1_IL_CHAIN3))
+        return 0;
+    if (vw2_oop_rec_k1_bwd(&br, N, c->route, c->R1, c->R2, c->il_bkv, c->il_bkv_ns, "race", &why) != VW2_OK)
+    {
+        fprintf(stderr, "  [il-dp] N=%d bwd bank REFUSED: %s\n", N, why ? why : "?");
+        return 0;
+    }
+    if (inplace) br.key.pl = VW2_PL_IP; //! the in-place placement has its own backward row
+    /* The chain that the backward forms were measured with: a replay uses them only on that same
+     * chain. */
+    if (c->route == VFFT_K1_IL_CHAIN3)
+    {
+        char cb[48];
+        snprintf(cb, sizeof cb, "%d.%d.%d", c->R2, c->c3_A, c->c3_B);
+        (void)vw2_rec_set(&br, 1, "il_chain", cb);
+    }
+    old = scr ? vw2__oop_find_k1_bwd_pl(st, N, br.key.pl) : NULL;
+    if (old && !(_il_dp_same_field(old, &br, "il_route") && _il_dp_same_field(old, &br, "il_pair") &&
+                 _il_dp_same_field(old, &br, "il_chain")))
+    {
+        vw2_rec_free(&br);
+        return 0;
+    }
+    if (vw2_bank(st, &br) == VW2_OK)
+        return 1;
+    vw2_rec_free(&br);
+    return 0;
+}
 /*!
  * @brief Writes the winners of a length as rows of the wisdom store.
  *
  * The winner of natural order goes on the row of natural order: the engine, its
  * factorization, its tile width, its kernel forms and its time, and for a four-step in the
- * super-band form its column chain. When the backward kernel forms were measured, they go on
- * a row of their own, keyed by the backward direction. The winner of scrambled order goes on
- * the row of scrambled order; the two orders never share a row. Only rows of the interleaved
- * layout are written here.
+ * super-band form its column chain. The winner of scrambled order goes on the row of scrambled
+ * order; the two orders never share a row. When the backward kernel forms were measured, they go
+ * on a row of their own, keyed by the backward direction (_il_dp_bank_bwd). Only rows of the
+ * interleaved layout are written here.
  *
  * @param st       the store; the caller opens it and saves it
  * @param N        the length
@@ -2667,36 +2754,8 @@ static int vfft_il_dp_emit_wisdom(vw2_store_t *st, int N, int inplace,
             if (nat->route == VFFT_K1_IL_FS)
                 _il_dp_bank_fs_child(st, N, 0, inplace, nat);
         }
-        /* The row of the backward direction, with the backward kernel forms. It is written only
-         * when they were measured. A choice that was not measured must leave no row at all: a
-         * row of zeros would claim a measurement that never happened. il_bkv_raced says that
-         * the pass ran, and a result of 0, the installed forms, is then written as an explicit
-         * 0, so that a measured row can be told from a missing one. */
-        if (il_ok && nat->il_bkv_raced &&
-            (nat->route == VFFT_K1_IL_2P_PURE || nat->route == VFFT_K1_IL_CHAIN3))
-        {
-            vw2_rec_t br;
-            const char *why = NULL;
-            if (vw2_oop_rec_k1_bwd(&br, N, nat->route, nat->R1, nat->R2,
-                                   nat->il_bkv, nat->il_bkv_ns, "race",
-                                   &why) == VW2_OK)
-            {
-                if (inplace) br.key.pl = VW2_PL_IP; //! the in-place placement has its own backward row
-                /* The chain that the backward forms were measured with: a replay uses them
-                 * only on that same chain. */
-                if (nat->route == VFFT_K1_IL_CHAIN3)
-                {
-                    char cb[48];
-                    snprintf(cb, sizeof cb, "%d.%d.%d", nat->R2, nat->c3_A, nat->c3_B);
-                    (void)vw2_rec_set(&br, 1, "il_chain", cb);
-                }
-                if (vw2_bank(st, &br) == VW2_OK) lines++;
-                else                             vw2_rec_free(&br);
-            }
-            else
-                fprintf(stderr, "  [il-dp] N=%d bwd bank REFUSED: %s\n",
-                        N, why ? why : "?");
-        }
+        if (il_ok)
+            lines += _il_dp_bank_bwd(st, N, inplace, 0, nat);
     }
     /* The row of scrambled order: the whole description of its winner, never merged with the
      * row of natural order. */
@@ -2742,29 +2801,24 @@ static int vfft_il_dp_emit_wisdom(vw2_store_t *st, int N, int inplace,
             lines++;
             if (scr->route == VFFT_K1_IL_FS)
                 _il_dp_bank_fs_child(st, N, 1, inplace, scr);
+            lines += _il_dp_bank_bwd(st, N, inplace, 1, scr);
         }
     }
     return lines;
 }
 
-/*! Plans both orders of a length in one placement and writes what was found as rows: the whole
- *  of measuring and recording one length. Returns the number of rows written. */
+/*! Plans a length in the order and the placement of the request and writes the winner as its
+ *  row: the whole of measuring and recording one length. The other order has a row of its own,
+ *  which the first request for it measures. scr: 1 for scrambled order. Returns the number of
+ *  rows written; the backward kernel forms of a pair or of a three-stage chain are one more. */
 static int vfft_il_dp_plan_and_bank(vfft_il_dp_context_t *ctx, vw2_store_t *st, int N,
-                                    int inplace, int verbose)
+                                    int inplace, int scr, int verbose)
 {
-    vfft_il_cand_t nat, scr;
-    ctx->inplace = inplace ? 1 : 0; //! the placement, for both orders
-    double nns = vfft_il_dp_plan(ctx, N, VFFT_IL_ORD_NATURAL,   &nat, verbose);
-#ifdef VFFT_FLOAT
-    //! The float library serves natural order only: scrambled order is not planned.
-    double sns = 1e18;
-    memset(&scr, 0, sizeof scr);
-#else
-    double sns = vfft_il_dp_plan(ctx, N, VFFT_IL_ORD_SCRAMBLED, &scr, verbose);
-#endif
-    if (nns >= 1e17) nat.cost_ns = 1e18;
-    if (sns >= 1e17) scr.cost_ns = 1e18;
-    return vfft_il_dp_emit_wisdom(st, N, inplace, &nat, &scr);
+    vfft_il_cand_t best;
+    ctx->inplace = inplace ? 1 : 0;
+    if (vfft_il_dp_plan(ctx, N, scr ? VFFT_IL_ORD_SCRAMBLED : VFFT_IL_ORD_NATURAL, &best, verbose) >= 1e17)
+        return 0;
+    return vfft_il_dp_emit_wisdom(st, N, inplace, scr ? NULL : &best, scr ? &best : NULL);
 }
 
 /*! Gives the remembered candidates of a configuration, the fastest first, planning it first if

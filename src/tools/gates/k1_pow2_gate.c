@@ -90,6 +90,7 @@ static vfft_plan mk_t(const char *W, int N, int ip, int order, int T)
     cfg.rank = 1; cfg.n[0] = N; cfg.howmany = 1;
     cfg.order = order; cfg.layout = VFFT_LAYOUT_INTERLEAVED;
     cfg.nthreads = T; cfg.wisdom_dir = W;
+    cfg.flags |= VFFT_FLAG_PATIENT;        /* plan by measuring */
     return vfft_create(&cfg);
 }
 static vfft_plan mk(const char *W, int N, int ip, int order) { return mk_t(W, N, ip, order, 1); }

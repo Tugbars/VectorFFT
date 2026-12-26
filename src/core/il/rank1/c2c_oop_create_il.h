@@ -7,7 +7,7 @@
  * Why a create is a replay. Which engine serves a length, with which factorization and which
  * kernel forms, is never decided by a rule in this file. It is read from the row that the
  * wisdom store holds for this length, order, placement and thread count. When the store has
- * no row, the planner measures the candidates and records the winner (_k1_il_plan_race,
+ * no row, the planner measures the candidates and records the winner (_k1_request_row,
  * il/rank1/k1_commit.h), and this create then reads the row that it just got. A plan that was
  * measured and a plan that is served from the store therefore come out of the same code, and
  * are the same plan.
@@ -72,8 +72,8 @@ static vfft_plan _c2c_oop_finish_il(struct vfft_plan_s *h, int zt_mt,
  * @param W      the wisdom store
  * @param N      the length
  * @param stale  out: 1 when the stored row did not build as written, and the caller must
- *               measure the configuration again; -1 when a measurement ran out of memory
- *               (NULL is returned, and the caller refuses the create); else 0
+ *               measure the configuration again; -1 when a measurement ran out of memory or a
+ *               replay found no row (NULL is returned, and the caller refuses the create); else 0
  * @return the plan, or NULL
  */
 static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
@@ -83,86 +83,33 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     int ilr = VFFT_K1_IL_2P;
     int iR1 = 0, iR2 = 0;
     int forms_bad = 0, c3_from_row = 0;
+    vfft_oop_il_entry_t kib;
+    const vfft_oop_il_entry_t *ki = NULL; //! the row of the request, or NULL
+    //! A request that names no order reads the row of natural order.
+    const int scr_req = (vfft_policy_ord_k1(cfg, N, /*inplace=*/0) == VW2_ORD_SCR && !W->vw2_off_oop);
     *stale = 0;
-    /* The rows of this configuration: kin for natural order, ki for the order that the request
-     * names. (With vw2_off_oop set they come from the older table.) */
-    vfft_oop_il_entry_t kib, kinb;
-    const vfft_oop_wisdom_entry_t *kle =
-        W->vw2_off_oop ? vfft_oop_wisdom_lookup_k1(&W->oop, N) : NULL;
-    if (kle)
-        vfft_oop_il_from_legacy(&kinb, kle);
-    const vfft_oop_il_entry_t *kin =
-        W->vw2_off_oop ? (kle ? &kinb : NULL)
-                       : (vw2_oop_lookup_k1_il_cell(&W->vw2, N, 0, 0, _vfft_plan_threads(cfg), &kinb) ? &kinb : NULL);
-    /* A request for scrambled order reads the row of scrambled order. The default and natural
-     * order read the natural row. The two rows are never compared with each other. */
-    const int scr_req = (vfft_policy_ord_k1(cfg, N, /*inplace=*/0) == VW2_ORD_SCR &&
-                         cfg->layout == VFI_LAYOUT_IL && !W->vw2_off_oop);
-    const vfft_oop_il_entry_t *ki =
-        scr_req ? (vw2_oop_lookup_k1_il_cell(&W->vw2, N, 1, 0, _vfft_plan_threads(cfg), &kib) ? &kib : NULL) : kin;
-    /* A plan for several threads whose row is missing while the one-thread row exists. In
-     * natural order the recipe is chosen by a race at that thread count (_k1_il_t_race).
-     * Where that race records nothing, and for scrambled order, the one-thread recipe becomes
-     * the row at that thread count. */
-    if (cfg->layout == VFI_LAYOUT_IL && !W->vw2_off_oop && !cfg->recalibrate &&
-        _vfft_plan_threads(cfg) > 1 && !ki &&
-        vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, scr_req, VW2_PL_OOP, 1))
+    //! With vw2_off_oop set, the older table is read (common/wisdom/wisdom2_oop_legacy.h).
+    if (W->vw2_off_oop)
     {
-        const int tr = scr_req ? 0 : _k1_il_t_race(W, cfg, N, _vfft_plan_threads(cfg));
-        //! Out of memory: the create is refused, with that reason.
-        if (tr < 0)
+        const vfft_oop_wisdom_entry_t *kle = vfft_oop_wisdom_lookup_k1(&W->oop, N);
+        if (kle)
         {
-            *stale = -1;
-            return NULL;
+            vfft_oop_il_from_legacy(&kib, kle);
+            ki = &kib;
         }
-        if (tr == 0 && vw2_oop_k1_row_at_T(&W->vw2, N, scr_req, 0, _vfft_plan_threads(cfg)))
-            _vw2_persist(W, cfg);
-        kin = vw2_oop_lookup_k1_il_cell(&W->vw2, N, 0, 0, _vfft_plan_threads(cfg), &kinb) ? &kinb : NULL;
-        ki = scr_req ? (vw2_oop_lookup_k1_il_cell(&W->vw2, N, 1, 0, _vfft_plan_threads(cfg), &kib) ? &kib : NULL) : kin;
     }
-    /* Measure when there is no usable row: no row at all, a row whose kernel forms were never
-     * measured, a prime-engine row at a length that a chain now serves, a four-step row
-     * without its child, or a request to measure again. The race records the winner before
-     * the code below reads the row, so the default below never builds a plan that is served. */
-    //! A prime-engine row where a chain serves N: stale.
-    //! A row without measured kernel forms is measured too.
-    if (cfg->layout == VFI_LAYOUT_IL &&
-        !W->vw2_off_oop &&
-        (cfg->recalibrate || !ki || !ki->il_kv_raced ||
-         (ki->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N)) ||
-         _k1fs_row_stale(W, N, scr_req, 0, _vfft_plan_threads(cfg), ki))) //! a four-step row without its child: stale
+    else
     {
-        if (vfft_replaying() && _k1_replay_refuse_row(N, scr_req, 0, _vfft_plan_threads(cfg), ki,
-                                  ki && _k1fs_row_stale(W, N, scr_req, 0, _vfft_plan_threads(cfg), ki)))
+        /* The race, where there is one, records the winner before the code below reads the row, so
+         * the default below never builds a plan that is served. */
+        const int have = _k1_request_row(W, cfg, N, scr_req, 0, &kib);
+        if (have < 0)
         {
             *stale = -1;
             return NULL;
         }
-        const int lines = _k1_il_plan_race(W, cfg, N);
-        //! Out of memory: refused with that reason.
-        if (lines < 0)
-        {
-            *stale = -1;
-            return NULL;
-        }
-        if (lines > 0)
-        {
-            /* The race recorded the one-thread row. The row at the plan's thread count comes
-             * from it, as above. */
-            if (_vfft_plan_threads(cfg) > 1)
-            {
-                const int tr = scr_req ? 0 : _k1_il_t_race(W, cfg, N, _vfft_plan_threads(cfg));
-                if (tr < 0)
-                {
-                    *stale = -1;
-                    return NULL;
-                }
-                if (tr == 0 && vw2_oop_k1_row_at_T(&W->vw2, N, scr_req, 0, _vfft_plan_threads(cfg)))
-                    _vw2_persist(W, cfg);
-            }
-            kin = vw2_oop_lookup_k1_il_cell(&W->vw2, N, 0, 0, _vfft_plan_threads(cfg), &kinb) ? &kinb : NULL;
-            ki = scr_req ? (vw2_oop_lookup_k1_il_cell(&W->vw2, N, 1, 0, _vfft_plan_threads(cfg), &kib) ? &kib : NULL) : kin;
-        }
+        if (have)
+            ki = &kib;
     }
     /* A route of -1 in the row means that the engine was never measured for this
      * configuration: the default below applies. A route of 0 is the result of a measurement,

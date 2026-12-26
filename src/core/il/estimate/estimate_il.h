@@ -1759,7 +1759,7 @@ inner_done:
 static inline int est__child_flat(long long n)
 {
     vfft_cell_t cell;
-    vfft_il_dp_cell((int)n, 0, &cell);
+    vfft_il_dp_cell((int)n, 0, VFFT_FOR_REAL, &cell);
     return vfft_policy_admits(&cell, VFFT_FAM_FLAT);
 }
 

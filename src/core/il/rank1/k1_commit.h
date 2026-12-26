@@ -26,7 +26,9 @@
  *   _k1_il2p_apply_kv, _k1_il3p_apply_kv     put a row's kernel forms on a pair or a chain
  *   _ilprime_create_banked                   the prime engine: its method and its inner
  *                                            transform, replayed or raced
- *   _k1_il_plan_race                         the race of every engine for one length
+ *   _k1_il_plan_race                         the race of the engines for one length
+ *   _k1_row_superseded                       a stored row whose engine is no longer measured
+ *   _k1_request_row                          the row of a request, measured where none serves
  *   _k1_il_candidate                         the engine of an in-place plan, from its row
  *   _ilfd_, _ztt_, _ilpr_mt_replay_or_race   how one engine uses its threads
  *   _k1fs_replay, _k1fs_mt_split_race        the four-step: its split, on one thread and on T
@@ -1004,14 +1006,17 @@ static int _k1_il_dp_hold(vfft_il_dp_planes_t *h, int N)
     return -1;
 }
 /*!
- * @brief Measures every engine for one length and records the winner.
+ * @brief Measures the engines of one length and records the winner.
  *
- * This is the race behind a 1D complex create that found no row. The planner
- * (il/planning/dp_planner_il.h) builds every candidate as a complete plan: the one-kernel
- * transform, the pairs with their kernel forms, the three-stage chains, the flat chains, the
- * ZTURN-T chains with their tile widths, the splits of the four-step, the prime engine. It
- * checks each against a reference spectrum and times it. What a create serves afterwards was
- * measured as a whole plan, not composed from parts.
+ * This is the race behind a 1D complex create that found no row. It runs in the order and the
+ * placement of the request, and records that one row: every other request has a row of its own,
+ * which its first create measures. The policy lists the engines (vfft_policy_pool,
+ * il/planning/policy_il.h). The planner (il/planning/dp_planner_il.h) builds every candidate as
+ * a complete plan: the shapes of ZCP, the one-kernel transform, the pairs with their kernel
+ * forms, the three-stage chains, the flat chains, the ZTURN-T chains with their tile widths,
+ * the splits of the four-step, the prime engine. It checks each against a reference spectrum
+ * and times it. What a create serves afterwards was measured as a whole plan, not composed
+ * from parts.
  *
  * The four-step candidates and the prime engine create plans of their own while they are
  * built. Those creates must not start a race inside this one, so their choices are settled
@@ -1048,10 +1053,58 @@ static int _k1_replay_refuse_row(int N, int scr, int ip, int T, const vfft_oop_i
                               : stale_fs ? "it names a four-step without its child plan (_k1fs_row_stale)"
                                          : "the create measures it again");
 }
+/*! Tells whether a row names an engine that is no longer measured at its length. At a power of two
+ *  that ZCP has, in natural order, the policy lists ZCP alone (vfft_policy_pool). A row that names
+ *  another engine there was recorded before the library had ZCP. */
+static int _k1_row_replaced(int N, int scr, const vfft_oop_il_entry_t *ke)
+{
+    return !scr && vfft_zcp_band(N) && ke->k1_il_route != VFFT_K1_IL_ZCP;
+}
+/*! Tells whether a store has its rows measured again when ZCP has replaced their engine
+ *  (_k1_row_replaced). Three kinds of store have them served as they stand. The rows of a private
+ *  store are parts of a larger plan, and come from the row of that plan. The rows of a store
+ *  that was measured on another CPU are that CPU's measurements (_bundle_load in vfft.c). And a
+ *  replay measures nothing. */
+static int _k1_rows_renewed(const struct vfft_wisdom_s *W)
+{
+    return W->vw2.isa != 0 && !W->other_cpu && !vfft_replaying();
+}
+/*!
+ * @brief Tells whether a create measures its length again because the stored row names an engine
+ *        that ZCP has replaced (_k1_row_replaced).
+ *
+ * The plan of such a row still builds, but takes longer. So the first create that reads the row
+ * measures the length again, and the new row takes its place. It does so only where the new row
+ * can be saved (_vw2_may_save): without that, every process would measure the length once more.
+ *
+ * @param W    the wisdom store
+ * @param cfg  the request
+ * @param N    the length
+ * @param scr  1 for a request in scrambled order, which ZCP does not have
+ * @param ke   the row
+ * @return 1 when the length is measured again; 0 when the row is served as it stands
+ */
+static int _k1_row_superseded(const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int scr,
+                              const vfft_oop_il_entry_t *ke)
+{
+    return _k1_row_replaced(N, scr, ke) && _k1_rows_renewed(W) && _vw2_may_save(W, cfg);
+}
+/*! Tells whether a plan for several threads that has no row of its own can start from the
+ *  one-thread row: the row exists, and ZCP has not replaced its engine. With an old row there, the
+ *  length is measured from the start, on one thread too. Something is measured in any case, and
+ *  where a plan on one thread wins, the one-thread row becomes the row of the plan. */
+static int _k1_row_at_1(const struct vfft_wisdom_s *W, int N, int scr, int ip)
+{
+    vfft_oop_il_entry_t e;
+    return vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, scr, ip ? VW2_PL_IP : VW2_PL_OOP, 1) &&
+           vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr, ip, 1, &e) &&
+           !(_k1_row_replaced(N, scr, &e) && _k1_rows_renewed(W));
+}
 static int _k1_il_lean_off = 0; //!< set for the second pass of a race that left out the prime engine
 static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int bank)
 {
     vfft_il_cand_t top;
+    vfft_cell_t pc; //!< the request, as the policy reads it
     int lines;
     /* Above the lowest length of the four-step, a composite with a large prime factor is first
      * raced without the prime engine: the four-step and the flat chain serve it. When that
@@ -1063,11 +1116,9 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
     if (!W || W->vw2_off_oop || N < 2 || vfft_dev_switch("VFFT_NO_K1PLAN"))
         return 0;
     //! The policy says whether this length is measured at all (il/planning/policy_il.h).
-    {
-        vfft_cell_t pc = vfft_policy_cell(cfg, N, 1, 1, 0, 1);
-        if (!vfft_policy_races(&pc))
-            return 0;
-    }
+    pc = vfft_policy_cell(cfg, N, 1, 1, cfg->placement == VFFT_INPLACE, 1);
+    if (!vfft_policy_races(&pc))
+        return 0;
     /* The planner has one work area. The four-step candidates create 2D child plans, whose row
      * plans come back to this function, and a race nested in a race would overwrite the lists
      * of the outer one. So the row transforms are created before the race, and a nested call
@@ -1096,7 +1147,8 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
     fscfg.wisdom = (vfft_wisdom *)fsS;
     fscfg.wisdom_write = 0;
     fscfg.recalibrate = 0;
-    _k1_il_fs_warm(fsS, W, &fscfg, N);
+    if (vfft_policy_admits(&pc, VFFT_FAM_FS)) //! only where the four-step is measured
+        _k1_il_fs_warm(fsS, W, &fscfg, N);
     /* The prime engine is built once, here, before the planner starts, and lent to the race as
      * one candidate. Building it measures its inner transform, which must not happen inside
      * the race. It is built only for a length that no chain serves. A plan that loses the
@@ -1133,20 +1185,27 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
         vfft_il_dp_set_patient(&_k1_il_dp_ctx);
     else
         vfft_il_dp_set_measure(&_k1_il_dp_ctx);
+    vfft_il_dp_set_use(&_k1_il_dp_ctx, cfg->use);
     if (getenv("VFFT_NAT_LOG"))
-        fprintf(stderr, "[k1plan] N=%d: IL plan race (solos, pairs x forms, ZTURN-T "
-                        "chains x widths, chain3 x forms, bwd forms) — a cold cell "
-                        "takes seconds\n", N);
+    {
+        vfft_fam_t fam[VFFT_FAM_NFAM];
+        const int nf = vfft_policy_pool(&pc, fam, VFFT_FAM_NFAM);
+        int i;
+        fprintf(stderr, "[k1plan] N=%d: %s order, %s, a race of:", N, pc.ord == VW2_ORD_SCR ? "scrambled" : "natural",
+                pc.inplace ? "in place" : "out of place");
+        for (i = 0; i < nf && i < VFFT_FAM_NFAM; i++)
+            fprintf(stderr, "%s %s", i ? "," : "", vfft_policy_fam_name(fam[i]));
+        fprintf(stderr, "\n");
+    }
     _k1_il_dp_busy = 1;
     if (bank)
-        lines = vfft_il_dp_plan_and_bank(&_k1_il_dp_ctx, &W->vw2, N,
-                                         cfg->placement == VFFT_INPLACE, //! the placement of the request
+        lines = vfft_il_dp_plan_and_bank(&_k1_il_dp_ctx, &W->vw2, N, pc.inplace, pc.ord == VW2_ORD_SCR,
                                          getenv("VFFT_IL_DP_VERBOSE") != NULL);
     else
     {
         //! The ranking alone: natural order, the request's placement, measured in full.
         vfft_il_cand_t nat;
-        _k1_il_dp_ctx.inplace = cfg->placement == VFFT_INPLACE;
+        _k1_il_dp_ctx.inplace = pc.inplace;
         vfft_il_dp_forget(&_k1_il_dp_ctx, N, VFFT_IL_ORD_NATURAL);
         lines = vfft_il_dp_plan(&_k1_il_dp_ctx, N, VFFT_IL_ORD_NATURAL, &nat,
                                 getenv("VFFT_IL_DP_VERBOSE") != NULL) < 1e17 ? 1 : 0;
@@ -1197,12 +1256,9 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
         if (getenv("VFFT_NAT_LOG"))
             fprintf(stderr, "[k1plan] N=%d: no split and no flat chain built -- the race again with the whole-length "
                             "prime cell\n", N);
-        //! Drop the empty results, so that the second pass measures in full.
+        //! Drop the empty result, so that the second pass measures in full.
         if (_k1_il_dp_ctx_ready)
-        {
-            vfft_il_dp_forget(&_k1_il_dp_ctx, N, VFFT_IL_ORD_NATURAL);
-            vfft_il_dp_forget(&_k1_il_dp_ctx, N, VFFT_IL_ORD_SCRAMBLED);
-        }
+            vfft_il_dp_forget(&_k1_il_dp_ctx, N, pc.ord == VW2_ORD_SCR ? VFFT_IL_ORD_SCRAMBLED : VFFT_IL_ORD_NATURAL);
         _k1_il_lean_off = 1;
         lines = _k1_il_plan_race_ex(W, cfg, N, bank);
         _k1_il_lean_off = 0;
@@ -1224,19 +1280,22 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
  *
  * @param N        the length
  * @param inplace  the placement that the race ran in
+ * @param use      what the race was for: the use of the request that ran it
  * @param out      receives the stores, in the order of the race; the caller owns them
  * @param max      the room in out
  * @return how many stores were written; 0 when this process holds no such race
  */
-static int _k1_il_shortlist_stores(int N, int inplace, struct vfft_wisdom_s **out, int max)
+static int _k1_il_shortlist_stores(int N, int inplace, int use, struct vfft_wisdom_s **out, int max)
 {
     vfft_il_dp_context_t *ctx = &_k1_il_dp_ctx;
     const vfft_il_dp_entry_t *e;
     vfft_il_cand_t top[VFFT_IL_DP_TOPK_MAX];
     int ntop, k, n = 0;
-    if (!_k1_il_dp_ctx_ready || _k1_il_dp_busy || N > ctx->max_N || max < 1 || ctx->role_run || ctx->role_key)
+    if (!_k1_il_dp_ctx_ready || _k1_il_dp_busy || N > ctx->max_N || max < 1)
         return 0;
-    ctx->inplace = inplace ? 1 : 0; //! the planner keys its results by placement: set as the race set it
+    //! The planner keys its results by placement and by use: both are set as the race set them.
+    ctx->inplace = inplace ? 1 : 0;
+    vfft_il_dp_set_use(ctx, use);
     e = _il_dp_lookup(ctx, N, VFFT_IL_ORD_NATURAL);
     if (!e || e->n_top < 2)
         return 0;
@@ -1300,14 +1359,85 @@ static vfft_zcp_plan_t *_k1zcp_replay(const vfft_oop_il_entry_t *ke, int N, int 
     return p;
 }
 
+/*! Makes the row at T threads once the one-thread row stands. In natural order the whole choice is
+ *  made again at T (_k1_il_t_race). Where that records nothing (no candidate has a threaded
+ *  form, or a plan on one thread wins), and for scrambled order, the one-thread row is copied, and
+ *  the threaded forms of its engine are measured later, on the copy. Returns 0, or -1 when out of
+ *  memory. */
+static int _k1_row_choose_at_T(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int scr, int ip, int T)
+{
+    const int tr = scr ? 0 : _k1_il_t_race(W, cfg, N, T);
+    if (tr == 0 && vw2_oop_k1_row_at_T(&W->vw2, N, scr, ip, T))
+        _vw2_persist(W, cfg);
+    return tr < 0 ? -1 : 0;
+}
 /*!
- * @brief Builds the engine of a 1D complex plan from the row of its request.
+ * @brief Finds the row from which a 1D complex plan is built, and measures the length where no row
+ *        serves.
  *
  * A request has one row: its length, its order, its placement and its thread count are the
  * key. An in-place request reads the in-place row, in which every candidate was measured in
  * place, and never the out-of-place row: the fastest plan of one placement is not the fastest
- * of the other. When the row is missing, the engines are measured first (_k1_il_plan_race,
- * and at T threads _k1_il_t_race), and the new row is then built like any other. So a first
+ * of the other. A request for scrambled order reads the row of scrambled order and no other.
+ *
+ * A plan for several threads without a row of its own starts from the one-thread row where that
+ * one serves (_k1_row_at_1), and only the choice at its thread count is made
+ * (_k1_row_choose_at_T).
+ *
+ * The engines are measured (_k1_il_plan_race; it also asks the policy whether this length is
+ * measured at all) when the request asks for it, when there is no row, when the row holds a pair
+ * whose kernel forms were never measured, and when the row is stale: it names an engine that ZCP
+ * has replaced (_k1_row_superseded), the prime engine for a length that a chain serves, or a
+ * four-step without its child plan. The race records the one-thread row. A power of two in
+ * scrambled order is raced here too, and its row names the plain ZTURN-T schedule.
+ *
+ * A row of a replaced engine still builds. So it is served where the length could not be measured
+ * again: where memory ran out, and where the race recorded nothing.
+ *
+ * @param W    the wisdom store
+ * @param cfg  the request
+ * @param N    the length
+ * @param scr  1 for scrambled order
+ * @param ip   1 for the in-place placement
+ * @param e    receives the row
+ * @return 1 with the row in e; 0 when no row serves the request; -1 when the create must refuse
+ *         it: out of memory, or a replay without a row that it takes (the reason is recorded)
+ */
+static int _k1_request_row(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int scr, int ip,
+                           vfft_oop_il_entry_t *e)
+{
+    const int T = _vfft_plan_threads(cfg);
+    int have = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr, ip, T, e);
+    //! 1: the row names a replaced engine; it still serves when memory runs out below.
+    const int old = have && !cfg->recalibrate && _k1_row_superseded(W, cfg, N, scr, e);
+    int rc = 0;
+    if (T > 1 && !cfg->recalibrate && (!have || old) && _k1_row_at_1(W, N, scr, ip))
+    {
+        rc = _k1_row_choose_at_T(W, cfg, N, scr, ip, T);
+        have = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr, ip, T, e);
+    }
+    if (rc == 0 && (cfg->recalibrate || !have || !e->il_kv_raced || _k1_row_superseded(W, cfg, N, scr, e) ||
+                    (e->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N)) ||
+                    _k1fs_row_stale(W, N, scr, ip, T, e)))
+    {
+        if (vfft_replaying() &&
+            _k1_replay_refuse_row(N, scr, ip, T, have ? e : NULL, have && _k1fs_row_stale(W, N, scr, ip, T, e)))
+            return -1;
+        rc = _k1_il_plan_race(W, cfg, N);
+        if (rc > 0 && T > 1)
+            rc = _k1_row_choose_at_T(W, cfg, N, scr, ip, T);
+        //! Nothing was recorded: a one-thread row that was only to be measured again serves at T.
+        else if (rc == 0 && T > 1 && !have && vw2_oop_k1_row_at_T(&W->vw2, N, scr, ip, T))
+            _vw2_persist(W, cfg);
+        have = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr, ip, T, e);
+    }
+    return rc < 0 && !old ? -1 : have;
+}
+
+/*!
+ * @brief Builds the engine of a 1D complex plan from the row of its request.
+ *
+ * The row is the stored one, or the one that a race records first (_k1_request_row). So a first
  * create and a later one go through the same code and give the same plan.
  *
  * At most one plan comes back. A row that names the one-kernel transform builds nothing
@@ -1357,66 +1487,28 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     int iR1 = 0, iR2 = 0;
     int stale = 0;
     vfft_oop_il_entry_t keb;
-    /* The row of the request. Its order: a request for scrambled order reads the row of
-     * scrambled order and no other; a request for natural order, or one that names no order,
-     * reads the row of natural order. Its placement: an in-place request reads and measures
-     * the in-place row, never the out-of-place one. */
+    const vfft_oop_il_entry_t *ke = NULL; //! the row of the request, or NULL
+    //! A request that names no order reads the row of natural order.
     const int ip_req = (cfg->placement == VFFT_INPLACE);
     const int scr_req = (vfft_policy_ord_k1(cfg, N, ip_req) == VW2_ORD_SCR);
     const int T = _vfft_plan_threads(cfg); //! the thread count of the plan: part of the row's key
-    /* The row, decoded (il/wisdom/wisdom2_oop_il.h). With vw2_off_oop set, the older table is
-     * read instead (common/wisdom/wisdom2_oop_legacy.h). */
-    const vfft_oop_wisdom_entry_t *kle =
-        W->vw2_off_oop ? vfft_oop_wisdom_lookup_k1(&W->oop, N) : NULL;
-    if (kle)
-        vfft_oop_il_from_legacy(&keb, kle);
-    const vfft_oop_il_entry_t *ke =
-        W->vw2_off_oop ? (kle ? &keb : NULL)
-                       : (vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, T, &keb) ? &keb : NULL);
-    /* Several threads, no row at T, and a one-thread row exists. For natural order the whole
-     * choice is made again at T (_k1_il_t_race). Where that records nothing (no candidate has
-     * a threaded form, or a serial plan wins), and for scrambled order, the one-thread row is
-     * copied to a row at T. The threaded forms of its engine are measured later, on that row. */
-    if (!ke && T > 1 && !W->vw2_off_oop && !cfg->recalibrate &&
-        vw2__oop_k1_scan_pl(&W->vw2, N, VW2_LAY_IL, scr_req, ip_req ? VW2_PL_IP : VW2_PL_OOP, 1))
+    //! With vw2_off_oop set, the older table is read (common/wisdom/wisdom2_oop_legacy.h).
+    if (W->vw2_off_oop)
     {
-        const int tr = scr_req ? 0 : _k1_il_t_race(W, cfg, N, T);
-        if (tr < 0)
-            return -1; //! out of memory: nothing is built, and the caller refuses the create
-        if (tr == 0 && vw2_oop_k1_row_at_T(&W->vw2, N, scr_req, ip_req, T))
-            _vw2_persist(W, cfg);
-        ke = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, T, &keb) ? &keb : NULL;
-    }
-    /* The race of the engines (_k1_il_plan_race; it also asks the policy whether this length is
-     * measured at all). It runs when the request asks to measure again, when there is no row,
-     * when the row holds a pair whose kernel forms were never measured, and when the row is
-     * stale: it names the prime engine for a length that a chain serves, or a four-step
-     * without its child plan. The race records the one-thread row. A power of two in scrambled
-     * order is raced here too, and its row names the plain ZTURN-T schedule. */
-    if (!W->vw2_off_oop &&
-        (cfg->recalibrate || !ke || !ke->il_kv_raced ||
-         (ke->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N)) ||
-         _k1fs_row_stale(W, N, scr_req, ip_req, T, ke)))
-    {
-        if (vfft_replaying() &&
-            _k1_replay_refuse_row(N, scr_req, ip_req, T, ke, ke && _k1fs_row_stale(W, N, scr_req, ip_req, T, ke)))
-            return -1;
-        const int lines = _k1_il_plan_race(W, cfg, N);
-        if (lines < 0)
-            return -1; //! out of memory
-        if (lines > 0)
+        const vfft_oop_wisdom_entry_t *kle = vfft_oop_wisdom_lookup_k1(&W->oop, N);
+        if (kle)
         {
-            //! Several threads: the choice at T, made on the ranking that the race just left.
-            if (T > 1)
-            {
-                const int tr = scr_req ? 0 : _k1_il_t_race(W, cfg, N, T);
-                if (tr < 0)
-                    return -1;
-                if (tr == 0 && vw2_oop_k1_row_at_T(&W->vw2, N, scr_req, ip_req, T))
-                    _vw2_persist(W, cfg);
-            }
-            ke = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, T, &keb) ? &keb : NULL;
+            vfft_oop_il_from_legacy(&keb, kle);
+            ke = &keb;
         }
+    }
+    else
+    {
+        const int have = _k1_request_row(W, cfg, N, scr_req, ip_req, &keb);
+        if (have < 0)
+            return -1; //! nothing is built, and the caller refuses the create
+        if (have)
+            ke = &keb;
     }
     /* A request for scrambled order at a power of two, and still no row of scrambled order
      * after the race: nothing is built. The race is the only source of a plan in scrambled
