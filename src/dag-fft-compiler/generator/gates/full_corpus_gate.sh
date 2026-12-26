@@ -46,7 +46,7 @@
 #       from gone.  The docs/research copies are historical snapshots.
 #   G2  `record` now writes a TRACKED baseline => every re-record is a
 #       reviewable diff.
-#   G3  the build step compiles ALL 7 executables (bin 4 and bin_test 3)
+#   G3  the build step compiles ALL 8 executables (bin 5 and bin_test 3)
 #       and RUNS cx_pipeline_test: a
 #       chain-tail or cx break can no longer hide behind a 2-exe build.
 #   G4  CORPUS_DRIFT is FATAL, all modes.  A corpus edit must go through
@@ -138,11 +138,11 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   export DUNE_CACHE=disabled
   ( cd "$GEN" && dune build \
       bin/gen_radix.exe bin/gen_set.exe bin/dump_ir.exe \
-      bin/emit_il_registry.exe \
+      bin/emit_il_registry.exe bin/emit_zcp.exe \
       bin_test/cx_pipeline_test.exe bin_test/z11probe.exe \
       bin_test/argv_roundtrip.exe \
       ) \
-    || { echo "FATAL: scoped 7-target dune build failed"; exit 2; }
+    || { echo "FATAL: scoped dune build failed"; exit 2; }
   # the cx stack's only unit gate — build AND run it (it was silently
   # never built for weeks; the on-disk "ALL PASS" exe was stale).
   "$GEN/_build/default/bin_test/cx_pipeline_test.exe" > "$WORK/cx_test.log" 2>&1 \
@@ -158,6 +158,10 @@ EXE="$GEN/_build/default/bin/gen_radix.exe"
 # the FP32 quadrants (zil-f32-avx2 / zil-f32-avx512, 2026-11-10) are not in `all`: the same tree
 "$GEN/_build/default/bin/gen_set.exe" --root "$WORK/tree" f32 >> "$WORK/genset.log" 2>&1 \
   || { echo "FATAL: gen_set f32 failed"; sed -n '1,20p' "$WORK/genset.log"; exit 2; }
+# the kernels of ZCP (zil/avx2/zcp) have an emitter of their own: the same tree
+mkdir -p "$WORK/tree/zil/avx2/zcp"
+"$GEN/_build/default/bin/emit_zcp.exe" --isa avx2 --dir "$WORK/tree/zil/avx2/zcp" >> "$WORK/genset.log" 2>&1 \
+  || { echo "FATAL: emit_zcp failed"; sed -n '1,20p' "$WORK/genset.log"; exit 2; }
 
 # -------------------------------- 3. arms B-E: one fork per non-gen_set file
 # replay = the file's own recorded argv (argv[0] reproduced via exec -a)

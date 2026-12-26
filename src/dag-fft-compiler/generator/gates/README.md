@@ -1,6 +1,6 @@
 # generator/gates — the acceptance machinery (TRACKED)
 
-**What this folder is for.** The generator emits 1,696 `.c` codelets that ship
+**What this folder is for.** The generator emits 2,784 `.c` codelets that ship
 in `src/dag-fft-compiler/codelets`. Those files are the product. Any change to
 `generator/lib` — a refactor, a module split, a new abstraction — must be
 provably **non-destructive**: the emitter has to keep producing the same bytes
@@ -23,7 +23,7 @@ every re-record is a reviewable diff.
 | file | kind | role |
 |---|---|---|
 | `full_corpus_gate.sh` | the instrument | THE gate. Replays the whole corpus and compares bytes. ~60 s in WSL. |
-| `recipes.tsv` | data | 1,696 rows: how to regenerate each file, and what its bytes must be. |
+| `recipes.tsv` | data | 2,784 rows: how to regenerate each file, and what its bytes must be. |
 | `baseline_manifest.tsv` | data | sha256 of every shipped file — detects hand edits to the corpus. |
 | `baseline_verdicts.tsv` | data | the expected *verdict class* per file — the pass/fail reference. |
 | `cil_matrix.sh` | tool | the 183-case cx emission matrix (~10 s). Exercises off-default `VFFT_CX_*` knobs. |
@@ -43,7 +43,7 @@ both show up as "bytes differ" downstream, and only this phase can tell them
 apart. **Drift here is fatal in every mode**, including `record` — you cannot
 accidentally bless a corpus edit by re-recording.
 
-**2. Scoped build (G3).** Builds all 7 executables — not just `gen_radix` — and
+**2. Scoped build (G3).** Builds all 8 executables — not just `gen_radix` — and
 then *runs* `cx_pipeline_test`. Without this, a break in a chain-tail consumer
 (`dump_ir`) or in the cx stack is invisible and the gate
 reports PASS on a broken tree. Scoped targets only; see the `dune build` hazard
@@ -54,9 +54,9 @@ four *arms* recorded per row in `recipes.tsv`:
 
 | arm | count | how it regenerates |
 |---|---:|---|
-| `genset` | 1,478 | one warm `gen_set.exe --root <tmp> all` process for the whole corpus |
+| `genset` | 2,502 | one warm `gen_set.exe --root <tmp> all` process for the whole corpus; for `zil/avx2/zcp/` one `emit_zcp.exe --dir` into the same tree |
 | `derive` | 170 | one fork per file: zil/pure_il filename grammar + the `--cil-split` radix table |
-| `replay` | 20 | one fork per file, using the file's own recorded argv |
+| `replay` | 84 | one fork per file, using the file's own recorded argv |
 | `ship` | 28 | tangent recipes: env overrides + a post-emit symbol rename |
 
 Two details that look odd but are load-bearing: `argv[0]` is reproduced with
@@ -69,19 +69,19 @@ shipped file and gets a verdict:
 
 | verdict | meaning | current count |
 |---|---|---:|
-| `IDENTICAL` | byte-for-byte equal | 1,603 |
-| `PROLOGUE_ONLY` | only the comment header before `#include` differs — code identical | 15 |
+| `IDENTICAL` | byte-for-byte equal | 2,784 |
+| `PROLOGUE_ONLY` | only the comment header before `#include` differs — code identical | 0 |
 | `PROLOGUE+EOF_NL` | prologue plus a trailing-newline difference | 0 |
-| `BODY_DIFFERS` | actual code differs (count of differing lines attached) | 78 |
+| `BODY_DIFFERS` | actual code differs (count of differing lines attached) | 0 |
 | `MISSING` / `EMIT_FAILED` / `NO_RECIPE` | regeneration produced nothing usable | 0 |
 
-**5. Verdict diff.** The gate does **not** require everything to be `IDENTICAL`.
-93 files legitimately do not reproduce (dead-era orphans, sunset copies, cells
-whose bodies drifted). Demanding IDENTICAL of them would mean living with a red
-gate forever, which trains everyone to ignore it. Instead each file is pinned to
-its *recorded class* in `baseline_verdicts.tsv`, and the gate fails if any file
-moves in **either direction** — a non-reproducer that suddenly starts matching is
-just as much a signal as the reverse.
+**5. Verdict diff.** Every file reproduces, but the gate does **not** demand
+`IDENTICAL`: it pins each file to its *recorded class* in
+`baseline_verdicts.tsv`. A file that cannot be reproduced for a while is recorded
+as such, and the gate stays green for everyone else; a gate that is red for good
+trains everyone to ignore it. The gate fails if any file moves in **either
+direction** — a non-reproducer that suddenly starts matching is just as much a
+signal as the reverse.
 
 ### Modes
 
@@ -111,7 +111,7 @@ were landed.
 
 ## The data files
 
-**`recipes.tsv`** — 1,696 rows, 9 columns:
+**`recipes.tsv`** — 2,784 rows, 9 columns:
 
 ```text
 path  arm  argv0  env  args  sed_from  sed_to  sha256_lf  bytes_lf

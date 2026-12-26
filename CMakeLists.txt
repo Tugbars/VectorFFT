@@ -410,11 +410,14 @@ set(VFFT_RETIRED_FAMILIES il)  # dir kept as the once-home; population deleted 2
 # at avx2). The generator declares the other corpus cells absent at avx512
 # (Corpus.zil_isa_gap, with each reason; the registry's header lists them):
 # the whole of shared/col/half and rows/rowswap, which therefore have no
-# avx512 folder, and the radix-4 t0tp/tld kernels of ztt. The real pair
+# avx512 folder, and the radix-4 t0tp/tld kernels of ztt. The kernels of ZCP
+# (zcp, il/rank1/zcp.h) are written for the registers and the ports of AVX2, so
+# they have no avx512 folder either: an avx512 build plans those lengths with
+# its other engines. The real pair
 # (real/pair: r2z, t2h, t2m) and the real rows (real/rows: r2zr) are emitted
 # at avx512 since 2026-11-13.
 set(VFFT_ABSENT_avx2)                      # avx2 carries the full corpus
-set(VFFT_ABSENT_avx512 zil/shared/col/half zil/rows/rowswap)   # rows/rowswap: raced at avx2 only (2026-11-08)
+set(VFFT_ABSENT_avx512 zil/shared/col/half zil/rows/rowswap zil/zcp)   # rows/rowswap: raced at avx2 only (2026-11-08)
 
 set(VFFT_CODELET_SRCS)
 
@@ -483,7 +486,7 @@ endforeach()
 # simply ABSENT -- THE 598-vs-863 gap, exactly 265 files. Globs are
 # non-recursive, so pure_il and pure_il/tangent are listed separately
 # (build.py does the same).
-foreach(_zdir shared shared/col shared/col/blocked shared/col/half mono pair2p pair2p/blocked pair2p/tangent rows rows/n1ccs rows/rowswap rows/row chain3 flat flat/odd_mid ztt real/pair real/mono real/flat real/flat/herm real/rows)
+foreach(_zdir shared shared/col shared/col/blocked shared/col/half mono pair2p pair2p/blocked pair2p/tangent rows rows/n1ccs rows/rowswap rows/row chain3 flat flat/odd_mid ztt zcp real/pair real/mono real/flat real/flat/herm real/rows)
     vfft_add_codelet_dir("zil/${_zdir}" "${DAG_CODELETS}/zil/${VFFT_ISA}/${_zdir}")
 endforeach()
 # ZTURN-T's FUSED CODELETS (2026-09-09): one whole-transform driver per pow2 cell,

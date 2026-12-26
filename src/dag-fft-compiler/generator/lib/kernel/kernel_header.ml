@@ -8,8 +8,8 @@
  *   the licence lines
  *   the function name, and one line that says what the kernel is
  *   What it computes   the input, the output, the tables and the counts
- *   Figures            operation counts, values alive at once, the compiler's
- *                      stack traffic
+ *   Figures            operation counts, values alive at once (where the text shows
+ *                      them), the compiler's stack traffic
  *   Made by            the command line that regenerates the file
  *
  * A family builds the text with [make]. The figures are taken from the text of
@@ -250,7 +250,8 @@ type counts =
   ; mutable sign : int
   ; mutable shuffle : int
   ; mutable load : int
-  ; mutable bcast : int
+  ; mutable bcast : int (* scalars to a register: broadcast_sd, set1, set, setr *)
+  ; mutable bcast16 : int (* 16 bytes to both halves of one: broadcast_pd, broadcast_ps *)
   ; mutable store : int
   ; mutable prefetch : int
   ; mutable other : int
@@ -293,8 +294,10 @@ let classify (c : counts) (r : string) : unit =
   then c.sign <- c.sign + 1
   else if is [ "cast"; "undefined"; "setzero" ]
   then () (* no instruction *)
-  else if is [ "broadcast_s"; "broadcast_p"; "set1"; "set_"; "setr" ]
+  else if is [ "broadcast_s"; "set1"; "set_"; "setr" ]
   then c.bcast <- c.bcast + 1
+  else if is [ "broadcast_p" ]
+  then c.bcast16 <- c.bcast16 + 1
   else if is [ "loadu"; "load_"; "maskload"; "i32gather"; "i64gather" ]
   then c.load <- c.load + 1
   else if is [ "storeu"; "store_"; "stream"; "maskstore" ]
@@ -409,6 +412,24 @@ let peak_alive (text : string) : int =
   !peak
 ;;
 
+(* Whether a text keeps vectors in a structure: "typedef struct { __m256d re, im; } split_t".
+ * [peak_alive] follows the names of vectors only. It does not see the values of such a type,
+ * so its number would say nothing about the text. *)
+let vectors_in_structures (text : string) : bool =
+  let rec from i =
+    let k = find_from text i "typedef struct" in
+    k >= 0
+    &&
+    let stop = find_from text k "}" in
+    stop > k
+    && (List.exists
+          (fun name -> List.mem name vector_types)
+          (identifiers (String.sub text k (stop - k)))
+        || from stop)
+  in
+  from 0
+;;
+
 let register_name (bits : int) : string =
   match bits with
   | 512 -> "zmm"
@@ -442,6 +463,7 @@ let figure_lines ~(isa : Isa.t) ~(what : string) ~(all_widths : bool) (text : st
       ; shuffle = 0
       ; load = 0
       ; bcast = 0
+      ; bcast16 = 0
       ; store = 0
       ; prefetch = 0
       ; other = 0
@@ -458,6 +480,11 @@ let figure_lines ~(isa : Isa.t) ~(what : string) ~(all_widths : bool) (text : st
     let per_reg = if Isa.is_f32 isa then widest / 32 else widest / 64 in
     let row k v = Printf.sprintf "  %-22s %s" k v in
     let plural n one many = if n = 1 then one else many in
+    let broadcasts n what =
+      if n = 0
+      then ""
+      else Printf.sprintf ", and %d %s of %s" n (plural n "broadcast" "broadcasts") what
+    in
     let arith = c.addsub + c.mul + c.fma + c.sign in
     [ Printf.sprintf "Figures, %s" what
     ; row
@@ -484,20 +511,22 @@ let figure_lines ~(isa : Isa.t) ~(what : string) ~(all_widths : bool) (text : st
     ; row
         "loads / stores"
         (Printf.sprintf
-           "%d / %d%s"
+           "%d / %d%s%s"
            c.load
            c.store
-           (if c.bcast > 0
-            then
-              Printf.sprintf
-                ", and %d %s of a scalar"
-                c.bcast
-                (plural c.bcast "broadcast" "broadcasts")
-            else ""))
+           (broadcasts c.bcast "a scalar")
+           (broadcasts c.bcast16 "16 bytes"))
     ]
     @ (if c.prefetch > 0 then [ row "prefetches" (string_of_int c.prefetch) ] else [])
     @ (if c.other > 0 then [ row "other operations" (string_of_int c.other) ] else [])
-    @ [ row "values alive at once" (Printf.sprintf "%d at most, in the order written" (peak_alive text)) ])
+    @
+    if vectors_in_structures text
+    then []
+    else
+      [ row
+          "values alive at once"
+          (Printf.sprintf "%d at most, in the order written" (peak_alive text))
+      ])
 ;;
 
 (* [s] with every occurrence of [sub] replaced by [by] *)

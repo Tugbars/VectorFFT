@@ -15,5 +15,8 @@ or, for zil, its kind (`Corpus.zil_folder`). The builds (`gauntlet/build.py`,
 Regenerate to a temporary root, never in place:
 
     generator/_build/default/bin/gen_set.exe --root <tmp> all
+    generator/_build/default/bin/emit_zcp.exe --isa avx2 --dir <tmp>/zil/avx2/zcp
+
+(the second writes the kernels of ZCP, which `gen_set` does not, into a folder that exists)
 
 and compare with `generator/gates/full_corpus_gate.sh` (LF-canonical bytes).

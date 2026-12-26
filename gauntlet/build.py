@@ -91,6 +91,7 @@ def dag_codelet_srcs() -> list[str]:
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'flat',
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'flat' / 'odd_mid',
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'ztt',
+        *([DAG / 'codelets' / 'zil' / DAG_ISA / 'zcp'] if DAG_ISA == 'avx2' else []),   # ZCP (il/rank1/zcp.h): written for AVX2
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'real' / 'pair',   # the real pair (il/real/zrp.h): r2z, t2h, t2m
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'real' / 'mono',   # the real mono (il/real/zrm.h): rn1, the whole small real transform
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'real' / 'flat',   # the real flat DIT (il/real/zrf.h): r1c, the real leaf

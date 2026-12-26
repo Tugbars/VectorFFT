@@ -3,15 +3,14 @@
 This tree is a **compiler**, not a library. It takes a description of one FFT
 kernel — a radix, a direction, a memory layout, a twiddle policy — and emits a
 single straight-line C function with the SIMD intrinsics already scheduled and
-register-allocated. The 1,431 `.c` files under `codelets/` are its output, and
+register-allocated. The 2,784 `.c` files under `codelets/` are its output, and
 the C runtime in `src/core/` is the thing that links and dispatches them.
 
 Everything downstream depends on one property: **the emitter is deterministic
-and its output is byte-reproducible.** 1,403 of the 1,431 shipped files
-regenerate byte-for-byte from their recorded recipes (98.04%; 99.93% counting
-code bodies only), and the gate in `generator/gates/` exists to keep it that
-way. That is what makes it safe to refactor a compiler whose output nobody
-reads line by line.
+and its output is byte-reproducible.** All 2,784 shipped files regenerate
+byte-for-byte from their recorded recipes, and the gate in `generator/gates/`
+exists to keep it that way. That is what makes it safe to refactor a compiler
+whose output nobody reads line by line.
 
 ```text
 codelets/     the product — the emitted .c files: split/<family>/<isa> and zil/<isa>/<folder> (see codelets/README.md)
@@ -42,9 +41,9 @@ organisational taste; it is a compile-time law.
 
 | library | modules | may depend on | the rule it enforces |
 |---|---:|---|---|
-| `vfft_kernel` | 23 | unix | **cannot name a family.** No `Codelet`, no `Real`, no `C2c_il` |
-| `vfft_cx` | 7 | kernel | the packed-complex (IL) sub-engine |
-| `vfft_gen` | 8 | kernel, cx, unix | families, the descriptor, the driver |
+| `vfft_kernel` | 26 | unix | **cannot name a family.** No `Codelet`, no `Real`, no `C2c_il` |
+| `vfft_cx` | 10 | kernel | the packed-complex (IL) sub-engine |
+| `vfft_gen` | 16 | kernel, cx, unix | families, the descriptor, the driver |
 
 All three are `(wrapped false)`, so module names stay global and references
 never carry a library prefix; `(implicit_transitive_deps false)` in
@@ -193,6 +192,11 @@ installs `Emit_body.family_hooks`:
 | `dft_r2c.ml` | the real-input math layer |
 | `corpus.ml` | the typed corpus (below) |
 | `gen_main.ml` | the driver |
+
+The modules `zcp_*.ml` stand apart from the families. They write the kernels of ZCP, the powers of
+two in natural order, from an operation list of their own (`zcp_ir.ml`), and those of the two long
+passes from C templates (`zcp_long.ml`), through `bin/emit_zcp.ml`. These kernels are no cells of
+the corpus, and the engine names each one itself.
 
 `family_hooks` is 8 positional `(Buffer.t -> unit) option` slots plus
 `no_hooks`. The engine keeps its own dispatch tests and **`failwith`s loudly**

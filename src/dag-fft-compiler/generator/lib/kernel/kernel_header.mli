@@ -44,3 +44,10 @@ val code_of : string -> string
     its code with the name of the function masked, so that a kernel that is
     renamed after it is emitted keeps its key. *)
 val census_key : symbol:string -> string -> string
+
+(** The first position of a text in another at or after a position; -1 when there is
+    none. The generator links no regular-expression library. *)
+val find_from : string -> int -> string -> int
+
+(** [replace_all s sub by]: [s] with every occurrence of [sub] replaced by [by]. *)
+val replace_all : string -> string -> string -> string
