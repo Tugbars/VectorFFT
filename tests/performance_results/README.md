@@ -20,7 +20,9 @@ itself. A cell takes the worse of its two engine orders. Each folder holds the g
 > [`regression_3d_avx2_2026-12-24`](regression_3d_avx2_2026-12-24/) (2026-12-23 and 24, the library of commit 0d572edd;
 > the cells whose plan commit 85eb8e07 changes, timed again with it on 2026-12-25: 8 planes at 2 threads; the 1D
 > lengths whose plan commit c40c3216 changes, timed again with it on 2026-12-27: 29 at one thread, 28 at 2, at 4
-> and at 8 threads; of these 1,048,576 points at one thread and at 2 with commit 36098682)  
+> and at 8 threads; of these 1,048,576 points at one thread and at 2 with commit 36098682; the planes and volumes
+> whose plan uses the power-of-two kernels of commit 5e5661ce, 34 and 36 at each thread count, timed again with
+> commit b4462cbd on 2026-12-27)  
 > **Contract:** complex-to-complex FP64, interleaved, natural order, out of place, K = 1  
 > **Cells:** the test's three files: 180 lengths from 8 to 2^24, 145 planes and 85 volumes  
 > **Method:** both engines timed in two arms with the engine order flipped; a control cell (4,096, 64 x 64 and
@@ -37,14 +39,14 @@ lengths 8,388,617 and 16,777,213 at 2.0e-14 and 1.9e-14.
 |  | 2 | 180 | 1.86x | 1.84x | 94% |
 |  | 4 | 180 | 2.01x | 1.85x | 97% |
 |  | 8 | 180 | 2.02x | 1.73x | 93% |
-| 2D | 1 | 145 | 1.77x | 1.71x | 94% |
-|  | 2 | 145 | 1.56x | 1.52x | 85% |
-|  | 4 | 145 | 1.64x | 1.57x | 87% |
-|  | 8 | 145 | 1.67x | 1.59x | 91% |
-| 3D | 1 | 85 | 2.12x | 2.00x | 99% |
-|  | 2 | 85 | 1.80x | 1.65x | 91% |
-|  | 4 | 85 | 1.72x | 1.43x | 87% |
-|  | 8 | 85 | 1.88x | 1.60x | 89% |
+| 2D | 1 | 145 | 1.79x | 1.73x | 94% |
+|  | 2 | 145 | 1.59x | 1.60x | 85% |
+|  | 4 | 145 | 1.65x | 1.58x | 87% |
+|  | 8 | 145 | 1.70x | 1.59x | 92% |
+| 3D | 1 | 85 | 2.14x | 2.00x | 98% |
+|  | 2 | 85 | 1.83x | 1.65x | 89% |
+|  | 4 | 85 | 1.76x | 1.47x | 88% |
+|  | 8 | 85 | 1.87x | 1.60x | 93% |
 
 ```mermaid
 %%{init: {"theme": "base", "xyChart": {"width": 560, "height": 620}, "themeVariables": {"xyChart": {"backgroundColor": "#ffffff", "titleColor": "#101010", "xAxisLabelColor": "#101010", "xAxisTitleColor": "#101010", "xAxisTickColor": "#6a6a6a", "xAxisLineColor": "#6a6a6a", "yAxisLabelColor": "#101010", "yAxisTitleColor": "#101010", "yAxisTickColor": "#6a6a6a", "yAxisLineColor": "#6a6a6a", "plotColorPalette": "#2457c5, #6a6a6a"}}}}%%
@@ -113,16 +115,16 @@ the class of N1.
 |  | Odd | 1.81x (42) | 1.57x (42) | 1.66x (42) | 1.52x (42) |
 |  | Prime above 47 | 1.75x (38) | 2.40x (38) | 3.23x (38) | 3.92x (38) |
 |  | Prime factor above 47 | 2.70x (36) | 2.07x (36) | 2.22x (36) | 2.31x (36) |
-| 2D | Power of two | 1.55x (33) | 1.47x (33) | 1.46x (33) | 1.46x (33) |
-|  | 2^a × odd | 1.52x (32) | 1.25x (32) | 1.34x (32) | 1.37x (32) |
-|  | Odd | 1.65x (33) | 1.40x (33) | 1.51x (33) | 1.56x (33) |
-|  | Prime above 47 | 2.16x (26) | 1.90x (26) | 1.98x (26) | 2.11x (26) |
-|  | Prime factor above 47 | 2.42x (21) | 2.20x (21) | 2.39x (21) | 2.31x (21) |
-| 3D | Power of two | 1.78x (18) | 1.54x (18) | 1.47x (18) | 1.62x (18) |
-|  | 2^a × odd | 1.78x (23) | 1.50x (23) | 1.42x (23) | 1.70x (23) |
-|  | Odd | 2.19x (24) | 1.70x (24) | 1.62x (24) | 1.82x (24) |
-|  | Prime above 47 | 2.81x (12) | 2.57x (12) | 2.56x (12) | 2.55x (12) |
-|  | Prime factor above 47 | 3.09x (8) | 2.93x (8) | 2.89x (8) | 2.41x (8) |
+| 2D | Power of two | 1.59x (33) | 1.52x (33) | 1.48x (33) | 1.51x (33) |
+|  | 2^a × odd | 1.52x (32) | 1.27x (32) | 1.35x (32) | 1.38x (32) |
+|  | Odd | 1.66x (33) | 1.42x (33) | 1.51x (33) | 1.57x (33) |
+|  | Prime above 47 | 2.17x (26) | 1.92x (26) | 1.99x (26) | 2.15x (26) |
+|  | Prime factor above 47 | 2.43x (21) | 2.27x (21) | 2.39x (21) | 2.39x (21) |
+| 3D | Power of two | 1.83x (18) | 1.61x (18) | 1.50x (18) | 1.60x (18) |
+|  | 2^a × odd | 1.79x (23) | 1.53x (23) | 1.45x (23) | 1.71x (23) |
+|  | Odd | 2.21x (24) | 1.71x (24) | 1.65x (24) | 1.78x (24) |
+|  | Prime above 47 | 2.78x (12) | 2.60x (12) | 2.60x (12) | 2.50x (12) |
+|  | Prime factor above 47 | 3.12x (8) | 2.94x (8) | 2.94x (8) | 2.53x (8) |
 
 **Table 3.** By one transform's bytes (16 times its points) against the caches (L1d 48 KiB, L2 2 MiB, L3 36 MiB),
 geomean speedup (cells).
@@ -133,14 +135,14 @@ geomean speedup (cells).
 |  | 48 KiB to 2 MiB | 1.79x (50) | 1.91x (50) | 2.17x (50) | 2.19x (50) |
 |  | 2 to 36 MiB | 2.04x (40) | 2.10x (40) | 2.50x (40) | 2.78x (40) |
 |  | past 36 MiB | 2.38x (23) | 2.01x (23) | 1.97x (23) | 1.75x (23) |
-| 2D | up to 48 KiB | 1.78x (14) | 1.74x (14) | 1.82x (14) | 1.93x (14) |
-|  | 48 KiB to 2 MiB | 1.74x (61) | 1.35x (61) | 1.48x (61) | 1.54x (61) |
-|  | 2 to 36 MiB | 1.94x (35) | 1.90x (35) | 1.97x (35) | 2.10x (35) |
-|  | past 36 MiB | 1.66x (35) | 1.57x (35) | 1.56x (35) | 1.45x (35) |
-| 3D | up to 48 KiB | 4.38x (10) | 4.26x (10) | 3.93x (10) | 5.66x (10) |
-|  | 48 KiB to 2 MiB | 1.98x (23) | 1.38x (23) | 1.25x (23) | 1.53x (23) |
-|  | 2 to 36 MiB | 1.77x (28) | 1.60x (28) | 1.60x (28) | 1.69x (28) |
-|  | past 36 MiB | 2.07x (24) | 1.86x (24) | 1.82x (24) | 1.63x (24) |
+| 2D | up to 48 KiB | 1.81x (14) | 1.78x (14) | 1.83x (14) | 1.95x (14) |
+|  | 48 KiB to 2 MiB | 1.76x (61) | 1.39x (61) | 1.49x (61) | 1.59x (61) |
+|  | 2 to 36 MiB | 1.98x (35) | 1.93x (35) | 2.01x (35) | 2.13x (35) |
+|  | past 36 MiB | 1.65x (35) | 1.58x (35) | 1.54x (35) | 1.44x (35) |
+| 3D | up to 48 KiB | 4.33x (10) | 4.28x (10) | 3.94x (10) | 5.54x (10) |
+|  | 48 KiB to 2 MiB | 1.99x (23) | 1.40x (23) | 1.27x (23) | 1.58x (23) |
+|  | 2 to 36 MiB | 1.79x (28) | 1.64x (28) | 1.66x (28) | 1.62x (28) |
+|  | past 36 MiB | 2.09x (24) | 1.88x (24) | 1.82x (24) | 1.65x (24) |
 
 ## Batches of 4 and 8 transforms at one thread
 
@@ -149,13 +151,15 @@ geomean speedup (cells).
 > of 8 planes); the 1D lane-major batches whose plan commit 85eb8e07 changes, 8 lengths at K = 4 and 10 at K = 8,
 > timed again with it on 2026-12-25; the 1D batches whose plan commit c40c3216 changes, 25 contiguous and 22
 > lane-major at K = 4, 24 and 21 at K = 8, timed again with it on 2026-12-27 (contiguous 1,048,576 points with
-> commit ad1ce08b, 524,288 points and at K = 8 also 262,144 points with commit 36098682)  
+> commit ad1ce08b, 524,288 points and at K = 8 also 262,144 points with commit 36098682); the planes and volumes
+> whose plan uses the power-of-two kernels of commit 5e5661ce, 27 and 29 contiguous and 25 and 29 lane-major at
+> K = 4, 27 and 25 contiguous and 25 and 25 lane-major at K = 8, timed again with commit b4462cbd on 2026-12-27  
 > **Contract:** complex-to-complex FP64, interleaved, natural order, out of place, a batch of K = 4 or 8 transforms,
 > one thread; contiguous (one transform after the other) or lane-major (element i of transform t at position i K + t)  
 > **Cells:** the test's three files, every cell whose K transforms fit in 2^24 points  
 > **Method:** as above; the lane-major batches against MKL on the same lane-major layout (`ratio_mirror`)
 
-Against MKL's batch on the contiguous layout instead (`ratio_home`), the lane-major batches read 1.77x to 2.12x at the
+Against MKL's batch on the contiguous layout instead (`ratio_home`), the lane-major batches read 1.82x to 2.16x at the
 geometric mean. The two libraries' outputs differ by at most 2.6e-14 in the contiguous batches and 2.8e-14 in the
 lane-major ones.
 
@@ -165,16 +169,16 @@ lane-major ones.
 |---|---|---|---|---|---|---|
 | Contiguous | 1D | 4 | 162 | 1.81x | 1.70x | 94% |
 |  |  | 8 | 153 | 1.78x | 1.66x | 93% |
-|  | 2D | 4 | 110 | 1.84x | 1.74x | 93% |
-|  |  | 8 | 110 | 1.83x | 1.73x | 94% |
-|  | 3D | 4 | 66 | 2.03x | 1.83x | 98% |
-|  |  | 8 | 51 | 2.07x | 1.78x | 100% |
+|  | 2D | 4 | 110 | 1.85x | 1.77x | 93% |
+|  |  | 8 | 110 | 1.85x | 1.76x | 94% |
+|  | 3D | 4 | 66 | 2.05x | 1.78x | 98% |
+|  |  | 8 | 51 | 2.09x | 1.79x | 100% |
 | Lane-major | 1D | 4 | 162 | 2.03x | 2.04x | 86% |
 |  |  | 8 | 153 | 2.16x | 2.10x | 92% |
-|  | 2D | 4 | 110 | 2.46x | 2.29x | 97% |
-|  |  | 8 | 110 | 2.28x | 2.18x | 100% |
-|  | 3D | 4 | 66 | 4.30x | 3.92x | 100% |
-|  |  | 8 | 51 | 5.95x | 5.84x | 100% |
+|  | 2D | 4 | 110 | 2.52x | 2.34x | 97% |
+|  |  | 8 | 110 | 2.31x | 2.18x | 100% |
+|  | 3D | 4 | 66 | 4.44x | 4.04x | 100% |
+|  |  | 8 | 51 | 6.10x | 6.22x | 100% |
 
 **Table 5.** By class (as in Table 2), geomean speedup (batches).
 
@@ -185,16 +189,16 @@ lane-major ones.
 |  | Odd | 1.67x (38) | 1.65x (36) | 1.81x (38) | 1.91x (36) |
 |  | Prime above 47 | 1.77x (34) | 1.76x (32) | 1.90x (34) | 2.04x (32) |
 |  | Prime factor above 47 | 2.64x (32) | 2.56x (30) | 3.21x (32) | 3.52x (30) |
-| 2D | Power of two | 1.66x (26) | 1.65x (26) | 2.40x (26) | 2.05x (26) |
-|  | 2^a × odd | 1.54x (25) | 1.55x (25) | 2.38x (25) | 2.18x (25) |
-|  | Odd | 1.68x (26) | 1.69x (26) | 2.41x (26) | 2.19x (26) |
-|  | Prime above 47 | 2.18x (19) | 2.13x (19) | 2.32x (19) | 2.34x (19) |
-|  | Prime factor above 47 | 2.87x (14) | 2.85x (14) | 3.08x (14) | 3.13x (14) |
-| 3D | Power of two | 1.75x (15) | 1.75x (15) | 4.86x (15) | 6.49x (15) |
-|  | 2^a × odd | 1.80x (19) | 1.98x (15) | 4.02x (19) | 5.59x (15) |
-|  | Odd | 2.14x (20) | 2.30x (16) | 4.52x (20) | 6.22x (16) |
-|  | Prime above 47 | 2.83x (8) | 3.05x (4) | 3.52x (8) | 4.60x (4) |
-|  | Prime factor above 47 | 2.60x (4) | 1.87x (1) | 4.38x (4) | 5.69x (1) |
+| 2D | Power of two | 1.68x (26) | 1.69x (26) | 2.55x (26) | 2.12x (26) |
+|  | 2^a × odd | 1.55x (25) | 1.57x (25) | 2.43x (25) | 2.20x (25) |
+|  | Odd | 1.69x (26) | 1.70x (26) | 2.44x (26) | 2.22x (26) |
+|  | Prime above 47 | 2.18x (19) | 2.14x (19) | 2.33x (19) | 2.35x (19) |
+|  | Prime factor above 47 | 2.85x (14) | 2.84x (14) | 3.13x (14) | 3.15x (14) |
+| 3D | Power of two | 1.80x (15) | 1.79x (15) | 5.30x (15) | 6.88x (15) |
+|  | 2^a × odd | 1.81x (19) | 1.98x (15) | 4.07x (19) | 5.69x (15) |
+|  | Odd | 2.14x (20) | 2.33x (16) | 4.59x (20) | 6.32x (16) |
+|  | Prime above 47 | 2.83x (8) | 3.07x (4) | 3.57x (8) | 4.53x (4) |
+|  | Prime factor above 47 | 2.58x (4) | 1.91x (1) | 4.51x (4) | 5.08x (1) |
 
 ## Real transforms at 1, 2, 4 and 8 threads
 
