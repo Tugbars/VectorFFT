@@ -220,10 +220,13 @@ typedef struct
  * the other planes that are named.
  * @verbatim
  *   passes       of equal length, or the second one twice as long
- *   middle plane one transform with two buffers that fit: in the output, so that no third plane goes
- *                through the caches. Else a plane of its own, which pass 2 reads from its start to its
- *                end
- *   stores       one transform: ordinary ones while two planes fit. Side by side: while three fit.
+ *   middle plane one transform with two buffers that stay in the caches: in the output, so that no third
+ *                plane goes through them. Two planes stay while they take at most three quarters of the
+ *                L3 cache and of the L2 caches of the threads together: nearer to the full size, each
+ *                pushes out a part of the other. Else a plane of its own, which pass 2 reads from its
+ *                start to its end
+ *   stores       one transform: ordinary ones while two planes fit; only the output goes past the caches
+ *                when the two buffers fit and do not stay. Side by side: while three fit.
  *                Beyond that both passes write past the caches. But where two planes fit and the third
  *                does not, a batch on several threads leaves the middle plane in the L3 cache, and
  *                the output too when the L2 caches of the threads have room for the rest
@@ -317,12 +320,14 @@ static inline void vfft_zcp_long_shape(int N, int K, int T, int n1, int one_buff
 {
     const long long plane = (long long)N * K * _ZCP_LONG_POINT;
     const int two_fit = 2 * plane <= l3, three_fit = 3 * plane <= l3;
+    const int two_stay = 2 * plane <= (l3 + (long long)T * l2) / 4 * 3;
     const int n2 = N / n1, measured = l2 == (2L << 20) && l3 == (36L << 20);
     const _zcp_long_exception_t *e = measured ? _zcp_long_exception(N, K, T) : NULL;
     memset(s, 0, sizeof *s);
     s->n1 = n1;
-    s->own_plane = K > 1 || one_buffer || !two_fit;
-    s->stream_middle = s->stream_out = K > 1 ? !three_fit : !two_fit;
+    s->own_plane = K > 1 || one_buffer || !two_fit || !two_stay;
+    s->stream_middle = K > 1 ? !three_fit : !two_fit;
+    s->stream_out = s->stream_middle || (K == 1 && !one_buffer && !two_stay);
     s->non_temporal = !two_fit && T >= 4;
     if (K > 1)
     {

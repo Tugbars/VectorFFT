@@ -52,6 +52,7 @@
  *   the library's wisdom store: where it is, how it    _vfft_store_root, _bundle_load,
  *     opens and how a winner is saved                  _default_wisdom, _vw2_persist
  *   the contiguous batch: its clones and its threads   _tc_inner_mt_safe, _tc_slab_role,
+ *                                                      _tc_batch_forms, _tc_way,
  *                                                      _tc_mt_decide, _tc_clone_equiv
  *   create                                             _vfft_create_inner, _vfft_create_outer,
  *                                                      _vfft_create_cfg
@@ -894,18 +895,40 @@ static void _tc_slab_role(struct vfft_plan_s *c)
  */
 static int _tc_batch_forms(struct vfft_plan_s *h)
 {
-    const int ip = h->placement == VFFT_INPLACE;
+    const int ip = h->placement == VFFT_INPLACE, threads = 1 + h->tcbw_n;
     int reach, t;
     if (!h->tcb->k1zcp)
         return 1;
-    reach = vfft_policy_batch_reach(h->N, h->K, 1 + h->tcbw_n, ip);
-    if (!vfft_zcp_plan_batch(h->tcb->k1zcp, ip, reach) ||
-        (h->tcb0 && !vfft_zcp_plan_batch(h->tcb0->k1zcp, ip, reach)))
+    reach = vfft_policy_batch_reach(h->N, h->K, threads, ip);
+    if (!vfft_zcp_plan_batch(h->tcb->k1zcp, ip, reach, threads) ||
+        (h->tcb0 && !vfft_zcp_plan_batch(h->tcb0->k1zcp, ip, reach, threads)))
         return 0;
+    if (h->tcb0)
+        vfft_zcp_plan_batch_area(h->tcb0->k1zcp, h->K, threads);
     for (t = 0; t < h->tcbw_n; t++)
-        if (!vfft_zcp_plan_batch(h->tcbw[t]->k1zcp, ip, reach))
+    {
+        if (!vfft_zcp_plan_batch(h->tcbw[t]->k1zcp, ip, reach, threads))
             return 0;
+        vfft_zcp_plan_batch_area(h->tcbw[t]->k1zcp, h->K, threads);
+    }
     return 1;
+}
+
+/*!
+ * @brief Sets the way of a contiguous batch.
+ *
+ * The first plan runs in both ways. With ZCP its stages keep their values in another place when other
+ * threads run transforms beside it, so its place goes with the way. The other plans run in the slabs
+ * only, and have theirs from _tc_batch_forms.
+ *
+ * @param h   the batch, after _tc_batch_forms
+ * @param mt  0 the serial loop, 1 the slabs
+ */
+static void _tc_way(struct vfft_plan_s *h, int mt)
+{
+    h->tc_mt = mt;
+    if (h->tcb->k1zcp)
+        vfft_zcp_plan_batch_area(h->tcb->k1zcp, h->K, mt ? 1 + h->tcbw_n : 1);
 }
 
 //! One candidate of the race of _tc_mt_decide: the batch, run in the way `mt`.
@@ -920,7 +943,7 @@ typedef struct
 static void _tc_mt_race_arm(void *v)
 {
     _tc_mt_race_arm_t *a = (_tc_mt_race_arm_t *)v;
-    a->h->tc_mt = a->mt;
+    _tc_way(a->h, a->mt);
     _vfft_exec6(a->h, a->dir, a->s, NULL, a->d, NULL);
 }
 //! What restores the input of the race before a sample: the buffer, its saved copy, its bytes.
@@ -970,12 +993,12 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
     const int lg = getenv("VFFT_TCMT_VERBOSE") || getenv("VFFT_TCMT_LOG");
     const char *pin = vfft_dev_switch("VFFT_TCMT");
     const char *tn = _vfft_tname(h->transform);
-    h->tc_mt = 0;
+    _tc_way(h, 0);
     if (h->tcbw_n == 0)
         return; //! no clones: the serial loop
     if (pin)
     {
-        h->tc_mt = atoi(pin) ? 1 : 0;
+        _tc_way(h, atoi(pin) ? 1 : 0);
         if (lg)
             fprintf(stderr, "[tcmt] %s N=%d K=%zu T=%d: pinned tcmt=%d (env; not banked)\n",
                     tn, N, K, T, h->tc_mt);
@@ -986,7 +1009,7 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
         int v = 0;
         if (vw2_tcmt_lookup(&W->vw2, t, N, K, ord, pl, lay, T, &v))
         {
-            h->tc_mt = v;
+            _tc_way(h, v);
             if (lg)
                 fprintf(stderr, "[tcmt] %s N=%d K=%zu T=%d: replay tcmt=%d src=wisdom\n",
                         tn, N, K, T, v);
@@ -1037,7 +1060,7 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
             st = ns[0];
             mt = ns[1];
         }
-        h->tc_mt = (mt < st);
+        _tc_way(h, mt < st);
         if (lg)
             fprintf(stderr, "[tcmt] %s N=%d K=%zu T=%d %s: race serial=%.0f slabs=%.0f -> %s\n",
                     tn, N, K, T, ip ? "ip" : "oop", st, mt,
