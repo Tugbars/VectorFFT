@@ -906,6 +906,34 @@ static inline size_t _il2d_scr_cap(size_t swcap)
     return swcap + VFFT_IL_SCR_PAD;
 }
 
+/*! Fetches the cache lines of n reals from p on into the L1 data cache, ahead of their use.
+ *  With own they are fetched for writing: a line that another core wrote last then arrives
+ *  exclusive, where a line that is read first and written later crosses twice. */
+static inline void _il2d_lines_fetch(const vfft_real *p, size_t n, int own)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    const char *c = (const char *)((uintptr_t)p & ~(uintptr_t)63), *e = (const char *)(p + n);
+    if (own)
+        for (; c < e; c += 64)
+            __builtin_prefetch(c, 1, 3); //! PREFETCHW: every AVX2 CPU since Broadwell has it
+    else
+        for (; c < e; c += 64)
+            __builtin_prefetch(c, 0, 3);
+#else
+    (void)p;
+    (void)n;
+    (void)own;
+#endif
+}
+//! Fetches the columns [k, k + w) of R rows of a plane: row, row + step, row + 2 step, ...
+static inline void _il2d_group_fetch(const vfft_real *plane, size_t rn, size_t k, size_t w,
+                                     size_t row, size_t step, int R, int own)
+{
+    int r;
+    for (r = 0; r < R; r++)
+        _il2d_lines_fetch(plane + 2 * ((row + (size_t)r * step) * rn + k), 2 * w, own);
+}
+
 /*! The natural pass over one strip [k, k + w), through a scratch with the pitch of the strip.
  *  scr is a dense block of N1 x w, with the row pitch sp = _il2d_scr_pitch(w), that stays in
  *  the L1 or the L2: the reordering happens in cache, and the strip is written back in
@@ -916,17 +944,24 @@ static inline size_t _il2d_scr_cap(size_t swcap)
  *  of _il2d_build_tables). The middle stages run in place on scr, at the pitch sp. The last
  *  stage sends its rows from scr to dst (forward), or gathers them from src into scr
  *  (backward), through its separate strides. The kernels, the tables and the values are
- *  those of _il2d_col_pass_nat: the same bits. It needs nst >= 2. */
+ *  those of _il2d_col_pass_nat: the same bits. It needs nst >= 2.
+ *
+ *  With `ahead`, the rows of the plane that the next call of the kernel reads or writes, in
+ *  stage 0 and in the last stage, are fetched before each call
+ *  (vfft_policy_il2d_fetch_next); those that are written, before the first call as well. */
 static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N1,
                                      size_t rn, size_t k, size_t w, int nst,
                                      const int *Rst, const int *Lst,
                                      vfft_il2p_fn const *fns,
                                      vfft_real *const *tabs, int reverse,
-                                     const int *perm, vfft_real *scr)
+                                     const int *perm, vfft_real *scr, int ahead)
 {
-    const int Rl = Rst[nst - 1];
-    const size_t nstride = (size_t)(N1 / Rl) * rn, sp = _il2d_scr_pitch(w);
+    const int Rl = Rst[nst - 1], nb = N1 / Rl;
+    const size_t nstride = (size_t)nb * rn, sp = _il2d_scr_pitch(w);
     const int R0 = Rst[0], D0 = Lst[0] / R0;
+    const size_t cx = 2 * sizeof(vfft_real);
+    const int a0 = ahead && vfft_policy_il2d_fetch_next(R0, (size_t)D0 * rn * cx, rn * cx, w * cx); //! stage 0
+    const int al = ahead && vfft_policy_il2d_fetch_next(Rl, nstride * cx, rn * cx, w * cx);         //! the last stage
     int s, b, d;
     if (!w)
         return;
@@ -939,6 +974,8 @@ static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N
             for (d = 0; d < D0; d++)
             {
                 const size_t row = (size_t)b * Lst[0] + (size_t)d;
+                if (a0 && d + 1 < D0)
+                    _il2d_group_fetch(src, rn, k, w, row + 1, (size_t)D0, R0, 0);
                 fns[0](src + 2 * (row * rn + k), NULL, scr + 2 * row * sp, NULL,
                        tabs[0] + (size_t)d * (R0 - 1) * VFFT_IL_T2CREC, NULL,
                        (size_t)D0 * rn, rn, (size_t)D0 * sp, 1, w);
@@ -953,17 +990,27 @@ static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N
                        (size_t)D * sp, sp, (size_t)D * sp, (size_t)D, w);
             }
         }
-        for (b = 0; b < N1 / Rl; b++)
+        if (al)
+            _il2d_group_fetch(dst, rn, k, w, (size_t)perm[0], (size_t)nb, Rl, 1);
+        for (b = 0; b < nb; b++)
+        {
+            if (al && b + 1 < nb)
+                _il2d_group_fetch(dst, rn, k, w, (size_t)perm[(b + 1) * Rl], (size_t)nb, Rl, 1);
             fns[nst - 1](scr + 2 * (size_t)b * Rl * sp, NULL,
                          dst + 2 * ((size_t)perm[b * Rl] * rn + k), NULL,
                          NULL, NULL, sp, 0, nstride, 0, w);
+        }
     }
     else
     {
-        for (b = 0; b < N1 / Rl; b++)
+        for (b = 0; b < nb; b++)
+        {
+            if (al && b + 1 < nb)
+                _il2d_group_fetch(src, rn, k, w, (size_t)perm[(b + 1) * Rl], (size_t)nb, Rl, 0);
             fns[nst - 1](src + 2 * ((size_t)perm[b * Rl] * rn + k), NULL,
                          scr + 2 * (size_t)b * Rl * sp, NULL, NULL, NULL,
                          nstride, 0, sp, 0, w);
+        }
         for (s = nst - 2; s >= 1; s--)
         {
             const int R = Rst[s], D = Lst[s] / R;
@@ -981,6 +1028,10 @@ static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N
             for (d = 0; d < D0; d++)
             {
                 const size_t row = (size_t)b * Lst[0] + (size_t)d;
+                if (a0 && d == 0)
+                    _il2d_group_fetch(dst, rn, k, w, row, (size_t)D0, R0, 1);
+                if (a0 && d + 1 < D0)
+                    _il2d_group_fetch(dst, rn, k, w, row + 1, (size_t)D0, R0, 1);
                 fns[0](scr + 2 * row * sp, NULL, dst + 2 * (row * rn + k), NULL,
                        tabs[0] + (size_t)d * (R0 - 1) * VFFT_IL_T2CREC, NULL,
                        (size_t)D0 * sp, sp, (size_t)D0 * rn, 1, w);

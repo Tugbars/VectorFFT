@@ -1222,6 +1222,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     h->il2d_col.natscr = il2d_natscr;
     h->il2d_col.natstage = NULL;
     h->il2d_col.natst = 1;
+    h->il2d_col.ahead = h->nthreads > 1;
     //! The staging of the last stage: one slot for each thread (natstage in il/rank2/il2d_col.h).
     if (il2d_nat && il2d_natscr && il2d_nst >= 1)
     {

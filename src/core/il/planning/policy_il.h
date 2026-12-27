@@ -1702,6 +1702,67 @@ static inline int vfft_policy_il2d_strips_last_first(size_t lanes, int T, int sw
     return sw > 0 && T > 1 && lanes > (size_t)sw * (size_t)T && 8 * lanes <= 15 * (size_t)sw * (size_t)T;
 }
 
+/* The lines that the threaded passes of a 2D plan fetch ahead of their kernels.
+ *
+ * Why. On several threads the two passes of a 2D plan cut the plane in two directions: the
+ * column pass by ranges of columns, and the row pass by ranges of rows. So most of the lines
+ * that a pass reads or writes were written last by another core, and come out of its cache.
+ * A core overlaps such waits inside one butterfly only: the runs of a strip are a few lines,
+ * too short for the hardware prefetcher to follow, and the loads of the next butterfly stand
+ * behind the arithmetic of this one. When the lines of the next butterfly are fetched while
+ * the kernel works on this one, the waits of both overlap. One butterfly ahead is enough:
+ * its lines already fill the misses that the L1 data cache of a core can hold at once. */
+//! The most rows in a group: the misses of one butterfly of more rows overlap by themselves.
+#define VFFT_POLICY_IL2D_AHEAD_ROWS 16
+//! The longest run in a row, in bytes: the hardware prefetcher follows the longer ones.
+#define VFFT_POLICY_IL2D_AHEAD_RUN 512
+//! The longest row that a row pass fetches ahead, as a fraction of the L1 data cache.
+#define VFFT_POLICY_IL2D_AHEAD_ROW_DIV 12 //!< a row transformed in place
+#define VFFT_POLICY_IL2D_AHEAD_MOVE_DIV 6 //!< a row that moves from one plane to another
+/*!
+ * @brief Tells whether a threaded column pass fetches the next group of rows while its kernel
+ *        works on one.
+ *
+ * A group is what one call of a kernel reads or writes in the plane: the R rows of one
+ * butterfly, and a run of a few columns in each. It is not fetched when it has more than
+ * VFFT_POLICY_IL2D_AHEAD_ROWS rows, or runs of more than VFFT_POLICY_IL2D_AHEAD_RUN bytes;
+ * nor when the lines would not stay in the L1 data cache: the rows of one group fall into so
+ * few of its sets that they evict each other, or two groups together take more than half of
+ * the ways of a set. That is so on planes whose row length holds a large power of two.
+ *
+ * @param R     the rows of a group
+ * @param step  the distance between two rows of a group, in bytes
+ * @param next  the distance between a group and the next one, in bytes, or a divisor of it
+ * @param run   the bytes of a group in each row
+ * @return 1 when the next group is fetched
+ */
+static inline int vfft_policy_il2d_fetch_next(int R, size_t step, size_t next, size_t run)
+{
+    const size_t way = 4096, l1 = (size_t)vfft_cpu_l1d_bytes(); //! one way of an x86 L1 data cache is a page
+    const size_t ls = step & (0 - step), ln = next & (0 - next); //! the power of two in each
+    return R <= VFFT_POLICY_IL2D_AHEAD_ROWS && run <= VFFT_POLICY_IL2D_AHEAD_RUN &&
+           (size_t)R * (ls < way ? ls : way) <= l1 && 4 * (size_t)R * (ln < way ? ln : way) <= l1;
+}
+/*!
+ * @brief Tells whether a threaded row pass of a 2D complex plan fetches the next row while it
+ *        transforms one.
+ *
+ * The gain falls with the length of the row. The runs of a long row are long enough for the
+ * hardware prefetcher, and the lines of the next row then only take the misses that this one
+ * needs. A row that moves gains up to twice that length: its destination is only written, and
+ * stores reach the cache in program order, so the wait for one line holds back all the stores
+ * after it.
+ *
+ * @param row   the bytes of a row
+ * @param move  1: the row moves from one plane to another; 0: it is transformed in place
+ * @return 1 when the next row is fetched
+ */
+static inline int vfft_policy_il2d_fetch_row(size_t row, int move)
+{
+    const size_t div = move ? VFFT_POLICY_IL2D_AHEAD_MOVE_DIV : VFFT_POLICY_IL2D_AHEAD_ROW_DIV;
+    return row * div <= (size_t)vfft_cpu_l1d_bytes();
+}
+
 /*!
  * @brief How a kernel serves the columns that do not fill a vector.
  *

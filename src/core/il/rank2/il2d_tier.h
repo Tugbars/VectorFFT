@@ -299,14 +299,7 @@ static inline void _tc_one(struct vfft_plan_s *in, vfft_dir_t dir, vfft_real *s,
  */
 static inline void _il2d_row_own(const vfft_real *p, size_t n)
 {
-#if defined(__GNUC__) || defined(__clang__)
-    size_t j;
-    for (j = 0; j < n; j += 64 / sizeof(vfft_real))
-        __builtin_prefetch(p + j, 1, 3); //! PREFETCHW: every AVX2 CPU since Broadwell has it
-#else
-    (void)p;
-    (void)n;
-#endif
+    _il2d_lines_fetch(p, n, 1);
 }
 //! Returns 1 where a row is fetched for writing: see _il2d_row_own.
 static inline int _il2d_row_owns(const struct vfft_plan_s *h, int rows_mt)
@@ -1153,6 +1146,7 @@ typedef struct
     vfft_il2p_fn fn;
     const vfft_real *tab;
     size_t d0, nd;              //!< the first digit, and the number of digits
+    int ahead;                  //!< 1 = the rows of the next digit are fetched ahead
 } _il2d_dmt_arg;
 
 //! Runs the digits [d0, d0 + nd) of one stage, in every block of the stage.
@@ -1169,7 +1163,7 @@ static void _il2d_dmt_tramp(void *v)
     }
     for (b = 0; b < a->nrows / a->L; b++)
     {
-        if (a->spitch == a->dpitch)
+        if (a->spitch == a->dpitch && !a->ahead)
         {
             const size_t off =
                 2 * ((size_t)b * a->L * a->spitch + a->d0 * a->spitch);
@@ -1181,11 +1175,19 @@ static void _il2d_dmt_tramp(void *v)
         else
         {
             /* Two pitches: the kernel moves its input and its output on by one pitch for each
-             * digit: one call for each digit, as _il2d_col_stage_x does (il/rank2/il2d_cols.h). */
+             * digit: one call for each digit, as _il2d_col_stage_x does (il/rank2/il2d_cols.h).
+             * So are the digits whose rows are fetched ahead. */
             size_t d;
             for (d = a->d0; d < a->d0 + a->nd; d++)
             {
                 const size_t row = (size_t)b * a->L + d;
+                if (a->ahead && d == a->d0)
+                    _il2d_group_fetch(a->dst, a->dpitch, 0, a->cnt, row, (size_t)D, a->R, 1);
+                if (a->ahead && d + 1 < a->d0 + a->nd)
+                {
+                    _il2d_group_fetch(a->src, a->spitch, 0, a->cnt, row + 1, (size_t)D, a->R, 0);
+                    _il2d_group_fetch(a->dst, a->dpitch, 0, a->cnt, row + 1, (size_t)D, a->R, 1);
+                }
                 a->fn(a->src + 2 * row * a->spitch, NULL, a->dst + 2 * row * a->dpitch, NULL,
                       a->tab + d * (size_t)(a->R - 1) * VFFT_IL_T2CREC, NULL,
                       (size_t)D * a->spitch, a->spitch, (size_t)D * a->dpitch, 1, a->cnt);
@@ -1199,13 +1201,14 @@ static void _il2d_dmt_tramp(void *v)
  *  thread: the stage has fewer digits than workers, or no table. */
 static int _il2d_stage_digits_mt_x(const vfft_real *src, size_t spitch, vfft_real *dst, size_t dpitch,
                                    int nrows, size_t cnt, int R, int L, vfft_il2p_fn fn,
-                                   const vfft_real *tab, int T)
+                                   const vfft_real *tab, int T, int ahead)
 {
-    const size_t D = (size_t)(L / R);
+    const size_t D = (size_t)(L / R), cx = 2 * sizeof(vfft_real);
     _il2d_dmt_arg a[THREAD_POOL_MAX_DISPATCH];
     int t;
     if (!tab || D < (size_t)T || T < 2)
         return 0; //! a stage of D == 1 has no table, and no digits to split
+    ahead = ahead && vfft_policy_il2d_fetch_next(R, D * spitch * cx, spitch * cx, cnt * cx);
     for (t = 0; t < T; t++)
     {
         a[t].src = src;
@@ -1218,6 +1221,7 @@ static int _il2d_stage_digits_mt_x(const vfft_real *src, size_t spitch, vfft_rea
         a[t].L = L;
         a[t].fn = fn;
         a[t].tab = tab;
+        a[t].ahead = ahead;
         a[t].d0 = D * (size_t)t / (size_t)T;
         a[t].nd = D * (size_t)(t + 1) / (size_t)T - a[t].d0;
     }
@@ -1230,7 +1234,7 @@ static int _il2d_stage_digits_mt(const vfft_real *src, vfft_real *dst,
                                  int R, int L, vfft_il2p_fn fn,
                                  const vfft_real *tab, int T)
 {
-    return _il2d_stage_digits_mt_x(src, pitch, dst, pitch, nrows, cnt, R, L, fn, tab, T);
+    return _il2d_stage_digits_mt_x(src, pitch, dst, pitch, nrows, cnt, R, L, fn, tab, T, /*ahead=*/0);
 }
 
 /*! The work of one worker of the threaded column pass. The trampoline enters it at the stack
@@ -1314,7 +1318,7 @@ static void _il2d_cmt_body(const void *v, const vfft_real *src, vfft_real *dst)
             }
             else if (dense && w <= (size_t)c->natswcap)
                 _il2d_col_pass_nat_strip(src, dst, a->N1, hp1, k, w, c->nst, c->R, c->L, fns, tabs, a->reverse,
-                                         c->natperm, c->natsscr[a->tid > 0 ? a->tid : 0]);
+                                         c->natperm, c->natsscr[a->tid > 0 ? a->tid : 0], c->ahead);
             else
                 _il2d_col_pass_nat_range(src, dst, a->N1, hp1, k, k + w, c->nst, c->R, c->L, fns, tabs, a->reverse,
                                          c->natperm, c->natscr,
@@ -1827,6 +1831,48 @@ static void _il2d_rows_exec2(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
         _il2d_row_exec_t(h, tid, dir, base + 2 * i * pitch, rn, p0 + i * pstep);
 }
 /*!
+ * @brief Runs the rows [lo, hi) of a threaded row pass, from a plane to the destination plane.
+ *
+ * The column pass before it left the lines of these rows in the caches of the other workers.
+ * With a call of the row plan for each row, the lines of the next row are fetched while one
+ * runs (vfft_policy_il2d_fetch_row): those of the destination for writing, and those of
+ * another source for reading. The row kernel and the two passes take many rows in one call.
+ *
+ * @param h     the plan
+ * @param tid   the worker: 0 runs the row plan, and t > 0 its clone
+ * @param dir   the direction
+ * @param in    the source plane; equal to `out` in place
+ * @param pin   the row pitch of `in`, in complex values
+ * @param out   the destination plane, at the row pitch N2
+ * @param lo    the first row
+ * @param hi    the row after the last one
+ */
+static void _il2d_rows_mt(struct vfft_plan_s *h, int tid, vfft_dir_t dir, const vfft_real *in, size_t pin,
+                          vfft_real *out, size_t lo, size_t hi)
+{
+    const size_t rn = (size_t)h->N2;
+    const int ahead = h->il2d_col.ahead && !h->il2d_rowb && !h->il2d_rowb2 &&
+                      vfft_policy_il2d_fetch_row(2 * rn * sizeof(vfft_real), in != out);
+    size_t r;
+    if (!ahead)
+    {
+        _il2d_rows_exec2(h, tid, dir, in + 2 * lo * pin, pin, out + 2 * lo * rn, rn, rn, lo, 1, hi - lo);
+        return;
+    }
+    for (r = lo; r < hi; r++)
+    {
+        if (r == lo)
+            _il2d_lines_fetch(out + 2 * r * rn, 2 * rn, 1);
+        if (r + 1 < hi)
+        {
+            if (in != out)
+                _il2d_lines_fetch(in + 2 * (r + 1) * pin, 2 * rn, 0);
+            _il2d_lines_fetch(out + 2 * (r + 1) * rn, 2 * rn, 1);
+        }
+        _il2d_rows_exec2(h, tid, dir, in + 2 * r * pin, pin, out + 2 * r * rn, rn, rn, r, 1, 1);
+    }
+}
+/*!
  * @brief Runs rows of the backward of a four-step, from the source plane to the destination.
  *
  * The conjugated twiddle between the two passes goes on the transformed rows, so these rows
@@ -1893,7 +1939,7 @@ static void _il2d_rfw_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_rea
     _il2d_rows_exec2(h, 0, dir, sre, rn, dre, rn, rn, 0, 1, (size_t)h->N);
     for (k = 0; k < rn; k += w)
         _il2d_col_pass_nat_strip(dre, dre, c->N, rn, k, (rn - k < w) ? rn - k : w, c->nst, c->R, c->L,
-                                 fwd ? c->f : c->b, fwd ? c->tf : c->tb, !fwd, c->natperm, c->natsscr[0]);
+                                 fwd ? c->f : c->b, fwd ? c->tf : c->tb, !fwd, c->natperm, c->natsscr[0], /*ahead=*/0);
 }
 /*! Tells whether the plan can run that walk: complex, on one thread, with a natural chain of
  *  two stages or more, no Bluestein axis, neither the turned form nor the skewed form, and a
@@ -2095,6 +2141,13 @@ static int _il2d_nat_leaf_blocks(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
     vfft_il2p_fn fn = fwd ? h->il2d_col.f[nst - 1] : h->il2d_col.b[nst - 1];
     //! Forward, the staging follows the plan's choice; a folded backward takes any that exists.
     vfft_real *stage = (!fwd && fuse) ? _il2d_nat_stage_buf(h, tid) : _il2d_nat_stage_of(h, tid);
+    /* In the threaded tile, the natural rows that a block is stored to are fetched for writing
+     * while the last stage and the rows of the block run: other workers used their lines last.
+     * Not where a worker has one tile only: the rows next to these are then the ones that the
+     * other workers write at that moment, and the hardware prefetcher, which runs on past the
+     * end of a row, takes lines away from them. */
+    const int own = h->il2d_col.ahead && h->il2d_col.natarm == 2 && h->il2d_col.R[0] > h->nthreads && h->il2d_rows_cached &&
+                    vfft_policy_il2d_fetch_next(Rl, 2 * nstride_rows * rn * sizeof(vfft_real), /*next=*/64, 2 * rn * sizeof(vfft_real));
     size_t b;
     //! No staging, or no rows inside: the stage at its natural stride; forward, its rows after it.
     if (!stage || !fuse)
@@ -2121,6 +2174,9 @@ static int _il2d_nat_leaf_blocks(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
         {
             const size_t coff = 2 * b * (size_t)Rl * sp;
             const size_t nrow0 = (size_t)h->il2d_col.natperm[b * (size_t)Rl];
+            int r;
+            for (r = 0; own && r < Rl; r++)
+                _il2d_lines_fetch(to + 2 * (((size_t)h->N - nrow0 - (size_t)r * nstride_rows) % (size_t)h->N) * rn, 2 * rn, 1);
             ff(from + coff, NULL, stage, NULL, NULL, NULL, sp, 0, sp, 0, rn);
             _il2d_rows_exec(h, tid, dir, stage, rn, sp, nrow0, nstride_rows, (size_t)Rl);
             _il2d_nat_stage_out_rev(stage, to, nrow0, nstride_rows, Rl, rn, 0, rn, sp, !h->il2d_rows_cached, (size_t)h->N);
@@ -2132,12 +2188,36 @@ static int _il2d_nat_leaf_blocks(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
     {
         const size_t coff = 2 * b * (size_t)Rl * sp;
         const size_t nrow0 = (size_t)h->il2d_col.natperm[b * (size_t)Rl];
+        if (own)
+            _il2d_group_fetch(to, rn, 0, rn, nrow0, nstride_rows, Rl, 1);
         fn(from + coff, NULL, stage, NULL, NULL, NULL, sp, 0, sp, 0, rn);
         _il2d_rows_exec(h, tid, dir, stage, rn, sp, nrow0, nstride_rows, (size_t)Rl);
         //! Finished rows are stored past the cache, or through it where the caches hold the plane.
         _il2d_nat_stage_out(stage, to, nrow0, nstride_rows, Rl, rn, 0, rn, sp, !h->il2d_rows_cached);
     }
     return 1;
+}
+
+/*! The column stage of the threaded skewed form over the blocks [lo, hi), of 16 columns each, the
+ *  unit of the column kernels: from the plane into the scratch. The row pass of the last
+ *  execute left the lines of both in the caches of the other workers. So the kernel takes one
+ *  block in a call, and the next block is fetched while it runs, where the policy allows it. */
+static void _il2d_csk_cols_mt(struct vfft_plan_s *h, int fwd, const vfft_real *src, size_t lo, size_t hi)
+{
+    const size_t rn = (size_t)h->N2, P = VFFT_IL2D_CSK_PITCH(rn), cx = 2 * sizeof(vfft_real);
+    const int ahead = h->il2d_col.ahead && vfft_policy_il2d_fetch_next(h->N, rn * cx, 16 * cx, 16 * cx);
+    const size_t nb = ahead ? 1 : hi - lo; //! the blocks of one call
+    vfft_il2p_fn fn = fwd ? h->il2d_csk_f : h->il2d_csk_b;
+    size_t j;
+    for (j = lo; j < hi; j += nb)
+    {
+        if (ahead && j + 1 < hi)
+        {
+            _il2d_group_fetch(src, rn, 16 * (j + 1), 16, 0, 1, h->N, 0);
+            _il2d_group_fetch(h->il2d_csk_scr, P, 16 * (j + 1), 16, 0, 1, h->N, 1);
+        }
+        fn(src + 2 * 16 * j, NULL, h->il2d_csk_scr + 2 * 16 * j, NULL, NULL, NULL, rn, 0, P, 0, 16 * nb);
+    }
 }
 
 //! The argument of one worker of the threaded 2D complex plan.
@@ -2231,7 +2311,7 @@ static void _il2d_c2c_mt_tramp(void *v)
                 _il2d_col_pass_nat_strip(a->src, a->dst, h->N, rn, k, w,
                                          h->il2d_col.nst, h->il2d_col.R, h->il2d_col.L, fns,
                                          tabs, !a->fwd, h->il2d_col.natperm,
-                                         h->il2d_col.natsscr[a->tid > 0 ? a->tid : 0]);
+                                         h->il2d_col.natsscr[a->tid > 0 ? a->tid : 0], h->il2d_col.ahead);
             else
                 _il2d_col_pass_nat_range(a->src, a->dst, h->N, rn, k, k + w,
                                          h->il2d_col.nst, h->il2d_col.R, h->il2d_col.L, fns,
@@ -2254,18 +2334,13 @@ static void _il2d_c2c_mt_tramp(void *v)
                              a->fwd ? h->il2d_col.blukf : h->il2d_col.blukb,
                              h->il2d_col.bluscr);
         break;
-    case 6:
-        /* The threaded skewed form, its column stage: the columns [16 lo, 16 hi) of the plane
-         * into the scratch. The blocks are of 16 lanes, the unit of the column kernels. */
-        (a->fwd ? h->il2d_csk_f : h->il2d_csk_b)(a->src + 2 * 16 * a->lo, NULL,
-                                                 h->il2d_csk_scr + 2 * 16 * a->lo, NULL, NULL, NULL,
-                                                 rn, 0, VFFT_IL2D_CSK_PITCH(rn), 0, 16 * (a->hi - a->lo));
+    case 6: //! the threaded skewed form, its column stage: the blocks [lo, hi)
+        _il2d_csk_cols_mt(h, a->fwd, a->src, a->lo, a->hi);
         break;
     case 7:
         /* The rows [lo, hi) of the skewed form, from the scratch into the destination, on the
          * row plan of this worker. */
-        _il2d_rows_exec2(h, a->tid, a->dir, h->il2d_csk_scr + 2 * a->lo * VFFT_IL2D_CSK_PITCH(rn),
-                         VFFT_IL2D_CSK_PITCH(rn), a->dst + 2 * a->lo * rn, rn, rn, a->lo, 1, a->hi - a->lo);
+        _il2d_rows_mt(h, a->tid, a->dir, h->il2d_csk_scr, VFFT_IL2D_CSK_PITCH(rn), a->dst, a->lo, a->hi);
         break;
     case 8:
         /* The threaded turned form, phase 1: the rows [4 lo, 4 hi) through the row kernel that
@@ -2331,7 +2406,7 @@ static void _il2d_c2c_mt_tramp(void *v)
         _il2d_fs_rows_bwd(h, a->tid, a->src, a->dst, rn, a->lo, a->hi);
         break;
     default: //! a range of rows, on the destination plane
-        _il2d_rows_exec(h, a->tid, a->dir, a->dst + 2 * a->lo * rn, rn, rn, a->lo, 1, a->hi - a->lo);
+        _il2d_rows_mt(h, a->tid, a->dir, a->dst, rn, a->dst, a->lo, a->hi);
     }
 }
 
@@ -2555,7 +2630,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
             if (fwd || _il2d_nat_bwd_fused(h))
             {
                 if (!_il2d_stage_digits_mt_x(sre, rn, scr, np, h->N, rn, R0, h->il2d_col.L[0],
-                                             h->il2d_col.f[0], h->il2d_col.tf[0], T))
+                                             h->il2d_col.f[0], h->il2d_col.tf[0], T, h->il2d_col.ahead))
                     _il2d_col_stage_x(sre, rn, scr, np, h->N, rn, 0, h->il2d_col.R, h->il2d_col.L,
                                       h->il2d_col.f, h->il2d_col.tf);
                 _il2d_c2c_mt_phase(h, scr, dre, dir, /* the forward walk */ 1, 11, (size_t)R0, Tt);
@@ -2564,7 +2639,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
             {
                 _il2d_c2c_mt_phase(h, sre, scr, dir, fwd, 12, (size_t)R0, Tt);
                 if (!_il2d_stage_digits_mt_x(scr, np, dre, rn, h->N, rn, R0, h->il2d_col.L[0],
-                                             h->il2d_col.b[0], h->il2d_col.tb[0], T))
+                                             h->il2d_col.b[0], h->il2d_col.tb[0], T, h->il2d_col.ahead))
                     _il2d_col_stage_x(scr, np, dre, rn, h->N, rn, 0, h->il2d_col.R, h->il2d_col.L,
                                       h->il2d_col.b, h->il2d_col.tb);
                 //! The mirrored walk: the rows after its columns.
@@ -2616,7 +2691,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
                 const size_t sp = (s == 0) ? rn : np;
                 if (!_il2d_stage_digits_mt_x(ssrc, sp, scr, np, h->N, rn,
                                              h->il2d_col.R[s], h->il2d_col.L[s],
-                                             h->il2d_col.f[s], h->il2d_col.tf[s], T))
+                                             h->il2d_col.f[s], h->il2d_col.tf[s], T, /*ahead=*/0))
                     _il2d_col_stage_x(ssrc, sp, scr, np, h->N, rn, s,
                                       h->il2d_col.R, h->il2d_col.L, h->il2d_col.f,
                                       h->il2d_col.tf);
@@ -2640,7 +2715,7 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
                 const size_t op = (s == 0) ? rn : np;
                 if (!_il2d_stage_digits_mt_x(scr, np, out, op, h->N, rn,
                                              h->il2d_col.R[s], h->il2d_col.L[s],
-                                             h->il2d_col.b[s], h->il2d_col.tb[s], T))
+                                             h->il2d_col.b[s], h->il2d_col.tb[s], T, /*ahead=*/0))
                     _il2d_col_stage_x(scr, np, out, op, h->N, rn, s,
                                       h->il2d_col.R, h->il2d_col.L, h->il2d_col.b,
                                       h->il2d_col.tb);

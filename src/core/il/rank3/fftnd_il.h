@@ -380,7 +380,7 @@ static void _ilnd_nats_strips(const vfft_ilnd_t *d, int tid, vfft_dir_t dir,
     {
         const size_t w = (k_hi - k < sw) ? k_hi - k : sw;
         _il2d_col_pass_nat_strip(src, dst, c->N, rn, k, w, c->nst, c->R, c->L,
-                                 rev ? c->b : c->f, rev ? c->tb : c->tf, rev, d->natp, scr);
+                                 rev ? c->b : c->f, rev ? c->tb : c->tf, rev, d->natp, scr, /*ahead=*/0);
     }
 }
 //! The serial execute of the strip form.

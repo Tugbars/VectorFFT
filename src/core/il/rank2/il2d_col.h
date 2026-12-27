@@ -75,6 +75,11 @@ typedef struct {
     /*! The width of a strip of the threaded strips, in columns; 0 = the whole range of a
      *  worker. Recorded as msw= beside cmt on the row of the plan. */
     int msw;
+    /*! 1 = the threaded passes fetch the lines of the plane ahead of their kernels
+     *  (vfft_policy_il2d_fetch_next in il/planning/policy_il.h). For the 2D plans on several
+     *  threads. Not for the lane-major batches, where one worker owns the same lanes in every
+     *  pass, nor for the axes of a volume, whose strips are wide. */
+    int ahead;
     int *natperm;               //!< N entries: from a row in scrambled order to its natural row
     vfft_real *natscr;          //!< the plane before the last stage: N rows of the natural pitch
     /*! 1 = the last stage is staged; 0 = it stores at its natural stride. The serial walk is
