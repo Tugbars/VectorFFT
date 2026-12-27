@@ -86,6 +86,12 @@ version can change how a function behaves, so compile your program again with ea
 - Transforms and batches that run on several threads: handing the work to the threads costs
   less, which shows most in batches of short transforms and in small planes. Results are the
   same bit for bit.
+- 2D real transforms (R2C, C2R) in place on several threads, in a library built for other
+  machines (`VFFT_NATIVE=OFF`), the ready-built benchmark programs among them. The rows are now
+  fetched for writing before they are transformed, as in a library built for its own machine.
+  Before, such a library fetched them for reading, and the memory that another core had written
+  was then asked for twice. The new kernels for complex transforms of a power of two fetch their
+  memory for writing in the same way. Results are the same bit for bit.
 - With the estimate, the default planner: complex transforms (C2C) of a prime length N between
   262,144 and 8,388,608 points where N - 1 has no prime factor above 47, such as 268,913,
   786,433 or 2,099,521, and real transforms (R2C, C2R) of twice such a length. They now run as

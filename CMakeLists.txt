@@ -329,10 +329,14 @@ if(VFFT_MSVC_STYLE)
     set(VFFT_C_FLAGS    /O2 ${_arch} /fp:fast /wd4244 /wd4267)
     set(VFFT_CODE_FLAGS ${VFFT_C_FLAGS} /w)
 else()
+    # -mprfchw: without it, and without -march=native, the compiler turns the fetches of lines
+    # that a kernel is about to write (_m_prefetchw, __builtin_prefetch(p, 1)) into fetches for
+    # reading, and a line that another core holds is then asked for twice. Every CPU with AVX2
+    # takes the instruction; one that has no use for it skips it.
     if(VFFT_ISA STREQUAL "avx512")
-        set(_arch -mavx512f -mavx512dq -mfma)
+        set(_arch -mavx512f -mavx512dq -mfma -mprfchw)
     else()
-        set(_arch -mavx2 -mfma)
+        set(_arch -mavx2 -mfma -mprfchw)
     endif()
     # ISA CLAMP (build.py's, mirrored 2026-09-26): on a CPU whose -march=native
     # implies AVX-512 (Zen 4+, Sapphire Rapids+) an avx2 build would otherwise
