@@ -221,27 +221,37 @@ version can change how a function behaves, so compile your program again with ea
   (R2C, C2R) whose first extent is a power of two from 32,768 points up, over few values,
   gain in the same way: lane-major batches of rank 2 and 3, such as 65,536 x 8 or 131,072 x 4,
   and one transform of rank 4 to 7, such as 65,536 x 2 x 2 x 4.
-- With the estimate, on two threads: 2D complex transforms (C2C) whose sides have no prime
-  factor above 7 and whose data is larger than the CPU's L1 data cache and at most twice its
-  size, such as 64 x 64, 16 x 256 or 70 x 64 with 48 KB of it. They now stay on one thread;
-  before, they ran on two, where the second thread cost more time than it saved. With three
-  threads or more nothing changes.
+- 2D transforms (C2C, R2C, C2R) on several threads. Each pass over the plane reads and writes
+  memory that the other threads hold from the pass before. A thread now asks for the memory of
+  its next step while it computes the current one; before, it waited for that memory piece by
+  piece. Small planes gain most, and planes whose last extent holds a large power of two, such
+  as 256 or 768, gain least. With the estimate and with the measuring planner.
+- With the estimate, on several threads: small 2D complex transforms (C2C). Whether a transform
+  uses the threads now depends on how much of its data the other threads take over, against the
+  size of the CPU's L1 data cache. With 48 KB of it:
+  - Extents with no prime factor above 7, such as 48 x 48: above 38 KB of data on 2 threads,
+    26 KB on 4 and 22 KB on 8. With a larger prime factor, such as 44 x 44, the limits are lower.
+    Before, the limit was 24 or 48 KB, after the extents and the number of threads.
+  - Some transforms, such as 16 x 256 or 256 x 16, run through a work buffer that all the
+    threads share. They use the threads above 64 KB on 2 threads, 43 KB on 4 and 37 KB on 8.
+  - A transform that stays on one thread now gets the plan of a request for one thread. Before,
+    it missed the choices made for one thread.
 - With the estimate, on several threads: small 2D real transforms (R2C, C2R). A transform now
   stays on one thread until the threads save more than it costs to hand them the data, and
-  where that is depends on its rows. With 48 KB of L1 data cache, counted in the bytes of the
-  spectrum, 16 x N1 x (N2 / 2 + 1):
+  where that is depends on its rows and on the number of threads. With 48 KB of L1 data cache,
+  counted in the bytes of the spectrum, 16 x N1 x (N2 / 2 + 1):
   - Rows that run several at a time (a last extent of 4 to 16, a composite number from 18 to
-    32, 36 or 40) beside a first extent with no prime factor above 7, such as 256 x 16 or
-    192 x 30: one thread up to 96 KB on 2 threads, 64 KB on 4 and about 55 KB on 8. Before,
-    such a transform threaded above 24 KB, and lost the fast row pass with it.
-  - On 2 threads, every other transform with an even last extent, such as 64 x 64 or
-    16 x 256: one thread up to 48 KB, where it threaded above 24 KB.
-  - An odd last extent from 17 points: the rows of a composite one, such as 3 x 125 or
+    32, 36 or 40), such as 256 x 16 or 192 x 30: one thread up to 384 KB on 2 threads, 153 KB
+    on 4 and 118 KB on 8, and up to half of that where the first extent has a prime factor
+    above 7. Before, such a transform threaded above 24 KB, and lost the fast row pass with it.
+  - Every other transform with an even last extent, such as 64 x 64 or 16 x 256: one thread
+    up to 48 KB on 2 threads, 32 KB on 4 and 27 KB on 8, where it threaded above 24 KB.
+  - Any other odd last extent from 17 points: the rows of a composite one, such as 3 x 125 or
     8 x 63, run on one thread while the transform does; before, they were handed to the
-    threads on any transform, however small. Such a transform now threads above 12 KB (24 KB
-    on 2 threads), where it threaded its columns above 24 KB.
-  - An even last extent with a prime factor above 47, such as 25 x 122: threads above 12 KB,
-    where it waited for 24 KB.
+    threads on any transform, however small. Such a transform now threads above 19 KB on 2
+    threads, 13 KB on 4 and 11 KB on 8, where it threaded its columns above 24 KB.
+  - An even last extent with a prime factor above 47, such as 25 x 122: threads above the same
+    limits, where it waited for 24 KB.
 
 ### Changed: adjust your program
 
@@ -266,8 +276,9 @@ version can change how a function behaves, so compile your program again with ea
   folders, are removed. New in it: the tables of single transforms have 2 threads beside 1, 4
   and 8, and the real transforms (R2C, C2R) of rank 1 to 3 have a table of their own at 1, 2,
   4 and 8 threads. The results on the AMD Ryzen 7 9800X3D and those of rank 4 to 7 are as
-  they were. The cells whose plan the last three changes under Faster alter were timed again
-  with them, on 2026-12-25.
+  they were. Cells whose plan a later change under Faster alters were timed again with it,
+  until 2026-12-27. Still to be timed again are the 2D transforms on several threads, with the
+  changes to how they fetch their memory and to when they use the threads.
 
 ## 0.95.0 beta (2026-12-16)
 
