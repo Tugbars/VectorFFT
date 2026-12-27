@@ -257,47 +257,44 @@ struct est_plan2dr_s;
 //! Defined below.
 static inline int est_plan_rax_real(const est_machine_t *m, struct est_plan2dr_s *p, char *why, size_t whylen);
 
-/*! Tells whether a 2D real plane of N1 x N2 runs serial at T: one thread, or a plane within
- *  the serial bound. The bound is on the spectrum, 16 N1 (N2/2 + 1) bytes, and w is the
- *  workers that can take part, min(T, N1, N2/2 + 1):
+/* The serial bound of a 2D real plane at T > 1 (est__real_2d_serial). As for a 2D complex plan
+ * (est__threads_2d in estimate_nd_il.h), a plane threads when the part of it that leaves the
+ * calling thread is larger than a percentage of the L1 data cache. With w = min(T, N1,
+ * N2/2 + 1) workers, that part is (w - 1) / w of the 16 N1 (N2/2 + 1) bytes of the spectrum,
+ * and (w - 3/2) / w where the rows are on the rows kernel (est__rows_lm_ok). The percentage:
  *
- *    rows on the rows kernel   while the part that the team takes off the calling thread,
- *                              (w - 1) / w of the spectrum, fits the L1d: twice the L1d on two
- *                              workers, 8/7 of it on eight. For a first extent whose prime
- *                              factors are 2, 3, 5 and 7 only
- *    even rows of the prime    L1d / 4
- *    engine
- *    an odd N2 without the     L1d / 4, and L1d / 2 on two workers
- *    rows kernel
- *    every other plane         L1d / 2, and the L1d on two workers
+ *   EST_REAL_MT_LM_PCT        the rows kernel
+ *   EST_REAL_MT_LM_LARGE_PCT  the rows kernel, and N1 has a prime factor above 7
+ *   EST_REAL_MT_ROWS_PCT      rows of the prime engine, and an odd N2 without the rows kernel
+ *   EST_REAL_MT_PCT           every other plane
  *
- *  Why. A threaded plane hands its rows and its columns to the team, and the lines of both
- *  passes go to other cores and come back: that is worth it once the serial plan takes a few
- *  microseconds more than the hand-out. How many bytes that is follows the work for each
- *  byte. The rows kernel does the least: it transforms a row in each lane of a vector, and
- *  only the plan of one thread has it (est_plan_2d_real), so the threads have to beat a plan
- *  two to three times faster than theirs. Beside a column with a larger prime factor the
- *  column pass is the larger part of the work, and such a plane keeps the general bound. The
- *  row pass of an odd N2 and the rows of the prime engine do several times the work of a
- *  chain for the same bytes. Two workers save half of the serial time at most, where more
- *  save three quarters and up, so their bound is twice as high; the prime engine pays from
- *  its bound on two workers too. */
+ * Why. How many bytes save enough follows the work for each byte. The row pass of an odd N2
+ * and the rows of the prime engine do several times the work of a chain. The rows kernel does
+ * the least: it transforms a row in each lane of a vector. Only the plan of one thread has it
+ * (est__plan_2d_real_s), and the plan of several threads does about 3/2 of its work: that is
+ * the 3/2 in the part. Beside a column with a larger prime factor the rows are less of the
+ * work, and the bound is lower. */
+#define EST_REAL_MT_PCT 50           //!< percent of the L1d: every other plane
+#define EST_REAL_MT_ROWS_PCT 20      //!< prime-engine rows; an odd N2 without the rows kernel
+#define EST_REAL_MT_LM_PCT 200       //!< the rows kernel
+#define EST_REAL_MT_LM_LARGE_PCT 100 //!< the rows kernel beside a larger prime factor
+//! Tells whether a 2D real plane of N1 x N2 runs serial at T: one thread, or within the bound above.
 static inline int est__real_2d_serial(const est_machine_t *m, int N1, int N2, int T)
 {
+    const int lm = est__rows_lm_ok(N2);
     const long long hp1 = N2 / 2 + 1, bytes = 16LL * N1 * hp1;
-    long long w = T, b;
-    if (T <= 1)
-        return 1;
+    int pct = EST_REAL_MT_PCT;
+    long long w = T;
     if (N1 < w)
         w = N1;
     if (hp1 < w)
         w = hp1;
-    if (est__rows_lm_ok(N2) && est__smooth7(N1))
-        return bytes * (w - 1) <= (long long)m->l1d * w;
-    if (!(N2 & 1) && vfft_policy_prime_cell(N2))
-        return bytes <= m->l1d / 4;
-    b = m->l1d / (((N2 & 1) && !est__rows_lm_ok(N2)) ? 4 : 2);
-    return bytes <= (w == 2 ? 2 * b : b);
+    if (lm)
+        pct = est__smooth7(N1) ? EST_REAL_MT_LM_PCT : EST_REAL_MT_LM_LARGE_PCT;
+    else if ((N2 & 1) || vfft_policy_prime_cell(N2))
+        pct = EST_REAL_MT_ROWS_PCT;
+    //! Both sides twice, for the 3/2.
+    return w < 2 || 100 * bytes * (2 * w - (lm ? 3 : 2)) <= 2LL * pct * m->l1d * w;
 }
 /*! The recipe of one 2D real plane, from the machine, the plane and the request, with the
  *  answer of the serial bound given: serial = 1 keeps every pass of a request at T > 1 on one
