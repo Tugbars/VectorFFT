@@ -18,7 +18,7 @@
  *                     (or tpc_c2r), with its 1D plan under tpc_
  *   the band          wl = 0, no bands. At T > 1 the threaded choices of the column, cmt,
  *                     mtarm and msw, by the rule of est_mt_2d: threaded above the serial
- *                     bound (est__real_2d_serial), as strips at the width of est__msw_2d;
+ *                     bound (est__real_2d_serial), as strips at the width of est__msw_ahead_2d;
  *                     only in a form that runs threaded at T (_il2d_cols_mt_kind)
  *   the row pass      rx: the rows kernel (lm) where it exists, else the plain row pass
  *                     (door); and rxs. At T > 1 the rows kernel only within the serial
@@ -427,7 +427,7 @@ static inline int est__plan_2d_real_s(const est_machine_t *m, int N1, int N2, in
         int team;
         p->cmt = 1;
         p->mtarm = plain ? 0 : 1; //! 0: the plain threaded column
-        p->msw = plain ? 0 : est__msw_2d(m, N1, (int)hp1, p->T);
+        p->msw = plain ? 0 : est__msw_ahead_2d(m, &p->col, N1, hp1, p->T);
         /* The verdict runs threaded only where its form gives two workers or more
          * (_il2d_cols_mt_kind in il/rank2/il2d_tier.h, which the pass itself follows). The
          * plain walk of a chain of one stage gives every one of the T workers a range of lanes,

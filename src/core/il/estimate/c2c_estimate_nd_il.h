@@ -858,7 +858,15 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
             if (q)
                 est_mt_2d(m, 1, q);
             est_mt_2d(m, cfg->nthreads, p);
-            //! Where it stays serial at T: the plan of the request of one thread.
+            //! Where one transform stays serial at T: the plan of the request of one thread.
+            if (!batch && cfg->nthreads > 1 && !p->cmt)
+            {
+                vfft_cfg_t one = *cfg;
+                one.nthreads = 1;
+                free(p);
+                return _vfft_create_estimate_nd(m, &one);
+            }
+            //! The same for each transform of a batch on T threads.
             est_mt_2d_serial_1t(m, cfg->nthreads, p);
             //! The walk with the rows first: for one transform on one thread.
             if (cfg->nthreads <= 1 && cfg->howmany <= 1)

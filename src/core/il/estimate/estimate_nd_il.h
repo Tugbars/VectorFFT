@@ -335,21 +335,35 @@ typedef struct est_plan3d_s
  * nothing else. How the speed scales with the thread count belongs to the machine, so no
  * rule is fitted to it.
  *
- *   serial     while the plane fits the serial bound (est__serial_2d_div), or has two rows
+ *   serial     while the plane is within the serial bound (est__threads_2d), or has two rows
  *   the turn   where the create builds the turned walk: on at most EST_ND_MT_TURN_PER_T x T
  *              columns, which are too few to share
  *   one walk   the skewed pass and the turned walk have one threaded walk each
- *   strips     the chain walk runs as strips (est__msw_2d). The create runs strips without
+ *   strips     the chain walk runs as strips (est__msw_ahead_2d). The create runs strips without
  *              bands, so the plan takes the chain of a walk without bands
  *              (est__col_unbanded): est__pick with radix 8 at most, as est_blu_chain
  *              takes it. A stage of radix 32 in a pass without bands, on data larger than
  *              the L2, reads 64 streams that are 16 KB apart
  *
- * The strip width. While the input and the output of the transform fit the L2: the widest
- * strip within L1d / EST_ND_MT_SW_L1_DIV, so that the column passes stay in the L1 cache,
- * and at least EST_ND_MT_SW_MIN columns, the narrowest strip of the create. Otherwise: the
- * widest strip whose input and output fit the L2. On data larger than the L2, a strip of 8
- * columns reads 128 bytes of each row, and then jumps to another page of 4 KB.
+ * The strip width (est__msw_2d). While the input and the output of the transform fit the L2:
+ * the widest strip within L1d / EST_ND_MT_SW_L1_DIV, so that the column passes stay in the L1
+ * cache, and at least EST_ND_MT_SW_MIN columns, the narrowest strip of the create. Otherwise:
+ * the widest strip whose input and output fit the L2. On data larger than the L2, a strip of
+ * 8 columns reads 128 bytes of each row, and then jumps to another page of 4 KB.
+ *
+ * The strips of a 2D plan have two more bounds (est__msw_ahead_2d):
+ *
+ *   - EST_ND_MT_SW_AHEAD columns at most, where the first and the last stage of the chain fetch
+ *     the lines of the next butterfly while a kernel works on this one
+ *     (vfft_policy_il2d_fetch_next in il/planning/policy_il.h). The width is then the number of
+ *     lines on their way at once: 16 columns are four lines in each row of the butterfly. A
+ *     wider strip asks for more lines than the L1 cache can wait for at once. Where a stage
+ *     does not fetch, the hardware prefetcher has to follow the rows, and it needs the longer
+ *     runs of a wide strip.
+ *   - At least two strips for each worker, down to EST_ND_MT_SW_MIN columns. The reads of a
+ *     strip draw the hardware prefetcher past its end: into the next strip of the same worker,
+ *     but at the end of its last strip into the columns of its neighbour, and the rows pay for
+ *     every line that two cores hold (vfft_policy_il2d_strips_last_first).
  *
  * The skewed pass that the create runs serial. The create threads the skewed pass on whole
  * groups of EST_ND_MT_CSK_COLS columns only (_il2d_csk_exec_mt in il/rank2/il2d_tier.h).
@@ -377,50 +391,36 @@ typedef struct est_plan3d_s
  *  threaded pass of the plan (est__lm_serial_bytes in il/estimate/c2c_estimate_lm_il.h;
  *  il/estimate/real_estimate_lm_il.h). */
 #define EST_ND_MT_SERIAL_L1_DIV 2
-/* The serial bound of a 2D plan at T > 1 (est__serial_2d_div). A plane runs serial while it
- * fits:
+/* The serial bound of a 2D plan at T > 1 (est__threads_2d). A plane threads when the part of
+ * it that leaves the calling thread is larger than a percentage of the L1 data cache. With w
+ * = min(T, N1, N2) workers, that part is (w - 1) / w of the 16 N1 N2 bytes. The percentage:
  *
- *   L1d / EST_ND_MT_SERIAL_2D_L1_DIV         in general
- *   L1d / EST_ND_MT_SERIAL_2D_PRIME_L1_DIV   when its rows are a length of the prime
- *                                            engine (vfft_policy_prime_cell): every row
- *                                            runs a Rader or a Bluestein convolution
- *   the whole L1d                            when both sides are powers of two; below
- *                                            EST_ND_MT_SERIAL_2D_CHEAP_T threads, also
- *                                            when both sides have the prime factors 2, 3,
- *                                            5 and 7 only; and below
- *                                            EST_ND_MT_SERIAL_2D_FEW_T threads, every
- *                                            other plane
+ *   EST_ND_MT_2D_PCT          both sides have the prime factors 2, 3, 5 and 7 only
+ *   EST_ND_MT_2D_LARGE_PCT    a side has a larger prime factor
+ *   EST_ND_MT_2D_SHARED_PCT   the two passes meet in a scratch that all the workers share:
+ *                             the turned walk, the skewed pass, and the tile
+ *   EST_ND_MT_2D_PRIME_PCT    the rows are a length of the prime engine
+ *                             (vfft_policy_prime_cell), in any form
  *
- * Why. Split over threads, each worker takes its share from the caches of another core, and
- * the pass pays for the hand-out and the join. That is worth it once the serial work of the
- * plane is a few microseconds. A plane of chains reaches that at about L1d / 2. The
- * convolution of a row of the prime engine is several times the work for each byte, and
- * reaches it at half the bytes. The work for each byte orders the kinds: powers of two the
- * least, then the sides with factors up to 7, then the factors 11 to 47. Fewer threads gain
- * less against the same hand-out and join, so the work that is worth threading rises as
- * the thread count falls. A column of the prime engine keeps the general bound: its
- * threaded pass shares the Rader stage over the few columns of the plane.
- *
- * Two workers (two threads, or a plane that only two can share). A plane whose sides have
- * the prime factors 2, 3, 5 and 7 only runs serial too while the half that the second
- * worker takes off the calling thread fits the L1 cache: up to twice the L1d, the bound of
- * a plan of rank 3 at two workers (est__threads_rankn). Two workers save half of the serial
- * time at most, and the lines of that half go to another core and come back for the next
- * pass: on these planes, which have the least work for each byte, that costs more than it
- * saves until the half exceeds the L1 cache. A plane with a larger factor has more work
- * for the same bytes, and some of them are faster threaded from the L1d on: they keep the
- * bounds above. So do three workers or more: three quarters of the work leave the calling
- * thread for the same hand-out, and the planes just above the L1 cache are faster threaded.
+ * Why. The threads save the work on the part that leaves the calling thread, and they cost
+ * the hand-out and the join, which take the same time on a plane of any size. So the bound is
+ * on that part, and one percentage holds for every thread count. How many bytes save enough
+ * follows the work for each byte. Sides with factors up to 7 have the least of it. A larger
+ * prime factor has more, and a row of the prime engine, a Rader or a Bluestein convolution,
+ * has several times as much. Through a shared scratch every line crosses the cores twice
+ * more, into the scratch and out of it, so these forms need more bytes.
  *
  * A plan that stays serial at T > 1 is the plan of the request of one thread
- * (est_mt_2d_serial_1t): the plan that the threaded rules would leave is slower. */
-#define EST_ND_MT_SERIAL_2D_L1_DIV 2       //!< the general serial bound: L1d / 2
-#define EST_ND_MT_SERIAL_2D_PRIME_L1_DIV 4 //!< rows of the prime engine: L1d / 4
-#define EST_ND_MT_SERIAL_2D_CHEAP_T 8      //!< below this T: the whole L1d at factors up to 7
-#define EST_ND_MT_SERIAL_2D_FEW_T 4        //!< below this T: the whole L1d, but for prime rows
+ * (_vfft_create_estimate_nd; in a batch, est_mt_2d_serial_1t): the plan that the threaded
+ * rules would leave is slower. */
+#define EST_ND_MT_2D_PCT 40        //!< percent of the L1d: factors up to 7
+#define EST_ND_MT_2D_LARGE_PCT 30  //!< a larger prime factor
+#define EST_ND_MT_2D_SHARED_PCT 67 //!< the forms with a shared scratch
+#define EST_ND_MT_2D_PRIME_PCT 12  //!< rows of the prime engine
 #define EST_ND_MT_TURN_PER_T 2             //!< the turned walk: columns for each thread, at most
 #define EST_ND_MT_SW_MIN 8                 //!< the narrowest strip of the create, in columns
 #define EST_ND_MT_SW_L1_DIV 2              //!< the strips: this fraction of the L1d
+#define EST_ND_MT_SW_AHEAD 16              //!< the widest strip of a 2D plan whose stages fetch ahead
 #define EST_ND_MT_CSK_COLS 16              //!< threaded skewed pass: groups of this many columns
 #define EST_ND_MT_TURN_N1_DIV 4            //!< the threaded turned walk: N1 a multiple of this
 #define EST_ND_MT_TILE_N1_PER_N2 4         //!< the tile: N1 at least this many times N2
@@ -1929,7 +1929,7 @@ static inline int est__col_2d(const est_machine_t *m, int N1, int N2, unsigned r
     return 0;
 }
 //! Tells whether a 2D plan runs threaded at T. Defined below, with the serial bound.
-static inline int est__threads_2d(const est_machine_t *m, int N1, int N2, int T);
+static inline int est__threads_2d(const est_machine_t *m, int N1, int N2, int T, int shared);
 /*! The 2D complex plan of N1 x N2, in natural order, for one thread, with the rules given
  *  (EST_ND_2D_R_*; 0: none of them), for a create at T threads: the child plans are those
  *  that the create builds at T (the plan of N1 of the turned walk only where the policy
@@ -1963,7 +1963,7 @@ static inline int est_plan_2d_rt(const est_machine_t *m, int N1, int N2, unsigne
      * that runs on one thread keeps the turned walk over the few columns that it takes: it has
      * the same 1D plans of N1, and turns the plane once for the columns and the rows. */
     {
-        const int threads = est__threads_2d(m, N1, N2, T);
+        const int threads = est__threads_2d(m, N1, N2, T, 0);
         if (threads || N2 > EST_ND_TURN_N2)
             (void)est__col_turned(m, &out->col, N2, threads ? T : 1);
     }
@@ -2024,6 +2024,24 @@ static inline int est__msw_2d(const est_machine_t *m, int N1, long long N2, int 
             w = lad[i];
     return w ? w : lad[0];
 }
+/*! The strip width of a 2D plan at T, for the column chain c: est__msw_2d within the two bounds
+ *  above, for strips that fetch ahead (ahead in il/rank2/il2d_col.h) and for two strips of
+ *  each worker. */
+static inline int est__msw_ahead_2d(const est_machine_t *m, const est_col_t *c, int N1, long long N2, int T)
+{
+    const size_t row = 16 * (size_t)N2, run = 16 * EST_ND_MT_SW_AHEAD;
+    int w = est__msw_2d(m, N1, N2, T);
+    if (w > EST_ND_MT_SW_AHEAD && c->nst > 1)
+    {
+        const int R0 = c->R[0], Rl = c->R[c->nst - 1];
+        if (vfft_policy_il2d_fetch_next(R0, N1 / R0 * row, row, run) &&
+            vfft_policy_il2d_fetch_next(Rl, N1 / Rl * row, row, run))
+            w = EST_ND_MT_SW_AHEAD;
+    }
+    while (w > EST_ND_MT_SW_MIN && 2 * w > N2 / T)
+        w /= 2;
+    return w;
+}
 /*! The chain of the tile at T. Returns 1 when the create has a tile for the chain of p (a
  *  natural chain of two stages or more, with no Bluestein; il/rank2/il2d_tier.h) and the
  *  chain has no Rader stage (the strips run that faster); 0 leaves p as it was. The first
@@ -2074,30 +2092,21 @@ static inline int est__smooth7(long long n)
         while (n % p[i] == 0) n /= p[i];
     return n == 1;
 }
-/*! The divisor of the L1 data cache up to which a plane of N1 x N2 runs serial at T > 1: see
- *  the serial bound of a 2D plan, above. */
-static inline int est__serial_2d_div(int N1, int N2, int T)
+/*! Tells whether a 2D plan runs threaded at T: past the serial bound, described above. shared:
+ *  its form meets in a scratch that all the workers share. */
+static inline int est__threads_2d(const est_machine_t *m, int N1, int N2, int T, int shared)
 {
-    if (vfft_policy_prime_cell(N2))
-        return EST_ND_MT_SERIAL_2D_PRIME_L1_DIV;
-    if (T < EST_ND_MT_SERIAL_2D_FEW_T || (est_is_pow2(N1) && est_is_pow2(N2))
-        || (T < EST_ND_MT_SERIAL_2D_CHEAP_T && est__smooth7(N1) && est__smooth7(N2)))
-        return 1;
-    return EST_ND_MT_SERIAL_2D_L1_DIV;
-}
-//! Tells whether a 2D plan runs threaded at T: past the serial bound, described above.
-static inline int est__threads_2d(const est_machine_t *m, int N1, int N2, int T)
-{
-    const long long bytes = 16LL * N1 * N2;
+    int pct = est__smooth7(N1) && est__smooth7(N2) ? EST_ND_MT_2D_PCT : EST_ND_MT_2D_LARGE_PCT;
     long long w = T;
     if (N1 < w)
         w = N1;
     if (N2 < w)
         w = N2;
-    if (T < 2 || bytes <= m->l1d / est__serial_2d_div(N1, N2, T))
-        return 0;
-    //! Two workers, sides of factors up to 7: the half that leaves the caller has to exceed the L1d.
-    return w > 2 || !(est__smooth7(N1) && est__smooth7(N2)) || bytes > 2LL * m->l1d;
+    if (vfft_policy_prime_cell(N2))
+        pct = EST_ND_MT_2D_PRIME_PCT;
+    else if (shared)
+        pct = EST_ND_MT_2D_SHARED_PCT;
+    return w >= 2 && 100 * 16LL * N1 * N2 * (w - 1) > pct * (long long)m->l1d * w;
 }
 /*! The count of lanes from which a column through the turned prime pass threads at T > 1. The
  *  threaded form of the create runs the 1D plans on min(T, lanes) workers, and its turns by
@@ -2106,14 +2115,72 @@ static inline int est__threads_2d(const est_machine_t *m, int N1, int N2, int T)
  *  than the serial one. The serial bound of the plane (EST_ND_MT_SERIAL_L1_DIV, in the
  *  callers) still keeps the small planes on one thread. */
 #define EST_ND_TPC_MT_LANES 2
-/*! Threads the plan p of one thread (est_plan_2d_rt) at T (EST_ND_MT_*): serial or threaded and,
- *  where it threads: the turned walk on few columns; the plain column, on N1 as one stage where
- *  the create has it, where the create would run the skewed pass serial; the tile on a tall
- *  plane; or strips, with the chain of a walk
- *  without bands. A column through the turned prime pass threads in its own form (its
- *  turns by rows, and its plans by lanes through its copies), and then the rows by slabs
- *  (_il2d_c2c_mt in il/rank2/il2d_tier.h), from EST_ND_TPC_MT_LANES columns. T < 2 leaves
- *  p as the plan of one thread. */
+/*! Gives the plan p of one thread its threaded form at T: the turned walk on few columns; the
+ *  plain column, on N1 as one stage where the create has it, where the create would run the
+ *  skewed pass serial; the tile on a tall plane; or strips, with the chain of a walk without
+ *  bands. */
+static inline void est__form_2d(const est_machine_t *m, int T, est_plan2d_t *p)
+{
+    const int tall = p->N1 >= (long long)EST_ND_MT_TILE_N1_PER_N2 * p->N2;
+    int tile = 0;
+    p->cmt = 1;
+    if (p->N2 <= EST_ND_MT_TURN_PER_T * T && p->has_turn && !p->turn)
+    {
+        p->turn = 1;
+        p->csk = 0;
+        p->ro = 0;
+        p->col.wl = est_wl_2d(m, &p->col, p->N2, p->csk, p->turn, EST_ND_2D_PLANE_DIV);
+    }
+    //! The create runs this turned walk serial: the tile, or strips with a Rader stage.
+    if (p->turn && p->N1 % EST_ND_MT_TURN_N1_DIV && tall)
+    {
+        const est_col_t keep = p->col;
+        (void)est__col_unbanded(m, &p->col);
+        if ((tile = est__tile_chain_2d(m, T, p)) != 0 || p->col.rd_n)
+        {
+            p->turn = 0;
+            est__rows_2d(m, p, 0u);
+        }
+        else
+            p->col = keep;
+    }
+    /* The create runs this skewed pass serial, so the threaded column runs plain (mtarm 0),
+     * with N1 as one stage where the create's chains have it: one stage, which is not
+     * natural, threads by bands or by ranges of lanes; a natural chain of two stages or
+     * more, by its stages and the blocks of its last one. The list is the create's own
+     * (est__pool_create), which its threaded chain race walks: it holds the radices whose
+     * direct kernel spills, such as 21, which est__pool leaves out. */
+    if (p->csk && p->N2 % EST_ND_MT_CSK_COLS)
+    {
+        est_pool_t P;
+        int R1[1] = { p->N1 };
+        p->csk = 0;
+        est__pool_create(p->N1, &P);
+        if (p->col.blu <= 0 && !p->col.rd_n && est__in_pool(&P, R1, 1))
+        {
+            p->col.R[0] = p->N1;
+            p->col.nst = 1;
+            est__col_forms(p->col.R, p->col.nst, p->col.forms, sizeof p->col.forms);
+        }
+        p->col.wl = est_wl_2d(m, &p->col, p->N2, p->csk, p->turn, EST_ND_2D_PLANE_DIV);
+    }
+    else if (!p->csk && !p->turn)
+    {
+        if (!tile)
+        {
+            (void)est__col_unbanded(m, &p->col);
+            tile = tall && est__tile_chain_2d(m, T, p);
+        }
+        p->col.wl = 0;
+        p->mtarm = tile ? 2 : 1;
+        p->msw = tile ? 0 : est__msw_ahead_2d(m, &p->col, p->N1, p->N2, T);
+    }
+}
+/*! Threads the plan p of one thread (est_plan_2d_rt) at T (EST_ND_MT_*): serial, or the form of
+ *  est__form_2d where that form is past the serial bound. A column through the turned prime
+ *  pass threads in its own form (its turns by rows, and its plans by lanes through its copies),
+ *  and then the rows by slabs (_il2d_c2c_mt in il/rank2/il2d_tier.h), from
+ *  EST_ND_TPC_MT_LANES columns. T < 2 leaves p as the plan of one thread. */
 static inline void est_mt_2d(const est_machine_t *m, int T, est_plan2d_t *p)
 {
     //! nat: the plan has a last stage of natural order, once its chain has two stages.
@@ -2126,66 +2193,16 @@ static inline void est_mt_2d(const est_machine_t *m, int T, est_plan2d_t *p)
     //! The turned prime pass has one threaded form: no turned walk, skewed pass, tile or strips.
     if (p->col.tpc == 1)
     {
-        if (est__threads_2d(m, p->N1, p->N2, T) && p->N2 >= EST_ND_TPC_MT_LANES)
+        if (est__threads_2d(m, p->N1, p->N2, T, 0) && p->N2 >= EST_ND_TPC_MT_LANES)
             p->cmt = 1;
         return;
     }
-    if (est__threads_2d(m, p->N1, p->N2, T) && p->N1 != 2)
+    if (p->N1 != 2)
     {
-        const int tall = p->N1 >= (long long)EST_ND_MT_TILE_N1_PER_N2 * p->N2;
-        int tile = 0;
-        p->cmt = 1;
-        if (p->N2 <= EST_ND_MT_TURN_PER_T * T && p->has_turn && !p->turn)
-        {
-            p->turn = 1;
-            p->csk = 0;
-            p->ro = 0;
-            p->col.wl = est_wl_2d(m, &p->col, p->N2, p->csk, p->turn, EST_ND_2D_PLANE_DIV);
-        }
-        //! The create runs this turned walk serial: the tile, or strips with a Rader stage.
-        if (p->turn && p->N1 % EST_ND_MT_TURN_N1_DIV && tall)
-        {
-            const est_col_t keep = p->col;
-            (void)est__col_unbanded(m, &p->col);
-            if ((tile = est__tile_chain_2d(m, T, p)) != 0 || p->col.rd_n)
-            {
-                p->turn = 0;
-                est__rows_2d(m, p, 0u);
-            }
-            else
-                p->col = keep;
-        }
-        /* The create runs this skewed pass serial, so the threaded column runs plain (mtarm 0),
-         * with N1 as one stage where the create's chains have it: one stage, which is not
-         * natural, threads by bands or by ranges of lanes; a natural chain of two stages or
-         * more, by its stages and the blocks of its last one. The list is the create's own
-         * (est__pool_create), which its threaded chain race walks: it holds the radices whose
-         * direct kernel spills, such as 21, which est__pool leaves out. */
-        if (p->csk && p->N2 % EST_ND_MT_CSK_COLS)
-        {
-            est_pool_t P;
-            int R1[1] = { p->N1 };
-            p->csk = 0;
-            est__pool_create(p->N1, &P);
-            if (p->col.blu <= 0 && !p->col.rd_n && est__in_pool(&P, R1, 1))
-            {
-                p->col.R[0] = p->N1;
-                p->col.nst = 1;
-                est__col_forms(p->col.R, p->col.nst, p->col.forms, sizeof p->col.forms);
-            }
-            p->col.wl = est_wl_2d(m, &p->col, p->N2, p->csk, p->turn, EST_ND_2D_PLANE_DIV);
-        }
-        else if (!p->csk && !p->turn)
-        {
-            if (!tile)
-            {
-                (void)est__col_unbanded(m, &p->col);
-                tile = tall && est__tile_chain_2d(m, T, p);
-            }
-            p->col.wl = 0;
-            p->mtarm = tile ? 2 : 1;
-            p->msw = tile ? 0 : est__msw_2d(m, p->N1, p->N2, T);
-        }
+        est_plan2d_t q = *p;
+        est__form_2d(m, T, &q);
+        if (est__threads_2d(m, p->N1, p->N2, T, q.turn || q.csk || q.mtarm == 2))
+            *p = q;
     }
     if (p->cmt)
         est__rd_window(m, &p->col, T);
