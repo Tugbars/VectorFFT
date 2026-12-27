@@ -25,10 +25,11 @@
  * transforms beside each other, which decides where the stages keep their values
  * (vfft_zcp_plan_batch_area).
  *
- * The kernels exist for AVX2 (VFFT_ZCP_ON, il/rank1/zcp.h). In every other build this file has the
- * same functions without the engine: no length is served, and no plan is ever created. So the creates,
- * the planner and the estimate need no condition of their own. In single precision there are no
- * functions for whole transforms, and the engine begins at 512 points (il/rank1/zcp_band.h).
+ * The kernels exist for AVX2, and for AVX-512 in double precision (VFFT_ZCP_ON, il/rank1/zcp.h). In every
+ * other build this file has the same functions without the engine: no length is served, and no plan is
+ * ever created. So the creates, the planner and the estimate need no condition of their own. In single
+ * precision and with AVX-512 there are no functions for whole transforms, and with AVX-512 no two passes: the
+ * lengths of the engine are in il/rank1/zcp_band.h.
  *
  * It includes common/support/threads.h, whose state belongs to one translation unit, so a program has
  * it once: through vfft.c.
@@ -70,7 +71,7 @@ typedef int (*vfft_zcp_entry_fn)(struct vfft_plan_s *h, vfft_dir_t dir, const vf
  * name. The kernels of 8 and 16 points take those arguments themselves: they are the entry.
  * @{
  */
-#ifndef VFFT_FLOAT
+#if VFFT_ZCP_SHORT
 #define _ZCP_ENTRY(N, dirname)                                                                                             \
     static int _zcp_entry_##N##_##dirname(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout) \
     {                                                                                                                      \
@@ -120,7 +121,7 @@ static const struct
     vfft_zcp_own_fn run[2];     //!< forward, backward: K transforms
     vfft_zcp_entry_fn entry[2]; //!< one transform
 } _zcp_own_kernels[] = {
-#ifdef VFFT_FLOAT
+#if !VFFT_ZCP_SHORT
     { 0, { NULL, NULL }, { NULL, NULL } }, //!< none
 #else
     { 8, { VFFT_IL_SYM(zcp_n8_batch_fwd), VFFT_IL_SYM(zcp_n8_batch_bwd) },
@@ -338,6 +339,23 @@ static inline void vfft_zcp_far_shape(int N, long l1d, long l2, vfft_zcp_shape_t
         { 7, { 8, 8, 8, 8, 4, 8, 8 }, 0, 0, 0 },
     };
     const int full = 4096, shortest = VFFT_ZCP_MIN_N;
+#elif VFFT_ZCP_WIDE
+    //! The first radices, 8 x 8 x 8 x 4 or 8 x 4 x 8 x 8 = 2048 points, fill a tile of a 48 KB cache.
+    static const vfft_zcp_shape_t chains[] = {
+        { 3, { 8, 8, 4 }, 0, 0, 0 },
+        { 3, { 8, 8, 8 }, 0, 0, 0 },
+        { 4, { 8, 8, 4, 4 }, 0, 0, 0 },
+        { 4, { 8, 8, 8, 4 }, 0, 0, 0 },
+        { 4, { 8, 8, 8, 8 }, 0, 0, 0 },
+        { 5, { 8, 4, 8, 8, 4 }, 0, 0, 0 },
+        { 5, { 8, 8, 8, 4, 8 }, 0, 0, 0 },
+        { 6, { 8, 8, 8, 4, 4, 4 }, 0, 0, 0 },
+        { 6, { 8, 8, 8, 4, 4, 8 }, 0, 0, 0 },
+        { 6, { 8, 8, 8, 4, 8, 8 }, 0, 0, 0 },
+        { 7, { 8, 8, 8, 4, 4, 8, 4 }, 0, 0, 0 },
+        { 7, { 8, 8, 8, 4, 4, 8, 8 }, 0, 0, 0 },
+    };
+    const int full = 2048, shortest = VFFT_ZCP_MIN_N;
 #else
     //! The first radices, 4 x 8 x 8 x 8, 8 x 8 x 8 x 4 or 8 x 4 x 8 x 8 = 2048 points, fill a tile of a 48 KB cache.
     static const vfft_zcp_shape_t chains[] = {
@@ -402,7 +420,7 @@ static inline int vfft_zcp_plan_batch(vfft_zcp_plan_t *p, int inplace, int reach
     /* Shorter transforms take two passes too: with all threads on each of them, and where one thread
      * would sweep a plane that lies outside its L2 cache with one stage after another. That costs more
      * when several threads do it at the same time. */
-    const int shorter = p->N >= 1 << 16 && p->N <= VFFT_ZCP_STAGES_MAX &&
+    const int shorter = VFFT_ZCP_LONG && p->N >= 1 << 16 && p->N <= VFFT_ZCP_STAGES_MAX &&
                         plane >= (p->T > 1 ? (inplace ? 2L << 20 : 1L << 20) : threads >= 4 ? l2 : 2 * l2);
     if (reach >= 2 && (p->two || shorter))
     {
@@ -478,7 +496,7 @@ static inline void vfft_zcp_plan_batch_area(vfft_zcp_plan_t *p, size_t K, int th
                                                                    : !shortest && 2 * plane * (double)most >= l1d), 0);
 }
 
-#ifndef VFFT_FLOAT
+#if VFFT_ZCP_SHORT
 /*! Runs K short transforms through a buffer of 2 KB and writes them past the caches. The output
  *  starts on 32 bytes. */
 static inline void _zcp_own_past(vfft_zcp_own_fn run, int N, const vfft_real *in, vfft_real *out, size_t K)
@@ -502,7 +520,7 @@ static inline void _zcp_own_past(vfft_zcp_own_fn run, int N, const vfft_real *in
 static inline void vfft_zcp_plan_execute_batch(vfft_zcp_plan_t *p, int bwd, const vfft_real *zin, vfft_real *zout, size_t K)
 {
     size_t k;
-#ifndef VFFT_FLOAT
+#if VFFT_ZCP_SHORT
     if (p->own >= 0 && !p->stages)
     {
         if (p->reach == 3 && p->N <= VFFT_ZCP_OWN_MAX && zin != zout && !((uintptr_t)zout & 31))

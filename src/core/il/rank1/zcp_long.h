@@ -70,7 +70,7 @@
 #define VFFT_ZCP_LONG_H
 #include "zcp.h" // VFFT_ZCP_ON: whether this build has the kernels
 
-#if VFFT_ZCP_ON
+#if VFFT_ZCP_LONG
 #include "common/support/threads.h" // the thread pool
 #include "common/support/zalloc.h"  // aligned allocation
 #include "tw_exact.h"               // cos and sin, rounded once
@@ -842,6 +842,24 @@ static inline void vfft_zcp_long_execute(vfft_zcp_long_t *p, int backward, const
         thread_pool_run(T, _zcp_long_share, a, sizeof a[0]);
     }
 }
-#endif // VFFT_ZCP_ON
+
+#elif VFFT_ZCP_ON // the build has the stages of ZCP and not the two passes: no length has them
+
+typedef struct
+{
+    int n1, own_plane, stream_out;
+} vfft_zcp_long_shape_t;
+typedef struct
+{
+    vfft_zcp_long_shape_t shape;
+} vfft_zcp_long_t;
+
+static inline int vfft_zcp_long_legal(int N, int n1, int n2) { (void)N; (void)n1; (void)n2; return 0; }
+static inline int vfft_zcp_long_n1(int N, int K, int T) { (void)K; (void)T; return 1 << _zcp_lg(N) / 2; }
+static inline void vfft_zcp_long_shape(int N, int K, int T, int n1, int one_buffer, long l2, long l3, vfft_zcp_long_shape_t *s) { (void)N; (void)K; (void)T; (void)n1; (void)one_buffer; (void)l2; (void)l3; memset(s, 0, sizeof *s); }
+static inline vfft_zcp_long_t *vfft_zcp_long_create(int N, int K, int T, const vfft_zcp_long_shape_t *shape) { (void)N; (void)K; (void)T; (void)shape; return NULL; }
+static inline void vfft_zcp_long_destroy(vfft_zcp_long_t *p) { (void)p; }
+static inline void vfft_zcp_long_execute(vfft_zcp_long_t *p, int backward, const vfft_real *zin, vfft_real *zout) { (void)p; (void)backward; (void)zin; (void)zout; }
+#endif // VFFT_ZCP_LONG
 
 #endif // VFFT_ZCP_LONG_H

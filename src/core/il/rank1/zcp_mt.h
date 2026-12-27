@@ -14,8 +14,8 @@
  *            The columns go through the first stages in the thread's buffer, and each becomes one row
  *            of the plane
  *   meeting  every thread waits until all have finished their blocks
- *   strips   a thread takes some strips of the plane, two neighbouring lines of every row. A strip
- *            goes through all the later stages in the thread's buffer (the first of them reads
+ *   strips   a thread takes some strips of the plane, 128 bytes of every row: two neighbouring lines, with
+ *            AVX-512 one. A strip goes through all the later stages in the thread's buffer (the first of them reads
  *            the plane, pull), and the last one writes it to the output (push)
  * @endverbatim
  * Each thread moves the data twice, whatever the length of the chain, and both parts leave the
@@ -47,7 +47,9 @@ typedef void (*vfft_zcp_pull_fn)(const char *in, char *out, const char *tw, size
 typedef void (*vfft_zcp_push_fn)(const char *in, char *out, const char *tw, size_t S, size_t OS,
                                  size_t pitch, int J);
 
-#define _ZCP_STRIP (2 * _ZCP_LINE) //!< the width of a strip: two lines
+#define _ZCP_STRIP ((size_t)128)                       //!< the width of a strip in bytes
+#define _ZCP_STRIP_LINES ((int)(_ZCP_STRIP / _ZCP_LINE)) //!< its lines: two, with AVX-512 one
+#define _ZCP_STRIP_COLS (_ZCP_STRIP_LINES * _ZCP_COLS)   //!< and its columns
 
 /*!
  * @name The meeting
@@ -147,14 +149,14 @@ static inline vfft_zcp_mt_t *vfft_zcp_mt_create(int N, const vfft_zcp_shape_t *z
     p->row = z->line;
     p->rows = N / z->line;
     //! No more threads than _zcp_mt_share has pieces for: the others would only come to the meeting.
-    p->T = (p->row < p->rows ? p->row : p->rows) / (2 * _ZCP_COLS);
+    p->T = (p->row < p->rows ? p->row : p->rows) / _ZCP_STRIP_COLS;
     if (p->T > T) p->T = T;
     p->plane_is_output = plane_is_output;
     //! With two stages or more before the last one, a part is one butterfly of the last stage.
     p->part = nf - 1 - q >= 2 ? p->rows / z->chain[nf - 1] : p->rows;
     p->parts = p->rows / p->part;
 
-    //! Where each stage finds its records within those of a strip: two for every row of its runs.
+    //! Where each stage finds its records within those of a strip: one for each line, for every row of its runs.
     p->mid.piece = (size_t)p->part * _ZCP_STRIP;
     for (s = q; s < nf; s++)
     {
@@ -173,7 +175,7 @@ static inline vfft_zcp_mt_t *vfft_zcp_mt_create(int N, const vfft_zcp_shape_t *z
             p->mid.stage[p->mid.n].S = run * _ZCP_STRIP;
             p->mid.stage[p->mid.n++].span = run * (size_t)z->chain[s] * _ZCP_STRIP;
         }
-        at += 2 * _zcp_record_bytes(z->chain[s]) * run;
+        at += (size_t)_ZCP_STRIP_LINES * _zcp_record_bytes(z->chain[s]) * run;
     }
     p->strip_tw = at;
     p->pull = _ZCP_R(zcp_pull, z->chain[q]);
@@ -182,9 +184,9 @@ static inline vfft_zcp_mt_t *vfft_zcp_mt_create(int N, const vfft_zcp_shape_t *z
 
     p->first = _zcp_create(N, z, 1);
     p->start = (int *)vfft_aligned_calloc((size_t)(p->rows / _ZCP_COLS + 1), sizeof(int));
-    p->tw = _zcp_alloc_at(p->strip_tw * (size_t)(p->row / (2 * _ZCP_COLS)), 1024, &p->tw_mem);
-    //! A buffer holds a line block (one line for each of `row` rows) or a strip (two lines of every row).
-    p->scratch_bytes = (size_t)(p->row > 2 * p->rows ? p->row : 2 * p->rows) * _ZCP_LINE;
+    p->tw = _zcp_alloc_at(p->strip_tw * (size_t)(p->row / _ZCP_STRIP_COLS), 1024, &p->tw_mem);
+    //! A buffer holds a line block (one line for each of `row` rows) or a strip (its lines of every row).
+    p->scratch_bytes = (size_t)(p->row > _ZCP_STRIP_LINES * p->rows ? p->row : _ZCP_STRIP_LINES * p->rows) * _ZCP_LINE;
     p->scratch = (char *)vfft_apart_slots_alloc((size_t)p->T, p->scratch_bytes);
     p->flag = (_zcp_flag_t *)vfft_aligned_calloc((size_t)p->T, sizeof(_zcp_flag_t));
     if (!p->first || !p->start || !p->tw || !p->scratch || !p->flag || !_zcp_circle_init(&circle, N))
@@ -194,16 +196,13 @@ static inline vfft_zcp_mt_t *vfft_zcp_mt_create(int N, const vfft_zcp_shape_t *z
     }
     for (i = 0; i < p->first->nblocks; i++) p->start[p->first->blocks[i].line / _ZCP_LINE + 1] = i + 1;
     tw = p->tw;
-    for (strip = 0; strip < p->row / (2 * _ZCP_COLS); strip++)
+    for (strip = 0; strip < p->row / _ZCP_STRIP_COLS; strip++)
         for (s = q; s < nf; s++)
         {
             const long L = _zcp_product(z->chain, s);
             long k;
-            for (k = 2 * _ZCP_COLS * strip; k < L; k += p->row)
-            {
-                tw = _zcp_record(tw, &circle, N, k, L, z->chain[s]);
-                tw = _zcp_record(tw, &circle, N, k + _ZCP_COLS, L, z->chain[s]);
-            }
+            for (k = _ZCP_STRIP_COLS * strip; k < L; k += p->row)
+                for (i = 0; i < _ZCP_STRIP_LINES; i++) tw = _zcp_record(tw, &circle, N, k + i * _ZCP_COLS, L, z->chain[s]);
         }
     _zcp_circle_free(&circle);
     return p;
@@ -223,9 +222,11 @@ typedef struct
  *  many rows as a row of the plane has points. */
 static inline void _zcp_mt_ask(const vfft_zcp_mt_t *p, const char *in, int lo, int hi)
 {
-    int r, l;
+    const size_t from = (size_t)lo * _ZCP_LINE, to = (size_t)hi * _ZCP_LINE;
+    size_t at;
+    int r;
     for (r = 0; r < p->row; r++)
-        for (l = lo; l < hi; l++) _mm_prefetch(in + (size_t)r * p->first->step + (size_t)l * _ZCP_LINE, _MM_HINT_T1);
+        for (at = from; at < to; at += 64) _mm_prefetch(in + (size_t)r * p->first->step + at, _MM_HINT_T1);
 }
 /*! The first part: the lines lo .. hi - 1 of the input. A block reads one line of every row. Where the
  *  input lies in the memory, each of these lines would open another page of it. So with p->ahead the
@@ -271,8 +272,8 @@ static void _zcp_mt_share(void *v)
     vfft_zcp_mt_t *p = a->p;
     char *buffer = (char *)vfft_apart_slot(p->scratch, (size_t)a->w, p->scratch_bytes);
     /* The columns of the input and the places of a row are cut alike, in pieces of the smaller of
-     * the two numbers: columns c0 .. c1 - 1 of each piece. A strip is two lines wide, which is the unit. */
-    const int cut = p->row < p->rows ? p->row : p->rows, unit = 2 * _ZCP_COLS;
+     * the two numbers: columns c0 .. c1 - 1 of each piece. The unit is the columns of a strip. */
+    const int cut = p->row < p->rows ? p->row : p->rows, unit = _ZCP_STRIP_COLS;
     const int c0 = (int)((long)a->w * (cut / unit) / a->T) * unit;
     const int c1 = (int)((long)(a->w + 1) * (cut / unit) / a->T) * unit;
     int b;

@@ -3,7 +3,8 @@
 /*!
  * @file zcv.h
  * @brief ZCP for a lane-major batch: K transforms of a power of two side by side, K = 4, 8, 16, 32
- *        or 64, 8 to 16777216 points. In single precision K = 8 to 64, from 256 points on.
+ *        or 64, 8 to 16777216 points. In single precision K = 8 to 64, from 256 points on, and with
+ *        AVX-512 the same, up to the longest transform in stages.
  *
  * Element e of transform t stands at z[2 (e K + t)], so a line of 64 bytes holds one element of
  * four neighbouring transforms, its lanes, and in single precision of eight. The stages are those of
@@ -89,7 +90,7 @@ static const struct
     int N, K, lines;
     vfft_zcv_short_fn run[2]; //!< forward, backward
 } _zcv_short_kernels[] = {
-#ifdef VFFT_FLOAT
+#if !VFFT_ZCP_SHORT
     { 0, 0, 1, { NULL, NULL } }, //!< none
 #else
 #define _ZCV_SHORT(N, K, lines) { N, K, lines, { VFFT_IL_SYM(zcv_n##N##_k##K##_fwd), VFFT_IL_SYM(zcv_n##N##_k##K##_bwd) } }
@@ -103,8 +104,8 @@ static const struct
 };
 
 /*! The kernels that have a number of lanes in their name: _ZCV_RD(2, first, R, bwd) is the first stage
- *  of radix R on two lines of lanes, zcv_first8, and in float zcv_first16. */
-#ifdef VFFT_FLOAT
+ *  of radix R on two lines of lanes, zcv_first8, and zcv_first16 where a line holds eight. */
+#if VFFT_ZCP_WIDE
 #define _ZCV_RD(lines, kind, R, bwd) ((lines) == 1 ? _ZCP_RD(zcv_##kind##8, R, bwd) : _ZCP_RD(zcv_##kind##16, R, bwd))
 #define _ZCV_MID(R) _ZCP_R(zcv_mid16, R)
 #define _ZCV_LAST(R, bwd) _ZCP_RD(zcv_last16, R, bwd)

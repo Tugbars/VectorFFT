@@ -3,7 +3,8 @@
 /*!
  * @file zcp.h
  * @brief ZCP: the 1D interleaved complex transform of a power of two, from 256 points to a plane of
- *        8 MB, on one thread. It exists for AVX2, in double and in single precision.
+ *        8 MB, on one thread. It exists for AVX2, in double and in single precision, and for AVX-512 in
+ *        double precision.
  *
  * The idea. ZCP keeps the plan of ZTURN-T (ztt.h): a chain of stages, every partial transform in
  * one contiguous run, a first stage that puts each input where the later stages need it, and a
@@ -34,7 +35,8 @@
  *
  * In single precision a line holds eight values, in the sequence 0, 1, 4, 5, 2, 3, 6, 7, and the kernels
  * take eight columns where this header says four. A run of the first stage has to fill a line, so there the
- * first radix is 8.
+ * first radix is 8. With AVX-512 a line has 128 bytes, a vector of eight real parts and one of imaginary
+ * parts, in the sequence 0, 4, 1, 5, 2, 6, 3, 7, and the first radix is 8 too.
  *
  * Line blocks. The legs of the first stage lie N / R0 elements apart. Where that is a multiple of
  * 4 KB, all legs of a column fall into one set of the L1 data cache; and the runs that the first
@@ -54,7 +56,7 @@
  * own plane takes its place, and the last stage writes the caller's buffer. A plan serves both.
  *
  * Where a length has a kernel for its whole transform (zcp_whole: 256, 1024 and 2048 points, in single
- * precision 512, 1024 and 2048), the plan runs that: the same stages in one function, with the loop
+ * precision and with AVX-512 also 512), the plan runs that: the same stages in one function, with the loop
  * counts as constants.
  *
  * Nothing here chooses a shape: the planner measures one, or the estimate computes one.
@@ -109,7 +111,7 @@ static inline const char *vfft_zcp_shape_text(const vfft_zcp_shape_t *z, char *b
 #include VFFT_ZCP_REGISTRY_H // the kernels, and zcp_block_t
 
 /*! @name The kernels
- *  Every distance is in bytes, and no pointer needs an alignment, the output of lastn apart.
+ *  Every distance is in bytes, and no pointer needs an alignment, the output of lastn apart: a vector.
  *  @{ */
 typedef void (*vfft_zcp_first_fn)(const char *in, char *W, const size_t *tab, size_t S, size_t Q,
                                   size_t step, int na, int nb);
@@ -131,7 +133,7 @@ static const struct
     int nf, chain[3];
     vfft_zcp_block_fn run[2]; //!< forward, backward
 } _zcp_block_kernels[] = {
-#ifdef VFFT_FLOAT
+#if VFFT_ZCP_WIDE
     { 2, { 8, 4 },    { VFFT_IL_SYM(zcp_block_8x4_fwd), VFFT_IL_SYM(zcp_block_8x4_bwd) } },
     { 2, { 8, 8 },    { VFFT_IL_SYM(zcp_block_8x8_fwd), VFFT_IL_SYM(zcp_block_8x8_bwd) } },
     { 3, { 8, 4, 4 }, { VFFT_IL_SYM(zcp_block_8x4x4_fwd), VFFT_IL_SYM(zcp_block_8x4x4_bwd) } },
@@ -153,7 +155,10 @@ static const struct
     int any_plane; //!< 0: the plane must be the output itself
     vfft_zcp_whole_fn run[2];
 } _zcp_whole_kernels[] = {
-#ifdef VFFT_FLOAT
+#if VFFT_ZCP_WIDE
+#ifndef VFFT_FLOAT
+    { { 3, { 8, 8, 4 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_256_fwd), VFFT_IL_SYM(zcp_whole_256_bwd) } },
+#endif
     { { 3, { 8, 8, 8 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_512_fwd), VFFT_IL_SYM(zcp_whole_512_bwd) } },
     { { 4, { 8, 8, 4, 4 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_1024_fwd), VFFT_IL_SYM(zcp_whole_1024_bwd) } },
     { { 4, { 8, 8, 8, 4 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_2048_fwd), VFFT_IL_SYM(zcp_whole_2048_bwd) } },
@@ -167,7 +172,7 @@ static const struct
 //! The first stage for the whole array, by its radix and that of the last stage.
 static inline vfft_zcp_first_fn _zcp_first_kernel(int R0, int Rl, int bwd)
 {
-#ifndef VFFT_FLOAT
+#if !VFFT_ZCP_WIDE
     if (R0 == 4 && Rl == 8) return bwd ? VFFT_IL_SYM(radix4_zcp_first8_bwd) : VFFT_IL_SYM(radix4_zcp_first8_fwd);
     if (R0 == 4) return bwd ? VFFT_IL_SYM(radix4_zcp_first4_bwd) : VFFT_IL_SYM(radix4_zcp_first4_fwd);
 #endif
@@ -178,13 +183,15 @@ static inline vfft_zcp_first_fn _zcp_first_kernel(int R0, int Rl, int bwd)
 //! @}
 
 #define _ZCP_POINT (2 * sizeof(vfft_real)) //!< the bytes of one complex value
-#define _ZCP_COLS VFFT_ZCP_LINE_POINTS     //!< the columns that a line of the plane holds: 4, in float 8
-#define _ZCP_LINE (_ZCP_COLS * _ZCP_POINT) //!< a line of the plane: 64 bytes
+#define _ZCP_COLS VFFT_ZCP_LINE_POINTS     //!< the columns that a line of the plane holds: 4 or 8
+#define _ZCP_LINE (_ZCP_COLS * _ZCP_POINT) //!< a line of the plane: 64 bytes, with AVX-512 128
 
 /*! The column that lane i of a vector holds, within its group of four or eight. With this sequence the
- *  conversion from and to interleaved values stays inside the 16-byte halves of a register. */
+ *  conversion from and to interleaved values stays inside the 16-byte lanes of a register. */
 #ifdef VFFT_FLOAT
 static const int _ZCP_LANE[_ZCP_COLS] = { 0, 1, 4, 5, 2, 3, 6, 7 };
+#elif VFFT_ZCP_WIDE
+static const int _ZCP_LANE[_ZCP_COLS] = { 0, 4, 1, 5, 2, 6, 3, 7 };
 #else
 static const int _ZCP_LANE[_ZCP_COLS] = { 0, 2, 1, 3 };
 #endif
@@ -466,7 +473,8 @@ static inline int vfft_zcp_shape_legal(int N, const vfft_zcp_shape_t *z)
     if (z->line)
     {
         inner = _zcp_stages_of(z, z->line);
-        if (z->tile || inner >= z->nf || _zcp_block_kernel(z) < 0) return 0;
+        //! A row of the plane holds a line at least, for that is what a line block is wide.
+        if (z->tile || inner >= z->nf || N / z->line < _ZCP_COLS || _zcp_block_kernel(z) < 0) return 0;
     }
     if (z->tile)
     {
@@ -650,7 +658,7 @@ static inline vfft_zcp_t *vfft_zcp_create(int N, const vfft_zcp_shape_t *z)
  *                   stays in the cache from one transform to the next, and the destination is
  *                   written once
  * @param past       1: the last stage writes the output past the caches, where the buffers do not
- *                   overlap and the output starts on 32 bytes. It needs the plan's plane
+ *                   overlap and the output starts on a multiple of a vector. It needs the plan's plane
  */
 static inline void vfft_zcp_set_role(vfft_zcp_t *p, int own_plane, int past)
 {
@@ -704,7 +712,7 @@ static inline void vfft_zcp_execute(const vfft_zcp_t *p, int bwd, const vfft_rea
     _zcp_run_pass(&p->pass[2], W, bytes, p->tw);
     if (W == out)
         p->last[bwd](W, p->tw + p->last_tw, p->last_S, (int)(p->last_S / _ZCP_LINE));
-    else if (p->past && zin != zout && !((uintptr_t)out & 31))
+    else if (p->past && zin != zout && !((uintptr_t)out & (_ZCP_LINE / 2 - 1)))
     {
         p->last_past[bwd](W, out, p->tw + p->last_tw, p->last_S);
         _mm_sfence();

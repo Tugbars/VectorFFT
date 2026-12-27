@@ -71,6 +71,10 @@ static inline void _zcp_shape_one(int N, long l1d, long l2, vfft_zcp_shape_t *z)
         { 3, { 8, 8, 8 }, 0, 0, 0 },       // 512, 1024 and 2048: each has a kernel for the whole transform
         { 4, { 8, 8, 4, 4 }, 0, 0, 0 },
         { 4, { 8, 8, 8, 4 }, 0, 0, 0 },
+#elif VFFT_ZCP_WIDE
+        { 3, { 8, 8, 4 }, 0, 0, 0 },       // 256, 512 and 1024: each has a kernel for the whole transform
+        { 3, { 8, 8, 8 }, 0, 0, 0 },
+        { 4, { 8, 8, 4, 4 }, 0, 0, 0 },
 #else
         { 3, { 4, 8, 8 }, 0, 0, 0 },       // 256 and 1024 have a kernel for the whole transform,
         { 0, { 0 }, 0, 0, 0 },             // and 512 a function of its own
@@ -132,7 +136,7 @@ static inline int vfft_zcp_shape_of(int N, int T, int inplace, long l1d, long l2
     const long long bytes = N * (long long)_ZCP_POINT;
     /* Two passes. One thread takes them where the stages end. On several threads they are ahead sooner:
      * with one buffer from twice the L2 cache on, with two from four times. */
-    if (N > VFFT_ZCP_STAGES_MAX || (T > 1 && N >= 1 << 16 && bytes >= (inplace ? 2LL : 4LL) * l2))
+    if (VFFT_ZCP_LONG && (N > VFFT_ZCP_STAGES_MAX || (T > 1 && N >= 1 << 16 && bytes >= (inplace ? 2LL : 4LL) * l2)))
     {
         memset(z, 0, sizeof *z);
         z->nf = 2;
@@ -300,7 +304,7 @@ static inline void _zcv_stages(int N, int lanes, long l1d, long l2, vfft_zcp_sha
 static inline int _zcv_two_passes(int N, size_t K, int T, long l2)
 {
     const long long rows = N * (long long)_ZCP_LINE;
-    if (N < 1 << 16) return 0;
+    if (!VFFT_ZCP_LONG || N < 1 << 16) return 0;
     /* Two passes go through the memory twice. The stages do so once for the tiles and once for each
      * stage behind them, and they are ahead while that is no more. The limit is twice as high for two
      * lines of lanes on one thread. Several threads share the bus to the memory, more lanes than go
