@@ -34,10 +34,10 @@
  *
  * Line blocks. The legs of the first stage lie N / R0 elements apart. Where that is a multiple of
  * 4 KB, all legs of a column fall into one set of the L1 data cache; and the runs that the first
- * stage writes lie all over the plane. So from 4096 points on, and at 2048 points with one buffer,
- * the first stages run on line blocks: four neighbouring columns of the input, one cache line of
- * every row, go through their first stages in a small buffer, and the last of these stages writes
- * each column to its place in the plane. One pass over the input then does the work of two or
+ * stage writes lie all over the plane. So from 2048 points on the first stages run on line blocks:
+ * four neighbouring columns of the input, one cache line of every row, go through their first
+ * stages in a small buffer, and the last of these stages writes each column to its place in the
+ * plane. One pass over the input then does the work of two or
  * three stages. The transforms of a batch that is read from the memory use tiles instead
  * (vfft_zcp_far_shape in zcp_plan.h).
  *

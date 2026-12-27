@@ -17,7 +17,9 @@
  *              some come last: the last stage then writes the output at four places at a time, not
  *              at eight
  *   a line     its block, 64 bytes for each row, fills at most two thirds of the L1 cache; the
- *              rest is for the twiddles
+ *              rest is for the twiddles. Where the input and the output do not fit the L2 cache
+ *              together, the block has 32 or 64 rows: every row is a stream that the hardware has to
+ *              prefetch, and it follows only some tens of them
  *   a group    half of the L2 cache, and only where the whole plane does not fit the L2 cache
  *   threads    where the transform and its two copies fit the L1 caches of all the threads
  *              together, or where it is so long that the one meeting of the threads costs little; a
@@ -35,6 +37,7 @@
  */
 #ifndef VFFT_ZCP_SHAPES_H
 #define VFFT_ZCP_SHAPES_H
+#include <limits.h>
 #include "il/rank1/zcp_plan.h"
 
 #define VFFT_ZCP_SHAPES_MAX 256 //!< the most shapes that a length has (vfft_zcp_shapes)
@@ -53,33 +56,20 @@ static inline int _zcp_line_max(long l1d)
     return line;
 }
 
-/*! The group of a shape: the largest product of leading stages that fills at most half of the L2
- *  cache, at least two stages behind the line and before the last stage. 0 where the whole plane
- *  fits the L2 cache, or where no such product exists. */
-static inline int _zcp_group(int N, const vfft_zcp_shape_t *z, long l2)
-{
-    int s, group = 0;
-    if (N * (long long)_ZCP_POINT <= l2) return 0;
-    for (s = _zcp_stages_of(z, z->line) + 2; s < z->nf; s++)
-        if (_zcp_product(z->chain, s) * (long long)_ZCP_POINT <= l2 / 2) group = (int)_zcp_product(z->chain, s);
-    return group;
-}
-
 /*!
  * @brief The shape of one transform on one thread.
  *
- * From 4096 points on it runs on line blocks, and the stages after them are 8.8, 8.8.8 or
- * 4.8.8.8. The line takes what these leave: at most 256 rows before 8.8, and before the others as
- * many as the L1 cache holds.
+ * From 2048 points on it runs on line blocks. Where the input and the output, or one buffer and the
+ * plane, fit the L2 cache together, the stages after the line are 8.8, 8.8.8 or 4.8.8.8. The line takes
+ * what these leave: at most 256 rows before 8.8, and before the others as many as the L1 cache holds.
+ * A longer transform has blocks of few rows (vfft_zcp_past_l2_shape).
  */
-static inline void _zcp_shape_one(int N, int inplace, long l1d, long l2, vfft_zcp_shape_t *z)
+static inline void _zcp_shape_one(int N, long l1d, long l2, vfft_zcp_shape_t *z)
 {
     static const vfft_zcp_shape_t small[] = {
-        { 3, { 4, 8, 8 }, 0, 0, 0 },       // 256, 1024 and 2048 have a kernel for the whole transform,
+        { 3, { 4, 8, 8 }, 0, 0, 0 },       // 256 and 1024 have a kernel for the whole transform,
         { 0, { 0 }, 0, 0, 0 },             // and 512 a function of its own
         { 4, { 4, 8, 8, 4 }, 0, 0, 0 },
-        { 4, { 8, 8, 8, 4 }, 0, 512, 0 },
-        { 4, { 4, 8, 8, 8 }, 32, 0, 0 },   // 2048 with one buffer: its kernel wants the plane to be the output
     };
     int rest;
     memset(z, 0, sizeof *z);
@@ -89,16 +79,20 @@ static inline void _zcp_shape_one(int N, int inplace, long l1d, long l2, vfft_zc
         z->chain[0] = N;
         return;
     }
-    if (N < 4096)
+    if (N < 2048)
     {
-        *z = small[N == 2048 && inplace ? 4 : _zcp_lg(N) - 8];
+        *z = small[_zcp_lg(N) - 8];
+        return;
+    }
+    if (2 * N * (long long)_ZCP_POINT > l2)
+    {
+        vfft_zcp_past_l2_shape(N, l2, z);
         return;
     }
     rest = N / 64 <= 256 ? 64 : N / 512 <= _zcp_line_max(l1d) ? 512 : 2048;
     _zcp_add_part(z, N / rest, 0);
     _zcp_add_part(z, rest, 0);
     z->line = N / rest;
-    z->group = _zcp_group(N, z, l2);
 }
 
 /*!
@@ -149,7 +143,7 @@ static inline int vfft_zcp_shape_of(int N, int T, int inplace, long l1d, long l2
         _zcp_shape_threads(N, l1d, z);
         return T;
     }
-    _zcp_shape_one(N, inplace, l1d, l2, z);
+    _zcp_shape_one(N, l1d, l2, z);
     return 1;
 }
 
@@ -229,11 +223,13 @@ static inline int vfft_zcp_shapes(int N, long l1d, long l2, vfft_zcp_shape_t *ou
     }
     if (N <= VFFT_ZCP_STAGES_MAX)
     {
-        for (i = 0; i < 2; i++)
-        {
-            _zcp_shape_one(N, i, l1d, l2, &z);
-            _zcp_push(N, &z, out, max, &n);
-        }
+        //! As for a cache that holds everything, with a group and without; and as it is.
+        _zcp_shape_one(N, l1d, LONG_MAX, &z);
+        _zcp_push(N, &z, out, max, &n);
+        z.group = _zcp_group(N, &z, l2);
+        _zcp_push(N, &z, out, max, &n);
+        _zcp_shape_one(N, l1d, l2, &z);
+        _zcp_push(N, &z, out, max, &n);
         if (N >= 4096)
         {
             _zcp_shape_threads(N, l1d, &z);

@@ -13,14 +13,15 @@
  *   { N1, N2 }                  from 65536 on       two passes over the memory, il/rank1/zcp_long.h
  * @endverbatim
  * A shape comes from a wisdom row: the planner or the estimate chose it (il/planning/zcp_shapes.h).
- * Only a contiguous batch that is read from the memory gets its stages here (vfft_zcp_plan_batch).
+ * Only a contiguous batch whose transforms do not lie in the L2 cache gets its stages here
+ * (vfft_zcp_plan_batch).
  *
  * The plan serves both directions and calls with one buffer or two, whatever placement it was
  * created for.
  *
  * In a contiguous batch the same plan runs its transforms one after another. A batch that does not
- * fit the caches wants other stages than one transform in the cache, so the wrapper of the batch
- * gives the plan a role (vfft_zcp_plan_batch).
+ * fit the L2 cache wants other stages than one transform that does, so the wrapper of the batch
+ * tells the plan where the arrays lie (vfft_zcp_plan_batch).
  *
  * The kernels exist for AVX2 in double precision (VFFT_ZCP_ON, il/rank1/zcp.h). In every other
  * build this file has the same functions without the engine: no length is served, and no plan is
@@ -255,6 +256,38 @@ static inline void vfft_zcp_plan_execute(vfft_zcp_plan_t *p, int bwd, const vfft
         _zcp_own_kernels[p->own].run[bwd](zin, zout, 1);
 }
 
+/*! The group of a shape: the largest product of leading stages that fills at most half of the L2
+ *  cache, at least two stages behind the line and before the last stage. 0 where the whole plane
+ *  fits the L2 cache, or where no such product exists. */
+static inline int _zcp_group(int N, const vfft_zcp_shape_t *z, long l2)
+{
+    int s, group = 0;
+    if (N * (long long)_ZCP_POINT <= l2) return 0;
+    for (s = _zcp_stages_of(z, z->line) + 2; s < z->nf; s++)
+        if (_zcp_product(z->chain, s) * (long long)_ZCP_POINT <= l2 / 2) group = (int)_zcp_product(z->chain, s);
+    return group;
+}
+
+/*!
+ * @brief The stages of a transform that does not lie in the L2 cache, 2048 to 524288 points.
+ *
+ * A line block reads one cache line of every row in turn. Each row is then a stream of its own, and the
+ * hardware prefetches only some tens of streams side by side. So the blocks have few rows: 32, or 64 at the
+ * powers of eight, where 32 rows would cost a stage more.
+ *
+ * @param N   the length
+ * @param l2  the size of the L2 cache in bytes
+ * @param z   out: the shape
+ */
+static inline void vfft_zcp_past_l2_shape(int N, long l2, vfft_zcp_shape_t *z)
+{
+    memset(z, 0, sizeof *z);
+    z->line = _zcp_lg(N) % 3 ? 32 : 64;
+    _zcp_add_part(z, z->line, 0);
+    _zcp_add_part(z, N / z->line, 0);
+    z->group = _zcp_group(N, z, l2);
+}
+
 /*!
  * @name A contiguous batch: K transforms, N points apart
  * @{
@@ -318,16 +351,17 @@ static inline void vfft_zcp_far_shape(int N, long l1d, long l2, vfft_zcp_shape_t
  *
  * @param p        the plan of one transform
  * @param inplace  1 when the batch has one buffer
- * @param reach    where its arrays lie (vfft_policy_batch_reach): 0 in the caches; 1 in the memory;
- *                 2 also the output, which is then written past the caches
+ * @param reach    where its arrays lie (vfft_policy_batch_reach): 0 in the L2 caches of the threads;
+ *                 1 in the shared cache; 2 in the memory; 3 also the output, which is then written past
+ *                 the caches
  * @return 1; 0 when memory runs out
  */
 static inline int vfft_zcp_plan_batch(vfft_zcp_plan_t *p, int inplace, int reach)
 {
     const long l1d = vfft_cpu_l1d_bytes();
-    vfft_zcp_shape_t mem;
+    vfft_zcp_shape_t shape;
     vfft_zcp_t *stages;
-    if (p->T > 1 && reach && p->N >= (inplace ? 1 << 17 : 1 << 16) && p->N <= VFFT_ZCP_STAGES_MAX)
+    if (p->T > 1 && reach >= 2 && p->N >= (inplace ? 1 << 17 : 1 << 16) && p->N <= VFFT_ZCP_STAGES_MAX)
     {
         /* All threads on each transform, from the memory to the memory. Two passes keep their
          * middle values in a plane that stays in the caches from one transform to the next, and
@@ -346,26 +380,31 @@ static inline int vfft_zcp_plan_batch(vfft_zcp_plan_t *p, int inplace, int reach
         p->two1 = NULL;
         p->two = two;
     }
-    else if (p->split && reach)
+    else if (p->split && reach >= 2)
         p->split->ahead = 16;
     if (p->split || p->two) return 1;
-    p->past = reach == 2 && !inplace;
+    p->past = reach == 3 && !inplace;
     if (p->N <= VFFT_ZCP_OWN_MAX) return 1;
-    if (reach == 0)
+    if (reach <= 1)
     {
         /* Where the input, a plane and the output fit the L1 cache together, and fill most of it,
          * the plane saves work: each output is new to the cache, and is then written once, front to
          * back, instead of first in the scattered sequence of the first stage. */
         const long long bytes = p->N * (long long)_ZCP_POINT;
         if (p->stages && !inplace && 3 * bytes <= l1d && 4 * bytes > l1d) vfft_zcp_set_role(p->stages, 1, 0);
-        return 1;
+        if (reach == 0 || p->N < 2048) return 1;
+        vfft_zcp_past_l2_shape(p->N, vfft_cpu_l2_bytes(), &shape);
+        if (vfft_zcp_shape_same(&p->shape, &shape)) return 1;
     }
-    //! With one buffer and line blocks of 64 rows the blocks read well enough from the memory too.
-    if (inplace && p->stages && p->shape.line == 64 && p->N > 4096) return 1;
-    vfft_zcp_far_shape(p->N, l1d, vfft_cpu_l2_bytes(), &mem);
-    stages = vfft_zcp_create(p->N, &mem);
+    else
+    {
+        //! With one buffer and line blocks of 64 rows the blocks read well enough from the memory too.
+        if (inplace && p->stages && p->shape.line == 64 && p->N > 4096) return 1;
+        vfft_zcp_far_shape(p->N, l1d, vfft_cpu_l2_bytes(), &shape);
+    }
+    stages = vfft_zcp_create(p->N, &shape);
     if (!stages) return 0;
-    vfft_zcp_set_role(stages, 1, p->past);
+    if (reach >= 2) vfft_zcp_set_role(stages, 1, p->past);
     vfft_zcp_destroy(p->stages);
     p->stages = stages;
     return 1;

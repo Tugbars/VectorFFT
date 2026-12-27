@@ -1645,26 +1645,31 @@ static inline int vfft_policy_fits_l2_lanes(size_t rows, size_t lanes)
 /*!
  * @brief Tells where the arrays of a contiguous batch lie, seen from the caches of its threads.
  *
- * While the arrays fit the caches, every transform of the batch finds its data there. Past that
- * each one is read from the memory, and wants stages that read well from there. With two buffers
- * there is a third case: the output leaves the caches before the batch is over, and writing it past
- * them saves reading it first, which a store to a line outside the caches does. One buffer counts
- * for one and a half: it is read once, and written back once. An engine that has such forms takes
- * them by this rule, whether the plan was measured or estimated: the measurement of one transform
- * cannot see the batch.
+ * While the transforms of a thread fit its L2 cache, each finds its data there, like one transform
+ * that runs again and again. Past that each is read from the shared cache, and past all the caches
+ * from the memory, and it wants stages that read well from there. With two buffers there is one case
+ * more: the output leaves the caches before the batch is over, and writing it past them saves reading
+ * it first, which a store to a line outside the caches does. In the L2 cache one buffer counts with
+ * the plane of the stages. In all the caches it counts for one and a half: it is read once, and
+ * written back once. An engine that has such forms takes them by this rule, whether the plan was
+ * measured or estimated: the measurement of one transform cannot see the batch.
  *
  * @param N        the length of one transform
  * @param K        the number of transforms
  * @param threads  how many threads run transforms of their own; each brings its L2 cache
  * @param inplace  1 for one buffer
- * @return 0 when the arrays fit; 1 when they do not; 2 when, with two buffers, they are more than
- *         one and a half times as large as the caches
+ * @return 0 when the transforms of each thread fit its L2 cache; 1 when the arrays fit the caches
+ *         together; 2 when they do not; 3 when, with two buffers, they are more than one and a half
+ *         times as large as the caches
  */
 static inline int vfft_policy_batch_reach(int N, size_t K, int threads, int inplace)
 {
-    const double bytes = (double)N * (double)K * (double)VFFT_CX_BYTES * (inplace ? 1.5 : 2.0);
-    const double caches = (double)vfft_cpu_l3_bytes() + (double)threads * (double)vfft_cpu_l2_bytes();
-    return !inplace && bytes > 1.5 * caches ? 2 : bytes > caches;
+    const double one = (double)N * (double)VFFT_CX_BYTES, l2 = (double)vfft_cpu_l2_bytes();
+    const double most = (double)((K + (size_t)threads - 1) / (size_t)threads); //!< the transforms of the busiest thread
+    const double bytes = one * (double)K * (inplace ? 1.5 : 2.0);
+    const double caches = (double)vfft_cpu_l3_bytes() + (double)threads * l2;
+    if (one * (inplace ? most + 1.0 : 2.0 * most) <= l2) return 0;
+    return !inplace && bytes > 1.5 * caches ? 3 : bytes > caches ? 2 : 1;
 }
 
 /*!

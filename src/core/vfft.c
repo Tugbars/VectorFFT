@@ -883,7 +883,7 @@ static void _tc_slab_role(struct vfft_plan_s *c)
 /*!
  * @brief Sets the plans of a contiguous batch up for the batch, where their engine has forms for it.
  *
- * ZCP has them (vfft_zcp_plan_batch): other stages for transforms that are read from the memory,
+ * ZCP has them (vfft_zcp_plan_batch): other stages for transforms that do not lie in the L2 cache,
  * and an output that goes past the caches. The serial twin and the clones all get the same, so the
  * slabs never mix two different plans. A first plan on several threads gets a form of its own: its
  * stages with the input asked for ahead, or two passes. So the serial loop and the slabs may differ
