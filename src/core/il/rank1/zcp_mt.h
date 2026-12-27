@@ -10,10 +10,11 @@
  * combines equal places of different rows. So the transform has two parts that share no line of
  * memory among the threads that write it:
  * @verbatim
- *   blocks   a thread takes some lines of the input, four columns each. The columns go through
- *            the first stages in the thread's buffer, and each becomes one row of the plane
+ *   blocks   a thread takes some lines of the input, four columns each, in single precision eight.
+ *            The columns go through the first stages in the thread's buffer, and each becomes one row
+ *            of the plane
  *   meeting  every thread waits until all have finished their blocks
- *   strips   a thread takes some strips of the plane, 8 neighbouring places of every row. A strip
+ *   strips   a thread takes some strips of the plane, two neighbouring lines of every row. A strip
  *            goes through all the later stages in the thread's buffer (the first of them reads
  *            the plane, pull), and the last one writes it to the output (push)
  * @endverbatim
@@ -46,7 +47,7 @@ typedef void (*vfft_zcp_pull_fn)(const char *in, char *out, const char *tw, size
 typedef void (*vfft_zcp_push_fn)(const char *in, char *out, const char *tw, size_t S, size_t OS,
                                  size_t pitch, int J);
 
-#define _ZCP_STRIP (2 * _ZCP_LINE) //!< the width of a strip: 8 points
+#define _ZCP_STRIP (2 * _ZCP_LINE) //!< the width of a strip: two lines
 
 /*!
  * @name The meeting
@@ -182,7 +183,7 @@ static inline vfft_zcp_mt_t *vfft_zcp_mt_create(int N, const vfft_zcp_shape_t *z
     p->first = _zcp_create(N, z, 1);
     p->start = (int *)vfft_aligned_calloc((size_t)(p->rows / _ZCP_COLS + 1), sizeof(int));
     p->tw = _zcp_alloc_at(p->strip_tw * (size_t)(p->row / (2 * _ZCP_COLS)), 1024, &p->tw_mem);
-    //! A buffer holds a line block (four columns of `row` points) or a strip (8 points of every row).
+    //! A buffer holds a line block (one line for each of `row` rows) or a strip (two lines of every row).
     p->scratch_bytes = (size_t)(p->row > 2 * p->rows ? p->row : 2 * p->rows) * _ZCP_LINE;
     p->scratch = (char *)vfft_apart_slots_alloc((size_t)p->T, p->scratch_bytes);
     p->flag = (_zcp_flag_t *)vfft_aligned_calloc((size_t)p->T, sizeof(_zcp_flag_t));
@@ -270,7 +271,7 @@ static void _zcp_mt_share(void *v)
     vfft_zcp_mt_t *p = a->p;
     char *buffer = (char *)vfft_apart_slot(p->scratch, (size_t)a->w, p->scratch_bytes);
     /* The columns of the input and the places of a row are cut alike, in pieces of the smaller of
-     * the two numbers: columns c0 .. c1 - 1 of each piece. A strip has 8 places, which is the unit. */
+     * the two numbers: columns c0 .. c1 - 1 of each piece. A strip is two lines wide, which is the unit. */
     const int cut = p->row < p->rows ? p->row : p->rows, unit = 2 * _ZCP_COLS;
     const int c0 = (int)((long)a->w * (cut / unit) / a->T) * unit;
     const int c1 = (int)((long)(a->w + 1) * (cut / unit) / a->T) * unit;

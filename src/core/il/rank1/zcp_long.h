@@ -26,6 +26,9 @@
  * to 32 KB side by side. The steps are the kernels zcp_long_* and zcv_long_* of the generator
  * (lib/gen/zcp_long.ml); this file has their tables and the loops around them.
  *
+ * Numbers of columns, and of values in a line, are given here for double precision; in single precision
+ * they are twice as large, and the bytes the same. There a line has the order 0, 1, 4, 5, 2, 3, 6, 7.
+ *
  * The middle plane. It holds lines of 64 bytes: the real parts of 4 values, then their imaginary
  * parts, in the order 0, 2, 1, 3. It stands in one of two places:
  * @verbatim
@@ -49,7 +52,8 @@
  *
  * Side by side. K transforms, element j of transform k at place j K + k, are one matrix with n2 K
  * columns. A line of the middle plane then holds one point of 4 transforms, nothing is transposed
- * between the passes, and one table of twiddles serves all transforms. K is 4, 8, 16, 32 or 64.
+ * between the passes, and one table of twiddles serves all transforms. K is 4, 8, 16, 32 or 64, in single
+ * precision from 8 on.
  *
  * Backward is the forward transform with the real and the imaginary parts exchanged in the input
  * and in the output: step A of pass 1 and step B of pass 2 have a kernel for each direction, and
@@ -80,7 +84,7 @@
 typedef struct
 {
     int n1;            //!< the points of pass 1; pass 2 has N / n1. Each is a power of two, 256 to 4096
-    int w1, w2;        //!< the columns of a strip and of a block, all transforms counted: 16, 32 or 64
+    int w1, w2;        //!< the columns of a strip and of a block, all transforms counted: 1, 2 or 4 calls of a kernel
     int own_plane;     //!< 1: the middle values have a plane of their own; 0: they stand in the output
     int stream_middle; //!< 1: pass 1 writes past the caches; 0: with ordinary stores
     int stream_out;    //!< the same for pass 2
@@ -97,16 +101,16 @@ typedef struct
  * @{
  */
 typedef void (*vfft_zcp_long_first_fn)(const char *in, size_t leg, char *work, char *out, size_t row,
-                                       const double *tw, ptrdiff_t ahead, int lead);
-typedef void (*vfft_zcp_long_second_fn)(const char *in, ptrdiff_t leg, ptrdiff_t lane, const double *tw,
+                                       const vfft_real *tw, ptrdiff_t ahead, int lead);
+typedef void (*vfft_zcp_long_second_fn)(const char *in, ptrdiff_t leg, ptrdiff_t lane, const vfft_real *tw,
                                         int quad, char *work, char *out, size_t row, size_t group,
                                         char *temp, ptrdiff_t ahead, int lead);
 typedef void (*vfft_zcp_long_side_fn)(const char *in, ptrdiff_t leg, const ptrdiff_t *point,
-                                      const double *tw, int quad, char *work, char *out, size_t row,
+                                      const vfft_real *tw, int quad, char *work, char *out, size_t row,
                                       size_t group, char *temp, ptrdiff_t ahead, int lead);
-typedef void (*vfft_zcp_long_plane_fn)(const char *in, size_t group, const double *tw, char *work,
+typedef void (*vfft_zcp_long_plane_fn)(const char *in, size_t group, const vfft_real *tw, char *work,
                                        char *out, const ptrdiff_t *place, ptrdiff_t line, int kept);
-typedef void (*vfft_zcp_long_out_fn)(const char *in, size_t group, const double *tw, char *work,
+typedef void (*vfft_zcp_long_out_fn)(const char *in, size_t group, const vfft_real *tw, char *work,
                                      char *out, const ptrdiff_t *place);
 
 //! The forms of a kernel of step A: without prefetches, with prefetches to the L2, to the L1 alone.
@@ -147,20 +151,21 @@ static const vfft_zcp_long_out_fn _zcp_long_out[2][2] = {
 };
 //! @}
 
-#define _ZCP_LONG_POINT 16  //!< the bytes of one complex value
-#define _ZCP_LONG_LINE 64   //!< a line of the middle plane and of the buffers: 4 values
-#define _ZCP_LONG_CALL 16   //!< the columns that a kernel takes in one call
-#define _ZCP_LONG_PAGE 4096 //!< a page of the memory
-#define _ZCP_LONG_B 128     //!< the doubles of a table of step B: 63 twiddles, and one place free
+#define _ZCP_LONG_POINT ((int)VFFT_CX_BYTES) //!< the bytes of one complex value
+#define _ZCP_LONG_LINE 64                    //!< a line of the middle plane and of the buffers
+#define _ZCP_LONG_V VFFT_ZCP_LINE_POINTS     //!< the values of a line: 4, in float 8
+#define _ZCP_LONG_CALL (4 * _ZCP_LONG_V)     //!< the columns that a kernel takes in one call: 4 lines
+#define _ZCP_LONG_PAGE 4096                  //!< a page of the memory
+#define _ZCP_LONG_B 128                      //!< the numbers of a table of step B: 63 twiddles, and one place free
 
-/*! A unit of a block, which step A of pass 2 takes in one call: 4 neighbouring j by 4 values of k1, or
- *  side by side by one value of k1 and 4 or 8 transforms. */
+/*! A unit of a block, which step A of pass 2 takes in one call: a line of neighbouring j by as many
+ *  values of k1, or side by side 4 j by one value of k1 and one or two lines of transforms. */
 typedef struct
 {
     ptrdiff_t at; //!< where it starts in the middle plane, seen from its block
     size_t to;    //!< where its results go in the buffer
-    size_t tw;    //!< its table, seen from the first one of the block, in doubles
-    int quad;     //!< its j are 4 quad .. 4 quad + 3
+    size_t tw;    //!< its table, seen from the first one of the block, in numbers
+    int quad;     //!< its j are the group with this number: 4 of them, and for one transform those of a line
 } _zcp_long_unit_t;
 
 //! The plan. Sizes and distances are in bytes; an array [2] holds forward and backward.
@@ -178,10 +183,10 @@ typedef struct
     vfft_zcp_long_side_fn side[2];     //!< for transforms side by side
 
     //! The twiddles, by step and by pass.
-    double *tw_a1;               //!< the later stages of step A of pass 1
-    double *tw_b1, *tw_b2;       //!< step B: a table for each result of step A
-    double *tw_a2;               //!< step A of pass 2: a table for 4 values of k1, or side by side for one
-    size_t tw_a2_len;            //!< the doubles of one of these tables
+    vfft_real *tw_a1;            //!< the later stages of step A of pass 1
+    vfft_real *tw_b1, *tw_b2;    //!< step B: a table for each result of step A
+    vfft_real *tw_a2;            //!< step A of pass 2: a table for a line of values of k1, or side by side for one
+    size_t tw_a2_len;            //!< the numbers of one of these tables
 
     //! The middle plane.
     char *middle;                //!< the own plane, or NULL
@@ -196,7 +201,8 @@ typedef struct
     ptrdiff_t place2[64];        //!< where result i goes in the output, seen from its block
 
     //! Pass 2 reads a block unit by unit.
-    int unit_lines;              //!< the lines that a unit has side by side: 2 for 8 transforms, else 1
+    int unit_j;                  //!< the neighbouring j of a unit: those of a line for one transform, else 4
+    int unit_lines;              //!< the lines that a unit has side by side: 2 from two lines of transforms on, else 1
     int units;                   //!< the units of a block
     int tables;                  //!< the tables of tw_a2 that belong to a block
     _zcp_long_unit_t unit[256];  //!< the units, in the order in which pass 2 takes them
@@ -265,12 +271,16 @@ typedef struct
 } _zcp_long_exception_t;
 
 static const _zcp_long_exception_t _zcp_long_exceptions[] = {
+#ifdef VFFT_FLOAT
+    { 0, 0, 0, 0, 0, 0 }, //!< none
+#else
     { 1 << 19, 1, 0, 1, 0, 0 },
     { 1 << 21, 0, 2048, 0, 0, 0 },
     { 1 << 22, 0, 0, 0, 1, 0 },
     { 1 << 22, 1, 1024, 0, 0, 0 },
     { 1 << 23, 0, 0, 0, 1, 0 },
     { 1 << 24, 1, 0, 0, 0, 1 },
+#endif
 };
 
 //! The exception for a length; NULL where the rules hold.
@@ -331,8 +341,8 @@ static inline void vfft_zcp_long_shape(int N, int K, int T, int n1, int one_buff
     s->non_temporal = !two_fit && T >= 4;
     if (K > 1)
     {
-        s->w1 = 64;
-        s->w2 = K > 32 ? K : 32;
+        s->w1 = 4 * _ZCP_LONG_CALL;
+        s->w2 = K > 2 * _ZCP_LONG_CALL ? K : 2 * _ZCP_LONG_CALL;
         if (T > 1 && two_fit && !three_fit)
         {
             s->stream_middle = 0;
@@ -343,13 +353,14 @@ static inline void vfft_zcp_long_shape(int N, int K, int T, int n1, int one_buff
     }
     else
     {
-        s->w1 = 4 * (32LL * n1 * _ZCP_LONG_POINT) <= l2 ? 32 : 16;
-        s->w2 = 4 * (32LL * n2 * _ZCP_LONG_POINT) <= l2 ? 32 : 16;
+        const long long two = 2LL * _ZCP_LONG_CALL * _ZCP_LONG_POINT; //! the bytes of a row for two calls
+        s->w1 = 4 * two * n1 <= l2 ? 2 * _ZCP_LONG_CALL : _ZCP_LONG_CALL;
+        s->w2 = 4 * two * n2 <= l2 ? 2 * _ZCP_LONG_CALL : _ZCP_LONG_CALL;
     }
     if (s->non_temporal && s->stream_middle)
     {
-        //! The rule is known up to 2^24 points in all. Longer batches keep the 64ths of that length.
-        const long long longest = (long long)_ZCP_LONG_POINT << 24, known = plane < longest ? plane : longest;
+        //! The rule is known up to a plane of 256 MB. Longer batches keep the 64ths of that one.
+        const long long longest = 256LL << 20, known = plane < longest ? plane : longest;
         s->kept = known <= l3 ? 64 : (int)(l3 / 3 * 2LL * 64 / known);
     }
     if (s->non_temporal)
@@ -362,8 +373,8 @@ static inline void vfft_zcp_long_shape(int N, int K, int T, int n1, int one_buff
 
     if (!e) return;
     if (e->own_plane) s->own_plane = 1;
-    if (e->wide && n1 == 2048) s->w1 = 32;
-    if (e->wide && n2 == 2048) s->w2 = 32;
+    if (e->wide && n1 == 2048) s->w1 = 2 * _ZCP_LONG_CALL;
+    if (e->wide && n2 == 2048) s->w2 = 2 * _ZCP_LONG_CALL;
     if (e->none_kept)
     {
         s->kept = 0;
@@ -374,13 +385,20 @@ static inline void vfft_zcp_long_shape(int N, int K, int T, int n1, int one_buff
 //! The butterflies in the first stage of step A over n / 64 points: the most that a prefetch into the L1 may skip.
 static inline int _zcp_long_butterflies(int n) { return n == 4096 ? 16 : n >= 1024 ? 4 : 1; }
 
+//! Tells whether a strip or a block may have w columns: one, two or four calls of a kernel.
+static inline int _zcp_long_width(int w)
+{
+    return w == _ZCP_LONG_CALL || w == 2 * _ZCP_LONG_CALL || w == 4 * _ZCP_LONG_CALL;
+}
+
 //! Tells whether the kernels can run a shape.
 static inline int _zcp_long_shape_legal(int N, int K, const vfft_zcp_long_shape_t *s)
 {
     if ((s->own_plane | s->stream_middle | s->stream_out | s->non_temporal) & ~1) return 0; //! not 0 or 1
     if (s->n1 < 1 || !vfft_zcp_long_legal(N, s->n1, N / s->n1)) return 0;
-    if ((s->w1 != 16 && s->w1 != 32 && s->w1 != 64) || (s->w2 != 16 && s->w2 != 32 && s->w2 != 64)) return 0;
-    if (K != 1 && (K < 4 || K % 4 || s->w1 % K || s->w2 % K || !s->own_plane)) return 0;
+    if (!_zcp_long_width(s->w1) || !_zcp_long_width(s->w2)) return 0;
+    if (s->w1 > 64 * K) return 0; //! a strip lies within the 64 columns of every transform
+    if (K != 1 && (K < _ZCP_LONG_V || K % _ZCP_LONG_V || s->w1 % K || s->w2 % K || !s->own_plane)) return 0;
     if (s->kept < 0 || s->kept > 64 || s->ahead1 < 0 || s->ahead1 > 63 || s->ahead2 < 0 || s->ahead2 > 15) return 0;
     return !s->non_temporal || (s->ahead1 <= _zcp_long_butterflies(s->n1) &&
                                 s->ahead2 <= _zcp_long_butterflies(N / s->n1));
@@ -389,35 +407,34 @@ static inline int _zcp_long_shape_legal(int N, int K, const vfft_zcp_long_shape_
 
 /*!
  * @name The tables
- * W_n = exp(-2 pi i / n). A number is its real and its imaginary part; a line has the real parts of 4
- * numbers and then their imaginary parts.
+ * W_n = exp(-2 pi i / n). A number is its real and its imaginary part; a line has the real parts of
+ * _ZCP_LONG_V numbers and then their imaginary parts.
  * @{
  */
 
 //! Writes W_n^a; the imaginary part goes `step` places on.
-static inline void _zcp_long_root(double *tw, int step, long long a, long long n)
+static inline void _zcp_long_root(vfft_real *tw, int step, long long a, long long n)
 {
     double c, s;
     vfft_cs2pi_exact(a % n, n, &c, &s);
-    tw[0] = c;
-    tw[step] = -s;
+    tw[0] = (vfft_real)c;
+    tw[step] = (vfft_real)-s;
 }
 
 //! Writes the numbers W_n^(h a) for h = 1, 2, 3, and returns what follows them.
-static inline double *_zcp_long_three(double *tw, long long a, long long n)
+static inline vfft_real *_zcp_long_three(vfft_real *tw, long long a, long long n)
 {
     int h;
     for (h = 1; h < 4; h++, tw += 2) _zcp_long_root(tw, 1, h * a, n);
     return tw;
 }
 
-//! Writes the line of W_n^((k + lane) m) for the lanes 0, 2, 1, 3, and returns what follows it.
-static inline double *_zcp_long_lanes(double *tw, long long k, long long m, long long n)
+//! Writes the line of W_n^((k + lane) m) for the lanes in their sequence, and returns what follows it.
+static inline vfft_real *_zcp_long_lanes(vfft_real *tw, long long k, long long m, long long n)
 {
-    static const int lane[4] = { 0, 2, 1, 3 };
     int i;
-    for (i = 0; i < 4; i++) _zcp_long_root(tw + i, 4, (k + lane[i]) * m, n);
-    return tw + 8;
+    for (i = 0; i < _ZCP_LONG_V; i++) _zcp_long_root(tw + i, _ZCP_LONG_V, (k + _ZCP_LANE[i]) * m, n);
+    return tw + 2 * _ZCP_LONG_V;
 }
 
 //! The radix of the first stage of step A over A points.
@@ -427,7 +444,7 @@ static inline int _zcp_long_radix(int A) { return A == 8 || A == 32 ? 8 : 4; }
 static inline int _zcp_long_later(int A) { return (A == 64 ? 3 * 4 : 0) + (A > 8 ? 3 * (A / 4) : 0); }
 
 //! Step A of pass 1: the twiddles of its later stages.
-static inline void _zcp_long_fill_a1(double *tw, int A)
+static inline void _zcp_long_fill_a1(vfft_real *tw, int A)
 {
     int k;
     for (k = 0; A == 64 && k < 4; k++) tw = _zcp_long_three(tw, k, 16);
@@ -435,24 +452,24 @@ static inline void _zcp_long_fill_a1(double *tw, int A)
 }
 
 //! Step B: for each result ka of step A the twiddles of its three stages of radix 4.
-static inline void _zcp_long_fill_b(double *tables, int A)
+static inline void _zcp_long_fill_b(vfft_real *tables, int A)
 {
     int ka, k;
     for (ka = 0; ka < A; ka++)
     {
-        double *tw = _zcp_long_three(tables + _ZCP_LONG_B * ka, ka, 4LL * A);
+        vfft_real *tw = _zcp_long_three(tables + _ZCP_LONG_B * ka, ka, 4LL * A);
         for (k = 0; k < 4; k++) tw = _zcp_long_three(tw, ka + A * k, 16LL * A);
         for (k = 0; k < 16; k++) tw = _zcp_long_three(tw, ka + A * k, 64LL * A);
     }
 }
 
-//! Step A of pass 2 for the values k1 .. k1 + 3: the factors W_N^(k1 j) are part of its twiddles.
-static inline void _zcp_long_fill_a2(double *tw, long long k1, long long n1, long long n2)
+//! Step A of pass 2 for a line of values from k1 on: the factors W_N^(k1 j) are part of its twiddles.
+static inline void _zcp_long_fill_a2(vfft_real *tw, long long k1, long long n1, long long n2)
 {
-    const int A = (int)(n2 / 64), R = _zcp_long_radix(A);
+    const int A = (int)(n2 / 64), R = _zcp_long_radix(A), V = _ZCP_LONG_V;
     int j, r, m, d, h;
-    for (j = 0; j < 16; j++) tw = _zcp_long_lanes(tw, k1, 4 * j, n1 * n2);
-    for (r = 0; r < 4; r++)
+    for (j = 0; j < 64 / V; j++) tw = _zcp_long_lanes(tw, k1, V * j, n1 * n2);
+    for (r = 0; r < V; r++)
         for (m = 0; m < R; m++) tw = _zcp_long_lanes(tw, k1, r + m * (n2 / R), n1 * n2);
     for (d = 0; A == 64 && d < 4; d++)
         for (h = 1; h < 4; h++) tw = _zcp_long_lanes(tw, k1 + n1 * d, h, 16 * n1);
@@ -460,14 +477,15 @@ static inline void _zcp_long_fill_a2(double *tw, long long k1, long long n1, lon
         for (h = 1; h < 4; h++) tw = _zcp_long_lanes(tw, k1 + n1 * d, h, A * n1);
 }
 
-//! The same side by side, for one value of k1. A line holds r = 0, 1, 2, 3; all else are numbers.
-static inline void _zcp_long_fill_a2_side(double *tw, long long k1, long long n1, long long n2)
+/*! The same side by side, for one value of k1. A line holds r = 0, 1, 2, 3 in its first places; all else are
+ *  numbers. */
+static inline void _zcp_long_fill_a2_side(vfft_real *tw, long long k1, long long n1, long long n2)
 {
     const int A = (int)(n2 / 64), R = _zcp_long_radix(A);
     int j, r, m, d;
     for (j = 0; j < 16; j++, tw += 2) _zcp_long_root(tw, 1, k1 * 4 * j, n1 * n2);
-    for (m = 0; m < R; m++, tw += 8)
-        for (r = 0; r < 4; r++) _zcp_long_root(tw + r, 4, k1 * (r + m * (n2 / R)), n1 * n2);
+    for (m = 0; m < R; m++, tw += 2 * _ZCP_LONG_V)
+        for (r = 0; r < _ZCP_LONG_V; r++) _zcp_long_root(tw + r, _ZCP_LONG_V, k1 * (r % 4 + m * (n2 / R)), n1 * n2);
     for (d = 0; A == 64 && d < 4; d++) tw = _zcp_long_three(tw, k1 + n1 * d, 16 * n1);
     for (d = 0; A > 8 && d < A / 4; d++) tw = _zcp_long_three(tw, k1 + n1 * d, A * n1);
 }
@@ -508,7 +526,7 @@ static inline char *_zcp_long_buffer(const vfft_zcp_long_t *p, int t)
     return (char *)_zcp_long_page(vfft_apart_slot(p->buffers, (size_t)t, p->buffer_bytes + _ZCP_LONG_PAGE));
 }
 
-//! Where column c and the k1-th value of a block stand in the own plane. A line starts at every fourth column.
+//! Where column c and the k1-th value of a block stand in the own plane, for a c at which a line starts.
 static inline ptrdiff_t _zcp_long_tile_at(const vfft_zcp_long_t *p, int block, int c, int k1)
 {
     const int w1 = p->shape.w1;
@@ -519,7 +537,7 @@ static inline ptrdiff_t _zcp_long_tile_at(const vfft_zcp_long_t *p, int block, i
 static inline void _zcp_long_measure(vfft_zcp_long_t *p)
 {
     const vfft_zcp_long_shape_t *s = &p->shape;
-    int i, r;
+    int i, r, legs, later;
 
     /* The middle plane. A tile is a strip by a block, with the k1 as rows; the strips of 64 columns
      * (of every transform) stand one after another, then one line stays free. Without it the
@@ -540,19 +558,22 @@ static inline void _zcp_long_measure(vfft_zcp_long_t *p)
         p->leg2 = (ptrdiff_t)64 * s->n1 * _ZCP_LONG_POINT;
         p->lane2 = (ptrdiff_t)s->n1 * _ZCP_LONG_POINT;
         p->block = (ptrdiff_t)s->w2 * _ZCP_LONG_POINT;
-        p->line1 = 4 * p->lane2;
+        p->line1 = _ZCP_LONG_V * p->lane2;
     }
     for (i = 0; i < 64; i++) p->place2[i] = (ptrdiff_t)i * p->a2 * s->n1 * p->K * _ZCP_LONG_POINT;
 
-    //! The units of pass 2: 16 groups of 4 j, and across them the lines of a row of the block.
-    p->unit_lines = p->K == 1 || p->K == 4 ? 1 : 2;
-    p->units = 16 * (s->w2 / (4 * p->unit_lines));
-    p->tables = p->K == 1 ? p->k1s / 4 : p->k1s;
+    //! The units of pass 2: 64 / unit_j groups of j, and across them the lines of a row of the block.
+    p->unit_j = p->K == 1 ? _ZCP_LONG_V : 4;
+    p->unit_lines = p->K <= _ZCP_LONG_V ? 1 : 2;
+    p->units = 64 / p->unit_j * (s->w2 / (_ZCP_LONG_V * p->unit_lines));
+    p->tables = p->K == 1 ? p->k1s / _ZCP_LONG_V : p->k1s;
     for (i = 0; p->K > 1 && i < 16; i++)
         for (r = 0; r < 4; r++)
             p->point[i][r] = _zcp_long_tile_at(p, 0, (4 * i + r) * p->K, 0) - _zcp_long_tile_at(p, 0, 4 * i * p->K, 0);
-    p->tw_a2_len = p->K == 1 ? 8 * (size_t)(16 + 4 * _zcp_long_radix(p->a2) + _zcp_long_later(p->a2))
-                             : (size_t)(2 * 16 + 8 * _zcp_long_radix(p->a2) + 2 * _zcp_long_later(p->a2));
+    legs = _ZCP_LONG_V * _zcp_long_radix(p->a2); //! the twiddles of the legs of the first stage
+    later = _zcp_long_later(p->a2);
+    p->tw_a2_len = p->K == 1 ? 2 * _ZCP_LONG_V * (size_t)(64 / _ZCP_LONG_V + legs + later)
+                             : 2 * (size_t)(16 + legs + later);
 
     /* The buffers. A group stands 4 lines further from the next one than it is long: step B reads the
      * same row of all 64 groups, and at a power of two these lines would share a few sets. */
@@ -562,9 +583,9 @@ static inline void _zcp_long_measure(vfft_zcp_long_t *p)
     p->group2 = (size_t)p->a2 * p->row2 + 4 * _ZCP_LONG_LINE;
     //! 64 groups fill whole pages, since a group is a multiple of 64 bytes: `work` starts on a page too.
     p->work_at = 64 * (p->group1 > p->group2 ? p->group1 : p->group2);
-    //! The stages of a step take up to 64 rows of 4 lines through `work`, and side by side of 8 lines.
-    p->temp_at = p->work_at + (size_t)64 * (p->K == 1 ? 4 : 8) * _ZCP_LONG_LINE;
-    p->buffer_bytes = p->temp_at + 4096; //! what a kernel keeps for itself: 4096 bytes at most
+    //! The stages of a step take up to 64 rows through `work`: of the lines of a unit, 4 lines at least.
+    p->temp_at = p->work_at + (size_t)64 * (p->K == 1 ? _ZCP_LONG_V : 8) * _ZCP_LONG_LINE;
+    p->buffer_bytes = p->temp_at + 1024 * _ZCP_LONG_V; //! what a kernel keeps for itself: 16 V lines at most
 }
 
 //! Picks the kernels of step A.
@@ -582,21 +603,22 @@ static inline void _zcp_long_pick(vfft_zcp_long_t *p)
     }
 }
 
-/*! Lists the units of a block. In an own plane the 16 units of the same k1 follow one another, so their
- *  twiddles stay in the L1 cache; in the output those of the same 4 rows do, which share their pages. */
+/*! Lists the units of a block. In an own plane the units of the same k1 follow one another, so their
+ *  twiddles stay in the L1 cache; in the output those of the same rows do, which share their pages. */
 static inline void _zcp_long_list_units(vfft_zcp_long_t *p)
 {
-    const int own = p->shape.own_plane, across = p->units / 16; //! the units of the same 4 j
-    const int sharing = across / p->tables;                     //! those of them that share a table
+    const int own = p->shape.own_plane, groups = 64 / p->unit_j;
+    const int across = p->units / groups;   //! the units of the same j
+    const int sharing = across / p->tables; //! those of them that share a table
     int u;
     for (u = 0; u < p->units; u++)
     {
-        const int quad = own ? u % 16 : u / across, place = own ? u / 16 : u % across;
-        const int table = place / sharing, k1 = p->K == 1 ? 4 * table : table;
-        const int column = 4 * quad * p->K + place % sharing * 4 * p->unit_lines;
+        const int quad = own ? u % groups : u / across, place = own ? u / groups : u % across;
+        const int table = place / sharing, k1 = p->K == 1 ? _ZCP_LONG_V * table : table;
+        const int column = p->unit_j * quad * p->K + place % sharing * _ZCP_LONG_V * p->unit_lines;
         _zcp_long_unit_t *it = &p->unit[u];
         it->at = own ? _zcp_long_tile_at(p, 0, column, k1) : column * p->lane2 + (ptrdiff_t)k1 * _ZCP_LONG_POINT;
-        it->to = (size_t)(4 * quad) * p->group2 + (size_t)(place * p->unit_lines) * _ZCP_LONG_LINE;
+        it->to = (size_t)(p->unit_j * quad) * p->group2 + (size_t)(place * p->unit_lines) * _ZCP_LONG_LINE;
         it->tw = (size_t)table * p->tw_a2_len;
         it->quad = quad;
     }
@@ -606,14 +628,14 @@ static inline void _zcp_long_list_units(vfft_zcp_long_t *p)
 static inline void _zcp_long_fill(vfft_zcp_long_t *p)
 {
     const vfft_zcp_long_shape_t *s = &p->shape;
-    int ka, i, k1;
+    int ka, i, k1, r;
     _zcp_long_fill_a1(p->tw_a1, p->a1);
     _zcp_long_fill_b(p->tw_b1, p->a1);
     _zcp_long_fill_b(p->tw_b2, p->a2);
     _zcp_long_list_units(p);
     if (p->K == 1)
-        for (k1 = 0; k1 < s->n1; k1 += 4)
-            _zcp_long_fill_a2(p->tw_a2 + (size_t)(k1 / 4) * p->tw_a2_len, k1, s->n1, p->n2);
+        for (k1 = 0; k1 < s->n1; k1 += _ZCP_LONG_V)
+            _zcp_long_fill_a2(p->tw_a2 + (size_t)(k1 / _ZCP_LONG_V) * p->tw_a2_len, k1, s->n1, p->n2);
     else
         for (k1 = 0; k1 < s->n1; k1++)
             _zcp_long_fill_a2_side(p->tw_a2 + (size_t)k1 * p->tw_a2_len, k1, s->n1, p->n2);
@@ -621,8 +643,9 @@ static inline void _zcp_long_fill(vfft_zcp_long_t *p)
         for (i = 0; i < 64; i++)
         {
             k1 = ka + p->a1 * i;
+            r = k1 % _ZCP_LONG_V;
             p->place1[64 * ka + i] = s->own_plane ? _zcp_long_tile_at(p, k1 / p->k1s, 0, k1 % p->k1s)
-                                                  : ((ptrdiff_t)(k1 % 4) * s->n1 + (k1 - k1 % 4)) * _ZCP_LONG_POINT;
+                                                  : ((ptrdiff_t)r * s->n1 + (k1 - r)) * _ZCP_LONG_POINT;
         }
 }
 
@@ -630,7 +653,7 @@ static inline void _zcp_long_fill(vfft_zcp_long_t *p)
  * @brief Creates a plan; NULL when memory runs out, and for arguments outside of what follows.
  *
  * @param N      the points of a transform, 65536 to 16777216
- * @param K      the transforms side by side: 1, 4, 8, 16, 32 or 64
+ * @param K      the transforms side by side: 1, 4 (not in float), 8, 16, 32 or 64
  * @param T      the most threads that will run it, 1 to THREAD_POOL_MAX_DISPATCH (64). The plan that
  *               owns this one holds the pool's workers: nothing is retained here
  * @param shape  how it is cut, one that the kernels can run (_zcp_long_shape_legal). `kept` is rounded
@@ -658,10 +681,11 @@ static inline vfft_zcp_long_t *vfft_zcp_long_create(int N, int K, int T, const v
     if (least > 1) s->kept = (s->kept + least - 1) / least * least;
     if (!s->own_plane || !s->stream_middle) s->kept = 0;
 
-    p->tw_a1 = (double *)_zcp_long_alloc(p, 2 * (size_t)_zcp_long_later(p->a1) * sizeof(double));
-    p->tw_b1 = (double *)_zcp_long_alloc(p, (size_t)p->a1 * _ZCP_LONG_B * sizeof(double));
-    p->tw_b2 = (double *)_zcp_long_alloc(p, (size_t)p->a2 * _ZCP_LONG_B * sizeof(double));
-    p->tw_a2 = (double *)_zcp_long_alloc(p, (size_t)(K == 1 ? s->n1 / 4 : s->n1) * p->tw_a2_len * sizeof(double));
+    p->tw_a1 = (vfft_real *)_zcp_long_alloc(p, 2 * (size_t)_zcp_long_later(p->a1) * sizeof(vfft_real));
+    p->tw_b1 = (vfft_real *)_zcp_long_alloc(p, (size_t)p->a1 * _ZCP_LONG_B * sizeof(vfft_real));
+    p->tw_b2 = (vfft_real *)_zcp_long_alloc(p, (size_t)p->a2 * _ZCP_LONG_B * sizeof(vfft_real));
+    p->tw_a2 = (vfft_real *)_zcp_long_alloc(p, (size_t)(K == 1 ? s->n1 / _ZCP_LONG_V : s->n1) * p->tw_a2_len *
+                                                   sizeof(vfft_real));
     p->place1 = (ptrdiff_t *)_zcp_long_alloc(p, (size_t)s->n1 * sizeof(ptrdiff_t));
     if (s->own_plane) p->middle = (char *)_zcp_long_alloc(p, (size_t)(s->n1 / p->k1s) * (size_t)p->block);
     p->buffers = (char *)vfft_apart_slots_alloc((size_t)T, p->buffer_bytes + _ZCP_LONG_PAGE);
@@ -732,7 +756,7 @@ static inline void _zcp_long_pass2(const vfft_zcp_long_t *p, int bwd, const char
     for (b = b0; b < b1; b++)
     {
         const char *block = middle + b * p->block;
-        const double *tables = p->tw_a2 + (size_t)(b * p->tables) * p->tw_a2_len;
+        const vfft_real *tables = p->tw_a2 + (size_t)(b * p->tables) * p->tw_a2_len;
         for (u = 0; u < p->units; u++)
         {
             const _zcp_long_unit_t *it = &p->unit[u];
@@ -798,7 +822,7 @@ static void _zcp_long_share(void *v)
  * @param zin, zout  the input and the output. They may be one buffer where the shape has an own
  *                   plane; otherwise they must not overlap
  */
-static inline void vfft_zcp_long_execute(vfft_zcp_long_t *p, int backward, const double *zin, double *zout)
+static inline void vfft_zcp_long_execute(vfft_zcp_long_t *p, int backward, const vfft_real *zin, vfft_real *zout)
 {
     _zcp_long_arg a[THREAD_POOL_MAX_DISPATCH];
     const int T = p->T > 1 ? thread_pool_workers_for(p->T) : 1;

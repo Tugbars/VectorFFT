@@ -3,21 +3,23 @@
 /*!
  * @file zcv.h
  * @brief ZCP for a lane-major batch: K transforms of a power of two side by side, K = 4, 8, 16, 32
- *        or 64, 8 to 16777216 points.
+ *        or 64, 8 to 16777216 points. In single precision K = 8 to 64, from 256 points on.
  *
  * Element e of transform t stands at z[2 (e K + t)], so a line of 64 bytes holds one element of
- * four neighbouring transforms, its lanes. The stages are those of one transform (il/rank1/zcp.h);
- * the four lanes take the place that four columns have there. All lanes share their twiddles, so a
- * record holds each factor four times. The middle stages and the last stage in place for 4 lanes
- * are the kernels of one transform; kernels of their own serve 8 lanes, two lines under one
- * record, and the first and the last stage, which see the caller's distance between elements.
+ * four neighbouring transforms, its lanes, and in single precision of eight. The stages are those of
+ * one transform (il/rank1/zcp.h); the lanes of a line take the place that the columns have there. All
+ * lanes share their twiddles, so a record holds each factor once for every lane. The middle stages and
+ * the last stage in place for one line of lanes are the kernels of one transform; kernels of their own
+ * serve two lines under one record, and the first and the last stage, which see the caller's distance
+ * between elements.
  *
  * Four forms:
  * @verbatim
  *   short    up to 128 points: one kernel is the whole transform, for a run of lanes
- *   lanes    the stages on 4 or 8 lanes at a time. When the batch has just that many lanes and two
- *            buffers, the output is the work plane; else a plane of the thread is, and the last
- *            stage writes the lanes to their places. On several threads each takes lanes of its own
+ *   lanes    the stages on one or two lines of lanes at a time. When the batch has just that many
+ *            lanes and two buffers, the output is the work plane; else a plane of the thread is, and
+ *            the last stage writes the lanes to their places. On several threads each takes lanes of
+ *            its own
  *   phases   for batches with few lanes for each thread: the threads cut the transforms themselves.
  *            All stages but the last are one tile for each digit of the last one, and a thread takes
  *            some tiles of some lanes. Then all threads meet, and each takes some butterflies of the
@@ -44,7 +46,7 @@
 typedef struct
 {
     vfft_zcp_shape_t shape;
-    int lanes;   //!< stages: the lanes that go through them at a time, 4 or 8; else 0
+    int lanes;   //!< stages: the lanes that go through them at a time, one line of them or two; else 0
     int threads; //!< the threads that the batch uses; each has a piece of its own (vfft_zcv_pieces)
     int phases;  //!< stages: 1 where the threads cut the transforms, and not the lanes
 } vfft_zcv_cut_t;
@@ -76,8 +78,8 @@ typedef void (*vfft_zcv_first_fn)(const char *in, char *W, const int *tab, int n
 typedef void (*vfft_zcv_out_fn)(const char *in, char *out, const char *tw, size_t S, size_t OS,
                                 size_t pitch, int n);
 
-#define _ZCV_LANES 4 //!< the lanes that a line holds
-#define _ZCV_TURN 16 //!< phases: the butterflies of the last stage that all lanes run before the next ones
+#define _ZCV_LANES VFFT_ZCP_LINE_POINTS //!< the lanes that a line holds: 4, in float 8
+#define _ZCV_TURN 16                    //!< phases: the butterflies of the last stage that all lanes run before the next ones
 
 /*! The kernels of whole short batches. A kernel runs `pairs` pairs of neighbouring lanes. It takes
  *  one pair or a few at a time, and `lines` is the least number of lines that holds whole takes:
@@ -87,6 +89,9 @@ static const struct
     int N, K, lines;
     vfft_zcv_short_fn run[2]; //!< forward, backward
 } _zcv_short_kernels[] = {
+#ifdef VFFT_FLOAT
+    { 0, 0, 1, { NULL, NULL } }, //!< none
+#else
 #define _ZCV_SHORT(N, K, lines) { N, K, lines, { VFFT_IL_SYM(zcv_n##N##_k##K##_fwd), VFFT_IL_SYM(zcv_n##N##_k##K##_bwd) } }
     _ZCV_SHORT(8, 4, 1),   _ZCV_SHORT(8, 8, 1),   _ZCV_SHORT(8, 16, 1),   _ZCV_SHORT(8, 32, 1),   _ZCV_SHORT(8, 64, 1),
     _ZCV_SHORT(16, 4, 1),  _ZCV_SHORT(16, 8, 1),  _ZCV_SHORT(16, 16, 1),  _ZCV_SHORT(16, 32, 1),  _ZCV_SHORT(16, 64, 1),
@@ -94,12 +99,25 @@ static const struct
     _ZCV_SHORT(64, 4, 1),  _ZCV_SHORT(64, 8, 1),  _ZCV_SHORT(64, 16, 1),  _ZCV_SHORT(64, 32, 1),  _ZCV_SHORT(64, 64, 2),
     _ZCV_SHORT(128, 4, 1), _ZCV_SHORT(128, 8, 1), _ZCV_SHORT(128, 16, 1), _ZCV_SHORT(128, 32, 1), _ZCV_SHORT(128, 64, 2),
 #undef _ZCV_SHORT
+#endif
 };
 
-//! The stages on 4 or 8 lanes. Sizes and distances are in bytes; an array of two holds forward and backward.
+/*! The kernels that have a number of lanes in their name: _ZCV_RD(2, first, R, bwd) is the first stage
+ *  of radix R on two lines of lanes, zcv_first8, and in float zcv_first16. */
+#ifdef VFFT_FLOAT
+#define _ZCV_RD(lines, kind, R, bwd) ((lines) == 1 ? _ZCP_RD(zcv_##kind##8, R, bwd) : _ZCP_RD(zcv_##kind##16, R, bwd))
+#define _ZCV_MID(R) _ZCP_R(zcv_mid16, R)
+#define _ZCV_LAST(R, bwd) _ZCP_RD(zcv_last16, R, bwd)
+#else
+#define _ZCV_RD(lines, kind, R, bwd) ((lines) == 1 ? _ZCP_RD(zcv_##kind##4, R, bwd) : _ZCP_RD(zcv_##kind##8, R, bwd))
+#define _ZCV_MID(R) _ZCP_R(zcv_mid8, R)
+#define _ZCV_LAST(R, bwd) _ZCP_RD(zcv_last8, R, bwd)
+#endif
+
+//! The stages on one or two lines of lanes. Sizes and distances are in bytes; an array of two holds forward and backward.
 typedef struct
 {
-    int lanes;                   //!< 4 or 8
+    int lanes;                   //!< one line of them, or two
     vfft_zcp_shape_t shape;      //!< its chain and its tile; tile N when the plane is one tile
     vfft_zcv_first_fn first[2];
     int leg;                     //!< the elements between the legs of the first stage
@@ -128,16 +146,22 @@ static inline void vfft_zcv_destroy(vfft_zcv_t *p)
 static inline int vfft_zcv_shape_legal(int N, const vfft_zcp_shape_t *z)
 {
     vfft_zcp_shape_t chain = *z;
-    if (z->line || z->group) return 0;
+    int s;
+    if (z->line || z->group || z->nf < 3 || z->nf > VFFT_ZCP_MAX_NF) return 0;
+    for (s = 0; s < z->nf; s++)
+        if (z->chain[s] != 4 && z->chain[s] != 8) return 0;
+    if (_zcp_product(z->chain, z->nf) != (long)N) return 0;
     if (z->tile == N) chain.tile = 0;
-    return vfft_zcp_shape_legal(N, &chain);
+    if (!chain.tile) return 1;
+    s = _zcp_stages_of(z, chain.tile);
+    return s >= 2 && s < z->nf;
 }
 
 /*!
  * @brief Creates the stages; NULL when the shape is not legal or memory runs out.
  *
  * @param N      the length
- * @param lanes  4 or 8
+ * @param lanes  one line of them, or two
  * @param z      the shape: a chain and a tile
  */
 static inline vfft_zcv_t *vfft_zcv_create(int N, int lanes, const vfft_zcp_shape_t *z)
@@ -146,9 +170,10 @@ static inline vfft_zcv_t *vfft_zcv_create(int N, int lanes, const vfft_zcp_shape
     _zcp_circle_t circle;
     size_t off[VFFT_ZCP_MAX_NF], bytes = 0;
     const size_t element = (size_t)lanes * _ZCP_POINT;
+    const int lines = lanes / _ZCV_LANES;
     long c, high, runs;
     int s, bwd, nf, R0, Rl;
-    if ((lanes != 4 && lanes != 8) || !vfft_zcv_shape_legal(N, z)) return NULL;
+    if ((lanes != _ZCV_LANES && lanes != 2 * _ZCV_LANES) || !vfft_zcv_shape_legal(N, z)) return NULL;
     p = (vfft_zcv_t *)vfft_aligned_calloc(1, sizeof *p);
     if (!p) return NULL;
     nf = z->nf;
@@ -198,7 +223,7 @@ static inline vfft_zcv_t *vfft_zcv_create(int N, int lanes, const vfft_zcp_shape
     {
         const long L = _zcp_product(z->chain, s), span = L * z->chain[s];
         _zcp_pass_t *pass = &p->pass[span <= p->shape.tile ? 0 : 1];
-        pass->stage[pass->n].run = lanes == 4 ? _ZCP_R(zcp_mid, z->chain[s]) : _ZCP_R(zcv_mid8, z->chain[s]);
+        pass->stage[pass->n].run = lines == 1 ? _ZCP_R(zcp_mid, z->chain[s]) : _ZCV_MID(z->chain[s]);
         pass->stage[pass->n].tw = off[s];
         pass->stage[pass->n].S = (size_t)L * element;
         pass->stage[pass->n++].span = (size_t)span * element;
@@ -208,9 +233,9 @@ static inline vfft_zcv_t *vfft_zcv_create(int N, int lanes, const vfft_zcp_shape
     p->last_S = (size_t)p->last_n * element;
     for (bwd = 0; bwd < 2; bwd++)
     {
-        p->first[bwd] = lanes == 4 ? _ZCP_RD(zcv_first4, R0, bwd) : _ZCP_RD(zcv_first8, R0, bwd);
-        p->last[bwd] = lanes == 4 ? _ZCP_RD(zcp_last, Rl, bwd) : _ZCP_RD(zcv_last8, Rl, bwd);
-        p->last_out[bwd] = lanes == 4 ? _ZCP_RD(zcv_lasto4, Rl, bwd) : _ZCP_RD(zcv_lasto8, Rl, bwd);
+        p->first[bwd] = _ZCV_RD(lines, first, R0, bwd);
+        p->last[bwd] = lines == 1 ? _ZCP_RD(zcp_last, Rl, bwd) : _ZCV_LAST(Rl, bwd);
+        p->last_out[bwd] = _ZCV_RD(lines, lasto, Rl, bwd);
     }
     return p;
 }
@@ -259,7 +284,7 @@ typedef struct
     vfft_zcv_form_t form;
     int pieces;                 //!< what is dealt out to the threads (vfft_zcv_pieces)
     vfft_zcv_short_fn run[2];   //!< the short kernel
-    int lines;                  //!< the lanes that go through a kernel together, in lines of 4 lanes
+    int lines;                  //!< the lanes that go through a kernel together, in lines
     vfft_zcv_t *stages;         //!< the stages on `lines` lines; NULL for the other forms
     vfft_zcp_long_t *two;       //!< the two passes; they serve calls with one buffer too
     char *plane;                //!< a plane for each thread, or one with all lanes for all (phases)
@@ -295,8 +320,8 @@ static inline int _zcv_form_legal(int N, size_t K, const vfft_zcv_cut_t *c)
     if (c->shape.nf <= 2 && (c->lanes || c->phases || c->shape.line || c->shape.tile || c->shape.group)) return 0;
     if (c->shape.nf == 1) return c->shape.chain[0] == N && _zcv_short_kernel(N, K) >= 0;
     if (c->shape.nf == 2) return vfft_zcp_long_legal(N, c->shape.chain[0], c->shape.chain[1]);
-    return vfft_zcv_shape_legal(N, &c->shape) && (c->lanes == 4 || c->lanes == 8) && (size_t)c->lanes <= K &&
-           (!c->phases || c->shape.tile == N / c->shape.chain[c->shape.nf - 1]);
+    return vfft_zcv_shape_legal(N, &c->shape) && (c->lanes == _ZCV_LANES || c->lanes == 2 * _ZCV_LANES) &&
+           (size_t)c->lanes <= K && (!c->phases || c->shape.tile == N / c->shape.chain[c->shape.nf - 1]);
 }
 
 /*! The pieces of a batch that threads can take: the runs of lanes that go through the kernels together,
@@ -319,7 +344,7 @@ static inline int vfft_zcv_cut_legal(int N, size_t K, const vfft_zcv_cut_t *c)
  * @brief Creates the plan of a batch; NULL when the cut is not legal or memory runs out.
  *
  * @param N  the length
- * @param K  the lanes: 4, 8, 16, 32 or 64
+ * @param K  the lanes: 4, 8, 16, 32 or 64; in float from 8 on
  * @param c  how the batch is cut
  */
 static inline vfft_zcv_plan_t *vfft_zcv_plan_create(int N, size_t K, const vfft_zcv_cut_t *c)

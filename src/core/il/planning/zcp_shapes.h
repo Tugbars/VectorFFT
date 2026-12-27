@@ -24,11 +24,11 @@
  *   threads    where the transform and its two copies fit the L1 caches of all the threads
  *              together, or where it is so long that the one meeting of the threads costs little; a
  *              lane-major batch where it fills more than half of the L1 cache
- *   lanes      eight at a time: two lines of the plane share one load of the twiddles. On several
- *              threads four, where the lanes of a thread are few
+ *   lanes      two lines of the plane at a time: they share one load of the twiddles. On several
+ *              threads one line, where the lanes of a thread are few
  *   a tile     of a lane-major batch fills at most two thirds of the L1 cache, or, where the plane
  *              of its lanes does not fit the L2 cache, half of that
- *   two passes one transform above 524288 points, where the stages end, and on several threads one that
+ *   two passes one transform above a plane of 8 MB, where the stages end, and on several threads one that
  *              is a few times as large as the L2 cache; a lane-major batch where the stages would sweep
  *              a plane beyond the L2 cache more often than twice
  * @endverbatim
@@ -59,7 +59,7 @@ static inline int _zcp_line_max(long l1d)
 /*!
  * @brief The shape of one transform on one thread.
  *
- * From 2048 points on it runs on line blocks. Where the input and the output, or one buffer and the
+ * From a plane of 32 KB on it runs on line blocks. Where the input and the output, or one buffer and the
  * plane, fit the L2 cache together, the stages after the line are 8.8, 8.8.8 or 4.8.8.8. The line takes
  * what these leave: at most 256 rows before 8.8, and before the others as many as the L1 cache holds.
  * A longer transform has blocks of few rows (vfft_zcp_past_l2_shape).
@@ -67,9 +67,15 @@ static inline int _zcp_line_max(long l1d)
 static inline void _zcp_shape_one(int N, long l1d, long l2, vfft_zcp_shape_t *z)
 {
     static const vfft_zcp_shape_t small[] = {
+#ifdef VFFT_FLOAT
+        { 3, { 8, 8, 8 }, 0, 0, 0 },       // 512, 1024 and 2048: each has a kernel for the whole transform
+        { 4, { 8, 8, 4, 4 }, 0, 0, 0 },
+        { 4, { 8, 8, 8, 4 }, 0, 0, 0 },
+#else
         { 3, { 4, 8, 8 }, 0, 0, 0 },       // 256 and 1024 have a kernel for the whole transform,
         { 0, { 0 }, 0, 0, 0 },             // and 512 a function of its own
         { 4, { 4, 8, 8, 4 }, 0, 0, 0 },
+#endif
     };
     int rest;
     memset(z, 0, sizeof *z);
@@ -79,9 +85,9 @@ static inline void _zcp_shape_one(int N, long l1d, long l2, vfft_zcp_shape_t *z)
         z->chain[0] = N;
         return;
     }
-    if (N < 2048)
+    if (N < VFFT_ZCP_BLOCKS_MIN)
     {
-        *z = small[_zcp_lg(N) - 8];
+        *z = small[_zcp_lg(N) + 3 - _zcp_lg(VFFT_ZCP_BLOCKS_MIN)]; //! the three lengths below the line blocks
         return;
     }
     if (2 * N * (long long)_ZCP_POINT > l2)
@@ -138,7 +144,8 @@ static inline int vfft_zcp_shape_of(int N, int T, int inplace, long l1d, long l2
      * threads together, where one thread would work in its L2 cache; or the transform is long, and
      * the one meeting of the threads is a small part of its time. Two threads save less, so they
      * need a longer transform. */
-    if (T > 1 && N >= 4096 && (3 * bytes <= T * (long long)l1d || bytes >= (T >= 4 ? 5 : 10) * (long long)l1d))
+    if (T > 1 && N >= 2 * VFFT_ZCP_BLOCKS_MIN &&
+        (3 * bytes <= T * (long long)l1d || bytes >= (T >= 4 ? 5 : 10) * (long long)l1d))
     {
         _zcp_shape_threads(N, l1d, z);
         return T;
@@ -163,7 +170,7 @@ static inline void _zcp_push(int N, const vfft_zcp_shape_t *z, vfft_zcp_shape_t 
  *
  * The function of the length, where there is one. Then the chains of radix 4 and 8 in every
  * sequence: those of the fewest stages, and while the plane fits the L2 cache also those of one
- * stage more. From 2048 points on each comes with every line that has a kernel, below 4096 points
+ * stage more. From a plane of 32 KB on each comes with every line that has a kernel, below 64 KB
  * also without one, and beyond the L2 cache with a group and without. Then the shapes of the
  * estimate: where the L1 cache holds no long line they have a stage more than the others. The two
  * passes stand on the list from 65536 points on where the plane does not fit the L2 cache, at the
@@ -203,13 +210,13 @@ static inline int vfft_zcp_shapes(int N, long l1d, long l2, vfft_zcp_shape_t *ou
             memset(&z, 0, sizeof z);
             z.nf = nf;
             for (s = 0; s < nf; s++) z.chain[s] = order >> s & 1 ? 4 : 8;
-            if (N < 4096)
+            if (N < 2 * VFFT_ZCP_BLOCKS_MIN)
             {
                 _zcp_push(N, &z, out, max, &n);
                 for (i = 0; i < (int)(sizeof _zcp_whole_kernels / sizeof _zcp_whole_kernels[0]); i++)
                     if (_zcp_product(_zcp_whole_kernels[i].shape.chain, _zcp_whole_kernels[i].shape.nf) == N)
                         _zcp_push(N, &_zcp_whole_kernels[i].shape, out, max, &n);
-                if (N < 2048) continue;
+                if (N < VFFT_ZCP_BLOCKS_MIN) continue;
             }
             for (s = 2; s <= 3; s++)
             {
@@ -230,7 +237,7 @@ static inline int vfft_zcp_shapes(int N, long l1d, long l2, vfft_zcp_shape_t *ou
         _zcp_push(N, &z, out, max, &n);
         _zcp_shape_one(N, l1d, l2, &z);
         _zcp_push(N, &z, out, max, &n);
-        if (N >= 4096)
+        if (N >= 2 * VFFT_ZCP_BLOCKS_MIN)
         {
             _zcp_shape_threads(N, l1d, &z);
             _zcp_push(N, &z, out, max, &n);
@@ -289,44 +296,45 @@ static inline void _zcv_stages(int N, int lanes, long l1d, long l2, vfft_zcp_sha
     if (first.tile > z->tile) *z = first;
 }
 
-//! Tells whether a batch runs in two passes: `rows` is the size of four of its lanes in bytes.
+//! Tells whether a batch runs in two passes: `rows` is the size of one line of its lanes in bytes.
 static inline int _zcv_two_passes(int N, size_t K, int T, long l2)
 {
     const long long rows = N * (long long)_ZCP_LINE;
     if (N < 1 << 16) return 0;
     /* Two passes go through the memory twice. The stages do so once for the tiles and once for each
-     * stage behind them, and they are ahead while that is no more. The limit is twice as high for eight
-     * lanes on one thread. Several threads share the bus to the memory, more lanes than go through the
-     * stages at a time need a plane beside the two buffers, and with four lanes every line loads its
-     * twiddles alone. */
-    return N > VFFT_ZCP_STAGES_MAX || rows >= (T == 1 && K == 8 ? 4LL : 2LL) * l2;
+     * stage behind them, and they are ahead while that is no more. The limit is twice as high for two
+     * lines of lanes on one thread. Several threads share the bus to the memory, more lanes than go
+     * through the stages at a time need a plane beside the two buffers, and with one line of lanes every
+     * line loads its twiddles alone. */
+    return N > VFFT_ZCP_STAGES_MAX || rows >= (T == 1 && K == 2 * (size_t)_ZCV_LANES ? 4LL : 2LL) * l2;
 }
 
 /*!
  * @brief Tells whether the threads cut the transforms themselves, instead of taking some lanes each.
  *
  * All threads then work alike, whatever the number of lanes, but they meet once, before the last stage.
- * It pays where no thread would have more than eight lanes, and where these are enough work beside the
- * meeting: ten times the L1 cache. By lanes, 4 lanes are work for one thread and 8 for two. There a
+ * It pays where no thread would have more than two lines of lanes, and where these are enough work beside
+ * the meeting: ten times the L1 cache. By lanes, one line is work for one thread and two for two. There a
  * shorter transform is enough, since more of the threads take part; more than eight threads count as
  * eight.
  */
 static inline int _zcv_by_phases(int N, size_t K, int T, long l1d)
 {
-    const int lanes = _zcv_busiest(K, T, 4);
+    const int lanes = _zcv_busiest(K, T, _ZCV_LANES);
+    const size_t two = 2 * (size_t)_ZCV_LANES; //! the lanes of two lines
     long long work = N * (long long)lanes * (long long)_ZCP_POINT;
-    if (T < 2 || K > 32 || K > 8 * (size_t)T) return 0;
-    if (K <= 8) work = work * (T < 8 ? T : 8) * lanes / (int)K;
+    if (T < 2 || K > 32 || K > two * (size_t)T) return 0;
+    if (K <= two) work = work * (T < 8 ? T : 8) * lanes / (int)K;
     return work >= 10LL * l1d;
 }
 
-/*! The lanes that the stages take at a time. On several threads four, where the busiest thread then has
- *  fewer lanes, or where its lanes fill at most a quarter of the L2 cache. */
+/*! The lanes that the stages take at a time. On several threads one line, where the busiest thread then
+ *  has fewer lanes, or where its lanes fill at most a quarter of the L2 cache. */
 static inline int _zcv_lanes(int N, size_t K, int T, long l2)
 {
-    const int most = _zcv_busiest(K, T, 8);
-    if (K == 4) return 4;
-    return T > 1 && (_zcv_busiest(K, T, 4) < most || 4 * N * (long long)most * (long long)_ZCP_POINT <= l2) ? 4 : 8;
+    const int one = _ZCV_LANES, two = 2 * _ZCV_LANES, most = _zcv_busiest(K, T, two);
+    if (K == (size_t)one) return one;
+    return T > 1 && (_zcv_busiest(K, T, one) < most || 4 * N * (long long)most * (long long)_ZCP_POINT <= l2) ? one : two;
 }
 
 //! Gives a cut up to T threads: no more than it has pieces for.
@@ -356,7 +364,7 @@ static inline void vfft_zcv_cut_of(int N, size_t K, int T, long l1d, long l2, vf
         c->shape.chain[0] = vfft_zcp_long_n1(N, (int)K, T);
         c->shape.chain[1] = N / c->shape.chain[0];
     }
-    else if (N <= VFFT_ZCP_OWN_MAX)
+    else if (_zcv_short_kernel(N, K) >= 0)
     {
         c->shape.nf = 1;
         c->shape.chain[0] = N;
@@ -365,7 +373,7 @@ static inline void vfft_zcv_cut_of(int N, size_t K, int T, long l1d, long l2, vf
     {
         //! The pieces of a transform are as many as the radix of its last stage.
         c->phases = 1;
-        c->lanes = K >= 8 ? 8 : 4;
+        c->lanes = K >= 2 * (size_t)_ZCV_LANES ? 2 * _ZCV_LANES : _ZCV_LANES;
         _zcp_add_part(&c->shape, N, 0);
         c->shape.tile = N / c->shape.chain[c->shape.nf - 1];
     }
@@ -396,9 +404,9 @@ static inline void _zcv_push(int N, size_t K, const vfft_zcv_cut_t *cut, vfft_zc
  * @brief Lists the cuts that the planner measures for a lane-major batch on T threads.
  *
  * Each on one thread, and at T > 1 also on all, or on as many as it has pieces for. The short kernel,
- * where there is one. The chains of the fewest stages of radix 8 and 4 in every sequence, on 4 and on
- * 8 lanes, with the tile of the estimate, with the one for the other cache, and without; and where no
- * thread needs more than eight lanes, the threads that cut the transforms. The two passes, at the split
+ * where there is one. The chains of the fewest stages of radix 8 and 4 in every sequence, on one line of
+ * lanes and on two, with the tile of the estimate, with the one for the other cache, and without; and where
+ * no thread needs more than two lines, the threads that cut the transforms. The two passes, at the split
  * of the estimate and its neighbours.
  *
  * @param N, K     the batch
@@ -431,7 +439,7 @@ static inline int vfft_zcv_cuts(int N, size_t K, int T, long l1d, long l2, vfft_
             memset(&c, 0, sizeof c);
             c.shape.nf = nf;
             for (s = 0; s < nf; s++) c.shape.chain[s] = order >> s & 1 ? 4 : 8;
-            for (lanes = 4; lanes <= 8; lanes += 4)
+            for (lanes = _ZCV_LANES; lanes <= 2 * _ZCV_LANES; lanes += _ZCV_LANES)
             {
                 const long long plane = N * (long long)lanes * (long long)_ZCP_POINT;
                 c.lanes = lanes;
@@ -443,7 +451,7 @@ static inline int vfft_zcv_cuts(int N, size_t K, int T, long l1d, long l2, vfft_
                 //! The same as if the L2 cache held the plane, or did not.
                 c.shape.tile = _zcv_tile(N, &c.shape, lanes, l1d, plane <= l2 ? (long)(plane / 2) : (long)plane);
                 _zcv_push(N, K, &c, out, max, &n);
-                if (all && K <= 8 * (size_t)T)
+                if (all && K <= 2 * (size_t)_ZCV_LANES * (size_t)T)
                 {
                     c.phases = 1;
                     c.shape.tile = N / c.shape.chain[nf - 1];

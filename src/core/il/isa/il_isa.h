@@ -27,7 +27,7 @@
  *   vfft_il_t2c_fill          sets (below)
  *   VFFT_ZTT_REGISTRY_H       the list of ZTURN-T to include (il/rank1/ztt.h)
  *   VFFT_ZCP_REGISTRY_H       the list of ZCP to include (il/rank1/zcp.h): defined only where the
- *                             kernels exist, AVX2 in double
+ *                             kernels exist, AVX2
  *   VFFT_IL_AVX2_ONLY(stem)   a kernel that exists for AVX2 only: its name there, and 0 at
  *                             AVX-512, so that its lookup reports it absent. Not in use: the
  *                             kernels outside the generated lists exist for both.
@@ -52,6 +52,7 @@
 #else
 #include "il_registry_avx2_f32.h"
 #define VFFT_ZTT_REGISTRY_H "ztt_registry_avx2_f32.h"
+#define VFFT_ZCP_REGISTRY_H "zcp_registry_avx2_f32.h"
 #define VFFT_IL_AVX2_ONLY(stem) stem##_avx2_f32
 #if VFFT_IL_VW != 8
 #error "il_registry_avx2_f32.h must define VFFT_IL_VW 8"

@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Tuğbars Heptaşkın */
 /*!
  * @file zcp.h
- * @brief ZCP: the 1D interleaved complex transform of a power of two, 256 to 524288 points, on
- *        one thread. It exists for AVX2 in double precision.
+ * @brief ZCP: the 1D interleaved complex transform of a power of two, from 256 points to a plane of
+ *        8 MB, on one thread. It exists for AVX2, in double and in single precision.
  *
  * The idea. ZCP keeps the plan of ZTURN-T (ztt.h): a chain of stages, every partial transform in
  * one contiguous run, a first stage that puts each input where the later stages need it, and a
@@ -32,14 +32,17 @@
  * @endverbatim
  * The chain. Every radix is 4 or 8, and a chain has at least three stages.
  *
+ * In single precision a line holds eight values, in the sequence 0, 1, 4, 5, 2, 3, 6, 7, and the kernels
+ * take eight columns where this header says four. A run of the first stage has to fill a line, so there the
+ * first radix is 8.
+ *
  * Line blocks. The legs of the first stage lie N / R0 elements apart. Where that is a multiple of
  * 4 KB, all legs of a column fall into one set of the L1 data cache; and the runs that the first
- * stage writes lie all over the plane. So from 2048 points on the first stages run on line blocks:
- * four neighbouring columns of the input, one cache line of every row, go through their first
+ * stage writes lie all over the plane. So from a plane of 32 KB on the first stages run on line
+ * blocks: four neighbouring columns of the input, one cache line of every row, go through their first
  * stages in a small buffer, and the last of these stages writes each column to its place in the
- * plane. One pass over the input then does the work of two or
- * three stages. The transforms of a batch that is read from the memory use tiles instead
- * (vfft_zcp_far_shape in zcp_plan.h).
+ * plane. One pass over the input then does the work of two or three stages. The transforms of a batch
+ * that is read from the memory use tiles instead (vfft_zcp_far_shape in zcp_plan.h).
  *
  * Tiles and groups. A middle stage whose runs are short enough runs piece by piece of the plane:
  * all the stages of a tile on one tile, which stays in the L1 cache, then the next tile; and after
@@ -50,8 +53,9 @@
  * Out of place and in place. Out of place the plane is the destination. With one buffer the plan's
  * own plane takes its place, and the last stage writes the caller's buffer. A plan serves both.
  *
- * Where a length has a kernel for its whole transform (zcp_whole, 256, 1024 and 2048 points), the
- * plan runs that: the same stages in one function, with the loop counts as constants.
+ * Where a length has a kernel for its whole transform (zcp_whole: 256, 1024 and 2048 points, in single
+ * precision 512, 1024 and 2048), the plan runs that: the same stages in one function, with the loop
+ * counts as constants.
  *
  * Nothing here chooses a shape: the planner measures one, or the estimate computes one.
  */
@@ -127,10 +131,17 @@ static const struct
     int nf, chain[3];
     vfft_zcp_block_fn run[2]; //!< forward, backward
 } _zcp_block_kernels[] = {
+#ifdef VFFT_FLOAT
+    { 2, { 8, 4 },    { VFFT_IL_SYM(zcp_block_8x4_fwd), VFFT_IL_SYM(zcp_block_8x4_bwd) } },
+    { 2, { 8, 8 },    { VFFT_IL_SYM(zcp_block_8x8_fwd), VFFT_IL_SYM(zcp_block_8x8_bwd) } },
+    { 3, { 8, 4, 4 }, { VFFT_IL_SYM(zcp_block_8x4x4_fwd), VFFT_IL_SYM(zcp_block_8x4x4_bwd) } },
+    { 3, { 8, 4, 8 }, { VFFT_IL_SYM(zcp_block_8x4x8_fwd), VFFT_IL_SYM(zcp_block_8x4x8_bwd) } },
+#else
     { 2, { 4, 8 },    { VFFT_IL_SYM(zcp_block_4x8_fwd), VFFT_IL_SYM(zcp_block_4x8_bwd) } },
     { 2, { 8, 8 },    { VFFT_IL_SYM(zcp_block_8x8_fwd), VFFT_IL_SYM(zcp_block_8x8_bwd) } },
     { 3, { 4, 4, 8 }, { VFFT_IL_SYM(zcp_block_4x4x8_fwd), VFFT_IL_SYM(zcp_block_4x4x8_bwd) } },
     { 3, { 4, 8, 8 }, { VFFT_IL_SYM(zcp_block_4x8x8_fwd), VFFT_IL_SYM(zcp_block_4x8x8_bwd) } },
+#endif
     { 3, { 8, 8, 4 }, { VFFT_IL_SYM(zcp_block_8x8x4_fwd), VFFT_IL_SYM(zcp_block_8x8x4_bwd) } },
     { 3, { 8, 8, 8 }, { VFFT_IL_SYM(zcp_block_8x8x8_fwd), VFFT_IL_SYM(zcp_block_8x8x8_bwd) } },
 };
@@ -142,19 +153,41 @@ static const struct
     int any_plane; //!< 0: the plane must be the output itself
     vfft_zcp_whole_fn run[2];
 } _zcp_whole_kernels[] = {
+#ifdef VFFT_FLOAT
+    { { 3, { 8, 8, 8 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_512_fwd), VFFT_IL_SYM(zcp_whole_512_bwd) } },
+    { { 4, { 8, 8, 4, 4 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_1024_fwd), VFFT_IL_SYM(zcp_whole_1024_bwd) } },
+    { { 4, { 8, 8, 8, 4 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_2048_fwd), VFFT_IL_SYM(zcp_whole_2048_bwd) } },
+#else
     { { 3, { 4, 8, 8 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_256_fwd), VFFT_IL_SYM(zcp_whole_256_bwd) } },
     { { 4, { 4, 8, 8, 4 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_1024_fwd), VFFT_IL_SYM(zcp_whole_1024_bwd) } },
     { { 4, { 8, 8, 8, 4 }, 0, 512, 0 }, 0, { VFFT_IL_SYM(zcp_whole_2048_fwd), VFFT_IL_SYM(zcp_whole_2048_bwd) } },
+#endif
 };
+
+//! The first stage for the whole array, by its radix and that of the last stage.
+static inline vfft_zcp_first_fn _zcp_first_kernel(int R0, int Rl, int bwd)
+{
+#ifndef VFFT_FLOAT
+    if (R0 == 4 && Rl == 8) return bwd ? VFFT_IL_SYM(radix4_zcp_first8_bwd) : VFFT_IL_SYM(radix4_zcp_first8_fwd);
+    if (R0 == 4) return bwd ? VFFT_IL_SYM(radix4_zcp_first4_bwd) : VFFT_IL_SYM(radix4_zcp_first4_fwd);
+#endif
+    (void)R0;
+    if (Rl == 8) return bwd ? VFFT_IL_SYM(radix8_zcp_first8_bwd) : VFFT_IL_SYM(radix8_zcp_first8_fwd);
+    return bwd ? VFFT_IL_SYM(radix8_zcp_first4_bwd) : VFFT_IL_SYM(radix8_zcp_first4_fwd);
+}
 //! @}
 
 #define _ZCP_POINT (2 * sizeof(vfft_real)) //!< the bytes of one complex value
-#define _ZCP_COLS 4                        //!< the columns that a line of the plane holds
+#define _ZCP_COLS VFFT_ZCP_LINE_POINTS     //!< the columns that a line of the plane holds: 4, in float 8
 #define _ZCP_LINE (_ZCP_COLS * _ZCP_POINT) //!< a line of the plane: 64 bytes
 
-/*! The column that lane i of a vector holds, within its group of four. With this sequence the
+/*! The column that lane i of a vector holds, within its group of four or eight. With this sequence the
  *  conversion from and to interleaved values stays inside the 16-byte halves of a register. */
+#ifdef VFFT_FLOAT
+static const int _ZCP_LANE[_ZCP_COLS] = { 0, 1, 4, 5, 2, 3, 6, 7 };
+#else
 static const int _ZCP_LANE[_ZCP_COLS] = { 0, 2, 1, 3 };
+#endif
 
 //! Some middle stages that run together, on one piece of the plane after the other.
 typedef struct
@@ -338,14 +371,14 @@ static inline void _zcp_record_lane(vfft_real *rec, const _zcp_circle_t *c, long
     for (i = 0; i < n; i++) rec[i * _ZCP_COLS] = (vfft_real)value[i];
 }
 
-//! The bytes of the record of four columns in a stage of radix R.
+//! The bytes of the record of one line's columns in a stage of radix R.
 static inline size_t _zcp_record_bytes(int R)
 {
     return (size_t)(R == 4 ? 4 : 9) * _ZCP_COLS * sizeof(vfft_real);
 }
 
-/*! Writes the record of the four columns from column k on of a stage of radix R after runs of L
- *  points, and returns where the next record goes. */
+/*! Writes the record of the columns of one line, from column k on, of a stage of radix R after runs
+ *  of L points, and returns where the next record goes. */
 static inline char *_zcp_record(char *tw, const _zcp_circle_t *c, long n, long k, long L, int R)
 {
     int i;
@@ -380,12 +413,15 @@ static inline int _zcp_fewest(int lg, int *fours)
 }
 
 /*! Appends the stages of a part of a chain: the fewest. Up to `last` of those of radix 4 stand at the
- *  end of the part, and the others at its start. */
+ *  end of the part, and the others at its start: behind one of radix 8 where the first stage of a chain
+ *  must have that radix. */
 static inline void _zcp_add_part(vfft_zcp_shape_t *z, long points, int last)
 {
     int s, fours, nf = _zcp_fewest(_zcp_lg(points), &fours);
+    const int eight = z->nf == 0 && _ZCP_COLS == 8 && nf > fours;
     if (last > fours) last = fours;
-    for (s = 0; s < nf; s++) z->chain[z->nf++] = s < fours - last || s >= nf - last ? 4 : 8;
+    for (s = 0; s < nf; s++)
+        z->chain[z->nf++] = (s >= eight && s < eight + fours - last) || s >= nf - last ? 4 : 8;
 }
 
 //! The number of stages whose product is `points`; 0 when no leading stages have that product.
@@ -414,16 +450,16 @@ static inline int _zcp_block_kernel(const vfft_zcp_shape_t *z)
 /*!
  * @brief Tells whether a shape is legal for a length.
  *
- * At least three stages of radix 4 or 8 with the product N. Line blocks: their first stages must
- * have a kernel, and leave at least one stage after them. The size of a tile is the product of the
- * first radix and of at least one middle radix, and it needs a shape without line blocks. A group
- * holds at least two middle stages more than the tile or the line block. Neither reaches the last
- * stage.
+ * At least three stages of radix 4 or 8 with the product N, the first one with runs of whole lines.
+ * Line blocks: their first stages must have a kernel, and leave at least one stage after them. The size
+ * of a tile is the product of the first radix and of at least one middle radix, and it needs a shape
+ * without line blocks. A group holds at least two middle stages more than the tile or the line block.
+ * Neither reaches the last stage.
  */
 static inline int vfft_zcp_shape_legal(int N, const vfft_zcp_shape_t *z)
 {
     int s, inner = 1;
-    if (z->nf < 3 || z->nf > VFFT_ZCP_MAX_NF) return 0;
+    if (z->nf < 3 || z->nf > VFFT_ZCP_MAX_NF || z->chain[0] < _ZCP_COLS) return 0;
     for (s = 0; s < z->nf; s++)
         if (z->chain[s] != 4 && z->chain[s] != 8) return 0;
     if (_zcp_product(z->chain, z->nf) != (long)N) return 0;
@@ -513,7 +549,7 @@ static inline vfft_zcp_t *_zcp_create(int N, const vfft_zcp_shape_t *z, int firs
     p->shape = *z;
     p->S = _ZCP_POINT * (size_t)(N / R0);
 
-    //! The records of the stages 1, 2, .., for every four columns of a stage one.
+    //! The records of the stages 1, 2, .., for every line of columns of a stage one.
     with_records = first_only ? _zcp_stages_of(z, z->line) : nf;
     for (s = 1; s < with_records; s++)
     {
@@ -554,8 +590,7 @@ static inline vfft_zcp_t *_zcp_create(int N, const vfft_zcp_shape_t *z, int firs
         p->step = _ZCP_POINT * (size_t)Rl;
         p->na = (int)_zcp_largest(z->chain, 1, nf - 1);
         p->nb = (int)turns - 1 - p->na;
-        for (bwd = 0; bwd < 2; bwd++)
-            p->first[bwd] = Rl == 8 ? _ZCP_RD(zcp_first8, R0, bwd) : _ZCP_RD(zcp_first4, R0, bwd);
+        for (bwd = 0; bwd < 2; bwd++) p->first[bwd] = _zcp_first_kernel(R0, Rl, bwd);
         p->tab = (size_t *)vfft_aligned_alloc((size_t)turns * sizeof(size_t));
         if (!p->tab) { vfft_zcp_destroy(p); return NULL; }
         for (i = 0; i < turns; i++)
@@ -579,8 +614,9 @@ static inline vfft_zcp_t *_zcp_create(int N, const vfft_zcp_shape_t *z, int firs
     {
         const long L = _zcp_product(z->chain, s), span = L * z->chain[s];
         _zcp_pass_t *pass = &p->pass[span <= z->tile ? 0 : span <= z->group ? 1 : 2];
-        //! After a first stage of radix 4 a run is one line, and the stage has a kernel for that.
-        pass->stage[pass->n].run = z->chain[s] == 4 && L == 4 ? VFFT_IL_SYM(radix4_zcp_mid1) : _ZCP_R(zcp_mid, z->chain[s]);
+        //! Where a run is one line, radix 4 has a kernel for that: the other one takes two lines at a time.
+        pass->stage[pass->n].run = z->chain[s] == 4 && L == _ZCP_COLS ? VFFT_IL_SYM(radix4_zcp_mid1)
+                                                                      : _ZCP_R(zcp_mid, z->chain[s]);
         pass->stage[pass->n].tw = off[s];
         pass->stage[pass->n].S = _ZCP_POINT * (size_t)L;
         pass->stage[pass->n++].span = _ZCP_POINT * (size_t)span;

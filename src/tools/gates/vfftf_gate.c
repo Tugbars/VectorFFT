@@ -4,8 +4,10 @@
  *
  * SERVED (vfftf.h): 1D C2C, power-of-two N, interleaved, natural order, in
  * place or out of place, one transform or a batch, any nthreads. Per
- * N = 2, 4, ..., --max (default 2^20, at most 2^24), K = 1 and a contiguous
- * batch of K = 3 (transform t at complex offset t N), nthreads 1 and 4:
+ * N = 2, 4, ..., --max (default 2^20, at most 2^24), K = 1, a contiguous
+ * batch of K = 3 (transform t at complex offset t N) and, up to 2^20 points, a
+ * lane-major batch of K = 8 (element i of transform t at complex offset
+ * 8 i + t), nthreads 1 and 4:
  *   1. an out-of-place plan and an in-place plan are created on the scratch
  *      store (COLD on purpose, run_gates: ("flag", False): every create races
  *      and banks into wisdom2f_oop.txt there);
@@ -58,6 +60,8 @@ int main(void)
 
 #define LIMIT 1e-5        /* the FP32 pass limit: relative, elementwise max */
 #define KB 3              /* the contiguous batch */
+#define KL 8              /* the lane-major batch */
+#define KL_MAX (1 << 20)  /* its longest transforms */
 
 static const double PI = 3.14159265358979323846264338327950288;
 
@@ -139,7 +143,7 @@ static void *xalloc(size_t bytes)
 }
 
 static vfft_config_t cfg_of(const char *W, int N, int ip, int K, int T)
-{
+{   /* a batch of KL is lane-major, any other contiguous */
     vfft_config_t c;
     memset(&c, 0, sizeof c);
     c.transform = VFFT_C2C;
@@ -149,7 +153,7 @@ static vfft_config_t cfg_of(const char *W, int N, int ip, int K, int T)
     c.layout = VFFT_LAYOUT_INTERLEAVED;
     c.placement = ip ? VFFT_PLACEMENT_IN : VFFT_PLACEMENT_OUT;
     c.order = VFFT_ORDER_NATURAL;
-    c.batch = K > 1 ? VFFT_BATCH_CONTIGUOUS : VFFT_BATCH_DEFAULT;
+    c.batch = K == KL ? VFFT_BATCH_LANE_MAJOR : K > 1 ? VFFT_BATCH_CONTIGUOUS : VFFT_BATCH_DEFAULT;
     c.nthreads = T;
     c.wisdom_dir = W;
     return c;
@@ -200,9 +204,9 @@ int main(int argc, char **argv)
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
-    printf("=== FP32 gate (vfftf.h): 1D C2C pow2 N = 2..%d, K = 1 and %d (contiguous), T = 1 and 4, oop + ip, "
-           "fwd + bwd vs a double FFT, limit %.0e, oop and ip each; the oop plan on one buffer; the ip plan "
-           "with two buffers refused; store %s ===\n", nmax, KB, LIMIT, W);
+    printf("=== FP32 gate (vfftf.h): 1D C2C pow2 N = 2..%d, K = 1, %d (contiguous) and %d (lane-major), T = 1 and 4, "
+           "oop + ip, fwd + bwd vs a double FFT, limit %.0e, oop and ip each; the oop plan on one buffer; the ip plan "
+           "with two buffers refused; store %s ===\n", nmax, KB, KL, LIMIT, W);
 
     /* ── the refusals ── */
     {
@@ -230,24 +234,48 @@ int main(int argc, char **argv)
            "ip 2buf", "ip vs oop");
     for (int N = 2; N <= nmax; N <<= 1)
     {
-        const size_t tot = 2 * (size_t)N * KB;          /* floats of the K = 3 batch */
+        const int lm = N <= KL_MAX;                     /* 1: this length has its lane-major batch */
+        const size_t tot = 2 * (size_t)N * (lm ? KL : KB);   /* floats of the largest batch */
         float *x = (float *)xalloc(tot * sizeof(float));
         float *yf = (float *)xalloc(tot * sizeof(float)), *yb = (float *)xalloc(tot * sizeof(float));
         float *z = (float *)xalloc(tot * sizeof(float));
-        double *rf = (double *)malloc(tot * sizeof(double)), *rb = (double *)malloc(tot * sizeof(double));
-        if (!rf || !rb) { printf("out of memory (the reference at N = %d)\n", N); return 2; }
+        double *rfc = (double *)malloc(tot * sizeof(double)), *rbc = (double *)malloc(tot * sizeof(double));
+        double *rfl = (double *)malloc(tot * sizeof(double)), *rbl = (double *)malloc(tot * sizeof(double));
+        if (!rfc || !rbc || !rfl || !rbl) { printf("out of memory (the reference at N = %d)\n", N); return 2; }
         for (size_t j = 0; j < tot; j++) x[j] = rnd();
         /* the references of the three transforms (K = 1 is transform 0) */
-        for (size_t j = 0; j < tot; j++) rf[j] = rb[j] = (double)x[j];
+        for (size_t j = 0; j < 2 * (size_t)N * KB && j < tot; j++) rfc[j] = rbc[j] = (double)x[j];
         for (int t = 0; t < KB; t++)
         {
-            ref_fft(rf + 2 * (size_t)N * t, N, 0);
-            ref_fft(rb + 2 * (size_t)N * t, N, 1);
+            ref_fft(rfc + 2 * (size_t)N * t, N, 0);
+            ref_fft(rbc + 2 * (size_t)N * t, N, 1);
+        }
+        /* the references of the lanes: each is gathered, transformed and spread again */
+        for (int bwd = 0; lm && bwd < 2; bwd++)
+        {
+            double *one = (double *)malloc(2 * (size_t)N * sizeof(double)), *to = bwd ? rbl : rfl;
+            if (!one) { printf("out of memory (a lane at N = %d)\n", N); return 2; }
+            for (int t = 0; t < KL; t++)
+            {
+                for (size_t i = 0; i < (size_t)N; i++)
+                {
+                    one[2 * i] = (double)x[2 * (i * KL + t)];
+                    one[2 * i + 1] = (double)x[2 * (i * KL + t) + 1];
+                }
+                ref_fft(one, N, bwd);
+                for (size_t i = 0; i < (size_t)N; i++)
+                {
+                    to[2 * (i * KL + t)] = one[2 * i];
+                    to[2 * (i * KL + t) + 1] = one[2 * i + 1];
+                }
+            }
+            free(one);
         }
         for (int ti = 0; ti < 2; ti++)
-            for (int ki = 0; ki < 2; ki++)
+            for (int ki = 0; ki < (lm ? 3 : 2); ki++)
             {
-                const int T = ti ? 4 : 1, K = ki ? KB : 1;
+                const int T = ti ? 4 : 1, K = ki == 2 ? KL : ki ? KB : 1;
+                const double *rf = ki == 2 ? rfl : rfc, *rb = ki == 2 ? rbl : rbc;
                 const size_t n = 2 * (size_t)N * K;      /* floats of this cell's data */
                 vfft_config_t co = cfg_of(W, N, 0, K, T), ci = cfg_of(W, N, 1, K, T);
                 vfftf_plan po = vfftf_create(&co);
@@ -314,7 +342,7 @@ int main(int argc, char **argv)
                 vfftf_destroy(pi);
             }
         vfft_free(x); vfft_free(yf); vfft_free(yb); vfft_free(z);
-        free(rf); free(rb);
+        free(rfc); free(rbc); free(rfl); free(rbl);
     }
     free(g_twr); free(g_twi);
     printf("largest error: forward %.2e (N = %d), backward %.2e (N = %d); limit %.0e\n", maxf, maxf_n, maxb, maxb_n, LIMIT);

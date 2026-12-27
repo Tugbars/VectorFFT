@@ -25,9 +25,10 @@
  * transforms beside each other, which decides where the stages keep their values
  * (vfft_zcp_plan_batch_area).
  *
- * The kernels exist for AVX2 in double precision (VFFT_ZCP_ON, il/rank1/zcp.h). In every other
- * build this file has the same functions without the engine: no length is served, and no plan is
- * ever created. So the creates, the planner and the estimate need no condition of their own.
+ * The kernels exist for AVX2 (VFFT_ZCP_ON, il/rank1/zcp.h). In every other build this file has the
+ * same functions without the engine: no length is served, and no plan is ever created. So the creates,
+ * the planner and the estimate need no condition of their own. In single precision there are no
+ * functions for whole transforms, and the engine begins at 512 points (il/rank1/zcp_band.h).
  *
  * It includes common/support/threads.h, whose state belongs to one translation unit, so a program has
  * it once: through vfft.c.
@@ -38,7 +39,11 @@
 #include "zcv.h"
 
 #define VFFT_ZCP_OWN_MAX 128          //!< up to here a transform is one function; 512 points have one too
-#define VFFT_ZCP_STAGES_MAX (1 << 19) //!< the longest transform in stages
+//! The longest transform in stages: a plane of 8 MB.
+#define VFFT_ZCP_STAGES_MAX ((int)((8L << 20) / VFFT_CX_BYTES))
+/*! From this length on a transform runs on line blocks: a plane of 32 KB. The legs of a first stage of
+ *  radix 8 are then a multiple of 4 KB apart, so all of them would fall into one set of the L1 cache. */
+#define VFFT_ZCP_BLOCKS_MIN ((int)((32L << 10) / VFFT_CX_BYTES))
 
 //! Tells whether a shape names a function for the whole transform.
 static inline int vfft_zcp_is_own(const vfft_zcp_shape_t *z) { return z->nf == 1; }
@@ -65,6 +70,7 @@ typedef int (*vfft_zcp_entry_fn)(struct vfft_plan_s *h, vfft_dir_t dir, const vf
  * name. The kernels of 8 and 16 points take those arguments themselves: they are the entry.
  * @{
  */
+#ifndef VFFT_FLOAT
 #define _ZCP_ENTRY(N, dirname)                                                                                             \
     static int _zcp_entry_##N##_##dirname(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout) \
     {                                                                                                                      \
@@ -106,6 +112,7 @@ static int _zcp_entry_512_bwd(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_
     (zin == zout ? VFFT_IL_SYM(zcp_n512_same_bwd) : VFFT_IL_SYM(zcp_n512_one_bwd))(zin, zout);
     return 0;
 }
+#endif
 
 static const struct
 {
@@ -113,6 +120,9 @@ static const struct
     vfft_zcp_own_fn run[2];     //!< forward, backward: K transforms
     vfft_zcp_entry_fn entry[2]; //!< one transform
 } _zcp_own_kernels[] = {
+#ifdef VFFT_FLOAT
+    { 0, { NULL, NULL }, { NULL, NULL } }, //!< none
+#else
     { 8, { VFFT_IL_SYM(zcp_n8_batch_fwd), VFFT_IL_SYM(zcp_n8_batch_bwd) },
       { (vfft_zcp_entry_fn)VFFT_IL_SYM(zcp_n8_one_fwd), (vfft_zcp_entry_fn)VFFT_IL_SYM(zcp_n8_one_bwd) } },
     { 16, { VFFT_IL_SYM(zcp_n16_batch_fwd), VFFT_IL_SYM(zcp_n16_batch_bwd) },
@@ -121,6 +131,7 @@ static const struct
     { 64, { VFFT_IL_SYM(zcp_n64_batch_fwd), VFFT_IL_SYM(zcp_n64_batch_bwd) }, { _zcp_entry_64_fwd, _zcp_entry_64_bwd } },
     { 128, { VFFT_IL_SYM(zcp_n128_batch_fwd), VFFT_IL_SYM(zcp_n128_batch_bwd) }, { _zcp_entry_128_fwd, _zcp_entry_128_bwd } },
     { 512, { _zcp_n512_fwd, _zcp_n512_bwd }, { _zcp_entry_512_fwd, _zcp_entry_512_bwd } },
+#endif
 };
 
 //! The function of N points, as its place in the table; -1 when there is none.
@@ -271,7 +282,8 @@ static inline int _zcp_group(int N, const vfft_zcp_shape_t *z, long l2)
 }
 
 /*!
- * @brief The stages of a transform that does not lie in the L2 cache, 2048 to 524288 points.
+ * @brief The stages of a transform that does not lie in the L2 cache, VFFT_ZCP_BLOCKS_MIN to
+ *        VFFT_ZCP_STAGES_MAX points.
  *
  * A line block reads one cache line of every row in turn. Each row is then a stream of its own, and the
  * hardware prefetches only some tens of streams side by side. So the blocks have few rows: 32, or 64 at the
@@ -296,7 +308,7 @@ static inline void vfft_zcp_past_l2_shape(int N, long l2, vfft_zcp_shape_t *z)
  */
 
 /*!
- * @brief The stages of a transform that is read from the memory, 256 to 524288 points.
+ * @brief The stages of a transform that is read from the memory, 256 to VFFT_ZCP_STAGES_MAX points.
  *
  * The line blocks of one transform read one line of every row of the input in turn. In the memory
  * every row is a page of its own, and each line would pay for opening one. So here the first stage
@@ -309,6 +321,24 @@ static inline void vfft_zcp_past_l2_shape(int N, long l2, vfft_zcp_shape_t *z)
  */
 static inline void vfft_zcp_far_shape(int N, long l1d, long l2, vfft_zcp_shape_t *z)
 {
+#ifdef VFFT_FLOAT
+    //! The first radices, 4096 points, fill a tile of a 48 KB cache.
+    static const vfft_zcp_shape_t chains[] = {
+        { 3, { 8, 8, 8 }, 0, 0, 0 },
+        { 4, { 8, 8, 4, 4 }, 0, 0, 0 },
+        { 4, { 8, 8, 8, 4 }, 0, 0, 0 },
+        { 4, { 8, 8, 8, 8 }, 0, 0, 0 },
+        { 5, { 8, 8, 8, 4, 4 }, 0, 0, 0 },
+        { 5, { 8, 8, 8, 8, 4 }, 0, 0, 0 },
+        { 5, { 8, 8, 8, 8, 8 }, 0, 0, 0 },
+        { 6, { 8, 8, 8, 8, 4, 4 }, 0, 0, 0 },
+        { 6, { 8, 8, 8, 8, 4, 8 }, 0, 0, 0 },
+        { 6, { 8, 8, 8, 8, 8, 8 }, 0, 0, 0 },
+        { 7, { 8, 8, 8, 8, 4, 8, 4 }, 0, 0, 0 },
+        { 7, { 8, 8, 8, 8, 4, 8, 8 }, 0, 0, 0 },
+    };
+    const int full = 4096, shortest = VFFT_ZCP_MIN_N;
+#else
     //! The first radices, 4 x 8 x 8 x 8, 8 x 8 x 8 x 4 or 8 x 4 x 8 x 8 = 2048 points, fill a tile of a 48 KB cache.
     static const vfft_zcp_shape_t chains[] = {
         { 3, { 4, 8, 8 }, 0, 0, 0 },
@@ -324,12 +354,14 @@ static inline void vfft_zcp_far_shape(int N, long l1d, long l2, vfft_zcp_shape_t
         { 7, { 8, 8, 8, 4, 4, 8, 4 }, 0, 0, 0 },
         { 7, { 4, 8, 8, 8, 4, 8, 8 }, 0, 0, 0 },
     };
+    const int full = 2048, shortest = 256;
+#endif
     const long point = (long)_ZCP_POINT;
     int s, inner = 1;
-    *z = chains[_zcp_lg(N) - 8];
-    if (N >= 4096 && 2048 * point > l1d / 3 * 2)
+    *z = chains[_zcp_lg(N) - _zcp_lg(shortest)];
+    if (N >= 2 * full && full * point > l1d / 3 * 2)
     {
-        /* A smaller cache has no room for 2048 points. The fewest stages, those of radix 4 first, then
+        /* A smaller cache has no room for so many points. The fewest stages, those of radix 4 first, then
          * leave the fewest behind the tile. */
         memset(z, 0, sizeof *z);
         _zcp_add_part(z, N, 0);
@@ -397,17 +429,17 @@ static inline int vfft_zcp_plan_batch(vfft_zcp_plan_t *p, int inplace, int reach
         p->split->ahead = 16;
     if (p->split || p->two) return 1;
     p->reach = reach;
-    if (p->N <= VFFT_ZCP_OWN_MAX) return 1;
+    if (p->own >= 0 && p->N <= VFFT_ZCP_OWN_MAX) return 1;
     if (reach <= 1)
     {
-        if (reach == 0 || p->N < 2048) return 1;
+        if (reach == 0 || p->N < VFFT_ZCP_BLOCKS_MIN) return 1;
         vfft_zcp_past_l2_shape(p->N, (long)l2, &shape);
         if (vfft_zcp_shape_same(&p->shape, &shape)) return 1;
     }
     else
     {
         //! With one buffer and line blocks of 64 rows the blocks read well enough from the memory too.
-        if (inplace && p->stages && p->shape.line == 64 && p->N > 4096) return 1;
+        if (inplace && p->stages && p->shape.line == 64 && p->N > 2 * VFFT_ZCP_BLOCKS_MIN) return 1;
         vfft_zcp_far_shape(p->N, l1d, (long)l2, &shape);
     }
     stages = vfft_zcp_create(p->N, &shape);
@@ -446,6 +478,7 @@ static inline void vfft_zcp_plan_batch_area(vfft_zcp_plan_t *p, size_t K, int th
                                                                    : !shortest && 2 * plane * (double)most >= l1d), 0);
 }
 
+#ifndef VFFT_FLOAT
 /*! Runs K short transforms through a buffer of 2 KB and writes them past the caches. The output
  *  starts on 32 bytes. */
 static inline void _zcp_own_past(vfft_zcp_own_fn run, int N, const vfft_real *in, vfft_real *out, size_t K)
@@ -463,11 +496,13 @@ static inline void _zcp_own_past(vfft_zcp_own_fn run, int N, const vfft_real *in
     }
     _mm_sfence();
 }
+#endif
 
 //! Runs K transforms, one after another, N points apart. The two buffers may be one.
 static inline void vfft_zcp_plan_execute_batch(vfft_zcp_plan_t *p, int bwd, const vfft_real *zin, vfft_real *zout, size_t K)
 {
     size_t k;
+#ifndef VFFT_FLOAT
     if (p->own >= 0 && !p->stages)
     {
         if (p->reach == 3 && p->N <= VFFT_ZCP_OWN_MAX && zin != zout && !((uintptr_t)zout & 31))
@@ -476,6 +511,7 @@ static inline void vfft_zcp_plan_execute_batch(vfft_zcp_plan_t *p, int bwd, cons
             _zcp_own_kernels[p->own].run[bwd](zin, zout, K);
         return;
     }
+#endif
     for (k = 0; k < K; k++) vfft_zcp_plan_execute(p, bwd, zin + 2 * (size_t)p->N * k, zout + 2 * (size_t)p->N * k);
 }
 //! @}
