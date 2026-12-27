@@ -71,6 +71,12 @@ version can change how a function behaves, so compile your program again with ea
   - Every other stored result stays valid and is still served: those of lane-major batches, those
     of 2D and 3D transforms, and how a contiguous batch uses its threads. `VFFT_FLAG_RECALIBRATE`
     measures them again.
+- Complex transforms (C2C) of a power of two in natural order in single precision (the `vfftf_`
+  functions), in the library's AVX2 version: the same new kernels run them, eight columns at a
+  time. One transform and contiguous batches from 512 to 16,777,216 points, and lane-major batches
+  of 8, 16, 32 or 64 transforms from 256 points on, out of place and in place, on one thread or
+  several. A plan that `vfftf_create` stored for such a transform names the older kernels, so the
+  first create measures it once more.
 - The measuring planner takes less time for a 1D complex transform: it measures only the order that
   the request names. Until now it measured natural and scrambled order together. The other
   order is measured when a request names it for the first time.
