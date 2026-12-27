@@ -5,3 +5,7 @@ N,K,plan,path,vfft_ns,mkl_ns,vfft_gflops,ratio_vs_mkl,rt_err,route,flip
 4096,1,z:ilp,nat-oop,3558,3832,69.069,1.077,3.902e-16,ztt,1
 4096,1,z:ilp,nat-oop,3568,3846,68.886,1.078,3.902e-16,ztt,0
 4096,1,z:ilp,nat-oop,3556,3847,69.116,1.082,3.902e-16,ztt,1
+4096,1,z:ilp,nat-oop,3076,3823,79.906,1.243,3.902e-16,zcp,0
+4096,1,z:ilp,nat-oop,3086,3834,79.635,1.242,3.902e-16,zcp,1
+4096,1,z:ilp,nat-oop,3093,3828,79.451,1.238,3.902e-16,zcp,0
+4096,1,z:ilp,nat-oop,3077,3846,79.874,1.250,3.902e-16,zcp,1

@@ -18,7 +18,9 @@ itself. A cell takes the worse of its two engine orders. Each folder holds the g
 > **Records:** [`regression_1d_avx2_2026-12-24`](regression_1d_avx2_2026-12-24/),
 > [`regression_2d_avx2_2026-12-24`](regression_2d_avx2_2026-12-24/),
 > [`regression_3d_avx2_2026-12-24`](regression_3d_avx2_2026-12-24/) (2026-12-23 and 24, the library of commit 0d572edd;
-> the cells whose plan commit 85eb8e07 changes, timed again with it on 2026-12-25: 8 planes at 2 threads)  
+> the cells whose plan commit 85eb8e07 changes, timed again with it on 2026-12-25: 8 planes at 2 threads; the 1D
+> lengths whose plan commit c40c3216 changes, timed again with it on 2026-12-27: 29 at one thread, 28 at 2, at 4
+> and at 8 threads)  
 > **Contract:** complex-to-complex FP64, interleaved, natural order, out of place, K = 1  
 > **Cells:** the test's three files: 180 lengths from 8 to 2^24, 145 planes and 85 volumes  
 > **Method:** both engines timed in two arms with the engine order flipped; a control cell (4,096, 64 x 64 and
@@ -31,10 +33,10 @@ lengths 8,388,617 and 16,777,213 at 2.0e-14 and 1.9e-14.
 
 | Rank | Threads | Cells | Geomean speedup | Median speedup | At or above parity |
 |---|---|---|---|---|---|
-| 1D | 1 | 180 | 1.82x | 1.64x | 94% |
-|  | 2 | 180 | 1.79x | 1.71x | 93% |
-|  | 4 | 180 | 1.94x | 1.73x | 96% |
-|  | 8 | 180 | 1.94x | 1.65x | 92% |
+| 1D | 1 | 180 | 1.88x | 1.73x | 96% |
+|  | 2 | 180 | 1.86x | 1.84x | 94% |
+|  | 4 | 180 | 2.01x | 1.85x | 97% |
+|  | 8 | 180 | 2.02x | 1.73x | 93% |
 | 2D | 1 | 145 | 1.77x | 1.71x | 94% |
 |  | 2 | 145 | 1.56x | 1.52x | 85% |
 |  | 4 | 145 | 1.64x | 1.57x | 87% |
@@ -49,8 +51,8 @@ lengths 8,388,617 and 16,777,213 at 2.0e-14 and 1.9e-14.
 xychart-beta horizontal
     title "VectorFFT's speedup over MKL: 1D, one thread"
     x-axis "Octave of the length" ["2^3", "2^4", "2^5", "2^6", "2^7", "2^8", "2^9", "2^10", "2^11", "2^12", "2^13", "2^14", "2^15", "2^16", "2^17", "2^18", "2^19", "2^20", "2^21", "2^22", "2^23", "2^24"]
-    y-axis "Speedup (1 = as fast as MKL; longer = VectorFFT faster)" 0 --> 3.5
-    bar [1.36, 1.42, 1.74, 1.58, 1.85, 1.98, 1.42, 1.95, 1.40, 1.59, 1.71, 1.99, 1.87, 1.81, 1.71, 2.01, 1.69, 2.27, 2.44, 2.46, 2.14, 1.37]
+    y-axis "Speedup (1 = as fast as MKL; longer = VectorFFT faster)" 0 --> 4
+    bar [1.38, 1.61, 1.84, 1.65, 1.93, 2.01, 1.44, 2.02, 1.44, 1.62, 1.75, 2.04, 1.91, 1.86, 1.73, 2.05, 1.78, 2.30, 2.51, 2.55, 2.21, 1.89]
     line [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 ```
 
@@ -63,8 +65,8 @@ that ends right of it means VectorFFT is faster.
 xychart-beta horizontal
     title "VectorFFT's speedup over MKL: 1D, 8 threads"
     x-axis "Octave of the length" ["2^3", "2^4", "2^5", "2^6", "2^7", "2^8", "2^9", "2^10", "2^11", "2^12", "2^13", "2^14", "2^15", "2^16", "2^17", "2^18", "2^19", "2^20", "2^21", "2^22", "2^23", "2^24"]
-    y-axis "Speedup (1 = as fast as MKL; longer = VectorFFT faster)" 0 --> 3.5
-    bar [1.27, 1.40, 1.71, 1.58, 1.85, 1.93, 1.35, 1.73, 1.24, 1.50, 2.09, 2.21, 2.69, 2.73, 3.40, 3.16, 2.78, 2.06, 1.91, 1.67, 1.65, 1.02]
+    y-axis "Speedup (1 = as fast as MKL; longer = VectorFFT faster)" 0 --> 4
+    bar [1.35, 1.59, 1.83, 1.65, 1.93, 1.97, 1.38, 1.80, 1.28, 1.62, 2.08, 2.25, 2.77, 2.82, 3.51, 3.25, 2.95, 2.10, 1.97, 1.76, 1.70, 1.48]
     line [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 ```
 
@@ -75,28 +77,28 @@ xychart-beta horizontal
 
 | Octave | Lengths | One thread | 8 threads |
 |---|---|---|---|
-| 2^3 | 5 | 1.36x | 1.27x |
-| 2^4 | 5 | 1.42x | 1.40x |
-| 2^5 | 7 | 1.74x | 1.71x |
-| 2^6 | 9 | 1.58x | 1.58x |
-| 2^7 | 9 | 1.85x | 1.85x |
-| 2^8 | 9 | 1.98x | 1.93x |
-| 2^9 | 9 | 1.42x | 1.35x |
-| 2^10 | 9 | 1.95x | 1.73x |
-| 2^11 | 9 | 1.40x | 1.24x |
-| 2^12 | 9 | 1.59x | 1.50x |
-| 2^13 | 9 | 1.71x | 2.09x |
-| 2^14 | 9 | 1.99x | 2.21x |
-| 2^15 | 9 | 1.87x | 2.69x |
-| 2^16 | 9 | 1.81x | 2.73x |
-| 2^17 | 9 | 1.71x | 3.40x |
-| 2^18 | 9 | 2.01x | 3.16x |
-| 2^19 | 9 | 1.69x | 2.78x |
-| 2^20 | 9 | 2.27x | 2.06x |
-| 2^21 | 9 | 2.44x | 1.91x |
-| 2^22 | 9 | 2.46x | 1.67x |
-| 2^23 | 9 | 2.14x | 1.65x |
-| 2^24 | 1 | 1.37x | 1.02x |
+| 2^3 | 5 | 1.38x | 1.35x |
+| 2^4 | 5 | 1.61x | 1.59x |
+| 2^5 | 7 | 1.84x | 1.83x |
+| 2^6 | 9 | 1.65x | 1.65x |
+| 2^7 | 9 | 1.93x | 1.93x |
+| 2^8 | 9 | 2.01x | 1.97x |
+| 2^9 | 9 | 1.44x | 1.38x |
+| 2^10 | 9 | 2.02x | 1.80x |
+| 2^11 | 9 | 1.44x | 1.28x |
+| 2^12 | 9 | 1.62x | 1.62x |
+| 2^13 | 9 | 1.75x | 2.08x |
+| 2^14 | 9 | 2.04x | 2.25x |
+| 2^15 | 9 | 1.91x | 2.77x |
+| 2^16 | 9 | 1.86x | 2.82x |
+| 2^17 | 9 | 1.73x | 3.51x |
+| 2^18 | 9 | 2.05x | 3.25x |
+| 2^19 | 9 | 1.78x | 2.95x |
+| 2^20 | 9 | 2.30x | 2.10x |
+| 2^21 | 9 | 2.51x | 1.97x |
+| 2^22 | 9 | 2.55x | 1.76x |
+| 2^23 | 9 | 2.21x | 1.70x |
+| 2^24 | 1 | 1.89x | 1.48x |
 
 </details>
 
@@ -106,11 +108,11 @@ the class of N1.
 
 | Rank | Class | One thread | 2 threads | 4 threads | 8 threads |
 |---|---|---|---|---|---|
-| 1D | Power of two | 1.16x (22) | 1.31x (22) | 1.31x (22) | 1.23x (22) |
+| 1D | Power of two | 1.48x (22) | 1.77x (22) | 1.75x (22) | 1.68x (22) |
 |  | 2^a × odd | 1.72x (42) | 1.62x (42) | 1.58x (42) | 1.44x (42) |
 |  | Odd | 1.81x (42) | 1.57x (42) | 1.66x (42) | 1.52x (42) |
-|  | Prime above 47 | 1.75x (38) | 2.39x (38) | 3.22x (38) | 3.89x (38) |
-|  | Prime factor above 47 | 2.70x (36) | 2.06x (36) | 2.22x (36) | 2.30x (36) |
+|  | Prime above 47 | 1.75x (38) | 2.40x (38) | 3.23x (38) | 3.92x (38) |
+|  | Prime factor above 47 | 2.70x (36) | 2.07x (36) | 2.22x (36) | 2.31x (36) |
 | 2D | Power of two | 1.55x (33) | 1.47x (33) | 1.46x (33) | 1.46x (33) |
 |  | 2^a × odd | 1.52x (32) | 1.25x (32) | 1.34x (32) | 1.37x (32) |
 |  | Odd | 1.65x (33) | 1.40x (33) | 1.51x (33) | 1.56x (33) |
@@ -127,10 +129,10 @@ geomean speedup (cells).
 
 | Rank | One transform | One thread | 2 threads | 4 threads | 8 threads |
 |---|---|---|---|---|---|
-| 1D | up to 48 KiB | 1.65x (67) | 1.57x (67) | 1.61x (67) | 1.57x (67) |
-|  | 48 KiB to 2 MiB | 1.75x (50) | 1.84x (50) | 2.09x (50) | 2.12x (50) |
-|  | 2 to 36 MiB | 1.98x (40) | 2.06x (40) | 2.46x (40) | 2.69x (40) |
-|  | past 36 MiB | 2.28x (23) | 1.89x (23) | 1.89x (23) | 1.67x (23) |
+| 1D | up to 48 KiB | 1.71x (67) | 1.65x (67) | 1.68x (67) | 1.65x (67) |
+|  | 48 KiB to 2 MiB | 1.79x (50) | 1.91x (50) | 2.17x (50) | 2.19x (50) |
+|  | 2 to 36 MiB | 2.03x (40) | 2.09x (40) | 2.50x (40) | 2.78x (40) |
+|  | past 36 MiB | 2.38x (23) | 2.01x (23) | 1.97x (23) | 1.75x (23) |
 | 2D | up to 48 KiB | 1.78x (14) | 1.74x (14) | 1.82x (14) | 1.93x (14) |
 |  | 48 KiB to 2 MiB | 1.74x (61) | 1.35x (61) | 1.48x (61) | 1.54x (61) |
 |  | 2 to 36 MiB | 1.94x (35) | 1.90x (35) | 1.97x (35) | 2.10x (35) |
@@ -145,13 +147,15 @@ geomean speedup (cells).
 > **Competitor:** Intel oneMKL 2025.3, one thread, on the same layout  
 > **Records:** the `_k4` and `_k8` files of the three folders above (`gauntlet_2d_k8_lm_est.csv` for a lane-major batch
 > of 8 planes); the 1D lane-major batches whose plan commit 85eb8e07 changes, 8 lengths at K = 4 and 10 at K = 8,
-> timed again with it on 2026-12-25  
+> timed again with it on 2026-12-25; the 1D batches whose plan commit c40c3216 changes, 25 contiguous and 22
+> lane-major at K = 4, 24 and 21 at K = 8, timed again with it on 2026-12-27 (1,048,576 points contiguous with
+> commit ad1ce08b)  
 > **Contract:** complex-to-complex FP64, interleaved, natural order, out of place, a batch of K = 4 or 8 transforms,
 > one thread; contiguous (one transform after the other) or lane-major (element i of transform t at position i K + t)  
 > **Cells:** the test's three files, every cell whose K transforms fit in 2^24 points  
 > **Method:** as above; the lane-major batches against MKL on the same lane-major layout (`ratio_mirror`)
 
-Against MKL's batch on the contiguous layout instead (`ratio_home`), the lane-major batches read 1.73x to 2.12x at the
+Against MKL's batch on the contiguous layout instead (`ratio_home`), the lane-major batches read 1.77x to 2.12x at the
 geometric mean. The two libraries' outputs differ by at most 2.6e-14 in the contiguous batches and 2.8e-14 in the
 lane-major ones.
 
@@ -159,14 +163,14 @@ lane-major ones.
 
 | Layout | Rank | K | Batches | Geomean speedup | Median speedup | At or above parity |
 |---|---|---|---|---|---|---|
-| Contiguous | 1D | 4 | 162 | 1.74x | 1.55x | 90% |
-|  |  | 8 | 153 | 1.70x | 1.54x | 89% |
+| Contiguous | 1D | 4 | 162 | 1.81x | 1.69x | 94% |
+|  |  | 8 | 153 | 1.78x | 1.63x | 93% |
 |  | 2D | 4 | 110 | 1.84x | 1.74x | 93% |
 |  |  | 8 | 110 | 1.83x | 1.73x | 94% |
 |  | 3D | 4 | 66 | 2.03x | 1.83x | 98% |
 |  |  | 8 | 51 | 2.07x | 1.78x | 100% |
-| Lane-major | 1D | 4 | 162 | 1.89x | 1.81x | 83% |
-|  |  | 8 | 153 | 2.03x | 1.95x | 89% |
+| Lane-major | 1D | 4 | 162 | 2.03x | 2.04x | 86% |
+|  |  | 8 | 153 | 2.16x | 2.10x | 92% |
 |  | 2D | 4 | 110 | 2.46x | 2.29x | 97% |
 |  |  | 8 | 110 | 2.28x | 2.18x | 100% |
 |  | 3D | 4 | 66 | 4.30x | 3.92x | 100% |
@@ -176,11 +180,11 @@ lane-major ones.
 
 | Rank | Class | Contiguous, K = 4 | Contiguous, K = 8 | Lane-major, K = 4 | Lane-major, K = 8 |
 |---|---|---|---|---|---|
-| 1D | Power of two | 1.07x (20) | 1.05x (19) | 1.24x (20) | 1.36x (19) |
+| 1D | Power of two | 1.49x (20) | 1.51x (19) | 2.16x (20) | 2.24x (19) |
 |  | 2^a × odd | 1.62x (38) | 1.58x (36) | 1.57x (38) | 1.67x (36) |
 |  | Odd | 1.67x (38) | 1.65x (36) | 1.81x (38) | 1.91x (36) |
-|  | Prime above 47 | 1.77x (34) | 1.75x (32) | 1.90x (34) | 2.04x (32) |
-|  | Prime factor above 47 | 2.63x (32) | 2.55x (30) | 3.21x (32) | 3.52x (30) |
+|  | Prime above 47 | 1.77x (34) | 1.76x (32) | 1.90x (34) | 2.04x (32) |
+|  | Prime factor above 47 | 2.64x (32) | 2.56x (30) | 3.21x (32) | 3.52x (30) |
 | 2D | Power of two | 1.66x (26) | 1.65x (26) | 2.40x (26) | 2.05x (26) |
 |  | 2^a × odd | 1.54x (25) | 1.55x (25) | 2.38x (25) | 2.18x (25) |
 |  | Odd | 1.68x (26) | 1.69x (26) | 2.41x (26) | 2.19x (26) |
@@ -197,7 +201,8 @@ lane-major ones.
 > **Competitor:** Intel oneMKL 2025.3, at the same thread count  
 > **Records:** the `_r2c` and `_c2r` files of the three folders above (`gauntlet_2d_r2c_mt8_est.csv` for the planes'
 > R2C at 8 threads); the planes whose plan commit 8209c3a3 changes, 12 at 2 threads and 2 at 4 and at 8 threads in
-> each direction, timed again with it on 2026-12-25  
+> each direction, timed again with it on 2026-12-25; the 1D lengths whose plan commit c40c3216 changes, 23 at each
+> thread count in each direction, timed again with it on 2026-12-27  
 > **Contract:** real-to-complex (R2C) and complex-to-real (C2R) FP64, the spectrum interleaved, natural order, out of
 > place, K = 1  
 > **Cells:** the test's three files, each cell the shape of the real array  
@@ -209,10 +214,10 @@ The two libraries' outputs differ by at most 3.6e-15 in R2C and 6.3e-15 in C2R.
 
 | Transform | Rank | Threads | Cells | Geomean speedup | Median speedup | At or above parity |
 |---|---|---|---|---|---|---|
-| R2C | 1D | 1 | 180 | 2.02x | 1.82x | 97% |
-|  |  | 2 | 180 | 2.38x | 2.25x | 97% |
-|  |  | 4 | 180 | 2.75x | 2.33x | 98% |
-|  |  | 8 | 180 | 2.95x | 2.34x | 95% |
+| R2C | 1D | 1 | 180 | 2.03x | 1.82x | 97% |
+|  |  | 2 | 180 | 2.39x | 2.26x | 97% |
+|  |  | 4 | 180 | 2.76x | 2.33x | 98% |
+|  |  | 8 | 180 | 2.94x | 2.30x | 95% |
 |  | 2D | 1 | 145 | 2.11x | 1.94x | 98% |
 |  |  | 2 | 145 | 1.89x | 1.80x | 94% |
 |  |  | 4 | 145 | 1.85x | 1.80x | 92% |
