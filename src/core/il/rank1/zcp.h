@@ -379,11 +379,13 @@ static inline int _zcp_fewest(int lg, int *fours)
     return (lg - 2 * *fours) / 3 + *fours;
 }
 
-//! Appends the stages of a part of a chain: the fewest, those of radix 4 first.
-static inline void _zcp_add_part(vfft_zcp_shape_t *z, long points)
+/*! Appends the stages of a part of a chain: the fewest. Up to `last` of those of radix 4 stand at the
+ *  end of the part, and the others at its start. */
+static inline void _zcp_add_part(vfft_zcp_shape_t *z, long points, int last)
 {
-    int fours, nf = _zcp_fewest(_zcp_lg(points), &fours);
-    for (; nf; nf--) z->chain[z->nf++] = fours-- > 0 ? 4 : 8;
+    int s, fours, nf = _zcp_fewest(_zcp_lg(points), &fours);
+    if (last > fours) last = fours;
+    for (s = 0; s < nf; s++) z->chain[z->nf++] = s < fours - last || s >= nf - last ? 4 : 8;
 }
 
 //! The number of stages whose product is `points`; 0 when no leading stages have that product.

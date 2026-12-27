@@ -297,7 +297,7 @@ static inline void vfft_zcp_far_shape(int N, long l1d, long l2, vfft_zcp_shape_t
         /* A smaller cache has no room for 2048 points. The fewest stages, those of radix 4 first, then
          * leave the fewest behind the tile. */
         memset(z, 0, sizeof *z);
-        _zcp_add_part(z, N);
+        _zcp_add_part(z, N, 0);
     }
     //! A plane that fits two thirds of the L1 cache needs no tiles.
     if (N * point > l1d / 3 * 2)
@@ -327,22 +327,27 @@ static inline int vfft_zcp_plan_batch(vfft_zcp_plan_t *p, int inplace, int reach
     const long l1d = vfft_cpu_l1d_bytes();
     vfft_zcp_shape_t mem;
     vfft_zcp_t *stages;
-    if (p->split && reach && (inplace || p->N < 1 << 16))
-        p->split->ahead = 16;
-    else if (p->split && reach)
+    if (p->T > 1 && reach && p->N >= (inplace ? 1 << 17 : 1 << 16) && p->N <= VFFT_ZCP_STAGES_MAX)
     {
         /* All threads on each transform, from the memory to the memory. Two passes keep their
          * middle values in a plane that stays in the caches from one transform to the next, and
          * write the output once, past the caches. */
         vfft_zcp_long_shape_t s;
+        vfft_zcp_long_t *two;
         vfft_zcp_long_shape(p->N, 1, p->T, vfft_zcp_long_n1(p->N, 1, p->T), 1, vfft_cpu_l2_bytes(),
                             vfft_cpu_l3_bytes(), &s);
         s.stream_out = 1;
-        p->two = vfft_zcp_long_create(p->N, 1, p->T, &s);
-        if (!p->two) return 0;
+        two = vfft_zcp_long_create(p->N, 1, p->T, &s);
+        if (!two) return 0;
         vfft_zcp_mt_destroy(p->split);
+        vfft_zcp_long_destroy(p->two);
+        vfft_zcp_long_destroy(p->two1);
         p->split = NULL;
+        p->two1 = NULL;
+        p->two = two;
     }
+    else if (p->split && reach)
+        p->split->ahead = 16;
     if (p->split || p->two) return 1;
     p->past = reach == 2 && !inplace;
     if (p->N <= VFFT_ZCP_OWN_MAX) return 1;

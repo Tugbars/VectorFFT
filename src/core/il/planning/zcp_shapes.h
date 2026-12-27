@@ -12,18 +12,23 @@
  *
  * The rules in short:
  * @verbatim
- *   stages     as few as possible: a stage is a sweep over the data. In each part of a chain the
- *              stages of radix 4 come first, where a stage has the fewest twiddles
+ *   stages     as few as possible: a stage is a sweep over the data. Those of radix 4 come first,
+ *              where a stage has the fewest twiddles. On several threads and in a lane-major batch
+ *              some come last: the last stage then writes the output at four places at a time, not
+ *              at eight
  *   a line     its block, 64 bytes for each row, fills at most two thirds of the L1 cache; the
  *              rest is for the twiddles
  *   a group    half of the L2 cache, and only where the whole plane does not fit the L2 cache
  *   threads    where the transform and its two copies fit the L1 caches of all the threads
- *              together, or where it is so long that the one meeting of the threads costs little
- *   lanes      eight at a time: two lines of the plane share one load of the twiddles
+ *              together, or where it is so long that the one meeting of the threads costs little; a
+ *              lane-major batch where it fills more than half of the L1 cache
+ *   lanes      eight at a time: two lines of the plane share one load of the twiddles. On several
+ *              threads four, where the lanes of a thread are few
  *   a tile     of a lane-major batch fills at most two thirds of the L1 cache, or, where the plane
  *              of its lanes does not fit the L2 cache, half of that
- *   two passes one transform above 524288 points, where the stages end; a lane-major batch where the
- *              stages would sweep a plane beyond the L2 cache more often than twice
+ *   two passes one transform above 524288 points, where the stages end, and on several threads one that
+ *              is a few times as large as the L2 cache; a lane-major batch where the stages would sweep
+ *              a plane beyond the L2 cache more often than twice
  * @endverbatim
  *
  * In a build without the kernels no length has a shape.
@@ -90,8 +95,8 @@ static inline void _zcp_shape_one(int N, int inplace, long l1d, long l2, vfft_zc
         return;
     }
     rest = N / 64 <= 256 ? 64 : N / 512 <= _zcp_line_max(l1d) ? 512 : 2048;
-    _zcp_add_part(z, N / rest);
-    _zcp_add_part(z, rest);
+    _zcp_add_part(z, N / rest, 0);
+    _zcp_add_part(z, rest, 0);
     z->line = N / rest;
     z->group = _zcp_group(N, z, l2);
 }
@@ -99,28 +104,17 @@ static inline void _zcp_shape_one(int N, int inplace, long l1d, long l2, vfft_zc
 /*!
  * @brief The shape of one transform on several threads: line blocks, then strips of the plane.
  *
- * Both parts are shared out among the threads, so the two should be alike. Of the lines that the
- * L1 cache allows: at least as long as the rest, or the longest, and at most four times the rest.
- * Among these, the fewest stages, and then the most equal parts.
+ * Both parts are shared out among the threads, so they are of equal length, or the line has twice the
+ * points of the rest. It is never longer than the L1 cache allows. The strips end with their stages of
+ * radix 4.
  */
 static inline void _zcp_shape_threads(int N, long l1d, vfft_zcp_shape_t *z)
 {
-    const int lg = _zcp_lg(N), top = _zcp_lg(_zcp_line_max(l1d));
-    int a, fours, best = 0, stages = 0;
-    for (a = 6; a <= top; a++)
-    {
-        const int b = lg - a;
-        int n;
-        if (b < 5 || a > b + 2 || (a < b && a < top)) continue;
-        n = _zcp_fewest(a, &fours) + _zcp_fewest(b, &fours);
-        if (best && (n > stages || (n == stages && abs(a - b) >= abs(2 * best - lg)))) continue;
-        best = a;
-        stages = n;
-    }
+    const int half = (_zcp_lg(N) + 1) / 2, top = _zcp_lg(_zcp_line_max(l1d));
     memset(z, 0, sizeof *z);
-    _zcp_add_part(z, 1L << best);
-    _zcp_add_part(z, N >> best);
-    z->line = 1 << best;
+    z->line = 1 << (half < top ? half : top);
+    _zcp_add_part(z, z->line, 0);
+    _zcp_add_part(z, N / z->line, VFFT_ZCP_MAX_NF);
 }
 
 /*!
@@ -136,7 +130,9 @@ static inline void _zcp_shape_threads(int N, long l1d, vfft_zcp_shape_t *z)
 static inline int vfft_zcp_shape_of(int N, int T, int inplace, long l1d, long l2, vfft_zcp_shape_t *z)
 {
     const long long bytes = N * (long long)_ZCP_POINT;
-    if (N > VFFT_ZCP_STAGES_MAX)
+    /* Two passes. One thread takes them where the stages end. On several threads they are ahead sooner:
+     * with one buffer from twice the L2 cache on, with two from four times. */
+    if (N > VFFT_ZCP_STAGES_MAX || (T > 1 && N >= 1 << 16 && bytes >= (inplace ? 2LL : 4LL) * l2))
     {
         memset(z, 0, sizeof *z);
         z->nf = 2;
@@ -264,6 +260,9 @@ static inline int vfft_zcp_shapes(int N, long l1d, long l2, vfft_zcp_shape_t *ou
  * @{
  */
 
+//! The lanes of the busiest of T threads that take `lanes` lanes at a time.
+static inline int _zcv_busiest(size_t K, int T, int lanes) { return ((int)K / lanes + T - 1) / T * lanes; }
+
 /*! The tile of the stages on some lanes. Where their plane fits the L2 cache: the most leading stages
  *  that fill at most two thirds of the L1 cache. Else: the most that fill at most half of the L2
  *  cache, so that few stages are left to sweep the plane. 0 where the plane needs no tile. */
@@ -280,16 +279,58 @@ static inline int _zcv_tile(int N, const vfft_zcp_shape_t *z, int lanes, long l1
     return tile;
 }
 
+/*! The stages on some lanes, and their tile. The last stage has radix 4 where the length has one, unless
+ *  the chain with all of radix 4 at its start has a larger tile. */
+static inline void _zcv_stages(int N, int lanes, long l1d, long l2, vfft_zcp_shape_t *z)
+{
+    vfft_zcp_shape_t first;
+    memset(&first, 0, sizeof first);
+    memset(z, 0, sizeof *z);
+    _zcp_add_part(&first, N, 0);
+    _zcp_add_part(z, N, 1);
+    first.tile = _zcv_tile(N, &first, lanes, l1d, l2);
+    z->tile = _zcv_tile(N, z, lanes, l1d, l2);
+    if (first.tile > z->tile) *z = first;
+}
+
 //! Tells whether a batch runs in two passes: `rows` is the size of four of its lanes in bytes.
 static inline int _zcv_two_passes(int N, size_t K, int T, long l2)
 {
     const long long rows = N * (long long)_ZCP_LINE;
     if (N < 1 << 16) return 0;
     /* Two passes go through the memory twice. The stages do so once for the tiles and once for each
-     * stage behind them, and they are ahead while that is no more. Several threads share the bus to
-     * the memory, and a batch of more lanes than go through the stages at a time needs a plane beside
-     * its two buffers: both meet the limit earlier. */
-    return N > VFFT_ZCP_STAGES_MAX || (T > 1 || K > 8 ? rows >= 2LL * l2 : rows > 4LL * l2);
+     * stage behind them, and they are ahead while that is no more. The limit is twice as high for eight
+     * lanes on one thread. Several threads share the bus to the memory, more lanes than go through the
+     * stages at a time need a plane beside the two buffers, and with four lanes every line loads its
+     * twiddles alone. */
+    return N > VFFT_ZCP_STAGES_MAX || rows >= (T == 1 && K == 8 ? 4LL : 2LL) * l2;
+}
+
+/*!
+ * @brief Tells whether the threads cut the transforms themselves, instead of taking some lanes each.
+ *
+ * All threads then work alike, whatever the number of lanes, but they meet once, before the last stage.
+ * It pays where no thread would have more than eight lanes, and where these are enough work beside the
+ * meeting: ten times the L1 cache. By lanes, 4 lanes are work for one thread and 8 for two. There a
+ * shorter transform is enough, since more of the threads take part; more than eight threads count as
+ * eight.
+ */
+static inline int _zcv_by_phases(int N, size_t K, int T, long l1d)
+{
+    const int lanes = _zcv_busiest(K, T, 4);
+    long long work = N * (long long)lanes * (long long)_ZCP_POINT;
+    if (T < 2 || K > 32 || K > 8 * (size_t)T) return 0;
+    if (K <= 8) work = work * (T < 8 ? T : 8) * lanes / (int)K;
+    return work >= 10LL * l1d;
+}
+
+/*! The lanes that the stages take at a time. On several threads four, where the busiest thread then has
+ *  fewer lanes, or where its lanes fill at most a quarter of the L2 cache. */
+static inline int _zcv_lanes(int N, size_t K, int T, long l2)
+{
+    const int most = _zcv_busiest(K, T, 8);
+    if (K == 4) return 4;
+    return T > 1 && (_zcv_busiest(K, T, 4) < most || 4 * N * (long long)most * (long long)_ZCP_POINT <= l2) ? 4 : 8;
 }
 
 //! Gives a cut up to T threads: no more than it has pieces for.
@@ -298,8 +339,6 @@ static inline void _zcv_set_threads(int N, size_t K, int T, vfft_zcv_cut_t *c)
     const int pieces = vfft_zcv_pieces(N, K, c);
     c->threads = T < pieces ? T : pieces;
 }
-//! The lanes of the busiest of T threads that take `lanes` lanes at a time.
-static inline int _zcv_busiest(size_t K, int T, int lanes) { return ((int)K / lanes + T - 1) / T * lanes; }
 
 /*!
  * @brief The cut that the estimate takes for a lane-major batch.
@@ -312,49 +351,34 @@ static inline int _zcv_busiest(size_t K, int T, int lanes) { return ((int)K / la
  */
 static inline void vfft_zcv_cut_of(int N, size_t K, int T, long l1d, long l2, vfft_zcv_cut_t *c)
 {
-    const long long bytes = N * (long long)K * (long long)_ZCP_POINT;
     memset(c, 0, sizeof *c);
-    c->threads = 1;
+    //! Half of the L1 cache or less is not enough work for a second thread.
+    if (2 * N * (long long)K * (long long)_ZCP_POINT <= l1d) T = 1;
     if (_zcv_two_passes(N, K, T, l2))
     {
         c->shape.nf = 2;
         c->shape.chain[0] = vfft_zcp_long_n1(N, (int)K, T);
         c->shape.chain[1] = N / c->shape.chain[0];
-        _zcv_set_threads(N, K, T, c);
-        return;
     }
-    if (N <= VFFT_ZCP_OWN_MAX)
+    else if (N <= VFFT_ZCP_OWN_MAX)
     {
         c->shape.nf = 1;
         c->shape.chain[0] = N;
-        if (2 * bytes > l1d) _zcv_set_threads(N, K, T, c);
-        return;
     }
-    _zcp_add_part(&c->shape, N);
-    c->lanes = K >= 8 ? 8 : 4;
-    if (T > 1)
+    else if (_zcv_by_phases(N, K, T, l1d))
     {
-        /* From 16 lanes on each thread takes some of them: eight at a time, or four where the busiest
-         * thread then has fewer. */
-        if (K > 8 && _zcv_busiest(K, T, 4) < _zcv_busiest(K, T, 8)) c->lanes = 4;
-        /* Where there are not enough lanes for all threads, the threads cut the transforms themselves,
-         * once these are long enough for their meeting; four threads and more get there earlier where
-         * there are only 4 lanes. Of 8 lanes no two threads would have eight each, and half the lanes
-         * cost more than half the time: they are cut this way too. */
-        if ((K <= 8 || K / (size_t)c->lanes < (size_t)T) &&
-            (bytes >= 5LL * l1d || (T >= 4 && K == 4 && 2 * bytes >= 5LL * l1d)))
-        {
-            c->lanes = K >= 8 ? 8 : 4;
-            c->phases = 1;
-            c->shape.tile = N / c->shape.chain[c->shape.nf - 1];
-            _zcv_set_threads(N, K, T, c);
-            return;
-        }
-        //! Eight lanes of a shorter transform are two halves for two threads.
-        if (K == 8 && 4 * bytes >= 5LL * l1d) c->lanes = 4;
-        _zcv_set_threads(N, K, T, c);
+        //! The pieces of a transform are as many as the radix of its last stage.
+        c->phases = 1;
+        c->lanes = K >= 8 ? 8 : 4;
+        _zcp_add_part(&c->shape, N, 0);
+        c->shape.tile = N / c->shape.chain[c->shape.nf - 1];
     }
-    c->shape.tile = _zcv_tile(N, &c->shape, c->lanes, l1d, l2);
+    else
+    {
+        c->lanes = _zcv_lanes(N, K, T, l2);
+        _zcv_stages(N, c->lanes, l1d, l2, &c->shape);
+    }
+    _zcv_set_threads(N, K, T, c);
 }
 
 /*! Adds a cut to a list, where it is legal, with as many of its threads as it has pieces for; a list
@@ -377,9 +401,9 @@ static inline void _zcv_push(int N, size_t K, const vfft_zcv_cut_t *cut, vfft_zc
  *
  * Each on one thread, and at T > 1 also on all, or on as many as it has pieces for. The short kernel,
  * where there is one. The chains of the fewest stages of radix 8 and 4 in every sequence, on 4 and on
- * 8 lanes, with the tile of the estimate, with the one for the other cache, and without; and where a
- * thread would have fewer than eight lanes, the threads that cut the transforms. The two passes, at
- * the split of the estimate and its neighbours.
+ * 8 lanes, with the tile of the estimate, with the one for the other cache, and without; and where no
+ * thread needs more than eight lanes, the threads that cut the transforms. The two passes, at the split
+ * of the estimate and its neighbours.
  *
  * @param N, K     the batch
  * @param T        its threads
@@ -423,7 +447,7 @@ static inline int vfft_zcv_cuts(int N, size_t K, int T, long l1d, long l2, vfft_
                 //! The same as if the L2 cache held the plane, or did not.
                 c.shape.tile = _zcv_tile(N, &c.shape, lanes, l1d, plane <= l2 ? (long)(plane / 2) : (long)plane);
                 _zcv_push(N, K, &c, out, max, &n);
-                if (all && K < 8 * (size_t)T)
+                if (all && K <= 8 * (size_t)T)
                 {
                     c.phases = 1;
                     c.shape.tile = N / c.shape.chain[nf - 1];
