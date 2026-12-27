@@ -1759,7 +1759,7 @@ inner_done:
 static inline int est__child_flat(long long n)
 {
     vfft_cell_t cell;
-    vfft_il_dp_cell((int)n, 0, VFFT_FOR_REAL, &cell);
+    vfft_il_dp_cell((int)n, 0, 1, &cell);
     return vfft_policy_admits(&cell, VFFT_FAM_FLAT);
 }
 
@@ -1777,11 +1777,15 @@ static inline int est__pair_pow2(long long N, est_recipe_t *o, char *why, size_t
     o->il_bkv = est_nib_bwd(o->il_R1, 0) | est_nib_bwd(o->il_R2, 1) << 4;
     return 0;
 }
+/*! Tells whether ZCP runs a complex transform: a power of two in natural order that it has (vfft_zcp_band:
+ *  a build without its kernels has none), and not the child of a real transform. */
+static inline int est__zcp_serves(long long N, int scr, int child) { return !scr && !child && vfft_zcp_band(N); }
+
 /*! The recipe of a 1D complex transform. The first test that holds decides the engine, and
  *  T > 1 adds its threaded form. scr: scrambled order. ip: in place. T: the thread count of
  *  the plan, which keys its row, sets the threaded form, and decides whether the four-step
  *  with a prime side serves the length (step 3). tt: the threads that run one transform: T,
- *  or 1 for a batch whose threads take whole transforms (est_batch_whole).
+ *  or 1 for a batch whose threads take whole transforms (est_batch_whole, est__batch_whole_zcp).
  *
  *  Where tt > 1, in natural order, two tests come before those of one thread, because the
  *  create makes its choice at T again (_k1_il_t_race in il/rank1/k1_commit.h): a length that
@@ -1814,11 +1818,11 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
      * at a prime N, which the create builds without a race (il/rank1/c2c_oop_create_il.h). */
     if (N < 2 || (N > VFFT_K1FS_MAX_N && !child && !vfft_policy_is_prime((int)N)))
         return est_refuse(why, whylen, "N = %lld is outside 2..%d and is not prime", N, VFFT_K1FS_MAX_N);
-    /* 1b. ZCP, at the powers of two in natural order (vfft_zcp_band: a build without its kernels
-     * has none). It takes less time than each engine below at these lengths, in either placement,
-     * in a contiguous batch and on several threads. The child of a real transform keeps the
-     * engines below: the executors of zr2c are written for their plans (il/real/zr2c.h). */
-    if (!scr && !child && vfft_zcp_band(N))
+    /* 1b. ZCP, at the powers of two in natural order. It takes less time than each engine below at
+     * these lengths, in either placement, in a contiguous batch and on several threads. The child
+     * of a real transform keeps the engines below: the executors of zr2c are written for their
+     * plans (il/real/zr2c.h). */
+    if (est__zcp_serves(N, scr, child))
     {
         o->k1_il_route = VFFT_K1_IL_ZCP;
         o->il_mt = vfft_zcp_shape_of((int)N, tt, ip, m->l1d, m->l2, &o->il_zc) > 1;
@@ -2067,7 +2071,9 @@ static inline int est_c2c(const est_machine_t *m, long long N, int scr, int ip, 
  * runs on one thread at that size: handing out the transforms costs more than the work.
  * With this rule the estimate loses about as little against the faster way as the races of
  * the planner do. Bounds that scale with 8 / T, and a transform out of place counted twice,
- * change nothing, so the plain form is kept. */
+ * change nothing, so the plain form is kept.
+ *
+ * A batch of ZCP has bounds of its own (est__batch_whole_zcp). */
 #define EST_BATCH_FLOOR (16 << 10) //!< bytes: a smaller batch keeps all threads on each transform
 #define EST_BATCH_L2_DIV 8         //!< the part of the L2 that one transform may fill: L2 / 8
 
@@ -2080,6 +2086,22 @@ static inline int est_batch_whole(const est_machine_t *m, size_t bytes, size_t K
     if (bytes <= (size_t)m->l2 / (K > (size_t)T ? EST_BATCH_L2_DIV / 2 : EST_BATCH_L2_DIV))
         return 1;
     return K % (size_t)T == 0 && bytes <= (size_t)m->l2;
+}
+/*! The floor of a batch of ZCP: half of the L1 cache. A batch that fills no more stays on one thread, in
+ *  either way: a transform of it is too short for the threads (vfft_zcp_shape_of), and so is the batch. */
+static inline int est__batch_small_zcp(const est_machine_t *m, size_t bytes, size_t K)
+{
+    return 2 * (double)K * (double)bytes <= (double)m->l1d;
+}
+/*! est_batch_whole for ZCP. On one thread it is faster than the other engines, so the threads gain less
+ *  on one transform, and a worker takes longer ones whole: of up to half of the L2, or of the whole L2
+ *  when K is a multiple of T. With K below T only K workers have one, and the bound is lower by the same
+ *  factor. */
+static inline int est__batch_whole_zcp(const est_machine_t *m, size_t bytes, size_t K, int T)
+{
+    const double workers = K < (size_t)T ? (double)K : (double)T;
+    if (T < 2 || K < 2 || est__batch_small_zcp(m, bytes, K)) return 0;
+    return 2 * (double)bytes * T <= workers * (double)m->l2 || (K % (size_t)T == 0 && (double)bytes <= (double)m->l2);
 }
 /*! Tells whether the create keeps copies of this plan for a contiguous batch on T > 1 threads
  *  (the clones of the wrapper in vfft.c, kept when _tc_inner_mt_safe holds). It keeps none
@@ -2099,7 +2121,8 @@ static inline int est_c2c_copies(const est_recipe_t *rc)
 static inline int est_plan_1d(const est_machine_t *m, const est_request_t *rq, est_recipe_t *out, char *why,
                               size_t whylen)
 {
-    int T, whole;
+    const size_t bytes = rq ? 16 * (size_t)rq->N : 0; //!< of one transform
+    int T, whole, zcp;
     char dummy[1];
     if (!why || !whylen) { why = dummy; whylen = sizeof dummy; }
     why[0] = 0;
@@ -2121,7 +2144,8 @@ static inline int est_plan_1d(const est_machine_t *m, const est_request_t *rq, e
      * in vfft.c), so its engine is chosen by the tests of one thread (tt = 1). A plan that
      * has no copies (est_c2c_copies) runs all the threads on each transform instead, and its
      * tcmt stays 0. */
-    whole = rq->howmany > 1 && T > 1 && est_batch_whole(m, 16 * (size_t)rq->N, rq->howmany, T);
+    zcp = est__zcp_serves(rq->N, rq->order == VFFT_ORDER_SCRAMBLED, 0);
+    whole = rq->howmany > 1 && T > 1 && (zcp ? est__batch_whole_zcp : est_batch_whole)(m, bytes, rq->howmany, T);
     if (est_c2c(m, rq->N, rq->order == VFFT_ORDER_SCRAMBLED, rq->placement == VFFT_PLACEMENT_IN, T, whole ? 1 : T, out,
                 why, whylen) != 0)
         return -1;
@@ -2130,8 +2154,7 @@ static inline int est_plan_1d(const est_machine_t *m, const est_request_t *rq, e
     /* A transform that ZCP keeps on one thread at T leaves the other threads idle in the first way. They
      * take whole transforms then, whatever their size, unless the whole batch is below the floor. */
     if (rq->howmany > 1 && T > 1 && est_c2c_copies(out))
-        out->tcmt = whole || (out->k1_il_route == VFFT_K1_IL_ZCP && !out->il_mt &&
-                              16.0 * (double)rq->N * (double)rq->howmany >= EST_BATCH_FLOOR);
+        out->tcmt = whole || (zcp && !out->il_mt && !est__batch_small_zcp(m, bytes, rq->howmany));
     return 0;
 }
 
