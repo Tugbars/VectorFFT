@@ -34,10 +34,11 @@
  *      so a worker running the wrong slab (or two workers sharing scratch)
  *      cannot cancel out.
  *   8. The threading verdict is keyed by the thread count (eng=tcb on the
- *      q=K row with nthreads=T, 2026-11-01): after the 8-thread creates of
- *      arm 7, a create at 4 threads banks its own row beside the 8-thread
- *      one, and a second create at either count replays (no new
- *      measurement scope). Read off the scratch store's oop shard.
+ *      q=K row with nthreads=T). The creates of this arm ask for the
+ *      measuring planner, because the estimate keeps no rows: a create at 4
+ *      threads banks its own row beside the one of 8 threads, and a second
+ *      create at either count replays (no new measurement scope). Read off
+ *      the scratch store's oop shard.
  *
  * Run:   vfft_tcbatch_gate.exe --wisdir <scratch dir>
  * Build: python build.py --src benches/vfft_tcbatch_gate.c --vfft --compile
@@ -227,8 +228,8 @@ static int run_cell(const char *W, int N, size_t K)
     return ok;
 }
 
-/* arm 7: MT == ST bitwise. Same config as mk() plus an nthreads knob. */
-static vfft_plan mkt(const char *W, int N, size_t K, int inplace, int nth)
+/* arms 7 and 8: same config as mk() plus the threads, and the flags that name the planner */
+static vfft_plan mkt(const char *W, int N, size_t K, int inplace, int nth, unsigned flags)
 {
     vfft_config_t cfg;
     memset(&cfg, 0, sizeof cfg);
@@ -242,6 +243,7 @@ static vfft_plan mkt(const char *W, int N, size_t K, int inplace, int nth)
     cfg.batch = VFFT_BATCH_CONTIGUOUS;
     cfg.nthreads = nth;
     cfg.wisdom_dir = W;
+    cfg.flags = flags;
     return vfft_create(&cfg);
 }
 
@@ -276,7 +278,7 @@ static int run_t_rows(const char *W, int N, size_t K)
     vfft_plan p;
     long s0;
     int have8, have4, replayed, ok;
-    p = mkt(W, N, K, 0, 8);
+    p = mkt(W, N, K, 0, 8, VFFT_FLAG_PATIENT);
     if (!p)
     {
         printf("N=%-5d K=%-3zu the 8-thread create refused   *** FAIL ***\n", N, K);
@@ -289,16 +291,16 @@ static int run_t_rows(const char *W, int N, size_t K)
         return 1;
     }
     vfft_destroy(p);
-    p = mkt(W, N, K, 0, 4);
+    p = mkt(W, N, K, 0, 4, VFFT_FLAG_PATIENT);
     if (p)
         vfft_destroy(p);
     have8 = tcb_row(W, N, K, 8, r8, sizeof r8);
     have4 = tcb_row(W, N, K, 4, r4, sizeof r4);
     s0 = vfft_measure_scopes();
-    p = mkt(W, N, K, 0, 8);
+    p = mkt(W, N, K, 0, 8, VFFT_FLAG_PATIENT);
     if (p)
         vfft_destroy(p);
-    p = mkt(W, N, K, 0, 4);
+    p = mkt(W, N, K, 0, 4, VFFT_FLAG_PATIENT);
     if (p)
         vfft_destroy(p);
     replayed = vfft_measure_scopes() == s0;
@@ -318,8 +320,8 @@ static int run_mt_cell(const char *W, int N, size_t K)
         x[i] = (double)rand() / RAND_MAX - 0.5;
 
     /* ---- OOP: MT plan first, MT executes first ---- */
-    vfft_plan hmt = mkt(W, N, K, 0, 8);
-    vfft_plan hst = mkt(W, N, K, 0, 1);
+    vfft_plan hmt = mkt(W, N, K, 0, 8, 0);
+    vfft_plan hst = mkt(W, N, K, 0, 1, 0);
     int f_ok = 0, b_ok = 0;
     if (hmt && hst)
     {
@@ -334,8 +336,8 @@ static int run_mt_cell(const char *W, int N, size_t K)
     if (hst) vfft_destroy(hst);
 
     /* ---- IN-PLACE pair, same discipline ---- */
-    vfft_plan pmt = mkt(W, N, K, 1, 8);
-    vfft_plan pst = mkt(W, N, K, 1, 1);
+    vfft_plan pmt = mkt(W, N, K, 1, 8, 0);
+    vfft_plan pst = mkt(W, N, K, 1, 1, 0);
     int ip_ok = 0;
     if (pmt && pst)
     {
