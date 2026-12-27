@@ -2,7 +2,7 @@
 
 run: `regression_1d_avx2_2026-12-24`  contract file suffix: `_est`  cells: 180 listed, 180 benched, comparator: MKL
 
-control cell: 10 readings, 1.070..1.250 (a run is internally comparable when the first and the last agree)
+control cell: 14 readings, 1.070..1.253 (a run is internally comparable when the first and the last agree)
 
 
 ## every cell
@@ -152,7 +152,7 @@ control cell: 10 readings, 1.070..1.250 (a run is internally comparable when the
    1048573  1048573          prime    -           20910288   25187474    1.20  1.0e-15  
    1048574  2.524287         prime    -           21052662   25233925    1.19  9.2e-16  
    1048575  3.5^2.11.31.41   fs       -            4800488   16874281    3.49  8.4e-16  
-   1048576  2^20             zcp      -            3094625    4083900    1.30  4.6e-16  
+   1048576  2^20             zcp      -            2871638    4130112    1.42  4.6e-16  
    1048577  17.61681         fs       -           14206288   55401412    3.89  9.3e-16  
    1048583  1048583          prime    -           23276450   55292750    2.36  1.2e-15  
    1058400  2^5.3^3.5^2.7^2  fs       -            3536950    6987119    1.92  6.5e-16  
@@ -198,7 +198,7 @@ control cell: 10 readings, 1.070..1.250 (a run is internally comparable when the
  prime       52      0      2   1.15   1.65   2.57    1.76
  flat        33      0      3   1.01   2.40   5.61    2.36
  fs          29      0      0   1.36   2.49   3.67    2.49
- zcp         22      0      0   1.26   1.49   1.89    1.48
+ zcp         22      0      0   1.26   1.49   1.89    1.49
  chain3      18      0      2   0.97   1.53   3.26    1.70
  2p          17      0      1   1.12   1.38   3.53    1.52
  mono         5      0      0   1.04   1.63   2.12    1.58
@@ -230,7 +230,7 @@ control cell: 10 readings, 1.070..1.250 (a run is internally comparable when the
  prime N, prime cell                             38   1.60      1   1.75
  flat                                            33   2.40      3   2.36
  fs                                              29   2.49      0   2.49
- pow2                                            22   1.49      0   1.48
+ pow2                                            22   1.49      0   1.49
  chain3                                          18   1.53      2   1.70
  2p                                              17   1.38      1   1.52
  composite with a prime >= 53 (prime cell)       14   1.89      1   1.79

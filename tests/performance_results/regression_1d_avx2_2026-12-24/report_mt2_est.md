@@ -2,7 +2,7 @@
 
 run: `regression_1d_avx2_2026-12-24`  contract file suffix: `_mt2_est`  cells: 180 listed, 180 benched, comparator: MKL
 
-control cell: 10 readings, 1.010..1.228 (a run is internally comparable when the first and the last agree)
+control cell: 14 readings, 1.010..1.230 (a run is internally comparable when the first and the last agree)
 
 
 ## every cell
@@ -152,7 +152,7 @@ control cell: 10 readings, 1.010..1.228 (a run is internally comparable when the
    1048573  1048573          prime    -           11327412   24510543    2.14  1.0e-15  
    1048574  2.524287         prime    -           11673400   24715256    2.10  8.5e-16  
    1048575  3.5^2.11.31.41   fs       -            2732062    7643075    2.79  9.0e-16  
-   1048576  2^20             zcp      -            1795175    3452668    1.77  9.5e-16  
+   1048576  2^20             zcp      -            1493937    3200993    2.12  9.5e-16  
    1048577  17.61681         fs       -            9628538   15773819    1.61  1.1e-15  
    1048583  1048583          prime    -           12518463   54789862    4.18  1.2e-15  
    1058400  2^5.3^3.5^2.7^2  fs       -            2194313    3456794    1.55  6.9e-16  
@@ -198,7 +198,7 @@ control cell: 10 readings, 1.010..1.228 (a run is internally comparable when the
  prime       51      0      1   1.18   2.23   4.34    2.29
  fs          39      0      0   1.29   1.89   2.48    1.83
  flat        29      0      2   1.10   1.85   4.69    1.90
- zcp         22      0      0   1.27   1.81   2.29    1.77
+ zcp         22      0      0   1.27   1.85   2.29    1.79
  2p          17      0      1   1.14   1.39   3.56    1.52
  chain3      13      2      6   0.80   1.11   1.92    1.23
  mono         5      0      0   1.01   1.52   2.09    1.50
@@ -218,7 +218,7 @@ control cell: 10 readings, 1.010..1.228 (a run is internally comparable when the
  8192..32767           18   2.27      1      0
  32768..131071         18   2.17      0      0
  131072..524287        18   2.25      0      0
- 524288..2097151       18   2.12      0      0
+ 524288..2097151       18   2.13      0      0
  2097152..8388607      18   1.92      0      0
  8388608..16777216     10   1.95      0      0
 ```
@@ -230,7 +230,7 @@ control cell: 10 readings, 1.010..1.228 (a run is internally comparable when the
  fs                                              39   1.89      0   1.83
  prime N, prime cell                             38   2.25      0   2.40
  flat                                            29   1.85      2   1.90
- pow2                                            22   1.81      0   1.77
+ pow2                                            22   1.85      0   1.79
  2p                                              17   1.39      1   1.52
  composite with a prime >= 53 (prime cell)       13   2.06      1   1.98
  chain3                                          13   1.11      6   1.23

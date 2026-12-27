@@ -2,7 +2,7 @@
 
 run: `regression_1d_avx2_2026-12-24`  contract file suffix: `_k4_est`  cells: 162 listed, 162 benched, comparator: MKL
 
-control cell: 14 readings, 1.039..1.260 (a run is internally comparable when the first and the last agree)
+control cell: 18 readings, 1.039..1.260 (a run is internally comparable when the first and the last agree)
 
 
 ## every cell
@@ -143,7 +143,7 @@ control cell: 14 readings, 1.039..1.260 (a run is internally comparable when the
     524238  2.3.11.13^2.47   -        -            9170850   22701468    2.47  9.1e-16  
     524285  5.23.47.97       -        -           14631063   39961356    2.73  8.9e-16  
     524287  524287           -        -           37803550   39859294    1.05  9.6e-16  
-    524288  2^19             -        -            5463737    8509981    1.55  5.5e-16  
+    524288  2^19             -        -            4945737    8568112    1.70  5.4e-16  
     524289  3.174763         -        -           38255712   94774787    2.47  1.2e-15  
     524309  524309           -        -           38061825   94129750    2.45  1.2e-15  
     525000  2^3.3.5^5.7      -        -            6462763   13432993    2.06  6.8e-16  
@@ -177,8 +177,8 @@ control cell: 14 readings, 1.039..1.260 (a run is internally comparable when the
 ## by route (worse of the two flips)
 ```
  route    cells   <0.8   <1.0    p10    med    p90   gmean
- -          162      4     10   1.07   1.69   3.73    1.81
- ALL        162      4     10   1.07   1.69   3.73    1.81
+ -          162      4     10   1.07   1.70   3.73    1.81
+ ALL        162      4     10   1.07   1.70   3.73    1.81
 ```
 
 

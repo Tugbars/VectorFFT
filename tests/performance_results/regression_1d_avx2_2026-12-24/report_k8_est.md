@@ -2,7 +2,7 @@
 
 run: `regression_1d_avx2_2026-12-24`  contract file suffix: `_k8_est`  cells: 153 listed, 153 benched, comparator: MKL
 
-control cell: 14 readings, 1.044..1.239 (a run is internally comparable when the first and the last agree)
+control cell: 18 readings, 1.044..1.239 (a run is internally comparable when the first and the last agree)
 
 
 ## every cell
@@ -134,7 +134,7 @@ control cell: 14 readings, 1.044..1.239 (a run is internally comparable when the
     262119  3.11.13^2.47     -        -            8492862   26096393    3.06  8.8e-16  
     262139  262139           -        -           27791875   32843150    1.16  1.0e-15  
     262143  3^3.7.19.73      -        -           11241900   40100162    3.56  8.8e-16  
-    262144  2^18             -        -            5206862    8407800    1.57  4.4e-16  
+    262144  2^18             -        -            4712187    8219950    1.73  4.4e-16  
     262145  5.13.37.109      -        -           13116688   73161106    5.56  8.1e-16  
     262147  262147           -        -           31344075   72528287    2.27  1.3e-15  
     270000  2^4.3^3.5^4      -        -            6228550   12460281    1.98  6.3e-16  
@@ -143,7 +143,7 @@ control cell: 14 readings, 1.044..1.239 (a run is internally comparable when the
     524238  2.3.11.13^2.47   -        -           18896325   45664306    2.41  9.0e-16  
     524285  5.23.47.97       -        -           29385625   79558394    2.69  8.7e-16  
     524287  524287           -        -           75923475   80182194    1.05  8.1e-16  
-    524288  2^19             -        -           11050100   17583025    1.58  4.8e-16  
+    524288  2^19             -        -           10605762   17421019    1.64  4.8e-16  
     524289  3.174763         -        -           76293462  190504663    2.49  1.1e-15  
     524309  524309           -        -           76448638  189029181    2.45  1.2e-15  
     525000  2^3.3.5^5.7      -        -           13619862   26817750    1.96  6.0e-16  
@@ -168,8 +168,8 @@ control cell: 14 readings, 1.044..1.239 (a run is internally comparable when the
 ## by route (worse of the two flips)
 ```
  route    cells   <0.8   <1.0    p10    med    p90   gmean
- -          153      4     10   1.08   1.63   3.56    1.78
- ALL        153      4     10   1.08   1.63   3.56    1.78
+ -          153      4     10   1.08   1.66   3.56    1.78
+ ALL        153      4     10   1.08   1.66   3.56    1.78
 ```
 
 
@@ -193,7 +193,7 @@ control cell: 14 readings, 1.044..1.239 (a run is internally comparable when the
 ```
  family                                       cells median   <1.0  gmean
  -                                              134   1.76     10   1.82
- pow2                                            19   1.54      0   1.51
+ pow2                                            19   1.54      0   1.52
 ```
 
 
