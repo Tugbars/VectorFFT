@@ -92,7 +92,7 @@ let one_file ~(symbol : string) : string =
        file of its own.\n\
       \ * Generated file: change the generator, not this file. */\n\
        extern const %s %s[%d];\n\
-       const %s %s[%d] __attribute__((aligned(32))) = { %s };\n"
+       const %s %s[%d] __attribute__((aligned(%d))) = { %s };\n"
       symbol
       (Zcp_ir.elem ())
       symbol
@@ -100,6 +100,7 @@ let one_file ~(symbol : string) : string =
       (Zcp_ir.elem ())
       symbol
       (Zcp_ir.lanes ())
+      (Zcp_ir.vector ())
       (String.concat ", " (List.map Zcp_ir.literal (Array.to_list (Zcp_ir.all_lanes 1.))))
 ;;
 

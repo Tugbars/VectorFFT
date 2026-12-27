@@ -23,16 +23,30 @@
  * on both ports, vunpcklps, vunpckhps and vpermilps on port 5 alone. *)
 
 (* The instruction set that the kernels are written for: Isa.avx2, 4 doubles in a vector
-   of 32 bytes, or Isa.avx2_f32, 8 floats. bin/emit_zcp.ml sets it before it asks for a
-   kernel. *)
+   of 32 bytes, or Isa.avx2_f32, 8 floats, or Isa.avx512, 8 doubles in a vector of 64
+   bytes. bin/emit_zcp.ml sets it before it asks for a kernel. *)
 let target : Isa.t ref = ref Isa.avx2
 let single () : bool = Isa.is_f32 !target
 
-(* the numbers of a vector, which are also the complex values of a line of 64 bytes *)
+(* the numbers of a vector, which are also the complex values of a line of the plane *)
 let lanes () : int = !target.vec_width
 
 (* the bytes of a complex value *)
-let point () : int = 64 / lanes ()
+let point () : int = if single () then 8 else 16
+
+(* the bytes of a vector, and of a line of the plane: a vector of real parts and one of
+   imaginary parts. With AVX2 that is one cache line, with AVX-512 it is two. *)
+let vector () : int = lanes () * point () / 2
+let line_bytes () : int = 2 * vector ()
+
+(* a line of the plane holds 8 values: of floats with AVX2, of doubles with AVX-512 *)
+let wide () : bool = lanes () = 8
+
+(* the registers have 512 bits *)
+let zmm () : bool = vector () = 64
+
+(* the beginning of the intrinsics' names *)
+let mm () : string = !target.intrinsic_prefix
 
 type value =
   | Temp of int
@@ -47,16 +61,16 @@ type address =
   }
 
 type kind =
-  | Load of address (* 32 bytes *)
+  | Load of address (* a vector *)
   | Load_both of address (* 16 bytes, to both lanes *)
   | Load_wrapped of address * int
-    (* 4 neighbouring values of a cyclic array of floats. The address is that of the first
-       one, near the end of the array, and so many stand in front of its end *)
+    (* 4 neighbouring values of a cyclic array, where they fill a vector. The address is that
+       of the first one, near the end of the array, and so many stand in front of its end *)
   | Store of address
   | Store_half of address * int (* 16 bytes: lane 0 or 1 *)
   | Arith of string (* the name of an intrinsic without prefix and suffix: "fmadd" *)
   | Shuffle of int (* vshufpd with this immediate *)
-  | Named of string (* a shuffle of floats by the name of its macro (shuffle_macros) *)
+  | Named of string (* a shuffle by the name of its macro (shuffle_macros) *)
 
 type op =
   { dst : int (* -1 for a store *)
@@ -176,7 +190,8 @@ let destination (y : style) (a : address) : string =
 (* the expression of an operation whose arguments have the names [args] *)
 let expression (y : style) (kind : kind) (args : string list) : string =
   match kind, args with
-  | Load a, _ -> Printf.sprintf "_mm256_%s_%s(%s)" (y.load a.base) (sfx ()) (source y a)
+  | Load a, _ ->
+    Printf.sprintf "%s_%s_%s(%s)" (mm ()) (y.load a.base) (sfx ()) (source y a)
   | Load_both a, _ ->
     Printf.sprintf "_mm256_broadcast_pd((const __m128d *)%s)" (bracket (y.at a))
   | Load_wrapped (a, before), _ ->
@@ -190,7 +205,7 @@ let expression (y : style) (kind : kind) (args : string list) : string =
   | Shuffle 5, [ a; b ] when a = b -> Printf.sprintf "SWAP(%s)" a
   | Shuffle imm, [ a; b ] -> Printf.sprintf "SHUF(%s, %s, %d)" a b imm
   | Arith name, _ ->
-    Printf.sprintf "_mm256_%s_%s(%s)" name (sfx ()) (String.concat ", " args)
+    Printf.sprintf "%s_%s_%s(%s)" (mm ()) name (sfx ()) (String.concat ", " args)
   | Named name, _ -> Printf.sprintf "%s(%s)" name (String.concat ", " args)
   | (Store _ | Store_half _ | Shuffle _), _ -> invalid_arg "Zcp_ir.expression"
 ;;
@@ -198,7 +213,13 @@ let expression (y : style) (kind : kind) (args : string list) : string =
 let statement (y : style) (o : op) (args : string list) : string =
   match o.kind, args with
   | Store a, [ v ] ->
-    Printf.sprintf "_mm256_%s_%s(%s, %s);" (y.store a.base) (sfx ()) (destination y a) v
+    Printf.sprintf
+      "%s_%s_%s(%s, %s);"
+      (mm ())
+      (y.store a.base)
+      (sfx ())
+      (destination y a)
+      v
   | Store_half (a, 0), [ v ] ->
     Printf.sprintf "_mm_storeu_ps(%s, _mm256_castps256_ps128(%s));" (destination y a) v
   | Store_half (a, _), [ v ] ->
@@ -414,8 +435,67 @@ let macros_of_floats (text : string) : string =
   ^ loads
 ;;
 
+(* The shuffles of 512 bits. They all run on one port of Intel's cores, so no form is better
+   than another. LANES_.. move whole 16-byte lanes, that is complex values. *)
+let wide_shuffles : (string * string * string) list =
+  let lanes name imm =
+    name, "a, b", Printf.sprintf "_mm512_shuffle_f64x2(a, b, %s)" imm
+  in
+  [ "UNLO", "a, b", "_mm512_unpacklo_pd(a, b)"
+  ; "UNHI", "a, b", "_mm512_unpackhi_pd(a, b)"
+  ; "SWAP", "a", "_mm512_permute_pd(a, 0x55)"
+  ; lanes "LANES_LOW" "0x44"
+  ; lanes "LANES_HIGH" "0xEE"
+  ; lanes "LANES_EVEN" "0x88"
+  ; lanes "LANES_ODD" "0xDD"
+  ]
+;;
+
+let wide_wrapped_loads : (string * string) list =
+  [ ( "wrapped_3("
+    , {|/* 4 values of a cyclic array: the 3 at last, which are its last ones, and its first one */
+static inline __attribute__((always_inline)) __m512d wrapped_3(const char *last, const char *start)
+{
+    const __m512d two = _mm512_castpd256_pd512(_mm256_loadu_pd((const double *)last));
+    const __m512d three = _mm512_insertf64x2(two, _mm_loadu_pd((const double *)(last + 32)), 2);
+    return _mm512_insertf64x2(three, _mm_loadu_pd((const double *)start), 3);
+}
+|}
+    )
+  ; ( "wrapped_1("
+    , {|/* 4 values of a cyclic array: the one at last, which is its last one, and its first 3 */
+static inline __attribute__((always_inline)) __m512d wrapped_1(const char *last, const char *start)
+{
+    const __m256d one = _mm256_castpd128_pd256(_mm_loadu_pd((const double *)last));
+    const __m256d two = _mm256_insertf128_pd(one, _mm_loadu_pd((const double *)start), 1);
+    return _mm512_insertf64x4(_mm512_castpd256_pd512(two), _mm256_loadu_pd((const double *)(start + 16)), 1);
+}
+|}
+    )
+  ]
+;;
+
+let macros_of_wide (text : string) : string =
+  let uses name = Kernel_header.find_from text 0 name >= 0 in
+  let macro (name, args, body) =
+    if uses (name ^ "(") then Printf.sprintf "#define %s(%s) %s\n" name args body else ""
+  in
+  let macros = String.concat "" (List.map macro wide_shuffles) in
+  (if macros = ""
+   then ""
+   else "/* shuffles within the 16-byte lanes, and of whole lanes */\n")
+  ^ macros
+  ^ String.concat
+      ""
+      (List.map (fun (name, code) -> if uses name then code else "") wide_wrapped_loads)
+;;
+
 let shuffle_macros ?(by_name = []) (text : string) : string =
-  if single () then macros_of_floats text else macros_of_doubles ~by_name text
+  if single ()
+  then macros_of_floats text
+  else if zmm ()
+  then macros_of_wide text
+  else macros_of_doubles ~by_name text
 ;;
 
 (* the text with the shuffle macros spelled as the intrinsics that the header's figures count *)
@@ -432,6 +512,9 @@ let counted (text : string) : string =
     |> spelled
          "_mm256_shuffle_ps"
          [ "UNLO"; "UNHI"; "PAIRLO"; "PAIRHI"; "EVEN"; "ODD"; "SWAP" ]
+  else if zmm ()
+  then
+    spelled "_mm512_shuffle_pd" (List.map (fun (name, _, _) -> name) wide_shuffles) text
   else spelled "_mm256_shuffle_pd" [ "UNLO"; "UNHI"; "SWAP"; "SHUF" ] text
 ;;
 

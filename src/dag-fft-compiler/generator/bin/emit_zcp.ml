@@ -10,12 +10,13 @@
  *   dune exec bin/emit_zcp.exe -- --isa avx2 --header             the header, on stdout
  *   dune exec bin/emit_zcp.exe -- --isa avx2 --kernel <symbol>    one file, on stdout
  *
- * --isa avx2_f32 writes the kernels for floats.
+ * --isa avx2_f32 writes the kernels for floats, and --isa avx512 those for doubles in
+ * registers of 512 bits, which are the stages alone.
  *)
 
 let usage () =
   prerr_endline
-    "emit_zcp --isa (avx2 | avx2_f32) (--dir DIR | --header | --kernel SYMBOL)";
+    "emit_zcp --isa (avx2 | avx2_f32 | avx512) (--dir DIR | --header | --kernel SYMBOL)";
   exit 2
 ;;
 
@@ -28,7 +29,7 @@ let write (path : string) (text : string) : unit =
 let () =
   set_binary_mode_out stdout true;
   let isa name =
-    if name = "avx2" || name = "avx2_f32" then Isa.of_name name else usage ()
+    if List.mem name [ "avx2"; "avx2_f32"; "avx512" ] then Isa.of_name name else usage ()
   in
   let arguments = List.tl (Array.to_list Sys.argv) in
   (match arguments with
@@ -36,8 +37,8 @@ let () =
    | _ -> usage ());
   let kernels =
     Zcp_stage.kernels ()
-    @ (if Zcp_ir.single () then [] else Zcp_short.kernels ())
-    @ Zcp_long.kernels ()
+    @ (if Zcp_ir.single () || Zcp_ir.zmm () then [] else Zcp_short.kernels ())
+    @ if Zcp_ir.zmm () then [] else Zcp_long.kernels ()
   in
   match arguments with
   | [ "--isa"; name; "--dir"; dir ] ->
@@ -45,8 +46,11 @@ let () =
     List.iter
       (fun k -> write (Filename.concat dir (Zcp_file.file_name k)) (Zcp_file.text ~isa k))
       kernels;
-    let symbol = Zcp_stage.one_symbol () in
-    write (Filename.concat dir (symbol ^ ".c")) (Zcp_file.one_file ~symbol)
+    (* the number 1, which only the orders of Zcp_orders make use of *)
+    if not (Zcp_ir.zmm ())
+    then (
+      let symbol = Zcp_stage.one_symbol () in
+      write (Filename.concat dir (symbol ^ ".c")) (Zcp_file.one_file ~symbol))
   | [ "--isa"; name; "--header" ] ->
     print_string (Zcp_file.header ~isa:(isa name) kernels)
   | [ "--isa"; name; "--kernel"; symbol ] ->
