@@ -1,7 +1,8 @@
 (* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın *)
 (* zcp_long.ml - the kernels of the two passes in which the longest transforms run,
- * and the longest batches of transforms side by side. FP64, AVX2.
+ * and the longest batches of transforms side by side. AVX2, for doubles and for floats
+ * (Zcp_ir.target).
  *
  * THE TWO PASSES. A transform of N = n1 n2 points goes over the memory twice:
  *
@@ -24,7 +25,8 @@
  * THE LINES. Between the first load and the last store 4 complex numbers stand in one
  * line of 64 bytes: their real parts and then their imaginary parts, in the order
  * 0, 2, 1, 3. The first load makes this order and the last store undoes it with
- * shuffles within the 16-byte lanes; the butterflies need no shuffles.
+ * shuffles within the 16-byte lanes; the butterflies need no shuffles. Of floats a line
+ * holds 8, in the order 0, 1, 4, 5, 2, 3, 6, 7, and a kernel takes twice as many columns.
  *
  * THE BACKWARD TRANSFORM is the forward one with the real and the imaginary parts
  * exchanged at both ends. Step A of pass 1 does it in its loads and step B of pass 2 in
@@ -35,8 +37,9 @@
  * kernel needs. The sizes are constant arguments of inline functions, so the kernels of
  * one kind differ in their calls only, and the order of the operations is the
  * compiler's; one butterfly orders its last additions so that it needs one register less
- * (radix4_twiddled). What counts in these passes is the way of the data through the
- * caches, and the loops show it.
+ * (radix4_twiddled). The templates are written for doubles, with LANES for the number of
+ * values in a line, and [for_target] makes the text for the element type. What counts in
+ * these passes is the way of the data through the caches, and the loops show it.
  *
  * The engine, src/core/il/rank1/zcp_long.h, cuts the work and chooses where the middle
  * plane stands. The kernels get distances and know nothing of it. *)
@@ -50,6 +53,25 @@ type piece =
   }
 
 let piece name text = { name; text }
+
+(* the text of a template for the element type of the kernels *)
+let for_target (template : string) : string =
+  let spell text (a, b) = Kernel_header.replace_all text a b in
+  let text = spell template ("LANES", string_of_int (Zcp_ir.lanes ())) in
+  if Zcp_ir.single ()
+  then
+    List.fold_left
+      spell
+      text
+      [ "__m256d", "__m256"
+      ; "__m128d", "__m128"
+      ; "_pd(", "_ps("
+      ; "castpd128_pd256(", "castps128_ps256("
+      ; "_sd(", "_ss("
+      ; "double", "float"
+      ]
+  else text
+;;
 
 (* The pieces that [code] uses, directly or through another piece. A piece stands behind
    those that it uses itself. *)
@@ -68,7 +90,7 @@ let used_pieces (library : piece list) (code : string) : string =
 let arithmetic : piece list =
   [ piece
       "split_t"
-      {|/* 4 complex numbers */
+      {|/* LANES complex numbers */
 typedef struct
 {
     __m256d re, im;
@@ -76,10 +98,10 @@ typedef struct
 |}
   ; piece
       "load_line("
-      {|/* a line: 4 real parts, then the 4 imaginary parts */
+      {|/* a line: LANES real parts, then the LANES imaginary parts */
 INLINE split_t load_line(const void *p)
 {
-    const split_t a = { _mm256_loadu_pd((const double *)p), _mm256_loadu_pd((const double *)p + 4) };
+    const split_t a = { _mm256_loadu_pd((const double *)p), _mm256_loadu_pd((const double *)p + LANES) };
     return a;
 }
 |}
@@ -88,7 +110,7 @@ INLINE split_t load_line(const void *p)
       {|INLINE void store_line(void *p, split_t a)
 {
     _mm256_storeu_pd((double *)p, a.re);
-    _mm256_storeu_pd((double *)p + 4, a.im);
+    _mm256_storeu_pd((double *)p + LANES, a.im);
 }
 |}
   ; piece
@@ -284,29 +306,28 @@ INLINE ptrdiff_t distance(const int target, const int b, const int butterflies,
 (* --- step A: the first stage -------------------------------------------------------- *)
 
 let load_input (direction : Zcp_stage.direction) : piece =
+  (* the shuffles that give the first and the second numbers of the values *)
+  let first, second = if Zcp_ir.single () then "EVEN", "ODD" else "UNLO", "UNHI" in
+  let re, im, note =
+    match direction with
+    | Forward -> first, second, ""
+    | Backward -> second, first, ", their real and imaginary parts exchanged"
+  in
   piece
     "load_input("
-    (match direction with
-     | Forward ->
-       {|/* 4 interleaved numbers of the input */
+    (Printf.sprintf
+       {|/* LANES interleaved numbers of the input%s */
 INLINE split_t load_input(const char *p)
 {
     const __m256d a = _mm256_loadu_pd((const double *)p);
     const __m256d b = _mm256_loadu_pd((const double *)(p + 32));
-    const split_t c = { UNLO(a, b), UNHI(a, b) };
+    const split_t c = { %s(a, b), %s(a, b) };
     return c;
 }
 |}
-     | Backward ->
-       {|/* 4 interleaved numbers of the input, their real and imaginary parts exchanged */
-INLINE split_t load_input(const char *p)
-{
-    const __m256d a = _mm256_loadu_pd((const double *)p);
-    const __m256d b = _mm256_loadu_pd((const double *)(p + 32));
-    const split_t c = { UNHI(a, b), UNLO(a, b) };
-    return c;
-}
-|})
+       note
+       re
+       im)
 ;;
 
 let first_stage_of_pass1 radix : piece =
@@ -378,18 +399,38 @@ INLINE void first_stage(const int points, const int radix, const int lines, cons
 |})
 ;;
 
-let first_stage_of_pass2 radix : piece list =
-  [ piece
-      "load_halves("
-      {|INLINE __m256d load_halves(const char *low, const char *high)
+(* The lines of LANES neighbouring k1 as lines of LANES neighbouring points. *)
+let load_transposed () : piece =
+  piece
+    "load_transposed("
+    (if Zcp_ir.single ()
+     then
+       {|/* A line of the middle plane holds 8 neighbouring points of one k1. Out of the lines of 8
+ * neighbouring k1, `lane` bytes apart, come the 8 points: z[r] with the lanes
+ * k1 = 0, 1, 4, 5, 2, 3, 6, 7. Half a line gives the real or the imaginary parts of 4 points. */
+INLINE void transpose_half(__m256 *z0, __m256 *z1, __m256 *z4, __m256 *z5, const char *p,
+                           const ptrdiff_t lane)
 {
-    return _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd((const double *)low)),
-                                _mm_loadu_pd((const double *)high), 1);
+    const char *p4 = p + 4 * lane;
+    const __m256 a = load_halves(p, p + 2 * lane), b = load_halves(p + lane, p + 3 * lane);
+    const __m256 c = load_halves(p4, p4 + 2 * lane), d = load_halves(p4 + lane, p4 + 3 * lane);
+    const __m256 low_ab = UNLO(a, b), low_cd = UNLO(c, d);
+    const __m256 high_ab = UNHI(a, b), high_cd = UNHI(c, d);
+    *z0 = PAIRLO(low_ab, low_cd);
+    *z1 = PAIRHI(low_ab, low_cd);
+    *z4 = PAIRLO(high_ab, high_cd);
+    *z5 = PAIRHI(high_ab, high_cd);
+}
+INLINE void load_transposed(split_t z[8], const char *p, const ptrdiff_t lane)
+{
+    transpose_half(&z[0].re, &z[1].re, &z[4].re, &z[5].re, p, lane);
+    transpose_half(&z[2].re, &z[3].re, &z[6].re, &z[7].re, p + 16, lane);
+    transpose_half(&z[0].im, &z[1].im, &z[4].im, &z[5].im, p + 32, lane);
+    transpose_half(&z[2].im, &z[3].im, &z[6].im, &z[7].im, p + 48, lane);
 }
 |}
-  ; piece
-      "load_transposed("
-      {|/* A line of the middle plane holds 4 neighbouring points of one k1. Out of the lines of 4
+     else
+       {|/* A line of the middle plane holds 4 neighbouring points of one k1. Out of the lines of 4
  * neighbouring k1, `lane` bytes apart, come the 4 points: z[r] with the lanes k1 = 0, 2, 1, 3. */
 INLINE void load_transposed(split_t z[4], const char *p, const ptrdiff_t lane)
 {
@@ -409,7 +450,19 @@ INLINE void load_transposed(split_t z[4], const char *p, const ptrdiff_t lane)
     z[1].im = UNLO(c, d);
     z[3].im = UNHI(c, d);
 }
+|})
+;;
+
+let first_stage_of_pass2 radix : piece list =
+  [ piece
+      "load_halves("
+      {|INLINE __m256d load_halves(const char *low, const char *high)
+{
+    return _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd((const double *)low)),
+                                _mm_loadu_pd((const double *)high), 1);
+}
 |}
+  ; load_transposed ()
   ; piece
       "butterfly("
       (if radix = 4
@@ -443,7 +496,8 @@ INLINE void butterfly(const char *x, const char *w, char *y, const size_t row)
 |})
   ; piece
       "first_stage("
-      {|/* The first stage. temp takes the legs of a butterfly, and behind them the twiddles:
+      (Printf.sprintf
+         {|/* The first stage. temp takes the legs of a butterfly, and behind them the twiddles:
  * those of the legs, multiplied by the one that depends on the group. */
 INLINE void first_stage(const int points, const int radix, const int target, const char *in,
                         const ptrdiff_t leg, const ptrdiff_t lane, const double *of_group,
@@ -451,35 +505,41 @@ INLINE void first_stage(const int points, const int radix, const int target, con
                         char *temp, const ptrdiff_t ahead, const int lead)
 {
     const int butterflies = points / radix;
-    char *w = temp + 2048;
+    char *w = temp + %d;
     {
         const split_t g = load_line(of_group);
-        for (int i = 0; i < 4 * radix; i++)
-            store_line(w + 64 * i, multiply(load_line(of_leg + 8 * i), g));
+        for (int i = 0; i < LANES * radix; i++)
+            store_line(w + 64 * i, multiply(load_line(of_leg + %d * i), g));
     }
     for (int b = 0; b < butterflies; b++) {
         const char *x = in + (ptrdiff_t)b * leg;
         char *y = out + (size_t)(radix * b) * row;
         const ptrdiff_t next = distance(target, b, butterflies, leg, ahead, lead);
         for (int h = 0; h < radix; h++, x += (ptrdiff_t)butterflies * leg) {
-            split_t z[4];
+            split_t z[LANES];
             load_transposed(z, x, lane);
-            for (int r = 0; r < 4; r++) store_line(temp + 64 * (radix * r + h), z[r]);
-            prefetch(target, x + next);
-            prefetch(target, x + next + lane);
-            prefetch(target, x + next + 2 * lane);
-            prefetch(target, x + next + 3 * lane);
-        }
-        for (int r = 0; r < 4; r++, y += group)
+            for (int r = 0; r < LANES; r++) store_line(temp + 64 * (radix * r + h), z[r]);
+%s        }
+        for (int r = 0; r < LANES; r++, y += group)
             butterfly(temp + 64 * radix * r, w + 64 * radix * r, y, row);
     }
 }
 |}
+         (512 * Zcp_ir.lanes ())
+         (2 * Zcp_ir.lanes ())
+         (Zcp_ir.indent
+            12
+            (List.init (Zcp_ir.lanes ()) (fun k ->
+               match k with
+               | 0 -> "prefetch(target, x + next);"
+               | 1 -> "prefetch(target, x + next + lane);"
+               | _ -> Printf.sprintf "prefetch(target, x + next + %d * lane);" k))))
   ]
 ;;
 
-(* The same for transforms side by side: a line holds 4 lanes of one point, so nothing
-   is transposed, and a twiddle is one number for all lanes. *)
+(* The same for transforms side by side: a line holds one point of LANES of them, so nothing
+   is transposed, and a twiddle is one number for all lanes. A line of the table has the
+   numbers of r = 0 .. 3 in its first 4 places. *)
 let first_stage_side_by_side radix : piece list =
   [ piece
       "load_lane("
@@ -506,7 +566,7 @@ INLINE void first_stage(const int points, const int radix, const int side, const
     {
         const split_t g = load_number(of_group);
         for (int h = 0; h < radix; h++)
-            store_line(temp + 64 * h, multiply(load_line(of_leg + 8 * h), g));
+            store_line(temp + 64 * h, multiply(load_line(of_leg + %d * h), g));
     }
     for (int b = 0; b < butterflies; b++) {
         const ptrdiff_t next = distance(target, b, butterflies, leg, ahead, lead);
@@ -518,6 +578,7 @@ INLINE void first_stage(const int points, const int radix, const int side, const
 }
 |}
          radix
+         (2 * Zcp_ir.lanes ())
          (if radix = 4
           then
             {|            for (int l = 0; l < side; l++, x += 64, y += 64) {
@@ -584,17 +645,22 @@ INLINE void load_record(split_t w[3], const double *tw)
 }
 |}
   | Lines ->
+    let line = 2 * Zcp_ir.lanes () in
     piece
       "load_record("
-      {|/* three twiddles, each a line, and the doubles that they take */
-enum { RECORD = 24 };
+      (Printf.sprintf
+         {|/* three twiddles, each a line, and the doubles that they take */
+enum { RECORD = %d };
 INLINE void load_record(split_t w[3], const double *tw)
 {
     w[0] = load_line(tw);
-    w[1] = load_line(tw + 8);
-    w[2] = load_line(tw + 16);
+    w[1] = load_line(tw + %d);
+    w[2] = load_line(tw + %d);
 }
 |}
+         (3 * line)
+         line
+         (2 * line))
 ;;
 
 let middle_stage : piece =
@@ -715,7 +781,7 @@ INLINE void write_line(const int stored, char *p, split_t y)
     piece
       "write_line("
       (Printf.sprintf
-         {|/* 4 results as interleaved numbers, into the caches or past them%s */
+         {|/* LANES results as interleaved numbers, into the caches or past them%s */
 INLINE void write_line(const int stored, char *p, split_t y)
 {
     const __m256d a = %s;
@@ -849,10 +915,10 @@ let preamble (code : string) : string =
 ;;
 
 let file ?(others = []) ~symbol ~title ~computes ~parameters ~library code : Zcp_file.t =
-  let code = used_pieces library code in
+  let code = for_target (used_pieces library code) in
   { symbol
   ; others
-  ; args = String.concat ", " (declarations parameters)
+  ; args = for_target (String.concat ", " (declarations parameters))
   ; title
   ; computes
   ; loop = Some ("the functions of the file, each statement once", Zcp_ir.counted code)
@@ -862,11 +928,18 @@ let file ?(others = []) ~symbol ~title ~computes ~parameters ~library code : Zcp
 
 (* --- what the headers say ----------------------------------------------------------- *)
 
-let suffix = Zcp_stage.isa_suffix
+let suffix () = Zcp_stage.isa_suffix ()
 
-let about_the_lines =
-  "A line of 64 bytes holds the real parts of 4 values, then their imaginary parts, in \
-   the order 0, 2, 1, 3. All strides and distances are in bytes."
+(* the values of a line, and the columns that a kernel takes in one call: 4 lines *)
+let lanes () = Zcp_ir.lanes ()
+let columns () = 4 * lanes ()
+
+let about_the_lines () =
+  Printf.sprintf
+    "A line of 64 bytes holds the real parts of %d values, then their imaginary parts, \
+     in the order %s. All strides and distances are in bytes."
+    (lanes ())
+    (Zcp_stage.sequence ())
 ;;
 
 let about_the_ends =
@@ -1049,23 +1122,25 @@ let file_of_pass1 ~points direction : Zcp_file.t =
   step_a_file
     ~points
     ~name:(Printf.sprintf "zcp_long_first_%d" points)
-    ~ending:("_" ^ Zcp_stage.word direction ^ suffix)
+    ~ending:("_" ^ Zcp_stage.word direction ^ suffix ())
     ~title:(Printf.sprintf "step A of pass 1 over a long transform, %d points" points)
     ~computes:
       ([ Printf.sprintf
            "A transform of N = n1 n2 points goes over the memory in two passes. Pass 1 \
             takes the transforms of n1 = %d points along the columns of the input. This \
-            step takes one of the 64 groups into which these points fall, for 16 \
+            step takes one of the 64 groups into which these points fall, for %d \
             neighbouring columns: a DFT of %d points for each. Step B, \
             zcp_long_points64_plane, joins the groups."
            (64 * points)
+           (columns ())
            points
        ; Printf.sprintf
-           "in holds %d rows of 16 interleaved values, leg bytes apart. out takes the \
+           "in holds %d rows of %d interleaved values, leg bytes apart. out takes the \
             results in natural order: %d rows, row bytes apart, of 4 lines."
            points
+           (columns ())
            points
-       ; about_the_lines
+       ; about_the_lines ()
        ]
        @ exchange
        @ tables)
@@ -1083,20 +1158,29 @@ let step_a_of_pass2 ~points : step =
        @ [ "temp"; "ahead"; "lead" ])
       ");"
   in
-  let tables = "const double *of_group = tw + 8 * quad, *of_leg = tw + 128;"
-  and later = "const double *later = of_leg + 32 * radix;" in
+  (* the numbers of a line; the table begins with a line for each quad *)
+  let line = 2 * lanes () in
+  let tables =
+    Printf.sprintf
+      "const double *of_group = tw + %d * quad, *of_leg = tw + %d;"
+      line
+      (64 / lanes () * line)
+  and later = Printf.sprintf "const double *later = of_leg + %d * radix;" (lanes () * line)
+  and work = [ "work"; string_of_int (64 * lanes ()); "64" ] in
   let body =
     match radices_of_step_a points with
     | [ _ ] -> [ tables; "(void)work;" ] @ first_stage [ "out"; "row"; "group" ]
     | [ _; _ ] ->
       [ tables; later ]
-      @ first_stage [ "work"; "256"; "64" ]
-      @ [ "last_stage(points, 4, work, out, row, group, later);" ]
+      @ first_stage work
+      @ [ "last_stage(points, LANES, work, out, row, group, later);" ]
     | _ ->
       [ tables; later ]
-      @ first_stage [ "work"; "256"; "64" ]
-      @ [ "middle_stage(4, work, later);"
-        ; "last_stage(points, 4, work, out, row, group, later + 96);"
+      @ first_stage work
+      @ [ "middle_stage(LANES, work, later);"
+        ; Printf.sprintf
+            "last_stage(points, LANES, work, out, row, group, later + %d);"
+            (12 * line)
         ]
   in
   { sizes = [ "points", points; "radix", radix ]
@@ -1138,53 +1222,71 @@ let later_twiddles ~points entry =
 
 let file_of_pass2 ~points : Zcp_file.t =
   let radix = first_radix points in
+  let lanes = lanes () in
+  let quads = 64 / lanes in
   let twiddles =
-    [ "16 lines", "W_N^(4 k1 q)", "q = 0 .. 15; the kernel reads line quad"
-    ; ( Printf.sprintf " 4 x %d lines" radix
+    [ ( Printf.sprintf "%2d lines" quads
+      , Printf.sprintf "W_N^(%d k1 q)" lanes
+      , Printf.sprintf "q = 0 .. %d; the kernel reads line quad" (quads - 1) )
+    ; ( Printf.sprintf " %d x %d lines" lanes radix
       , Printf.sprintf "W_N^(k1 (r + %d m))" (64 * points / radix)
-      , Printf.sprintf "r = 0 .. 3, for each the m = 0 .. %d" (radix - 1) )
+      , Printf.sprintf "r = 0 .. %d, for each the m = 0 .. %d" (lanes - 1) (radix - 1) )
     ]
     @ later_twiddles ~points "lines"
   in
   step_a_file
     ~points
     ~name:(Printf.sprintf "zcp_long_second_%d" points)
-    ~ending:suffix
+    ~ending:(suffix ())
     ~title:(Printf.sprintf "step A of pass 2 over a long transform, %d points" points)
     ~computes:
       [ Printf.sprintf
           "A transform of N = n1 n2 points goes over the memory in two passes. Pass 2 \
            takes the values that pass 1 has left in the middle plane, multiplies the one \
            of k1 < n1 at j < n2 by W_N^(k1*j), and takes the transforms of n2 = %d \
-           points along j. This step takes 4 of the 64 groups into which these points \
-           fall, for 4 neighbouring values of k1: the DFT over a < %d of the points j = \
-           4 quad + r + 64 a, for r = 0 .. 3. Step B, zcp_long_points64_out, joins the \
+           points along j. This step takes %d of the 64 groups into which these points \
+           fall, for %d neighbouring values of k1: the DFT over a < %d of the points j = \
+           %d quad + r + 64 a, for r = 0 .. %d. Step B, zcp_long_points64_out, joins the \
            groups."
           (64 * points)
+          lanes
+          lanes
           points
-      ; "in is a line of the middle plane: the first k1 at the points 4 quad .. 4 quad + \
-         3. The lines of the 4 values of k1 stand lane bytes apart, those of \
-         neighbouring a leg bytes."
+          lanes
+          (lanes - 1)
+      ; Printf.sprintf
+          "in is a line of the middle plane: the first k1 at the points %d quad .. %d \
+           quad + %d. The lines of the %d values of k1 stand lane bytes apart, those of \
+           neighbouring a leg bytes."
+          lanes
+          lanes
+          (lanes - 1)
+          lanes
       ; Printf.sprintf
           "out takes the results in natural order: %d rows, row bytes apart. A row has a \
-           line for each r, group bytes apart, with the 4 values of k1."
+           line for each r, group bytes apart, with the %d values of k1."
           points
-      ; about_the_lines
-      ; "tw holds lines of twiddles for the 4 values of k1, W_n = exp(-2 pi i / n):"
+          lanes
+      ; about_the_lines ()
+      ; Printf.sprintf
+          "tw holds lines of twiddles for the %d values of k1, W_n = exp(-2 pi i / n):"
+          lanes
         ^ table twiddles
       ; (if points <= 8
          then "work is not used"
          else
            Printf.sprintf
              "work has %d bytes, for the values between the stages"
-             (256 * points))
-        ^ "; temp has 4096 bytes, for the values and the twiddles of a butterfly."
+             (64 * lanes * points))
+        ^ Printf.sprintf
+            "; temp has %d bytes, for the values and the twiddles of a butterfly."
+            (1024 * lanes)
       ; serves_both_directions
       ]
     (step_a_of_pass2 ~points)
 ;;
 
-(* pass 2 for transforms side by side: 4 [side] of them at one time *)
+(* pass 2 for transforms side by side: [side] lines of them at one time *)
 let step_a_side_by_side ~points ~side : step =
   let radix = first_radix points in
   let first_stage where =
@@ -1196,7 +1298,7 @@ let step_a_side_by_side ~points ~side : step =
       ");"
   in
   let tables = "const double *of_group = tw + 2 * quad, *of_leg = tw + 32;"
-  and later = "const double *later = of_leg + 8 * radix;"
+  and later = Printf.sprintf "const double *later = of_leg + %d * radix;" (2 * lanes ())
   and work = [ "work"; "(size_t)side * 256"; "(size_t)side * 64" ] in
   let body =
     match radices_of_step_a points with
@@ -1249,13 +1351,13 @@ let file_side_by_side ~points ~side : Zcp_file.t =
   step_a_file
     ~points
     ~name:(Printf.sprintf "zcv_long_second_%d_v%d" points side)
-    ~ending:suffix
+    ~ending:(suffix ())
     ~title:
       (Printf.sprintf
          "step A of pass 2 over long transforms side by side, %d points, %d transforms \
           at one time"
          points
-         (4 * side))
+         (lanes () * side))
     ~computes:
       [ Printf.sprintf
           "K transforms of N = n1 n2 points, side by side, go over the memory in two \
@@ -1266,7 +1368,7 @@ let file_side_by_side ~points ~side : Zcp_file.t =
            of the points j = 4 quad + r + 64 a, for r = 0 .. 3. Step B, \
            zcp_long_points64_out, joins the groups."
           (64 * points)
-          (4 * side)
+          (lanes () * side)
           points
       ; Printf.sprintf
           "The point of r and a is %s of the middle plane, at in + point[r] + a leg. out \
@@ -1275,8 +1377,11 @@ let file_side_by_side ~points ~side : Zcp_file.t =
           lines
           points
           lines
-      ; "A line of 64 bytes holds the real parts of 4 transforms, then their imaginary \
-         parts, in the order 0, 2, 1, 3. All strides and distances are in bytes."
+      ; Printf.sprintf
+          "A line of 64 bytes holds the real parts of %d transforms, then their \
+           imaginary parts, in the order %s. All strides and distances are in bytes."
+          (lanes ())
+          (Zcp_stage.sequence ())
       ; "tw holds the twiddles of k1, W_n = exp(-2 pi i / n). A number serves all \
          transforms:"
         ^ table twiddles
@@ -1404,7 +1509,7 @@ let step_b_file (stores : stores) (output : output) : Zcp_file.t =
     ^ (match output with
        | Plane -> ""
        | Out direction -> "_" ^ Zcp_stage.word direction)
-    ^ suffix
+    ^ suffix ()
   in
   let pass, goal =
     match output with
@@ -1417,8 +1522,10 @@ let step_b_file (stores : stores) (output : output) : Zcp_file.t =
       "Result i goes to out + place[i]: 4 lines, line bytes apart. In the whole pass it \
        is number ka + A i of the column."
     | Out _ ->
-      "Result i goes to out + place[i]: 16 interleaved values one after the other. In \
-       the whole pass it is number ka + A i."
+      Printf.sprintf
+        "Result i goes to out + place[i]: %d interleaved values one after the other. In \
+         the whole pass it is number ka + A i."
+        (columns ())
   and direction =
     match output with
     | Plane -> serves_both_directions
@@ -1437,12 +1544,13 @@ let step_b_file (stores : stores) (output : output) : Zcp_file.t =
           "A transform of N = n1 n2 points goes over the memory in two passes, each a \
            transform of 64 A points along the columns. Step A of pass %d has taken the \
            DFTs of A points in each of the 64 groups into which the points of a column \
-           fall. This step joins the groups for one of the A results, ka, and for 16 \
+           fall. This step joins the groups for one of the A results, ka, and for %d \
            columns: a DFT of 64 points for each, with the twiddles W_(64*A)^(g*ka) of \
            the groups g."
           pass
+          (columns ())
       ; "in holds the 64 groups, group bytes apart, of 4 lines each. " ^ results
-      ; about_the_lines
+      ; about_the_lines ()
       ; "tw holds the twiddles of ka, W_n = exp(-2 pi i / n). A number serves all \
          columns:"
         ^ table

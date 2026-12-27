@@ -417,7 +417,7 @@ set(VFFT_RETIRED_FAMILIES il)  # dir kept as the once-home; population deleted 2
 # (real/pair: r2z, t2h, t2m) and the real rows (real/rows: r2zr) are emitted
 # at avx512 since 2026-11-13.
 set(VFFT_ABSENT_avx2)                      # avx2 carries the full corpus
-set(VFFT_ABSENT_avx512 zil/shared/col/half zil/rows/rowswap zil/zcp)   # rows/rowswap: raced at avx2 only (2026-11-08)
+set(VFFT_ABSENT_avx512 zil/shared/col/half zil/rows/rowswap zil/zcp zil_f32/zcp)   # rows/rowswap: raced at avx2 only (2026-11-08)
 
 set(VFFT_CODELET_SRCS)
 
@@ -503,7 +503,7 @@ endif()
 # and the FP32 ZTURN-T drivers (gauntlet/build.py carries the same list under VFFT_FLOAT=1)
 if(VFFT_ENABLE_FLOAT)
     # flat: t2cp at the powers of two, the lane-major natural column pass's forward stage (2026-11-28)
-    foreach(_zdir shared shared/col shared/col/blocked pair2p pair2p/blocked chain3 ztt flat)
+    foreach(_zdir shared shared/col shared/col/blocked pair2p pair2p/blocked chain3 ztt zcp flat)
         vfft_add_codelet_dir("zil_f32/${_zdir}" "${DAG_CODELETS}/zil/${VFFT_ISA}_f32/${_zdir}")
     endforeach()
     vfft_add_codelet_dir("zil_f32/mono" "${DAG_CODELETS}/zil/${VFFT_ISA}_f32/mono")   # the FP32 fused K=1 kernels (radixN_z_mono<A>x<M>)

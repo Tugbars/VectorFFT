@@ -9,10 +9,13 @@
  *   dune exec bin/emit_zcp.exe -- --isa avx2 --dir <codelets/zil/avx2/zcp>
  *   dune exec bin/emit_zcp.exe -- --isa avx2 --header             the header, on stdout
  *   dune exec bin/emit_zcp.exe -- --isa avx2 --kernel <symbol>    one file, on stdout
+ *
+ * --isa avx2_f32 writes the kernels for floats.
  *)
 
 let usage () =
-  prerr_endline "emit_zcp --isa avx2 (--dir DIR | --header | --kernel SYMBOL)";
+  prerr_endline
+    "emit_zcp --isa (avx2 | avx2_f32) (--dir DIR | --header | --kernel SYMBOL)";
   exit 2
 ;;
 
@@ -24,19 +27,28 @@ let write (path : string) (text : string) : unit =
 
 let () =
   set_binary_mode_out stdout true;
-  let kernels = Zcp_stage.kernels () @ Zcp_short.kernels () @ Zcp_long.kernels () in
-  let isa name = if name = "avx2" then Isa.of_name name else usage () in
-  match List.tl (Array.to_list Sys.argv) with
+  let isa name =
+    if name = "avx2" || name = "avx2_f32" then Isa.of_name name else usage ()
+  in
+  let arguments = List.tl (Array.to_list Sys.argv) in
+  (match arguments with
+   | "--isa" :: name :: _ -> Zcp_ir.target := isa name
+   | _ -> usage ());
+  let kernels =
+    Zcp_stage.kernels ()
+    @ (if Zcp_ir.single () then [] else Zcp_short.kernels ())
+    @ Zcp_long.kernels ()
+  in
+  match arguments with
   | [ "--isa"; name; "--dir"; dir ] ->
     let isa = isa name in
     List.iter
       (fun k -> write (Filename.concat dir (Zcp_file.file_name k)) (Zcp_file.text ~isa k))
       kernels;
-    let symbol = Zcp_stage.one_symbol in
+    let symbol = Zcp_stage.one_symbol () in
     write (Filename.concat dir (symbol ^ ".c")) (Zcp_file.one_file ~symbol)
   | [ "--isa"; name; "--header" ] ->
-    ignore (isa name : Isa.t);
-    print_string (Zcp_file.header kernels)
+    print_string (Zcp_file.header ~isa:(isa name) kernels)
   | [ "--isa"; name; "--kernel"; symbol ] ->
     let isa = isa name in
     (match List.find_opt (fun k -> List.mem symbol (Zcp_file.functions k)) kernels with

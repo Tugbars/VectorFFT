@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın *)
 (* zcp_stage.ml - the stage kernels of ZCP: ZTURN-T for powers of two, with
- * conjugate pairs of twiddles. FP64, AVX2.
+ * conjugate pairs of twiddles. AVX2, for doubles and for floats (Zcp_ir.target).
  *
  * THE PAIRS. The input is taken in signed digits: a digit of radix R lies in
  * -(R/2 - 1) .. R/2 and not in 0 .. R - 1. Leg R - k of a stage then belongs to the
@@ -18,6 +18,8 @@
  * THE PLANE. Between the stages 4 complex values stand in one line of 64 bytes: their
  * real parts and then their imaginary parts, in the order 0, 2, 1, 3. The first stage
  * makes this order and the last stage undoes it with shuffles within the 16-byte lanes.
+ * Of floats a line holds 8 complex values, in the order 0, 1, 4, 5, 2, 3, 6, 7, for the
+ * same reason.
  *
  * THE BACKWARD TRANSFORM is the forward one with the real and the imaginary parts
  * exchanged at both ends. The first and the last stage do the exchange in their stores,
@@ -165,14 +167,14 @@ let stage_store d buffers output u leg (re, im) =
     store d (at 32) im
   | Interleaved direction ->
     let first, second = if direction = Forward then re, im else im, re in
-    let low = shuffle d first second 0 in
-    let high = shuffle d first second 15 in
+    let low = interleaved_low d first second in
+    let high = interleaved_high d first second in
     store d (at 0) low;
     store d (at 32) high
 ;;
 
-(* One butterfly of 4 columns; [u] counts the butterflies of one turn of the loop. The
-   record of radix 4 is c1, t1/c1, c2, t2. *)
+(* One butterfly for the columns of a line; [u] counts the butterflies of one turn of the
+   loop. The record of radix 4 is c1, t1/c1, c2, t2. *)
 let radix4 d buffers output u =
   let x = stage_legs d buffers 4 u in
   let w = twiddle_record d 4 u in
@@ -321,15 +323,106 @@ let first_column d radix walk direction j =
     store_line 1 y45 y67)
 ;;
 
+(* THE FIRST STAGE OF FLOATS. A line of the plane is one run of radix 8, so that is the
+   only radix that a first stage has. A register takes 4 neighbouring columns of the
+   caller's array as they stand, interleaved, and the butterfly keeps them so: it needs a
+   shuffle only where a value is multiplied by i. Two rounds of shuffles within the
+   16-byte lanes then make half lines of the results. Each half is stored by itself: to
+   join two of them in a register would take a third round, of shuffles across the lanes,
+   which only one port runs. *)
+
+(* 4 neighbouring columns, the leftmost one [column]; j: column -> its run *)
+let first_columns d walk direction ~(run_of : int -> int) column =
+  let forward = direction = Forward in
+  let x =
+    Array.init 8 (fun l ->
+      let row = if walk.turned then (l + 7) mod 8 else l in
+      let offset = 8 * column in
+      if walk.wrapped && column < 0 && row = 0
+      then push d (Load_wrapped ({ base = "in"; leg = 8; offset }, -column)) []
+      else load d { base = "in"; leg = row; offset })
+  in
+  (* a - i b and a + i b, forward; backward the other way round *)
+  let quarter =
+    const
+      d
+      "K_quarter_turn"
+      (Array.init 8 (fun i -> if i land 1 = 0 = forward then 1. else -1.))
+  in
+  let h = const d "K_sqrt_half" (all_lanes sqrt_half) in
+  let minus_i a b =
+    let s = named d "SWAP" [ b ] in
+    let p = fma d s quarter a in
+    let q = fnma d s quarter a in
+    p, q
+  in
+  let two a b =
+    let p = add d a b in
+    let q = sub d a b in
+    p, q
+  in
+  let b0, d0 = two x.(0) x.(4) in
+  let b2, d2 = two x.(2) x.(6) in
+  let b1, d1 = two x.(1) x.(5) in
+  let b3, d3 = two x.(3) x.(7) in
+  let e0, e2 = two b0 b2 in
+  let f0, f2 = two b1 b3 in
+  let g1, g3 = minus_i d0 d2 in
+  let h1, h3 = minus_i d1 d3 in
+  let y0, y4 = two e0 f0 in
+  let y2, y6 = minus_i e2 f2 in
+  let s1 = named d "SWAP" [ h1 ] in
+  let p1 = fma d s1 quarter h1 in
+  let y1 = fma d p1 h g1 in
+  let y5 = fnma d p1 h g1 in
+  let s3 = named d "SWAP" [ h3 ] in
+  let p3 = fnma d s3 quarter h3 in
+  let y3 = fnma d p3 h g3 in
+  let y7 = fma d p3 h g3 in
+  (* from the 4 columns of 8 results to a line for each column *)
+  let re_at, im_at = if forward then 0, 32 else 32, 0 in
+  let at c offset = { base = "run"; leg = run_of (column + c); offset } in
+  let lines c unpack =
+    (* the columns c and c + 2 *)
+    let a = named d unpack [ y0; y1 ] in
+    let b = named d unpack [ y4; y5 ] in
+    let re_low = named d "PAIRLO" [ a; b ] in
+    let im_low = named d "PAIRHI" [ a; b ] in
+    let a = named d unpack [ y2; y3 ] in
+    let b = named d unpack [ y6; y7 ] in
+    let re_high = named d "PAIRLO" [ a; b ] in
+    let im_high = named d "PAIRHI" [ a; b ] in
+    List.iter
+      (fun (offset, low, high) ->
+         List.iter
+           (fun lane ->
+              store_half d (at (c + (2 * lane)) offset) lane low;
+              store_half d (at (c + (2 * lane)) (offset + 16)) lane high)
+           [ 0; 1 ])
+      [ re_at, re_low, re_high; im_at, im_low, im_high ]
+  in
+  lines 0 "UNLO";
+  lines 1 "UNHI"
+;;
+
 let first_stage_ops radix walk direction : t =
   let d = create () in
-  Array.iteri (fun j _ -> first_column d radix walk direction j) walk.columns;
+  if single ()
+  then (
+    (* the columns of one turn are neighbours: 4 of them fill a register *)
+    let n = Array.length walk.columns in
+    let leftmost = Array.fold_left min 0 walk.columns in
+    for i = 0 to (n / 4) - 1 do
+      first_columns d walk direction ~run_of:(fun c -> (c + n) mod n) (leftmost + (4 * i))
+    done)
+  else Array.iteri (fun j _ -> first_column d radix walk direction j) walk.columns;
   d
 ;;
 
 (* --- the first stage of transforms side by side -----------------------------------
- * One element of 4 neighbouring transforms fills a pair of registers: two shuffles
- * separate the real parts from the imaginary ones. [step]: bytes between two outputs. *)
+ * One element of neighbouring transforms, 4 or of floats 8, fills a pair of registers: two
+ * shuffles separate the real parts from the imaginary ones. [step]: bytes between two
+ * outputs. *)
 let side_first_ops radix direction step : t =
   let d = create () in
   let x =
@@ -337,8 +430,9 @@ let side_first_ops radix direction step : t =
       let at offset = { base = (if leg = 0 then "in0" else "in"); leg; offset } in
       let a = load d (at 0) in
       let b = load d (at 32) in
-      let re = shuffle d a b (if direction = Forward then 0 else 15) in
-      let im = shuffle d a b (if direction = Forward then 15 else 0) in
+      let part of_first = (if of_first then first_numbers else second_numbers) d a b in
+      let re = part (direction = Forward) in
+      let im = part (direction <> Forward) in
       re, im)
   in
   let y =
@@ -409,7 +503,8 @@ let address_text stride (a : address) : string =
 (* The constant one, defined in a file of its own (zcp_one_avx2.c): a compiler that
    knows the value would turn a multiply-add by it back into an addition, which runs on
    other ports. *)
-let one_symbol = "zcp_one_avx2"
+let isa_suffix () = "_" ^ !target.name
+let one_symbol () = "zcp_one" ^ isa_suffix ()
 let one_name = "K_one"
 
 (* The statements of one turn of a loop, and what they need around them. *)
@@ -459,7 +554,7 @@ let held_constants (t : turn) : string list =
     List.map
       (fun n ->
          let r = "c_" ^ String.sub n 2 (String.length n - 2) in
-         Printf.sprintf "__m256d %s = %s; __asm__(\"\" : \"+x\"(%s));" r n r)
+         Printf.sprintf "%s %s = %s; __asm__(\"\" : \"+x\"(%s));" !target.vec_type r n r)
       (List.sort compare (List.map fst t.consts @ if t.one then [ one_name ] else []))
 ;;
 
@@ -652,7 +747,7 @@ let first_stage ~radix ~direction ~columns ~order ~whole () : func =
   let loop (turned, wrapped, count) =
     let t =
       turn
-        ~held:(radix = 4)
+        ~held:(radix = 4 || single ())
         ~order
         (first_stage_ops radix { columns; turned; wrapped } direction)
     in
@@ -823,19 +918,20 @@ let side_first ~radix ~direction ~groups () : func =
 
 (* --- kernel files --------------------------------------------------------------------- *)
 
-let isa_suffix = "_avx2"
-
 let constants (ts : turn list) : string =
   let names = List.sort_uniq compare (List.concat_map (fun t -> t.consts) ts) in
   (if List.exists (fun t -> t.one) ts
    then
      Printf.sprintf
        "/* one, by reference: a multiply-add by it stays one */\n\
-        extern const double %s[4];\n\
-        #define %s (*(const __m256d *)%s)\n"
-       one_symbol
+        extern const %s %s[%d];\n\
+        #define %s (*(const %s *)%s)\n"
+       (elem ())
+       (one_symbol ())
+       (lanes ())
        one_name
-       one_symbol
+       !target.vec_type
+       (one_symbol ())
    else "")
   ^ const_lines names
 ;;
@@ -861,18 +957,27 @@ let kernel_file ~symbol ~title ~computes ~what (f : func) : Zcp_file.t =
 
 (* --- the paragraphs of the headers --- *)
 
-let plane_lines =
-  "The work plane holds complex values in lines of 64 bytes: the real parts of 4 values, \
-   then their imaginary parts. All strides and distances are in bytes."
+let plane_lines () =
+  Printf.sprintf
+    "The work plane holds complex values in lines of 64 bytes: the real parts of %d \
+     values, then their imaginary parts. All strides and distances are in bytes."
+    (lanes ())
 ;;
 
-let lane_order =
-  "The 4 values of a line are the elements 0, 2, 1, 3 of a group of 4, so the conversion \
-   from and to interleaved values takes only shuffles within the 16-byte lanes."
+(* the elements of a group in the sequence in which a line holds them *)
+let sequence () = if single () then "0, 1, 4, 5, 2, 3, 6, 7" else "0, 2, 1, 3"
+
+let lane_order () =
+  Printf.sprintf
+    "The %d values of a line are the elements %s of a group of %d, so the conversion \
+     from and to interleaved values takes only shuffles within the 16-byte lanes."
+    (lanes ())
+    (sequence ())
+    (lanes ())
 ;;
 
 let record_text radix =
-  "tw holds one record for every 4 columns"
+  Printf.sprintf "tw holds one record for every %d columns" (lanes ())
   ^ (if radix = 4
      then ": the vectors c1, t1/c1, c2, t2"
      else ": the vectors c1, t1/c1, c3/c1, t3/c3, sqrt(1/2) c1, c2, t2/c2, c4, t4")
@@ -900,6 +1005,15 @@ let middle_text = "It serves both directions of the transform."
 let both_ways f = [ f Forward; f Backward ]
 let radices f = List.concat_map f [ 4; 8 ]
 
+(* the radices of a first stage: of floats a run of 4 values would fill half a line *)
+let first_radices f = if single () then f 8 else radices f
+let columns_text n = Printf.sprintf "%d columns" n
+
+(* the order of a first stage; that of floats has other operations *)
+let first_order radix fours =
+  Printf.sprintf (if single () then "float_first%d_%d" else "first%d_%d") radix fours
+;;
+
 let stage_kernels () : Zcp_file.t list =
   let name ?direction radix kind =
     Printf.sprintf
@@ -909,7 +1023,7 @@ let stage_kernels () : Zcp_file.t list =
       (match direction with
        | None -> ""
        | Some d -> "_" ^ word d)
-      isa_suffix
+      (isa_suffix ())
   in
   let last = Printf.sprintf "last%d" in
   let first radix last_radix direction =
@@ -939,8 +1053,8 @@ let stage_kernels () : Zcp_file.t list =
               from turn to turn in moves by step."
              last_radix
              (if last_radix = 4 then 1 else 3)
-         ; plane_lines
-         ; lane_order
+         ; plane_lines ()
+         ; lane_order ()
          ]
          @ backward_text direction)
       ~what:(Printf.sprintf "%d columns" last_radix)
@@ -948,7 +1062,7 @@ let stage_kernels () : Zcp_file.t list =
          ~radix
          ~direction
          ~columns
-         ~order:(Printf.sprintf "first%d_%d" radix (last_radix / 4))
+         ~order:(first_order radix (last_radix / 4))
          ~whole:true
          ())
   in
@@ -961,12 +1075,12 @@ let stage_kernels () : Zcp_file.t list =
             "io is a block of the work plane: %d runs of S bytes side by side become one \
              run. G blocks follow one another, all under the same twiddles."
             radix
-        ; plane_lines
+        ; plane_lines ()
         ; record_text radix
         ; pairs_text radix
         ; (middle_text ^ if turns = 2 then " S is a multiple of 128." else "")
         ]
-      ~what:(Printf.sprintf "%d columns" (4 * turns))
+      ~what:(columns_text (lanes () * turns))
       (in_place_stage ~turns ~radix ~output:Plane ~order ())
   in
   let last_in_place radix direction =
@@ -976,15 +1090,16 @@ let stage_kernels () : Zcp_file.t list =
       ~computes:
         ([ Printf.sprintf
              "io holds %d runs of the work plane, S bytes apart, and receives the \
-              interleaved result. n butterflies of 4 columns."
+              interleaved result. n butterflies of %d columns."
              radix
-         ; plane_lines
-         ; lane_order
+             (lanes ())
+         ; plane_lines ()
+         ; lane_order ()
          ; record_text radix
          ; pairs_text radix
          ]
          @ backward_text direction)
-      ~what:"4 columns"
+      ~what:(columns_text (lanes ()))
       (in_place_stage ~radix ~output:(Interleaved direction) ~order:(last radix) ())
   in
   let last_out radix direction (kind, note, stream, ahead) =
@@ -997,13 +1112,14 @@ let stage_kernels () : Zcp_file.t list =
       ~computes:
         ([ Printf.sprintf
              "in holds %d runs of the work plane, S bytes apart; the interleaved result \
-              goes to out. S / 64 butterflies of 4 columns."
+              goes to out. S / 64 butterflies of %d columns."
              radix
+             (lanes ())
          ]
          @ note
-         @ [ plane_lines; lane_order; record_text radix; pairs_text radix ]
+         @ [ plane_lines (); lane_order (); record_text radix; pairs_text radix ]
          @ backward_text direction)
-      ~what:"4 columns"
+      ~what:(columns_text (lanes ()))
       (stage_between
          ~stream
          ~ahead
@@ -1026,12 +1142,12 @@ let stage_kernels () : Zcp_file.t list =
              OS apart, where a strip stands in lines side by side. All G have the same \
              twiddles, two records."
             radix
-        ; plane_lines
+        ; plane_lines ()
         ; record_text radix
         ; pairs_text radix
         ; middle_text
         ]
-      ~what:"4 columns"
+      ~what:(columns_text (lanes ()))
       (strip ~radix ~output:Plane ~order:(if radix = 4 then "" else "mid8") ())
   in
   let push_out radix direction =
@@ -1044,25 +1160,28 @@ let stage_kernels () : Zcp_file.t list =
       ~computes:
         ([ Printf.sprintf
              "in is the buffer that the pull stage fills: %d runs, S bytes apart. J \
-              butterflies of 8 columns; the interleaved results go to out, the legs OS \
+              butterflies of %d columns; the interleaved results go to out, the legs OS \
               apart and the butterflies pitch apart."
              radix
-         ; plane_lines
-         ; lane_order
+             (2 * lanes ())
+         ; plane_lines ()
+         ; lane_order ()
          ; record_text radix
          ; pairs_text radix
          ]
          @ backward_text direction)
-      ~what:"4 columns"
+      ~what:(columns_text (lanes ()))
       (strip ~radix ~output:(Interleaved direction) ~order:(last radix) ())
   in
   let past =
-    [ "The stores go past the caches (vmovntpd), for an output that lies in the memory: \
-       out must be 32-byte aligned, and the caller issues the fence."
+    [ Printf.sprintf
+        "The stores go past the caches (vmovnt%s), for an output that lies in the \
+         memory: out must be 32-byte aligned, and the caller issues the fence."
+        (sfx ())
     ]
   in
   List.concat
-    [ radices (fun r -> List.concat_map (fun l -> both_ways (first r l)) [ 4; 8 ])
+    [ first_radices (fun r -> List.concat_map (fun l -> both_ways (first r l)) [ 4; 8 ])
     ; [ middle ~turns:2 4 "zcp_mid" "mid4"
       ; middle 4 "zcp_mid1" ""
       ; middle 8 "zcp_mid" "mid8"
@@ -1091,27 +1210,33 @@ let side_kernels () : Zcp_file.t list =
       "radix%d_zcv_%s%d%s%s"
       radix
       kind
-      (4 * groups)
+      (lanes () * groups)
       (match direction with
        | None -> ""
        | Some d -> "_" ^ word d)
-      isa_suffix
+      (isa_suffix ())
   in
-  let lanes groups = 4 * groups in
+  let line = lanes () in
+  let lanes groups = line * groups in
+  let what = Printf.sprintf "%d transforms" line in
   let side_plane groups =
     Printf.sprintf
       "%d transforms stand side by side: an element of the work plane is %s of 64 bytes, \
-       each with the real parts of 4 transforms and then their imaginary parts, in the \
-       order 0, 2, 1, 3. All strides and distances are in bytes."
+       each with the real parts of %d transforms and then their imaginary parts, in the \
+       order %s. All strides and distances are in bytes."
       (lanes groups)
       (if groups = 1 then "one line" else "two lines")
+      line
+      (sequence ())
   in
   let record radix =
     "tw holds one record for each column"
     ^ (if radix = 4
        then ": the vectors c1, t1/c1, c2, t2"
        else ": the vectors c1, t1/c1, c3/c1, t3/c3, sqrt(1/2) c1, c2, t2/c2, c4, t4")
-    ^ ", each one number 4 times, where ck + i tk is the twiddle of leg k."
+    ^ Printf.sprintf
+        ", each one number %d times, where ck + i tk is the twiddle of leg k."
+        line
   in
   let first radix groups direction =
     kernel_file
@@ -1133,7 +1258,7 @@ let side_kernels () : Zcp_file.t list =
          ; side_plane groups
          ]
          @ backward_text direction)
-      ~what:"4 transforms"
+      ~what
       (side_first ~radix ~direction ~groups ())
   in
   let middle radix =
@@ -1141,7 +1266,8 @@ let side_kernels () : Zcp_file.t list =
       ~symbol:(name radix "mid" 2)
       ~title:
         (Printf.sprintf
-           "a middle stage of ZCP for 8 transforms side by side, of radix %d, in place"
+           "a middle stage of ZCP for %d transforms side by side, of radix %d, in place"
+           (lanes 2)
            radix)
       ~computes:
         [ Printf.sprintf
@@ -1151,10 +1277,13 @@ let side_kernels () : Zcp_file.t list =
         ; side_plane 2
         ; record radix
         ; pairs_text radix
-        ; middle_text
-          ^ " For 4 transforms side by side the kernels of one transform do this stage."
+        ; Printf.sprintf
+            "%s For %d transforms side by side the kernels of one transform do this \
+             stage."
+            middle_text
+            line
         ]
-      ~what:"4 transforms"
+      ~what
       (side_in_place ~radix ~output:Plane ~order:(if radix = 4 then "" else "mid8") ())
   in
   let last radix direction =
@@ -1162,7 +1291,8 @@ let side_kernels () : Zcp_file.t list =
       ~symbol:(name ~direction radix "last" 2)
       ~title:
         (Printf.sprintf
-           "the last stage of ZCP for 8 transforms side by side, of radix %d, in place"
+           "the last stage of ZCP for %d transforms side by side, of radix %d, in place"
+           (lanes 2)
            radix)
       ~computes:
         ([ Printf.sprintf
@@ -1174,7 +1304,7 @@ let side_kernels () : Zcp_file.t list =
          ; pairs_text radix
          ]
          @ backward_text direction)
-      ~what:"4 transforms"
+      ~what
       (side_in_place
          ~radix
          ~output:(Interleaved direction)
@@ -1201,7 +1331,7 @@ let side_kernels () : Zcp_file.t list =
          ; pairs_text radix
          ]
          @ backward_text direction)
-      ~what:"4 transforms"
+      ~what
       (side_last_out ~radix ~direction ~order:(Printf.sprintf "last%d" radix) ~groups ())
   in
   List.concat
@@ -1238,7 +1368,7 @@ let placed_stages (chain : int list) : placed_stage list =
     List.fold_left
       (fun (points, records, acc) radix ->
          let first = acc = [] in
-         let size = if first then 0 else points / 4 * record_bytes radix in
+         let size = if first then 0 else points / lanes () * record_bytes radix in
          let points' = if first then radix else points * radix in
          points', records + size, { radix; points; records } :: acc)
       (1, 0, [])
@@ -1248,20 +1378,21 @@ let placed_stages (chain : int list) : placed_stage list =
 ;;
 
 (* The first stages of a long transform on line blocks: one cache line of every row, that
-   is 4 neighbouring columns, goes through all of them in a small buffer, and the last of
-   them writes each column to its place in the plane. *)
+   is 4 neighbouring columns or of floats 8, goes through all of them in a small buffer,
+   and the last of them writes each column to its place in the plane. *)
 let block_kernel (chain : int list) (direction : direction) : Zcp_file.t =
   let stages = placed_stages chain in
   let first = List.hd chain
   and line = List.fold_left ( * ) 1 chain in
   let last = List.nth stages (List.length stages - 1) in
   let middle = List.filter (fun s -> s != last && s.points > 1) stages in
+  let columns = lanes () in
   let first_f =
     first_stage
       ~radix:first
       ~direction
-      ~columns:[| 0; 1; 2; 3 |]
-      ~order:(Printf.sprintf "first%d_1" first)
+      ~columns:(Array.init columns Fun.id)
+      ~order:(first_order first (columns / 4))
       ~whole:false
       ()
   in
@@ -1269,7 +1400,11 @@ let block_kernel (chain : int list) (direction : direction) : Zcp_file.t =
     List.map
       (fun s ->
          let turns, order =
-           if s.radix = 8 then 1, "mid8" else if s.points = 4 then 1, "" else 2, "mid4"
+           if s.radix = 8
+           then 1, "mid8"
+           else if s.points = columns
+           then 1, ""
+           else 2, "mid4"
          in
          ( Printf.sprintf "middle%d" s.radix
          , s
@@ -1285,7 +1420,7 @@ let block_kernel (chain : int list) (direction : direction) : Zcp_file.t =
       ()
   in
   let symbol =
-    Printf.sprintf "zcp_block_%s_%s%s" (digits chain) (word direction) isa_suffix
+    Printf.sprintf "zcp_block_%s_%s%s" (digits chain) (word direction) (isa_suffix ())
   in
   let args =
     "const char *in, char *B, const size_t *tab, size_t S, size_t step, int na, int \
@@ -1304,7 +1439,7 @@ let block_kernel (chain : int list) (direction : direction) : Zcp_file.t =
     ^ Printf.sprintf
         "        first(in + b->line, B, tab + t * rows, S, %d, step, na - t, rows - na + \
          t);\n"
-        (16 * line)
+        (point () * line)
     ^ String.concat
         ""
         (List.map
@@ -1313,14 +1448,14 @@ let block_kernel (chain : int list) (direction : direction) : Zcp_file.t =
                 "        %s(B, tw%s, %d, %d);\n"
                 n
                 (if s.records = 0 then "" else Printf.sprintf " + %d" s.records)
-                (16 * s.points)
-                (4 * line / (s.points * s.radix)))
+                (point () * s.points)
+                (columns * line / (s.points * s.radix)))
            middle_f)
     ^ Printf.sprintf
         "        for (int u = 0; u < b->n; u++) last(B + b->from[u], W + b->to[u], tw%s, \
          %d);\n"
         (if last.records = 0 then "" else Printf.sprintf " + %d" last.records)
-        (16 * last.points)
+        (point () * last.points)
     ^ "    }\n}\n"
   in
   let turns =
@@ -1339,11 +1474,12 @@ let block_kernel (chain : int list) (direction : direction) : Zcp_file.t =
       [ Printf.sprintf
           "in is the caller's interleaved array: %d rows of N / %d elements, in the \
            order of the first radix (its legs S bytes apart) and the later ones (step \
-           bytes apart). A block is 4 neighbouring columns, one cache line of every row: \
-           they go through the %d stages in the buffer B, %d bytes, and the last stage \
-           writes each column to its place in the work plane W."
+           bytes apart). A block is %d neighbouring columns, one cache line of every \
+           row: they go through the %d stages in the buffer B, %d bytes, and the last \
+           stage writes each column to its place in the work plane W."
           line
           line
+          columns
           (List.length chain)
           (64 * line)
       ; Printf.sprintf
@@ -1354,13 +1490,16 @@ let block_kernel (chain : int list) (direction : direction) : Zcp_file.t =
            kinds of columns; na of them have positive numbers (one less for a turned \
            block)."
           rows
-      ; plane_lines
-      ; "tw holds the records of the stages after the first one, for every 4 columns one."
+      ; plane_lines ()
+      ; Printf.sprintf
+          "tw holds the records of the stages after the first one, for every %d columns \
+           one."
+          columns
       ; "Every line of the plane is asked for one line ahead while it is written."
       ]
       @ backward_text direction
   ; loop = None
-  ; code = preamble turns functions ^ Zcp_file.block_type ^ "\n" ^ code
+  ; code = preamble turns functions ^ Zcp_file.block_type () ^ "\n" ^ code
   }
 ;;
 
@@ -1386,7 +1525,7 @@ let whole_kernel
       ~radix:first
       ~direction
       ~columns
-      ~order:(Printf.sprintf "first%d_%d" first (last.radix / 4))
+      ~order:(first_order first (last.radix / 4))
       ~whole:true
       ()
   in
@@ -1403,6 +1542,7 @@ let whole_kernel
              () ))
       radices
   in
+  let point = point () in
   let output = Interleaved direction in
   let order = Printf.sprintf "last%d" last.radix in
   let last_here = in_place_stage ~radix:last.radix ~output ~order () in
@@ -1417,7 +1557,7 @@ let whole_kernel
     ^ inline_function "last" last_here
     ^ if elsewhere then inline_function "last_out" last_there else ""
   in
-  let symbol = Printf.sprintf "zcp_whole_%d_%s%s" n (word direction) isa_suffix in
+  let symbol = Printf.sprintf "zcp_whole_%d_%s%s" n (word direction) (isa_suffix ()) in
   let args =
     "const char *in, char *W, char *out, const size_t *tab, int na, int nb, const char \
      *tw"
@@ -1429,21 +1569,24 @@ let whole_kernel
       s.radix
       plane
       (at s.records)
-      (16 * s.points)
+      (point * s.points)
       (size / (s.points * s.radix))
   in
   let middle_calls =
     if tile = 0
     then String.concat "" (List.map (fun s -> "    " ^ call "W" s n ^ "\n") middle)
     else
-      Printf.sprintf "    for (char *P = W; P < W + %d; P += %d) {\n" (16 * n) (16 * tile)
+      Printf.sprintf
+        "    for (char *P = W; P < W + %d; P += %d) {\n"
+        (point * n)
+        (point * tile)
       ^ String.concat "" (List.map (fun s -> "        " ^ call "P" s tile ^ "\n") middle)
       ^ "    }\n"
   in
-  let span = 16 * last.points in
+  let span = point * last.points in
   let last_call =
     let here =
-      Printf.sprintf "last(W, %s, %d, %d);" (at last.records) span (last.points / 4)
+      Printf.sprintf "last(W, %s, %d, %d);" (at last.records) span (last.points / lanes ())
     in
     if elsewhere
     then
@@ -1459,9 +1602,9 @@ let whole_kernel
     ^ Printf.sprintf "\nvoid %s(%s)\n{\n" symbol args
     ^ Printf.sprintf
         "    first(in, W, tab, %d, %d, %d, na, nb);\n"
-        (16 * n / first)
+        (point * n / first)
         span
-        (16 * last.radix)
+        (point * last.radix)
     ^ middle_calls
     ^ last_call
     ^ "}\n"
@@ -1492,7 +1635,7 @@ let whole_kernel
       ; "tab holds the places of the runs of the first stage in the plane: one for the \
          columns around number 0, na for positive numbers and nb for negative ones. tw \
          holds the records of the later stages."
-      ; plane_lines
+      ; plane_lines ()
       ]
   ; loop = None
   ; code = preamble turns functions ^ code
@@ -1500,12 +1643,20 @@ let whole_kernel
 ;;
 
 let fixed_kernels () : Zcp_file.t list =
-  List.concat_map
-    (fun chain -> both_ways (block_kernel chain))
-    [ [ 4; 8 ]; [ 8; 8 ]; [ 4; 4; 8 ]; [ 4; 8; 8 ]; [ 8; 8; 4 ]; [ 8; 8; 8 ] ]
-  @ both_ways (whole_kernel [ 4; 8; 8 ] ~tile:0 ~elsewhere:true)
-  @ both_ways (whole_kernel [ 4; 8; 8; 4 ] ~tile:0 ~elsewhere:true)
-  @ both_ways (whole_kernel [ 8; 8; 8; 4 ] ~tile:512 ~elsewhere:false)
+  let blocks chains =
+    List.concat_map (fun chain -> both_ways (block_kernel chain)) chains
+  in
+  if single ()
+  then
+    blocks [ [ 8; 4 ]; [ 8; 8 ]; [ 8; 4; 4 ]; [ 8; 4; 8 ]; [ 8; 8; 4 ]; [ 8; 8; 8 ] ]
+    @ both_ways (whole_kernel [ 8; 8; 8 ] ~tile:0 ~elsewhere:true)
+    @ both_ways (whole_kernel [ 8; 8; 4; 4 ] ~tile:0 ~elsewhere:true)
+    @ both_ways (whole_kernel [ 8; 8; 8; 4 ] ~tile:0 ~elsewhere:true)
+  else
+    blocks [ [ 4; 8 ]; [ 8; 8 ]; [ 4; 4; 8 ]; [ 4; 8; 8 ]; [ 8; 8; 4 ]; [ 8; 8; 8 ] ]
+    @ both_ways (whole_kernel [ 4; 8; 8 ] ~tile:0 ~elsewhere:true)
+    @ both_ways (whole_kernel [ 4; 8; 8; 4 ] ~tile:0 ~elsewhere:true)
+    @ both_ways (whole_kernel [ 8; 8; 8; 4 ] ~tile:512 ~elsewhere:false)
 ;;
 
 let kernels () : Zcp_file.t list = stage_kernels () @ side_kernels () @ fixed_kernels ()

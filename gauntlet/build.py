@@ -105,6 +105,8 @@ def dag_codelet_srcs() -> list[str]:
         dirs += [DAG / 'codelets' / 'zil' / DAG_ISA_F32 / f for f in
                  ('shared', 'shared/col', 'shared/col/blocked', 'pair2p', 'pair2p/blocked', 'chain3', 'ztt',
                   'flat', 'mono')]   # flat: t2cp (the lane-major natural column pass's forward stage); mono: the FP32 fused K=1 kernels (radixN_z_mono<A>x<M>)
+        if DAG_ISA == 'avx2':
+            dirs.append(DAG / 'codelets' / 'zil' / DAG_ISA_F32 / 'zcp')   # ZCP (il/rank1/zcp.h): written for AVX2
         dirs.append(DAG / 'generator' / 'generated' / 'fused_codelets' / DAG_ISA_F32)
     srcs: list[str] = []
     for d in dirs:

@@ -1079,7 +1079,7 @@ let kernel_file
   : Zcp_file.t
   =
   let symbol =
-    Printf.sprintf "%s_%s%s" name (Zcp_stage.word direction) Zcp_stage.isa_suffix
+    Printf.sprintf "%s_%s%s" name (Zcp_stage.word direction) (Zcp_stage.isa_suffix ())
   in
   let code =
     Printf.sprintf "%s %s(%s)\n{\n%s}\n" (Zcp_file.result f.args) symbol f.args f.body
