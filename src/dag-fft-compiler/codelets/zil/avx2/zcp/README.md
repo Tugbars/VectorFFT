@@ -1,7 +1,9 @@
 # zcp/: the kernels of ZCP
 
-174 files: every kernel of ZCP, the engine of 1D complex transforms of a power of two, 8 to
-16,777,216 points, in natural order, and of their batches. It exists for AVX2 in double precision.
+174 files: every kernel of ZCP for AVX2 in double precision. ZCP is the engine of 1D complex
+transforms of a power of two, 8 to 16,777,216 points, in natural order, and of their batches. Its
+kernels for floats are in `zil/avx2_f32/zcp/`, and those for AVX-512 in `zil/avx512/zcp/`: the last
+section says how they differ.
 A wisdom row names it: `il_route=zcp` for one transform and for a contiguous batch of it, `zcp=`
 for a lane-major batch. The engine is in `src/core/il/rank1/`, and `zcp.h` there says how it works.
 
@@ -61,3 +63,19 @@ its operations, until there is a new search.
 `emit_zcp.exe --isa avx2 --dir <folder>` writes all files into a folder that exists, `--kernel
 <symbol>` one kernel, and `--header` the declarations. Write to a temporary folder and compare;
 `generator/gates/full_corpus_gate.sh` does that for the whole corpus.
+
+## The kernels for AVX-512
+
+`zil/avx512/zcp/`, 71 files in double precision: the stages, the line blocks, the whole transforms of
+256, 512, 1,024 and 2,048 points, and the stages for transforms side by side. There are no functions
+for whole transforms of 8 to 128 points and no two passes. An AVX-512 build runs those lengths, and
+the ones above 524,288 points, on its other engines.
+
+| | AVX2 | AVX-512 |
+| --- | --- | --- |
+| a line of the work plane | 64 bytes: 4 real parts, then 4 imaginary parts | 128 bytes: 8 and 8 |
+| the sequence of its values | 0, 2, 1, 3 | 0, 4, 1, 5, 2, 6, 3, 7 |
+| the radix of the first stage | 4 or 8 | 8, whose run fills a line |
+| V, the transforms side by side | 4 or 8 | 8 or 16 |
+| a strip of 128 bytes | two lines | one line |
+| the sequence of the instructions | found by a search | the one in which the generator built them |

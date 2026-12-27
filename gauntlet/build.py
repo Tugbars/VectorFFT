@@ -91,7 +91,7 @@ def dag_codelet_srcs() -> list[str]:
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'flat',
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'flat' / 'odd_mid',
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'ztt',
-        *([DAG / 'codelets' / 'zil' / DAG_ISA / 'zcp'] if DAG_ISA == 'avx2' else []),   # ZCP (il/rank1/zcp.h): written for AVX2
+        DAG / 'codelets' / 'zil'  / DAG_ISA / 'zcp',   # ZCP (il/rank1/zcp.h)
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'real' / 'pair',   # the real pair (il/real/zrp.h): r2z, t2h, t2m
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'real' / 'mono',   # the real mono (il/real/zrm.h): rn1, the whole small real transform
         DAG / 'codelets' / 'zil'  / DAG_ISA / 'real' / 'flat',   # the real flat DIT (il/real/zrf.h): r1c, the real leaf
@@ -106,7 +106,7 @@ def dag_codelet_srcs() -> list[str]:
                  ('shared', 'shared/col', 'shared/col/blocked', 'pair2p', 'pair2p/blocked', 'chain3', 'ztt',
                   'flat', 'mono')]   # flat: t2cp (the lane-major natural column pass's forward stage); mono: the FP32 fused K=1 kernels (radixN_z_mono<A>x<M>)
         if DAG_ISA == 'avx2':
-            dirs.append(DAG / 'codelets' / 'zil' / DAG_ISA_F32 / 'zcp')   # ZCP (il/rank1/zcp.h): written for AVX2
+            dirs.append(DAG / 'codelets' / 'zil' / DAG_ISA_F32 / 'zcp')   # ZCP (il/rank1/zcp.h): in float for AVX2 alone
         dirs.append(DAG / 'generator' / 'generated' / 'fused_codelets' / DAG_ISA_F32)
     srcs: list[str] = []
     for d in dirs:

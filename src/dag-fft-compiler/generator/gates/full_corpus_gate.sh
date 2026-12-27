@@ -158,8 +158,8 @@ EXE="$GEN/_build/default/bin/gen_radix.exe"
 # the FP32 quadrants (zil-f32-avx2 / zil-f32-avx512, 2026-11-10) are not in `all`: the same tree
 "$GEN/_build/default/bin/gen_set.exe" --root "$WORK/tree" f32 >> "$WORK/genset.log" 2>&1 \
   || { echo "FATAL: gen_set f32 failed"; sed -n '1,20p' "$WORK/genset.log"; exit 2; }
-# the kernels of ZCP (zil/avx2/zcp, zil/avx2_f32/zcp) have an emitter of their own: the same tree
-for isa in avx2 avx2_f32; do
+# the kernels of ZCP (zil/avx2/zcp, zil/avx2_f32/zcp, zil/avx512/zcp) have an emitter of their own: the same tree
+for isa in avx2 avx2_f32 avx512; do
   mkdir -p "$WORK/tree/zil/$isa/zcp"
   "$GEN/_build/default/bin/emit_zcp.exe" --isa $isa --dir "$WORK/tree/zil/$isa/zcp" >> "$WORK/genset.log" 2>&1 \
     || { echo "FATAL: emit_zcp --isa $isa failed"; sed -n '1,20p' "$WORK/genset.log"; exit 2; }
