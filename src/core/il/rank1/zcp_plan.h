@@ -361,15 +361,17 @@ static inline int vfft_zcp_plan_batch(vfft_zcp_plan_t *p, int inplace, int reach
     const long l1d = vfft_cpu_l1d_bytes();
     vfft_zcp_shape_t shape;
     vfft_zcp_t *stages;
-    if (p->T > 1 && reach >= 2 && p->N >= (inplace ? 1 << 17 : 1 << 16) && p->N <= VFFT_ZCP_STAGES_MAX)
+    //! Shorter transforms take two passes too when all threads work on each of them.
+    const int shorter = p->T > 1 && p->N >= (inplace ? 1 << 17 : 1 << 16) && p->N <= VFFT_ZCP_STAGES_MAX;
+    if (reach >= 2 && (p->two || shorter))
     {
-        /* All threads on each transform, from the memory to the memory. Two passes keep their
-         * middle values in a plane that stays in the caches from one transform to the next, and
-         * write the output once, past the caches. */
+        /* From the memory to the memory. Two passes keep their middle values in a plane that stays
+         * in the caches from one transform to the next, and write the output once, past the caches. */
+        const int n1 = p->two ? p->two->shape.n1 : vfft_zcp_long_n1(p->N, 1, p->T);
         vfft_zcp_long_shape_t s;
         vfft_zcp_long_t *two;
-        vfft_zcp_long_shape(p->N, 1, p->T, vfft_zcp_long_n1(p->N, 1, p->T), 1, vfft_cpu_l2_bytes(),
-                            vfft_cpu_l3_bytes(), &s);
+        if (p->two && p->two->shape.own_plane && p->two->shape.stream_out) return 1;
+        vfft_zcp_long_shape(p->N, 1, p->T, n1, 1, vfft_cpu_l2_bytes(), vfft_cpu_l3_bytes(), &s);
         s.stream_out = 1;
         two = vfft_zcp_long_create(p->N, 1, p->T, &s);
         if (!two) return 0;
