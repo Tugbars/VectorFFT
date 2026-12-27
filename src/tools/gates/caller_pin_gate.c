@@ -4,7 +4,7 @@
  *
  * The pool pins its workers, one per P-core, and leaves one P-core to its caller; the calling thread
  * runs a 1/T share of every phase, so a threaded execute ends at the caller's pace: on an E-core 2.2x
- * the pinned time before the door pinned the caller (caller_probe, 2026-10-19). Cells: 1D C2C 65536 at
+ * the pinned time before the door pinned the caller (caller_probe, 2026-10-19). Cells: 1D C2C 262144 at
  * T=8 and at T=1, through the public API on a cold store (the gate's thread is unpinned at the creates,
  * so the pool's reserved core is the P-core no worker holds), and a second T=8 plan of the same cell
  * (served from the first's banked wisdom) for the two-thread check.
@@ -48,7 +48,7 @@ int main(int argc, char **argv)
 #include <windows.h>
 #include <tlhelp32.h>
 
-#define CELL_N 65536
+#define CELL_N 262144 /* long beside the move of the thread to the reserved core, about 7 us: E2 allows it 0.3 of the transform */
 #define CELL_T 8
 #define NWARM 20
 #define NTIME 60
