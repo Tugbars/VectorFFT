@@ -319,19 +319,12 @@ static int _ref_pool(int N, int ord, vfft_fam_t *out, int max)
     }
     return n;
 }
-/* The same list by what the transform is for (cell.use). It matters in natural order at a length of ZCP
- * only: the rows of a plane have the pair beside ZCP, and the child of R2C and C2R has every other engine. */
-static int _ref_pool_use(int N, int ord, int use, vfft_fam_t *out, int max)
+/* The same list for the complex child of R2C and C2R (cell.for_real). It differs in natural order at a
+ * length of ZCP only: the child has every other engine. */
+static int _ref_pool_real(int N, int ord, int for_real, vfft_fam_t *out, int max)
 {
-    int n = 0;
-    if (ord == VW2_ORD_NAT && vfft_zcp_band(N) && use == VFFT_FOR_REAL)
+    if (ord == VW2_ORD_NAT && vfft_zcp_band(N) && for_real)
         return _ref_pool_natural(N, 1, _ref_ztt_odd_band_nat(N), 0, out, max);
-    if (ord == VW2_ORD_NAT && vfft_zcp_band(N) && use == VFFT_FOR_ROWS)
-    {
-        REF_PUSH(VFFT_FAM_ZCP);
-        REF_PUSH(VFFT_FAM_PAIR);
-        return n;
-    }
     return _ref_pool(N, ord, out, max);
 }
 #undef REF_PUSH
@@ -697,12 +690,12 @@ int main(void)
                bad_oop ? "DIFFERS" : "equal", bad_rankn ? "DIFFERS" : "equal");
         nchk += (NMAX - 1) * 4;
     }
-    {   /* the list by what the transform is for: every power of two of the 1D path, and the lengths above */
-        static const int US[3] = { VFFT_FOR_ITSELF, VFFT_FOR_REAL, VFFT_FOR_ROWS };
-        int q, iu, bad_use = 0;
+    {   /* the list for a transform of its own and for the child of R2C and C2R: every power of two of the
+         * 1D path, and the lengths above */
+        int q, real, bad_real = 0;
         for (q = 0; q < 24 + nn; q++)
             for (o = 0; o < 2; o++)
-                for (iu = 0; iu < 3; iu++)
+                for (real = 0; real < 2; real++)
                 {
                     const int Nx = q < 24 ? 2 << q : NS[q - 24];
                     vfft_fam_t pm[VFFT_FAM_NFAM], pr[VFFT_FAM_NFAM];
@@ -710,18 +703,18 @@ int main(void)
                     int nm, nr;
                     memset(&c, 0, sizeof c);
                     c.N = Nx; c.K = 1; c.rank = 1; c.T = 1;
-                    c.layout = VW2_LAY_IL; c.ord = o ? VW2_ORD_SCR : VW2_ORD_NAT; c.use = US[iu];
+                    c.layout = VW2_LAY_IL; c.ord = o ? VW2_ORD_SCR : VW2_ORD_NAT; c.for_real = real;
                     nm = vfft_policy_pool(&c, pm, VFFT_FAM_NFAM);
-                    nr = _ref_pool_use(Nx, c.ord, US[iu], pr, VFFT_FAM_NFAM);
+                    nr = _ref_pool_real(Nx, c.ord, real, pr, VFFT_FAM_NFAM);
                     if (nm != nr || _fam_mask(pm, nm) != _fam_mask(pr, nr))
                     {
-                        if (!bad_use) printf("  *** FAIL: first list by use that differs: N=%d ord=%s use=%d\n", Nx, o ? "scr" : "nat", US[iu]);
-                        bad_use++;
+                        if (!bad_real) printf("  *** FAIL: first list that differs: N=%d ord=%s for_real=%d\n", Nx, o ? "scr" : "nat", real);
+                        bad_real++;
                     }
                     nchk++;
                 }
-        if (bad_use) g_fail++;
-        printf("the list of engines by use, %d lengths x 2 orders x 3 uses: %s\n", 24 + nn, bad_use ? "DIFFERS" : "equal");
+        if (bad_real) g_fail++;
+        printf("the list of engines, %d lengths x 2 orders, of its own and for R2C: %s\n", 24 + nn, bad_real ? "DIFFERS" : "equal");
     }
     {   /* the batch laws over the request table: transform x layout x dims (1 to 3) x K x geometry x extents x
          * placement x order -- the lane-major admission and the three contiguous queue admissions */

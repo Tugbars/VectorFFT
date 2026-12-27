@@ -444,8 +444,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     int il2d_tpcw_n = 0;
     void *il2d_rd0 = NULL;                 //! the engine of a Rader stage (rd0 of the descriptor)
     int il2d_axis_raced = 0;               //! 1: the race of the whole execute ran in this create
-    /* The candidate of the shortlist that a child plan was created from. Above 0 the child is new
-     * to this plan, and its final runs (_il2d_child_final). */
+    //! 1: the child plan is new to this plan, and the final of the child runs (_il2d_child_final).
     int il2d_row_due = 0, il2d_turn_due = 0, il2d_csk_due = 0;
     vfft_real *il2d_tpcscr = NULL;
     //! The column pass of a real plan: held here (il2d_rcol_own) until the plan takes it.
@@ -529,7 +528,6 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             rc.wisdom = (vfft_wisdom *)il2d_rowS;
             rc.wisdom_write = 0;
             rc.recalibrate = cfg->recalibrate;
-            rc.use = VFFT_FOR_ROWS; //! it may run as the two passes of a pair (ro=3, below)
             il2d_row = il2d_rowS ? _il2d_child_create(W, cfg, &rc, &il2d_rowS, &il2d_row_due) : NULL;
             if (il2d_row && !il2d_blu && !il2d_tbl_done &&
                 _il2d_build_tables(N1, il2d_nst, il2d_R,
@@ -574,7 +572,9 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
              * forms of its four stage kernels that loop over rows: for each chunk of rows, one
              * call for each stage, through a contiguous scratch for each worker. They are set
              * when the row plan is a pair whose kernels all have such forms; the race of the
-             * whole execute, the row (ro=3), or VFFT_IL2D_ROWOOP=3 decides. */
+             * whole execute, the row (ro=3), or VFFT_IL2D_ROWOOP=3 decides. Where the row plan
+             * is ZCP, the race builds the pairs that it times (_il2d_pairs_build), and the one
+             * that wins becomes the row plan. */
             if (il2d_row && il2d_row->k1il2p)
             {
                 const vfft_il2p_plan_t *pp = il2d_row->k1il2p;
@@ -1193,6 +1193,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     h->il2d_rowt_f = il2d_rowt_f;
     h->il2d_rowt_b = il2d_rowt_b;
     h->il2d_rowb2 = il2d_rowb2;
+    h->il2d_rowb2_p = il2d_rowb2_leaf_f ? il2d_row->k1il2p : NULL;
     h->il2d_rowb2_leaf_f = il2d_rowb2_leaf_f;
     h->il2d_rowb2_mid_f = il2d_rowb2_mid_f;
     h->il2d_rowb2_t2t_b = il2d_rowb2_t2t_b;
@@ -1262,6 +1263,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         !vfft_dev_switch("VFFT_IL2D_ROWOOP") && !vfft_dev_switch("VFFT_IL2D_TFUSE") &&
         (il2d_bwl < 0 || il2d_bro < 0))
     {
+        _il2d_pairs_build(h, cfg); //! the pairs whose two passes race against a row plan of ZCP
         /* On several threads: the clones of every form first, so that every candidate can run
          * threaded; the sets that are not needed are freed afterwards. */
         if (h->nthreads > 1)
@@ -1281,6 +1283,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
              * forms on the whole transform, against this choice. A new chain is put on the
              * plan and recorded, with its forms in il2d_fm. */
             _il2d_chain_race_t(h, W, cfg, N1, N2, &axw, axns, il2d_fm, sizeof il2d_fm);
+        _il2d_pairs_settle(h);
         if (h->nthreads > 1)
         {
             _il2d_c2c_drop_unneeded_clones(h);

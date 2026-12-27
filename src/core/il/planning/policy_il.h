@@ -676,10 +676,9 @@ static inline const char *vfft_policy_fam_name(vfft_fam_t f)
  * engines of another range.
  * @verbatim
  *   Natural order
- *     a power of two that ZCP has    ZCP alone, with every chain and block that it lists; for
- *                                    the rows of a plane (VFFT_FOR_ROWS) the pair too. The
- *                                    child of R2C and C2R (VFFT_FOR_REAL) has the two lines
- *                                    below instead
+ *     a power of two that ZCP has    ZCP alone, with every chain and block that it lists. The
+ *                                    child of R2C and C2R (for_real) has the two lines below
+ *                                    instead
  *     another power of two from      ZTURN-T up to its limit, 262144; the four-step from its
  *     2048                           lowest length
  *     not a power of two, and the    the four-step and the flat chain; the prime engine too
@@ -708,16 +707,13 @@ static inline const char *vfft_policy_fam_name(vfft_fam_t f)
  * has, it takes less time than every other engine, on one thread and on several, so nothing is
  * measured against it. It has natural order only, and only some builds have it
  * (vfft_zcp_band). The other engines serve the rest: ZTURN-T, to its limit, and the four-step,
- * from there on, exist in every build and in both orders. Two kinds of a larger plan run a
- * power of two in a way that ZCP does not have. The child of R2C and C2R runs in executors
- * that are written for the plans of the other engines (il/real/zr2c.h). The rows of a plane may
- * run as the two passes of a pair, over chunks of rows (il/rank2/il2d_tier.h), so there the
- * pair stays on the list. At the other powers of two from 2048 the pairs lose everywhere, and
- * are left out. The prime engine serves the lengths that no chain can hold: those with a prime
- * factor above the chain radices. Where such a length is composite and the four-step can split
- * it, with the prime on one side, the four-step and the flat chain are measured first, and the
- * prime engine on the whole length only when neither builds (_k1_il_plan_race_ex,
- * il/rank1/k1_commit.h).
+ * from there on, exist in every build and in both orders. The child of R2C and C2R has them
+ * too: its executors are written for their plans (il/real/zr2c.h). At the other powers of two
+ * from 2048 the pairs lose everywhere, and are left out. The prime engine serves the lengths
+ * that no chain can hold: those with a prime factor above the chain radices. Where such a
+ * length is composite and the four-step can split it, with the prime on one side, the four-step
+ * and the flat chain are measured first, and the prime engine on the whole length only when
+ * neither builds (_k1_il_plan_race_ex, il/rank1/k1_commit.h).
  *
  * @param c    the cell
  * @param out  receives the engines, in the sequence in which they are to be listed
@@ -782,12 +778,10 @@ static inline int vfft_policy_pool(const vfft_cell_t *c, vfft_fam_t *out, int ma
         }
         return n;                                //! an empty list: the cell is refused
     }
-    //! A power of two that ZCP has: ZCP alone; beside it the pair, for the rows of a plane.
-    if (vfft_zcp_band(N) && c->use != VFFT_FOR_REAL)
+    //! A power of two that ZCP has: ZCP alone.
+    if (vfft_zcp_band(N) && !c->for_real)
     {
         VFFT__POOL_PUSH(VFFT_FAM_ZCP);
-        if (c->use == VFFT_FOR_ROWS)
-            VFFT__POOL_PUSH(VFFT_FAM_PAIR);
         return n;
     }
     //! Another power of two from 2048: ZTURN-T to its limit, the four-step above, both at the limit.
@@ -1010,8 +1004,10 @@ static inline int vfft_policy_il2d_band_ok(int N, int nst, const int *L, int w)
  * of up to VFFT_POLICY_IL2D_ROW_WHOLE_MAX points, which is half the register file (16 points
  * with 16 registers of 2, 64 with 32 registers of 4), or a split form (vfft_il_row_split).
  * The 1D plan for each row and the two-pass rows are then not measured against it: where
- * the row stays in the registers they do not win. The same rule serves both vector widths,
- * each by its own register file. The 2D estimate asks the same test.
+ * the row stays in the registers they do not win. A split form at a length that ZCP has
+ * (vfft_zcp_band) is measured: ZCP needs fewer operations for a row, and the row kernel fewer
+ * calls, so which one is faster depends on the plane and on the machine. The same rule serves
+ * both vector widths, each by its own register file. The 2D estimate asks the same test.
  *
  * @param N2          the row length
  * @param has_kernel  1 when a one-pass row kernel exists for N2
@@ -1020,7 +1016,7 @@ static inline int vfft_policy_il2d_band_ok(int N, int nst, const int *L, int w)
  */
 static inline int vfft_policy_il2d_row_fixed(int N2, int has_kernel, int split)
 {
-    return has_kernel && (N2 <= VFFT_POLICY_IL2D_ROW_WHOLE_MAX || split);
+    return has_kernel && (N2 <= VFFT_POLICY_IL2D_ROW_WHOLE_MAX || (split && !vfft_zcp_band(N2)));
 }
 
 /*!

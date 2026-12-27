@@ -1005,6 +1005,21 @@ static int _k1_il_dp_hold(vfft_il_dp_planes_t *h, int N)
                N, (double)vfft_il_dp_planes_bytes(pn) / 1048576.0);
     return -1;
 }
+/*! Gives held planes (_k1_il_dp_hold) to the planner's work area. A work area that covers N already
+ *  keeps its own, and the held ones are freed. */
+static void _k1_il_dp_take(vfft_il_dp_planes_t *h, int N)
+{
+    if (_k1_il_dp_ctx_ready && N <= _k1_il_dp_ctx.max_N)
+    {
+        vfft_il_dp_planes_free(h);
+        return;
+    }
+    //! A new work area on the held planes; its lists of candidates start empty.
+    if (_k1_il_dp_ctx_ready)
+        vfft_il_dp_destroy(&_k1_il_dp_ctx);
+    vfft_il_dp_init_held(&_k1_il_dp_ctx, h);
+    _k1_il_dp_ctx_ready = 1;
+}
 /*!
  * @brief Measures the engines of one length and records the winner.
  *
@@ -1167,16 +1182,7 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
         _k1pr_release();
         return -1;
     }
-    if (_k1_il_dp_ctx_ready && N <= _k1_il_dp_ctx.max_N)
-        vfft_il_dp_planes_free(&planes); //! the work area covers N
-    else
-    {
-        //! A new work area on the held planes; its lists of candidates start empty.
-        if (_k1_il_dp_ctx_ready)
-            vfft_il_dp_destroy(&_k1_il_dp_ctx);
-        vfft_il_dp_init_held(&_k1_il_dp_ctx, &planes);
-        _k1_il_dp_ctx_ready = 1;
-    }
+    _k1_il_dp_take(&planes, N);
     _k1fs_ctx.W = fsS;
     _k1fs_ctx.cfg = &fscfg;
     /* The work area is shared, so its settings are set again at every create: those of the
@@ -1185,7 +1191,6 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
         vfft_il_dp_set_patient(&_k1_il_dp_ctx);
     else
         vfft_il_dp_set_measure(&_k1_il_dp_ctx);
-    vfft_il_dp_set_use(&_k1_il_dp_ctx, cfg->use);
     if (getenv("VFFT_NAT_LOG"))
     {
         vfft_fam_t fam[VFFT_FAM_NFAM];
@@ -1280,12 +1285,11 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
  *
  * @param N        the length
  * @param inplace  the placement that the race ran in
- * @param use      what the race was for: the use of the request that ran it
  * @param out      receives the stores, in the order of the race; the caller owns them
  * @param max      the room in out
  * @return how many stores were written; 0 when this process holds no such race
  */
-static int _k1_il_shortlist_stores(int N, int inplace, int use, struct vfft_wisdom_s **out, int max)
+static int _k1_il_shortlist_stores(int N, int inplace, struct vfft_wisdom_s **out, int max)
 {
     vfft_il_dp_context_t *ctx = &_k1_il_dp_ctx;
     const vfft_il_dp_entry_t *e;
@@ -1293,9 +1297,7 @@ static int _k1_il_shortlist_stores(int N, int inplace, int use, struct vfft_wisd
     int ntop, k, n = 0;
     if (!_k1_il_dp_ctx_ready || _k1_il_dp_busy || N > ctx->max_N || max < 1)
         return 0;
-    //! The planner keys its results by placement and by use: both are set as the race set them.
-    ctx->inplace = inplace ? 1 : 0;
-    vfft_il_dp_set_use(ctx, use);
+    ctx->inplace = inplace ? 1 : 0; //! the planner keys its results by placement
     e = _il_dp_lookup(ctx, N, VFFT_IL_ORD_NATURAL);
     if (!e || e->n_top < 2)
         return 0;
@@ -1325,6 +1327,58 @@ static int _k1_il_shortlist_stores(int N, int inplace, int use, struct vfft_wisd
     }
     _k1_il_dp_busy = 0;
     return n;
+}
+
+/*!
+ * @brief Gives one pair of a power of two as a private store that a create can replay.
+ *
+ * The rows of a 2D plan can run as the two passes of a pair, also where the 1D race lists ZCP
+ * alone (il2d_pairs, il/rank2/il2d_tier.h). The race of the 2D plan ranks those pairs, so nothing is
+ * ranked here. The pair is checked against the reference spectrum, as every candidate of the
+ * planner is, and its backward kernel forms are measured. Its forward forms are the ones that the
+ * planner lists at a power of two (_il_dp_enumerate_pairs): the tangent kernel at radix 8 and
+ * 16, and the one form of radix 4.
+ *
+ * @param N   the length, for a transform in place
+ * @param R1  the radix of the second pass: 4, 8 or 16
+ * @param R2  the radix of the first pass, the same; N = R1 x R2
+ * @return the store, which the caller owns; NULL when the pair does not build or fails the check,
+ *         while another race runs, and when memory runs out
+ */
+static struct vfft_wisdom_s *_k1_il_pair_store(int N, int R1, int R2)
+{
+    vfft_il_dp_context_t *ctx = &_k1_il_dp_ctx;
+    vfft_il_dp_planes_t planes;
+    struct vfft_wisdom_s *S = NULL;
+    vfft_il_cand_t c;
+    if (_k1_il_dp_busy)
+        return NULL;
+    memset(&planes, 0, sizeof planes);
+    if (_k1_il_dp_hold(&planes, N) != 0)
+        return NULL;
+    _k1_il_dp_take(&planes, N);
+    memset(&c, 0, sizeof c);
+    c.route = VFFT_K1_IL_2P_PURE;
+    c.R1 = R1;
+    c.R2 = R2;
+    c.il_kv = VFFT_IL_KV_PACK(R1 >= 8 ? 3 : 0, R2 >= 8 ? 3 : 0);
+    ctx->inplace = 1;
+    _k1_il_dp_busy = 1;
+    if (_il_dp_ref_build(ctx, N) == 0 && _il_dp_run_once(ctx, N, &c) == 0)
+    {
+        const double err = _il_dp_gate_err(ctx, N, &c);
+        if (err >= 0.0 && err <= VFFT_IL_DP_GATE_TOL && _il_dp_race_bwd(ctx, N, &c, 0) < 1e17)
+            S = vfft_child_store_new();
+    }
+    _k1_il_dp_busy = 0;
+    if (S && vfft_il_dp_emit_wisdom(&S->vw2, N, 1, &c, NULL) < 1)
+    {
+        vfft_child_store_free(S);
+        S = NULL;
+    }
+    if (S)
+        vw2_disown(&S->vw2); //! rows to replay: the store does not count them as measured
+    return S;
 }
 
 static vfft_k1fs_plan_t *_k1fs_replay(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int scr, int ip,

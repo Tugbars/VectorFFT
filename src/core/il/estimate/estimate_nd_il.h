@@ -168,12 +168,12 @@ typedef struct est_plan3d_s
  *   the row kernel    wherever the planner itself takes the one-pass row kernel as the row
  *                     engine without a race (vfft_policy_il2d_row_fixed: every N2 with a
  *                     kernel up to half the count of the vector registers, 16 with AVX2
- *                     and 64 with AVX-512, except 25 and 27; and every split form)
- *   the two passes    elsewhere, up to N2 = EST_ND_ROWB2_MAX, in chunks of EST_ND_RBK KB. They
- *                     are those of a pair; a power of two takes its pair for them
- *                     (est__rows_2d)
- *   the row plan      every other N2: the plan of N2 as a transform of its own, on each
- *                     row
+ *                     and 64 with AVX-512, except 25 and 27; and the split forms of the
+ *                     lengths that ZCP does not have)
+ *   the row plan      at a longer power of two that ZCP has: one call for each row. The races
+ *                     of the planner time it against the ways that take many rows in a call
+ *   the two passes    elsewhere, up to N2 = EST_ND_ROWB2_MAX, in chunks of EST_ND_RBK KB
+ *   the row plan      every other N2
  */
 #define EST_ND_CSK_MAX 16     //!< the skewed pass: the largest N1
 #define EST_ND_CSK_ODD_MAX 31 //!< the skewed pass: the largest odd N1, on long rows
@@ -1816,6 +1816,9 @@ static inline int est__ro_2d_r(const est_plan2d_t *p, unsigned rules)
     //! As in the planner (il/planning/policy_il.h): the row kernel is the row engine, with no race.
     if (vfft_policy_il2d_row_fixed(N2, rowk, vfft_il_row_split(N2)))
         return 2;
+    //! A longer power of two that ZCP has: one call for each row.
+    if (vfft_zcp_band(N2))
+        return 0;
     /* A row of 25 or 27, or a row above 32 (up to 64) that is not a power of two: the row plan
      * for each row. The row kernel runs each row as one kernel of N2, and those kernels spill
      * (est__spills_single). The races of the planner choose the row plan at such rows, and
@@ -1826,35 +1829,17 @@ static inline int est__ro_2d_r(const est_plan2d_t *p, unsigned rules)
         return est__rowb2_form(&p->rp) ? 3 : rowk ? 2 : 0;
     return 0;
 }
-/*! Sets how the rows of the plan p run (ro), with the row plan that this needs (rp); all other
- *  fields that est__ro_2d_r reads are set, and rp is the plan of N2 as a transform of its own.
- *
- *  The two passes are those of a pair, and a power of two is a pair only in this role: as a
- *  transform of its own it is ZCP. So where the two passes are chosen, the row plan becomes the
- *  pair of N2.
+/*! Sets how the rows of the plan p run (ro); the fields that est__ro_2d_r reads are set.
  *
  *  The rule ROWS. Above the L1 cache, the row plan for each row writes its first pass into cold
- *  lines; the two passes write it into a chunk that stays in the L1 cache, two independent rows in
- *  a call. */
+ *  lines; the two passes, where the row plan is a pair, write it into a chunk that stays in the L1
+ *  cache, two independent rows in a call. */
 static inline void est__rows_2d(const est_machine_t *m, est_plan2d_t *p, unsigned rules)
 {
-    const int N2 = p->N2;
-    est_recipe_t pair;
-    int other = 0; //!< 1: the pair is another plan than rp
-    if (p->rp.k1_il_route == VFFT_K1_IL_ZCP && N2 >= 16 && N2 <= 512 && est__pair_pow2(N2, &pair, NULL, 0) == 0)
-        other = est__rowb2_form(&pair);
-    if (other)
-    {
-        const est_recipe_t alone = p->rp;
-        p->rp = pair;
-        pair = alone;
-    }
     p->ro = p->turn ? 0 : est__ro_2d_r(p, rules);
-    if ((rules & EST_ND_2D_R_ROWS) && p->csk && N2 > EST_ND_ROWB2_MAX && est__rowb2_form(&p->rp) &&
-        16LL * p->N1 * (3LL * N2 + 8) > (long long)m->l1d)
+    if ((rules & EST_ND_2D_R_ROWS) && p->csk && p->N2 > EST_ND_ROWB2_MAX && est__rowb2_form(&p->rp) &&
+        16LL * p->N1 * (3LL * p->N2 + 8) > (long long)m->l1d)
         p->ro = 3;
-    if (other && p->ro != 3)
-        p->rp = pair; //! not the two passes: the plan of N2 as it was
 }
 
 /*! Tells whether the plane of p takes the skewed pass; its column and has_csk are set. Without

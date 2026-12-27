@@ -346,9 +346,13 @@ struct vfft_plan_s
      *  chunk of rows, through a scratch area for each worker. It exists when the row plan is
      *  a pair whose kernels have forms that loop over rows. */
     int il2d_rowb2;
+    const vfft_il2p_plan_t *il2d_rowb2_p;  //!< the pair of these two passes: the one of the row plan
     vfft_il2p_fn il2d_rowb2_leaf_f, il2d_rowb2_mid_f, il2d_rowb2_t2t_b, il2d_rowb2_n1_b;
     vfft_real *il2d_rowb2_scr;             //!< its scratch: one area for each thread
     int il2d_rowb2_ch;                     //!< the rows in one chunk
+    /*! The pairs that the race at create times against a row plan of ZCP
+     *  (il/rank2/il2d_tier.h). NULL outside that race. */
+    struct il2d_pairs_s *il2d_pairs;
     /*! The turned form: the whole plane goes through the 1D engine. The row kernel writes its
      *  results turned into a scratch plane of N2 x N1, the N2 long columns run there as rows,
      *  through a 1D plan at N1, and one pass turns the plane back. It serves tall, narrow

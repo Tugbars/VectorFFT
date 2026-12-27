@@ -55,16 +55,6 @@ enum
     VFI_ORDER_SCRAMBLED = 2
 };
 
-/*! What a 1D complex transform is for. A larger plan runs the transforms inside it in ways of its
- *  own, which some engines have and others do not, so the planner's list of engines depends on it
- *  (vfft_policy_pool, il/planning/policy_il.h). */
-enum
-{
-    VFFT_FOR_ITSELF = 0, //!< a request of its own, or a part of a larger plan that runs as one
-    VFFT_FOR_REAL,       //!< the complex child of R2C and C2R (il/real/zr2c.h)
-    VFFT_FOR_ROWS        //!< the rows of a plane, where they may also run as the two passes of a pair
-};
-
 //! The request of one create.
 typedef struct
 {
@@ -87,8 +77,6 @@ typedef struct
     int wisdom_write;    //!< set by _vfft_create_cfg: 1 when winners may be saved to the store's files
     //! 1: an out-of-place plan may overwrite its input.
     int destroy_input;
-    //! What a 1D complex transform is for, a VFFT_FOR_ value; the create of a larger plan sets it.
-    int use;
 } vfft_cfg_t;
 
 #endif // VFFT_CFG_H

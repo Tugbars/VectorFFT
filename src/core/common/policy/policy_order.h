@@ -70,7 +70,7 @@ typedef struct
     int ord;    //!< VW2_ORD_NAT or VW2_ORD_SCR: the answer of vfft_policy_ord
     int inplace;
     int recalibrate;
-    int use;    //!< what the transform is for: a VFFT_FOR_ value
+    int for_real; //!< 1: the complex child of R2C and C2R, which runs in executors of its own (il/real/zr2c.h)
 } vfft_cell_t;
 
 //! Fills a cell from a request.
@@ -86,7 +86,7 @@ static inline vfft_cell_t vfft_policy_cell(const vfft_cfg_t *cfg, int N, int K,
     c.ord = vfft_policy_ord(cfg, N, rank, inplace);
     c.inplace = inplace;
     c.recalibrate = cfg->recalibrate;
-    c.use = cfg->use;
+    c.for_real = 0;
     return c;
 }
 

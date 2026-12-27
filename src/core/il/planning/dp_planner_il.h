@@ -234,9 +234,6 @@ static inline void _zcp_of_row(vfft_zcp_shape_t *z, const vfft_oop_il_entry_t *e
     z->group = e->il_group;
 }
 
-//! The role_key of the rows of a plane (VFFT_FOR_ROWS). The child of zr2c has 1 and 2.
-#define VFFT_IL_DP_KEY_ROWS 3
-
 struct _il_dp_built_s; //!< a built candidate; defined below
 /*!
  * @brief The planner's work area: the planes it measures on, the reference spectrum, and the
@@ -287,10 +284,7 @@ typedef struct
      *  is checked and its kernel forms are measured, and the forward forms, which never run,
      *  are not. role_key is part of the key of the remembered results, because one work area
      *  may serve several roles. A race in a role records nothing for the transform itself:
-     *  its caller records the result on its own row.
-     *
-     *  The rows of a plane (VFFT_IL_DP_KEY_ROWS) have a key too, and no role_run: they are
-     *  timed as transforms of their own, but from a list of engines of their own. */
+     *  its caller records the result on its own row. */
     int (*role_run)(void *role_ctx, const vfft_il_cand_t *c, const struct _il_dp_built_s *b,
                     vfft_real *zin, vfft_real *zout, int inplace);
     void *role_ctx;
@@ -415,13 +409,6 @@ static inline void vfft_il_dp_set_measure(vfft_il_dp_context_t *ctx)
 {
     ctx->believe_cached_cost = 1;
     ctx->beam = VFFT_IL_DP_BEAM_MEASURE;
-}
-/*! Sets the work area to transforms of their own (VFFT_FOR_ITSELF) or to the rows of a plane
- *  (VFFT_FOR_ROWS). Each has a list of engines, so each has remembered results of its own. The
- *  child of zr2c sets its role itself. */
-static inline void vfft_il_dp_set_use(vfft_il_dp_context_t *ctx, int use)
-{
-    ctx->role_key = use == VFFT_FOR_ROWS ? VFFT_IL_DP_KEY_ROWS : 0;
 }
 
 /*! Finds the remembered result of a configuration. The key is the length, the order, and the
@@ -1500,7 +1487,7 @@ typedef struct
     int             n;
     int             dropped;
     int             flat; //!< 1 when the flat chain takes part: its search runs once the reference of the length exists
-    int             use;  //!< set by the caller: what the transform is for, a VFFT_FOR_ value
+    int             for_real; //!< set by the caller: 1 for the complex child of R2C and C2R
 } vfft_il_cand_sink_t;
 
 //! Adds a candidate, or counts it as dropped when the list is full.
@@ -1937,10 +1924,6 @@ static void _il_dp_enumerate_pairs(int N, vfft_il_cand_sink_t *s)
          * backward side has them as its installed forms, and rows that name them still build. */
         const int pow2_cell = (N & (N - 1)) == 0;
         if (pow2_cell && (R1 == 64 || R2 == 64)) continue;
-        /* The rows of a plane take a pair for one use: its two passes over chunks of rows. Both
-         * of its kernels need a form that loops over rows, which radix 4, 8 and 16 have
-         * (_il2d_rowloop_twin, il/rank2/il2d_tier.h). */
-        if (s->use == VFFT_FOR_ROWS && (R1 > 16 || R2 > 16)) continue;
         memset(&c, 0, sizeof c);
         c.R1 = R1; c.R2 = R2;
         if (vfft_il2p_leaf_fn(R2, 0) && vfft_il2p_mid_fn(R1, 0))
@@ -2089,12 +2072,11 @@ static void _il_dp_enumerate_chain3(int N, vfft_il_cand_sink_t *s)
 
 
 /*! The cell that the planner asks the policy with: one transform of N, at one thread, in
- *  the interleaved layout, in scrambled order when scr is 1, for the use that a VFFT_FOR_
- *  value names. Every caller of the planner gets the engines of this cell, whatever its
- *  request: so does the child of zr2c, which the real create plans here (_zr2c_kid_race in
- *  il/real/zr2c_build.h), and which the estimate gives the same engines (est__child_flat in
- *  il/estimate/estimate_il.h). */
-static inline void vfft_il_dp_cell(int N, int scr, int use, vfft_cell_t *cell)
+ *  the interleaved layout, in scrambled order when scr is 1. Every caller of the planner gets
+ *  the engines of this cell, whatever its request. for_real is 1 for the child of zr2c, which
+ *  the real create plans here (_zr2c_kid_race in il/real/zr2c_build.h), and which the estimate
+ *  gives the same engines (est__child_flat in il/estimate/estimate_il.h). */
+static inline void vfft_il_dp_cell(int N, int scr, int for_real, vfft_cell_t *cell)
 {
     memset(cell, 0, sizeof *cell);
     cell->N = N;
@@ -2103,7 +2085,7 @@ static inline void vfft_il_dp_cell(int N, int scr, int use, vfft_cell_t *cell)
     cell->T = 1;
     cell->layout = VW2_LAY_IL;
     cell->ord = scr ? VW2_ORD_SCR : VW2_ORD_NAT;
-    cell->use = use;
+    cell->for_real = for_real;
 }
 /*!
  * @brief Lists every candidate of a length in one order.
@@ -2115,7 +2097,7 @@ static inline void vfft_il_dp_cell(int N, int scr, int use, vfft_cell_t *cell)
  *
  * @param N    the length
  * @param ord  the order, a vfft_il_order_t
- * @param s    receives the candidates; its use says what the transform is for
+ * @param s    receives the candidates; the caller sets its for_real
  */
 static void _il_dp_enumerate(int N, int ord, vfft_il_cand_sink_t *s)
 {
@@ -2123,7 +2105,7 @@ static void _il_dp_enumerate(int N, int ord, vfft_il_cand_sink_t *s)
     vfft_fam_t pool[VFFT_FAM_NFAM];
     vfft_cell_t cell;
     int np, i;
-    vfft_il_dp_cell(N, scr, s->use, &cell);
+    vfft_il_dp_cell(N, scr, s->for_real, &cell);
     np = vfft_policy_pool(&cell, pool, VFFT_FAM_NFAM);
     for (i = 0; i < np && i < VFFT_FAM_NFAM; i++)
         switch (pool[i])
@@ -2423,9 +2405,7 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
     }
     else
     {
-        vfft_il_cand_sink_t sink = { cand, 0, 0, 0,
-                                     ctx->role_run ? VFFT_FOR_REAL
-                                     : ctx->role_key == VFFT_IL_DP_KEY_ROWS ? VFFT_FOR_ROWS : VFFT_FOR_ITSELF };
+        vfft_il_cand_sink_t sink = { cand, 0, 0, 0, ctx->role_run != NULL };
         _il_dp_enumerate(N, ord, &sink);
         ncand = sink.n;
         want_flat = sink.flat;
@@ -2591,14 +2571,6 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
         if (keep > VFFT_IL_DP_TOPK_MAX) keep = VFFT_IL_DP_TOPK_MAX;
         e->n_top = keep;
         for (int i = 0; i < keep; i++) e->top[i] = cand[i];
-        /* The rows of a plane may run as the two passes of a pair, which only the plane can time.
-         * So the best pair is remembered whatever its time as one transform. */
-        if (ctx->role_key == VFFT_IL_DP_KEY_ROWS)
-        {
-            int p = 0;
-            while (p < nlive && cand[p].route != VFFT_K1_IL_2P_PURE) p++;
-            if (p >= keep && p < nlive) e->top[keep - 1] = cand[p];
-        }
     }
     if (best) *best = cand[0];
     return cand[0].cost_ns;
