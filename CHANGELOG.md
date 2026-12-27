@@ -57,7 +57,7 @@ version can change how a function behaves, so compile your program again with ea
   precision, in the library's AVX2 version: new kernels run them. One transform, contiguous
   batches, and lane-major batches of 4, 8, 16, 32 or 64 transforms, out of place and in place, on
   one thread or several. The same kernels run the rows of 2D and 3D complex transforms whose last
-  extent is a power of two from 128 on, the last extent of lane-major batches of such transforms,
+  extent is a power of two from 32 on, the last extent of lane-major batches of such transforms,
   and the powers of two inside long lengths that the library splits in two. The results can
   differ from the earlier ones in the last bits.
   - With the estimate, the default planner, they are used at once.
@@ -65,6 +65,9 @@ version can change how a function behaves, so compile your program again with ea
     fewer plans to measure. A stored result that names an earlier method is measured again once,
     by the first create that needs it. Where the new result cannot be saved, and where the wisdom
     was measured on another CPU, the stored one is still used.
+  - For the rows of a 2D or 3D transform, from 32 to 256 points, the measuring planner times the
+    new kernels against the earlier ones that take several rows in one call. Each transform keeps
+    what is faster in it.
   - Every other stored result stays valid and is still served: those of lane-major batches, those
     of 2D and 3D transforms, and how a contiguous batch uses its threads. `VFFT_FLAG_RECALIBRATE`
     measures them again.
