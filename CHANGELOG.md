@@ -19,7 +19,8 @@ version can change how a function behaves, so compile your program again with ea
 - With the estimate, on several threads: one complex transform of a power of two in double
   precision. How the work is divided among the threads now depends on the CPU: on Intel's each
   thread keeps longer pieces of the data, on AMD's the rows are shorter and threads are used from
-  4,096 points on. The measuring planner tries both ways.
+  4,096 points on. The measuring planner tries both ways. One transform of 8,192 points in place
+  on four or more threads goes back to the kernels from before 0.98.0 on Intel's CPUs.
 
 ## 0.98.0 beta (2026-12-28)
 

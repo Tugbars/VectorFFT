@@ -1782,6 +1782,15 @@ static inline int est__pair_pow2(long long N, est_recipe_t *o, char *why, size_t
  *  a build without its kernels has none), and not the child of a real transform. */
 static inline int est__zcp_serves(long long N, int scr, int child) { return !scr && !child && vfft_zcp_band(N); }
 
+/*! Tells whether ZTURN-T is ahead of ZCP for one transform on tt threads: with one buffer, on four threads or
+ *  more, at the length between two and five L1 data caches (8192 points with 32 or 48 KB), on a CPU where
+ *  short pieces cost the threads time (vfft_cpu_short_runs). There ZCP gives each thread many short pieces
+ *  of the array, or stays on one thread. */
+static inline int est__ztt_ahead(const est_machine_t *m, long long N, int ip, int tt)
+{
+    return ip && tt >= 4 && !m->short_runs && 16 * N > 2LL * m->l1d && 16 * N < 5LL * m->l1d;
+}
+
 /*! The recipe of a 1D complex transform. The first test that holds decides the engine, and
  *  T > 1 adds its threaded form. scr: scrambled order. ip: in place. T: the thread count of
  *  the plan, which keys its row, sets the threaded form, and decides whether the four-step
@@ -1820,10 +1829,11 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
     if (N < 2 || (N > VFFT_K1FS_MAX_N && !child && !vfft_policy_is_prime((int)N)))
         return est_refuse(why, whylen, "N = %lld is outside 2..%d and is not prime", N, VFFT_K1FS_MAX_N);
     /* 1b. ZCP, at the powers of two in natural order. It takes less time than each engine below at
-     * these lengths, in either placement, in a contiguous batch and on several threads. The child
+     * these lengths, in either placement, in a contiguous batch and on several threads, but for one
+     * length on several threads in place, which goes on to ZTURN-T (est__ztt_ahead). The child
      * of a real transform keeps the engines below: the executors of zr2c are written for their
      * plans (il/real/zr2c.h). */
-    if (est__zcp_serves(N, scr, child))
+    if (est__zcp_serves(N, scr, child) && !est__ztt_ahead(m, N, ip, tt))
     {
         o->k1_il_route = VFFT_K1_IL_ZCP;
         o->il_mt = vfft_zcp_shape_of((int)N, tt, ip, m->short_runs, m->l1d, m->l2, &o->il_zc) > 1;

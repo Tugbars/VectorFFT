@@ -112,14 +112,14 @@ static inline void _zcp_shape_one(int N, long l1d, long l2, vfft_zcp_shape_t *z)
  * length of the line depends on the CPU:
  * - A thread owns a piece of every row of the caller's array. Where the prefetcher of the L2 cache runs on
  *   past the end of a piece, it takes the first lines of the neighbour's piece away from the neighbour. There
- *   the parts are of equal length or the line has more points, until a piece has 512 bytes. The strips keep
- *   64 rows, which are three stages.
+ *   the parts are of equal length, and the line gets more points only where a piece would have 256 bytes or
+ *   less. The strips keep 64 rows, which are three stages.
  * - Elsewhere a row of 1 KB is best. The strips step from row to row, and rows of 4 KB, a page each, take up
  *   to twice the time.
  *
  * The strips end with their stages of radix 4. Where the plane fits the L2 cache, a last part of radix 8
  * alone has three stages of radix 4 in place of its last two: the last stage then writes to four rows at a
- * time and not to eight.
+ * time and not to eight. Where short pieces cost time, rows of 1 KB keep the two stages.
  *
  * @param short_runs  1 where short pieces cost nothing (vfft_cpu_short_runs)
  */
@@ -127,7 +127,7 @@ static inline void _zcp_shape_threads(int N, int T, int short_runs, long l1d, lo
 {
     const int half = 1 << (_zcp_lg(N) + 1) / 2, top = _zcp_line_max(l1d);
     const int strips = T * _ZCP_STRIP_COLS; //!< the fewest points of a row, and the fewest rows, for T threads
-    const int want = short_runs ? strips : (int)(512 / _ZCP_POINT) * T;
+    const int want = short_runs ? strips : (int)(256 / _ZCP_POINT) * T + 1; //!< a piece of more than 256 bytes
     int rest;
     memset(z, 0, sizeof *z);
     z->line = short_runs ? (int)(1024 / _ZCP_POINT) : half;
@@ -135,7 +135,8 @@ static inline void _zcp_shape_threads(int N, int T, int short_runs, long l1d, lo
     while (z->line < want && z->line < top && N / (2 * z->line) >= (strips > 64 ? strips : 64)) z->line *= 2;
     rest = N / z->line;
     _zcp_add_part(z, z->line, 0);
-    if (_zcp_lg(rest) % 3 == 0 && rest >= 64 && N * (long long)_ZCP_POINT <= l2)
+    if (_zcp_lg(rest) % 3 == 0 && rest >= 64 && N * (long long)_ZCP_POINT <= l2 &&
+        (short_runs || z->line * (int)_ZCP_POINT > 1024))
     {
         if (rest > 64) _zcp_add_part(z, rest / 64, 0);
         z->chain[z->nf++] = 4;
