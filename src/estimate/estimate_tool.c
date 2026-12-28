@@ -266,6 +266,7 @@ static est_machine_t est_machine_here(void)
     m.cores = vfft_topology()->ncores;    /* cpu_topology.h:47,189 */
     m.l1d_ways = (int)vfft_cpu_l1d_ways(); /* cpu_cache.h:564 */
     m.l2_ways = (int)vfft_cpu_l2_ways();
+    m.short_runs = vfft_cpu_short_runs();
     return m;
 }
 static void est_machine_print(const char *what, const est_machine_t *m)

@@ -144,7 +144,7 @@ as linked `.c` files; they include no core headers.
   ZCP (`zcp_plan.h`, `zcv.h` for lane-major batches) alone runs the powers of two in
   natural order where its kernels exist: with AVX2 in double precision, and in single
   precision from 512 points (lane-major batches from 256); with AVX-512 in double
-  precision from 256 to 524288 points.
+  precision from 512 to 524288 points (lane-major batches from 256).
 - **r2c/c2r**: `split/real/r2c_dispatch.h` / `c2r_dispatch.h`; interleaved
   K=1: even N in the real door `il/real/zrp_build.h` (zr2c, the pair, ZTT-r,
   the mono, the four-step), odd N in the door's odd race `il/real/odd_build.h`

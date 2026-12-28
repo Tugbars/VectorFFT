@@ -342,7 +342,6 @@ static inline void vfft_zcp_far_shape(int N, long l1d, long l2, vfft_zcp_shape_t
 #elif VFFT_ZCP_WIDE
     //! The first radices, 8 x 8 x 8 x 4 or 8 x 4 x 8 x 8 = 2048 points, fill a tile of a 48 KB cache.
     static const vfft_zcp_shape_t chains[] = {
-        { 3, { 8, 8, 4 }, 0, 0, 0 },
         { 3, { 8, 8, 8 }, 0, 0, 0 },
         { 4, { 8, 8, 4, 4 }, 0, 0, 0 },
         { 4, { 8, 8, 8, 4 }, 0, 0, 0 },

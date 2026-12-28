@@ -935,6 +935,7 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
     m.cores = vfft_topology()->ncores;
     m.l1d_ways = (int)vfft_cpu_l1d_ways();
     m.l2_ways = (int)vfft_cpu_l2_ways();
+    m.short_runs = vfft_cpu_short_runs();
     /* Rank 4 to 7: one transform, or a contiguous batch (il/estimate/real_estimate_rn_il.h).
      * A lane-major batch goes on to the next test. */
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims >= 4 &&

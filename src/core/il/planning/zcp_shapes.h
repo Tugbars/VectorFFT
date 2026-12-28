@@ -72,7 +72,7 @@ static inline void _zcp_shape_one(int N, long l1d, long l2, vfft_zcp_shape_t *z)
         { 4, { 8, 8, 4, 4 }, 0, 0, 0 },
         { 4, { 8, 8, 8, 4 }, 0, 0, 0 },
 #elif VFFT_ZCP_WIDE
-        { 3, { 8, 8, 4 }, 0, 0, 0 },       // 256, 512 and 1024: each has a kernel for the whole transform
+        { 0, { 0 }, 0, 0, 0 },             // 256 points run on another engine; 512 and 1024 have a kernel
         { 3, { 8, 8, 8 }, 0, 0, 0 },
         { 4, { 8, 8, 4, 4 }, 0, 0, 0 },
 #else
@@ -108,17 +108,42 @@ static inline void _zcp_shape_one(int N, long l1d, long l2, vfft_zcp_shape_t *z)
 /*!
  * @brief The shape of one transform on several threads: line blocks, then strips of the plane.
  *
- * Both parts are shared out among the threads, so they are of equal length, or the line has twice the
- * points of the rest. It is never longer than the L1 cache allows. The strips end with their stages of
- * radix 4.
+ * The threads share out both parts, so each part needs a strip for every thread. What else decides the
+ * length of the line depends on the CPU:
+ * - A thread owns a piece of every row of the caller's array. Where the prefetcher of the L2 cache runs on
+ *   past the end of a piece, it takes the first lines of the neighbour's piece away from the neighbour. There
+ *   the parts are of equal length or the line has more points, until a piece has 512 bytes. The strips keep
+ *   64 rows, which are three stages.
+ * - Elsewhere a row of 1 KB is best. The strips step from row to row, and rows of 4 KB, a page each, take up
+ *   to twice the time.
+ *
+ * The strips end with their stages of radix 4. Where the plane fits the L2 cache, a last part of radix 8
+ * alone has three stages of radix 4 in place of its last two: the last stage then writes to four rows at a
+ * time and not to eight.
+ *
+ * @param short_runs  1 where short pieces cost nothing (vfft_cpu_short_runs)
  */
-static inline void _zcp_shape_threads(int N, long l1d, vfft_zcp_shape_t *z)
+static inline void _zcp_shape_threads(int N, int T, int short_runs, long l1d, long l2, vfft_zcp_shape_t *z)
 {
-    const int half = (_zcp_lg(N) + 1) / 2, top = _zcp_lg(_zcp_line_max(l1d));
+    const int half = 1 << (_zcp_lg(N) + 1) / 2, top = _zcp_line_max(l1d);
+    const int strips = T * _ZCP_STRIP_COLS; //!< the fewest points of a row, and the fewest rows, for T threads
+    const int want = short_runs ? strips : (int)(512 / _ZCP_POINT) * T;
+    int rest;
     memset(z, 0, sizeof *z);
-    z->line = 1 << (half < top ? half : top);
+    z->line = short_runs ? (int)(1024 / _ZCP_POINT) : half;
+    if (z->line > top) z->line = top;
+    while (z->line < want && z->line < top && N / (2 * z->line) >= (strips > 64 ? strips : 64)) z->line *= 2;
+    rest = N / z->line;
     _zcp_add_part(z, z->line, 0);
-    _zcp_add_part(z, N / z->line, VFFT_ZCP_MAX_NF);
+    if (_zcp_lg(rest) % 3 == 0 && rest >= 64 && N * (long long)_ZCP_POINT <= l2)
+    {
+        if (rest > 64) _zcp_add_part(z, rest / 64, 0);
+        z->chain[z->nf++] = 4;
+        z->chain[z->nf++] = 4;
+        z->chain[z->nf++] = 4;
+    }
+    else
+        _zcp_add_part(z, rest, VFFT_ZCP_MAX_NF);
 }
 
 /*!
@@ -127,16 +152,18 @@ static inline void _zcp_shape_threads(int N, long l1d, vfft_zcp_shape_t *z)
  * @param N        the length, one that the engine has (vfft_zcp_band)
  * @param T        the threads that the transform may use
  * @param inplace  1 for one buffer
+ * @param short_runs  1 where short pieces cost the threads nothing (vfft_cpu_short_runs)
  * @param l1d, l2  the sizes of the caches in bytes
  * @param z        out: the shape
  * @return the threads that the shape is for: 1 or T
  */
-static inline int vfft_zcp_shape_of(int N, int T, int inplace, long l1d, long l2, vfft_zcp_shape_t *z)
+static inline int vfft_zcp_shape_of(int N, int T, int inplace, int short_runs, long l1d, long l2, vfft_zcp_shape_t *z)
 {
     const long long bytes = N * (long long)_ZCP_POINT;
     /* Two passes. One thread takes them where the stages end. On several threads they are ahead sooner:
-     * with one buffer from twice the L2 cache on, with two from four times. */
-    if (VFFT_ZCP_LONG && (N > VFFT_ZCP_STAGES_MAX || (T > 1 && N >= 1 << 16 && bytes >= (inplace ? 2LL : 4LL) * l2)))
+     * with one buffer from twice the L2 cache on, with two from four times. Where short pieces cost
+     * nothing the stages keep their lead up to four times with one buffer too. */
+    if (VFFT_ZCP_LONG && (N > VFFT_ZCP_STAGES_MAX || (T > 1 && N >= 1 << 16 && bytes >= (inplace && !short_runs ? 2LL : 4LL) * l2)))
     {
         memset(z, 0, sizeof *z);
         z->nf = 2;
@@ -147,11 +174,12 @@ static inline int vfft_zcp_shape_of(int N, int T, int inplace, long l1d, long l2
     /* Several threads. Either the input, the plane and the output fit the L1 caches of all the
      * threads together, where one thread would work in its L2 cache; or the transform is long, and
      * the one meeting of the threads is a small part of its time. Two threads save less, so they
-     * need a longer transform. */
+     * need a longer transform. Between the two the threads lose lines to each other's prefetchers;
+     * where they do not, every length from the first on takes them. */
     if (T > 1 && N >= 2 * VFFT_ZCP_BLOCKS_MIN &&
-        (3 * bytes <= T * (long long)l1d || bytes >= (T >= 4 ? 5 : 10) * (long long)l1d))
+        (short_runs || 3 * bytes <= T * (long long)l1d || bytes >= (T >= 4 ? 5 : 10) * (long long)l1d))
     {
-        _zcp_shape_threads(N, l1d, z);
+        _zcp_shape_threads(N, T, short_runs, l1d, l2, z);
         return T;
     }
     _zcp_shape_one(N, l1d, l2, z);
@@ -243,8 +271,12 @@ static inline int vfft_zcp_shapes(int N, long l1d, long l2, vfft_zcp_shape_t *ou
         _zcp_push(N, &z, out, max, &n);
         if (N >= 2 * VFFT_ZCP_BLOCKS_MIN)
         {
-            _zcp_shape_threads(N, l1d, &z);
-            _zcp_push(N, &z, out, max, &n);
+            //! As for eight threads, 16 and 32, on either kind of CPU.
+            for (i = 0; i < 6; i++)
+            {
+                _zcp_shape_threads(N, 8 << i / 2, i & 1, l1d, l2, &z);
+                _zcp_push(N, &z, out, max, &n);
+            }
         }
     }
     if (N >= 1 << 16 && (N >= VFFT_ZCP_STAGES_MAX || N * (long long)_ZCP_POINT > l2))
@@ -481,9 +513,9 @@ static inline int vfft_zcv_cuts(int N, size_t K, int T, long l1d, long l2, vfft_
 
 #else // VFFT_ZCP_ON
 
-static inline int vfft_zcp_shape_of(int N, int T, int inplace, long l1d, long l2, vfft_zcp_shape_t *z)
+static inline int vfft_zcp_shape_of(int N, int T, int inplace, int short_runs, long l1d, long l2, vfft_zcp_shape_t *z)
 {
-    (void)N; (void)T; (void)inplace; (void)l1d; (void)l2;
+    (void)N; (void)T; (void)inplace; (void)short_runs; (void)l1d; (void)l2;
     memset(z, 0, sizeof *z);
     return 0;
 }

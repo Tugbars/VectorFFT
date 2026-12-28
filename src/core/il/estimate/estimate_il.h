@@ -76,6 +76,7 @@ typedef struct est_machine_s
      *  natural pass of a lane-major batch (est__l2_ways and est__lm_crowd in
      *  il/estimate/estimate_nd_il.h). */
     int l2_ways;
+    int short_runs; //!< vfft_cpu_short_runs(): for the line of a power of two on several threads
 } est_machine_t;
 
 /*! The request, which is the key of the row. The values are those of
@@ -1825,7 +1826,7 @@ static inline int est__c2c(const est_machine_t *m, long long N, int scr, int ip,
     if (est__zcp_serves(N, scr, child))
     {
         o->k1_il_route = VFFT_K1_IL_ZCP;
-        o->il_mt = vfft_zcp_shape_of((int)N, tt, ip, m->l1d, m->l2, &o->il_zc) > 1;
+        o->il_mt = vfft_zcp_shape_of((int)N, tt, ip, m->short_runs, m->l1d, m->l2, &o->il_zc) > 1;
         return 0;
     }
     //! 2. The one-kernel transform, when N has no pair, or N <= 10.

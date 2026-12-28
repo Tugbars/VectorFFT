@@ -281,6 +281,8 @@ static inline void est__lm_team(const est_machine_t *m, est_planlm_t *p, long lo
  *               two threaded passes (est__lm_serial_bytes)
  *   EST_LM_ZCP  ZCP, for a complex batch of rank 1 that it has. The passes of a real batch run
  *               through the column pass and leave the option out
+ *   EST_LM_OUT  the batch runs out of place. Then a few wide batches stay on the column pass
+ *               (est__lm_col_ahead)
  */
 #define EST_LM_TPC 1
 #define EST_LM_UNB 2
@@ -288,6 +290,15 @@ static inline void est__lm_team(const est_machine_t *m, est_planlm_t *p, long lo
 #define EST_LM_ONE 8
 #define EST_LM_PAIR 16
 #define EST_LM_ZCP 32
+#define EST_LM_OUT 64
+/*! Tells whether the column pass is ahead of ZCP for a batch out of place: with AVX-512, 64 lanes on one
+ *  thread, up to 8 MB of data. ZCP carries 16 lanes at a time through a plane of its own and
+ *  goes over the batch once for each 16; the column pass takes all lanes of a row in one run. In place ZCP
+ *  is ahead. */
+static inline int est__lm_col_ahead(int N, size_t K, int T)
+{
+    return VFFT_IL_ZMM && T <= 1 && K >= 64 && 16LL * N * (long long)K <= 8LL << 20;
+}
 //! The recipe with options, for rank 1 to 7 and the shape as n[0 .. rank - 1]. Defined below.
 static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n, size_t K, int T, int nat,
                                  int opts, est_planlm_t *out, char *why, size_t whylen);
@@ -339,7 +350,8 @@ static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n,
     out->K = K;
     out->T = T > 1 ? T : 1;
     out->nat = nat;
-    if ((opts & EST_LM_ZCP) && rank == 1 && nat && vfft_zcp_band_lanes(N1, K))
+    if ((opts & EST_LM_ZCP) && rank == 1 && nat && vfft_zcp_band_lanes(N1, K) &&
+        !((opts & EST_LM_OUT) && est__lm_col_ahead(N1, K, out->T)))
     {
         out->zcp = 1;
         vfft_zcv_cut_of(N1, K, out->T, m->l1d, m->l2, &out->zc);
@@ -679,8 +691,9 @@ static vfft_plan _vfft_create_estimate_lm(const est_machine_t *m, const vfft_cfg
     if (!vfft_policy_batch_lane_major(cfg) || cfg->transform != VFFT_C2C)
         snprintf(why, sizeof why, "the lane-major door does not serve this request (it serves C2C at howmany >= 2 "
                  "with every extent at least 2)");
-    else if (!est_plan_lm_n(m, cfg->dims, cfg->n, cfg->howmany, cfg->nthreads, cfg->order != VFI_ORDER_SCRAMBLED, &p,
-                            why, sizeof why))
+    else if (!est__plan_lm_n(m, cfg->dims, cfg->n, cfg->howmany, cfg->nthreads, cfg->order != VFI_ORDER_SCRAMBLED,
+                             EST_LM_TPC | EST_LM_UNB | EST_LM_ZCP | (cfg->placement == VFFT_INPLACE ? 0 : EST_LM_OUT), &p,
+                             why, sizeof why))
     {
         h = est_build_lm(&p, cfg, NULL, why, sizeof why);
         est_free_lm(&p);

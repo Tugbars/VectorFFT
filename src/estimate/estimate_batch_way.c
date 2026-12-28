@@ -170,6 +170,7 @@ int main(int argc, char **argv)
     g_m.lanes = VFFT_IL_VW; g_m.l1d = vfft_cpu_l1d_bytes(); g_m.l2 = vfft_cpu_l2_bytes(); g_m.l3 = vfft_cpu_l3_bytes();
     g_m.cores = vfft_topology()->ncores; g_m.l1d_ways = (int)vfft_cpu_l1d_ways();
     g_m.l2_ways = (int)vfft_cpu_l2_ways();
+    g_m.short_runs = vfft_cpu_short_runs();
     {
         vfft_measure_config_t mc;
         char d[320];

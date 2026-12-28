@@ -4,7 +4,7 @@
  * @file zcp.h
  * @brief ZCP: the 1D interleaved complex transform of a power of two, from 256 points to a plane of
  *        8 MB, on one thread. It exists for AVX2, in double and in single precision, and for AVX-512 in
- *        double precision.
+ *        double precision. In single precision and with AVX-512 it begins at 512 points.
  *
  * The idea. ZCP keeps the plan of ZTURN-T (ztt.h): a chain of stages, every partial transform in
  * one contiguous run, a first stage that puts each input where the later stages need it, and a
@@ -55,9 +55,9 @@
  * Out of place and in place. Out of place the plane is the destination. With one buffer the plan's
  * own plane takes its place, and the last stage writes the caller's buffer. A plan serves both.
  *
- * Where a length has a kernel for its whole transform (zcp_whole: 256, 1024 and 2048 points, in single
- * precision and with AVX-512 also 512), the plan runs that: the same stages in one function, with the loop
- * counts as constants.
+ * Where a length has a kernel for its whole transform (zcp_whole: 256, 1024 and 2048 points; in single
+ * precision and with AVX-512: 512, 1024 and 2048), the plan runs that: the same stages in one function,
+ * with the loop counts as constants.
  *
  * Nothing here chooses a shape: the planner measures one, or the estimate computes one.
  */
@@ -156,9 +156,6 @@ static const struct
     vfft_zcp_whole_fn run[2];
 } _zcp_whole_kernels[] = {
 #if VFFT_ZCP_WIDE
-#ifndef VFFT_FLOAT
-    { { 3, { 8, 8, 4 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_256_fwd), VFFT_IL_SYM(zcp_whole_256_bwd) } },
-#endif
     { { 3, { 8, 8, 8 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_512_fwd), VFFT_IL_SYM(zcp_whole_512_bwd) } },
     { { 4, { 8, 8, 4, 4 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_1024_fwd), VFFT_IL_SYM(zcp_whole_1024_bwd) } },
     { { 4, { 8, 8, 8, 4 }, 0, 0, 0 }, 1, { VFFT_IL_SYM(zcp_whole_2048_fwd), VFFT_IL_SYM(zcp_whole_2048_bwd) } },

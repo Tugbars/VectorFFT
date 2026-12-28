@@ -31,16 +31,13 @@
 #define VFFT_ZCP_LONG (VFFT_ZCP_ON && !VFFT_IL_ZMM)
 
 /*! The shortest transform that runs alone or in a contiguous batch, and the shortest one of a lane-major
- *  batch. Without the functions of whole short transforms the other engines run up to 128 points, in float up
- *  to 256, and a lane-major batch begins with the stages. */
+ *  batch. Without the functions of whole short transforms the other engines run up to 256 points, where
+ *  their kernels are ahead, and a lane-major batch begins with the stages. */
 #if VFFT_ZCP_SHORT
 #define VFFT_ZCP_MIN_N 8
 #define VFFT_ZCP_LANES_MIN_N 8
-#elif defined(VFFT_FLOAT)
-#define VFFT_ZCP_MIN_N 512
-#define VFFT_ZCP_LANES_MIN_N 256
 #else
-#define VFFT_ZCP_MIN_N 256
+#define VFFT_ZCP_MIN_N 512
 #define VFFT_ZCP_LANES_MIN_N 256
 #endif
 //! The longest: with the two passes 16777216 points, else the longest plane of the stages, 8 MB.

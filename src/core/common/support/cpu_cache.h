@@ -612,6 +612,11 @@ static inline long vfft_cpu_l3_bytes(void) { return vfft_cpu_cache()->l3_seen; }
  *  stride between its cores from it and never from a constant. */
 static inline int vfft_cpu_smt(void) { return vfft_cpu_cache()->smt; }
 
+/*! 1 on a CPU whose threads lose nothing when each owns many short pieces of one array: AMD's. On Intel's
+ *  the prefetcher of the L2 cache fetches past the end of a piece, and the neighbour has to fetch its lines
+ *  back. No size of a cache tells the two apart, so the vendor does; an unknown one counts as Intel. */
+static inline int vfft_cpu_short_runs(void) { return vfft_cpu_cache()->vendor == VFFT_CPU_VENDOR_AMD; }
+
 //! Returns 1 when an L2 size kept with a result is that of this machine, or when none was kept.
 static inline int vfft_cpu_l2_matches(long stamped)
 {
