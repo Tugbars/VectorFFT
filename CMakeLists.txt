@@ -37,11 +37,11 @@ cmake_minimum_required(VERSION 3.18)
 if(POLICY CMP0126)
     cmake_policy(SET CMP0126 NEW)
 endif()
-project(VectorFFT_dag VERSION 0.95.0 LANGUAGES C)   # the library's VFFT_VERSION_STRING (src/core/common/support/env.h)
+project(VectorFFT_dag VERSION 0.98.0 LANGUAGES C)   # the library's VFFT_VERSION_STRING (src/core/common/support/env.h)
 # The number in the shared library's file name: the releases that a compiled program runs on without being
 # compiled again. From 1.0 on that is every release of one major version (libvfft.so.1, libvfft-1.dll). Before
 # 1.0 no two releases are promised to fit, so each minor version has a number of its own on Linux
-# (libvfft.so.0.95), and the Windows file carries none.
+# (libvfft.so.0.98), and the Windows file carries none.
 if(PROJECT_VERSION_MAJOR GREATER 0)
     set(VFFT_ABI_VERSION "${PROJECT_VERSION_MAJOR}")
 else()

@@ -3,7 +3,12 @@
 What changed from one release to the next, newest first. VectorFFT is in beta: a new
 version can change how a function behaves, so compile your program again with each one.
 
-## 0.95.1 beta (unreleased)
+## 0.98.0 beta (2026-12-28)
+
+In short: complex transforms of a power of two run on new kernels, in double and in single
+precision; the shapes that were still refused are served, among them real transforms of rank 4 to 7
+in place; and the default planner chooses better when a small transform should use its threads.
+Compile your program again: two structs of the header are larger.
 
 ### New
 
@@ -25,7 +30,6 @@ version can change how a function behaves, so compile your program again with ea
   transform, as for an even last extent. A last extent of 2, or an odd one up to 11, runs as one
   kernel over all the transforms of the batch; a longer one runs two transforms of the batch
   as one complex transform.
-
 - Extents of 1 at rank 2 to 7, such as 64 x 1 x 64, 1 x 8 x 8, 8 x 8 x 1 or 4 x 1 x 4 x 8: complex
   transforms (C2C), and real ones (R2C, C2R) whose last extent is above 1. Until now such a
   request was refused, except C2C of 1 x N. An axis of one point transforms nothing, and the
