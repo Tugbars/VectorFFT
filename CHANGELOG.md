@@ -3,6 +3,24 @@
 What changed from one release to the next, newest first. VectorFFT is in beta: a new
 version can change how a function behaves, so compile your program again with each one.
 
+## 0.99.0 beta (unreleased)
+
+### Faster
+
+- Complex transforms (C2C) of a power of two in natural order in double precision, in a library
+  built for AVX-512: the new kernels of 0.98.0 run them there too. One transform and contiguous
+  batches from 512 to 524,288 points, and lane-major batches of 8, 16, 32 or 64 transforms from 256
+  to 524,288 points, out of place and in place, on one thread or several. The results can differ
+  from the earlier ones in the last bits.
+  - With the estimate, the default planner, they are used at once. It keeps the earlier kernels for
+    64 transforms side by side out of place on one thread, up to 8 MB of data.
+  - The measuring planner measures a transform again once where its stored result names an earlier
+    method, as with AVX2.
+- With the estimate, on several threads: one complex transform of a power of two in double
+  precision. How the work is divided among the threads now depends on the CPU: on Intel's each
+  thread keeps longer pieces of the data, on AMD's the rows are shorter and threads are used from
+  4,096 points on. The measuring planner tries both ways.
+
 ## 0.98.0 beta (2026-12-28)
 
 In short: complex transforms of a power of two run on new kernels, in double and in single
