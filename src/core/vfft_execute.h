@@ -543,6 +543,7 @@ void vfft_destroy(vfft_plan h)
         vfft_aligned_free(h->il2d_turn_scr);
         vfft_destroy(h->il2d_csk_row);           //! the row plan of the skewed column pass
         vfft_aligned_free(h->il2d_csk_scr);
+        _il2d_srow_free(h->il2d_srow);           //! the walk that runs the rows first
         vfft_aligned_free(h->il2d_rscr);         //! a real 2D plan: the C2R work plane
         vfft_destroy((vfft_plan)h->il2d_rx_eng); //! a real 2D plan: its row plan
         //! And that row plan's clones, one per worker thread.

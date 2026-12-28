@@ -70,6 +70,7 @@ static vfft_plan _vfft_create_lm3d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
         lanes *= (size_t)cfg->n[i];
     memset(&ck, 0, sizeof ck);
     ck.rank = rank; ck.n0 = N1; ck.n1 = (size_t)N2; ck.n2 = (size_t)N3; ck.q = K; ck.ord = ord; ck.nthreads = T; ck.lm = 1;
+    ck.ip = VFFT_POLICY_IL_ND_IP_ROWS && cfg->placement == VFFT_INPLACE; //! in float, a row for each placement
     for (i = 3; i < rank; i++) //! rank 4 to 7: the extents after the third
         ck.nx[i - 3] = cfg->n[i];
     //! The context for the chain of a Bluestein, as a 2D create sets it: the row is the lanes.

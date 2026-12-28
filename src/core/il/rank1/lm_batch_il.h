@@ -515,6 +515,13 @@ static int _lm_sscr_build_team(vfft_ilcol_t *c, int M, size_t K, int T, int team
     nl = _il2d_sw_ladder(M, K, T, lad, 6);
     for (k = 0; k < nl; k++)
         if (lad[k] > swcap) swcap = lad[k];
+    //! The serial tile of a plan on several threads runs in this scratch too, at a width of one thread.
+    if (VFFT_POLICY_LM_WALK && T > 1)
+    {
+        nl = _il2d_sw_ladder(M, K, 1, lad, 6);
+        for (k = 0; k < nl; k++)
+            if (lad[k] > swcap) swcap = lad[k];
+    }
     if (team > 1 && K / (size_t)team >= 8 && vfft_policy_fits_l2_lanes((size_t)M, K / (size_t)team + 8) &&
         K / (size_t)team + 8 > (size_t)swcap)
         swcap = (int)(K / (size_t)team + 8); //! the range of a worker, cut at 8 lanes
@@ -975,9 +982,10 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
         arms[na].name = ac[na].name; arms[na].run = _lm_arm_run; arms[na].ctx = &ac[na]; na++; } while (0)
     /* The serial lane tiles: the widths of the list that divide K and keep a tile in the L2. A
      * complex batch that races its tile widths has no candidate for the walk on the plane, by
-     * the rule. But where no width exists (fewer than eight lanes), the walk is the serial
-     * candidate: without it the race would hold threaded candidates alone, and would record
-     * one where the serial pass is several times faster. */
+     * the rule; in float a chain of one stage has one (vfft_policy_lm_walk_races). But where no
+     * width exists (fewer than eight lanes), the walk is the serial candidate: without it the
+     * race would hold threaded candidates alone, and would record one where the serial pass is
+     * several times faster. */
     {
         int wid[6], nw = 0;
         if (need_sw)
@@ -987,7 +995,7 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
                 if (!c2c || vfft_policy_lm_tile_ok(lad[i], K, 0))
                     wid[nw++] = lad[i];
         }
-        if (!(c2c && need_sw && nw > 0))
+        if (!(c2c && need_sw && nw > 0) || vfft_policy_lm_walk_races(c->nst == 1))
             _LM_ARM("serial", 0, 0, 0, bsw >= 0 ? bsw : 0);
         for (i = 0; i < nw && na < 14; i++)
         {
@@ -1105,6 +1113,7 @@ static vfft_plan _vfft_create_lm_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s 
     }
     memset(&ck, 0, sizeof ck);
     ck.rank = 1; ck.n0 = N; ck.n1 = K; ck.ord = ord; ck.nthreads = T; ck.lm = 1;
+    ck.ip = VFFT_POLICY_IL_ND_IP_ROWS && ip; //! in float, a row for each placement
     //! The context for the chain of a Bluestein, as a 2D create sets it.
     _il2d_blu_ctx.W = W;
     _il2d_blu_ctx.cfg = cfg;
@@ -2169,9 +2178,9 @@ static void _lm_chain_close(_il2d_lmform_t *f)
  *  dense strips at each width that its scratch holds (_lmtx_widths). For the scrambled
  *  complex pass, by the rule of the serial forms (il/planning/policy_il.h): a chain with a
  *  Rader stage walks the plane; another chain runs the tiles of the serial list that the
- *  rule allows, or the walk where there is none. A 1D real batch, which is not under that
- *  rule: the whole plane or the walk (0), and every width of the serial list. Returns the
- *  count, which is at most 8. */
+ *  rule allows, or the walk where there is none; a chain of one stage both, in float. A 1D
+ *  real batch, which is not under that rule: the whole plane or the walk (0), and every width
+ *  of the serial list. Returns the count, which is at most 8. */
 static int _lm_chain_forms(const _il2d_lmform_t *f, int N1, size_t rn, const int *R, int nat, int *wcs)
 {
     int lad[6], nl, i, n = 0;
@@ -2188,6 +2197,8 @@ static int _lm_chain_forms(const _il2d_lmform_t *f, int N1, size_t rn, const int
             wcs[n++] = lad[i];
         return n;
     }
+    if (vfft_policy_lm_walk_races(R[0] == N1))
+        wcs[n++] = 0;
     if (vfft_policy_lm_serial_tiles(VFFT_IL2D_RADER_RADIX(R[0])))
         for (i = 0; i < nl; i++)
             if (vfft_policy_lm_tile_ok(lad[i], rn, 0))

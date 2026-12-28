@@ -35,14 +35,14 @@
 /*! The argument of one worker of the blocks. Worker t runs the blocks [lo, hi) of the plane,
  *  each in place, through a child plan of its own: the child itself for the caller, and
  *  clone t - 1 for another worker. */
-typedef struct { struct vfft_plan_s *h; double *z; vfft_dir_t dir; size_t lo, hi; int tid; } _lm2d_rows_arg_t;
+typedef struct { struct vfft_plan_s *h; vfft_real *z; vfft_dir_t dir; size_t lo, hi; int tid; } _lm2d_rows_arg_t;
 //! Runs the blocks of one worker.
 static void _lm2d_rows_tramp(void *v)
 {
     _lm2d_rows_arg_t *a = (_lm2d_rows_arg_t *)v;
     struct vfft_plan_s *h = a->h;
     struct vfft_plan_s *rp = a->tid > 0 ? h->lm_roww[a->tid - 1] : h->lm_row;
-    //! A block: every extent after the first, times K, in doubles.
+    //! A block: every extent after the first, times K, in reals.
     size_t blk = 2 * (size_t)h->N2 * (size_t)(h->N3 > 0 ? h->N3 : 1) * h->K;
     size_t r;
     if (h->N4 > 0)
@@ -52,7 +52,7 @@ static void _lm2d_rows_tramp(void *v)
         _vfft_exec6((vfft_plan)rp, a->dir, a->z + r * blk, NULL, a->z + r * blk, NULL);
 }
 //! Runs the child over the N1 blocks: on the workers, where the plan is threaded and has clones.
-static void _lm2d_rows(struct vfft_plan_s *h, double *z, vfft_dir_t dir)
+static void _lm2d_rows(struct vfft_plan_s *h, vfft_real *z, vfft_dir_t dir)
 {
     _lm2d_rows_arg_t a[THREAD_POOL_MAX_DISPATCH];
     const size_t N1 = (size_t)h->N;
@@ -157,6 +157,7 @@ static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
     }
     memset(&ck, 0, sizeof ck);
     ck.rank = 2; ck.n0 = N1; ck.n1 = (size_t)N2; ck.n2 = K; ck.ord = ord; ck.nthreads = T; ck.lm = 1;
+    ck.ip = VFFT_POLICY_IL_ND_IP_ROWS && cfg->placement == VFFT_INPLACE; //! in float, a row for each placement
     //! The context for the chain of a Bluestein, as a 2D create sets it: the row is the lanes.
     _il2d_blu_ctx.W = W;
     _il2d_blu_ctx.cfg = cfg;

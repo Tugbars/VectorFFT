@@ -489,10 +489,12 @@ VFFT_IL_DECL(radix64_z_n1cb88_bwd_avx2_f32)
 /* ── n1cb88h ── fwd 0 · bwd 0 · pair 0 */
 #define VFFT_IL_N1CB88H_FWD_RADICES(X)
 
-/* ── n1cconj ── fwd 0 · bwd 0 · pair 0 */
-#define VFFT_IL_N1CCONJ_FWD_RADICES(X)
-#define VFFT_IL_N1CCONJ_BWD_RADICES(X)
-#define VFFT_IL_N1CCONJ_PAIR_RADICES(X)
+/* ── n1cconj ── fwd 1 · bwd 1 · pair 1 */
+VFFT_IL_DECL(radix16_z_n1cconj_fwd_avx2_f32)
+VFFT_IL_DECL(radix16_z_n1cconj_bwd_avx2_f32)
+#define VFFT_IL_N1CCONJ_FWD_RADICES(X) X(16)
+#define VFFT_IL_N1CCONJ_BWD_RADICES(X) X(16)
+#define VFFT_IL_N1CCONJ_PAIR_RADICES(X) X(16)
 
 /* ── n1ccs ── fwd 0 · bwd 0 · pair 0 */
 #define VFFT_IL_N1CCS_FWD_RADICES(X)
@@ -598,6 +600,80 @@ VFFT_IL_DECL(radix64_z_n1tb88_fwd_avx2_f32)
 #define VFFT_IL_ROW_FWD_RADICES(X)
 #define VFFT_IL_ROW_BWD_RADICES(X)
 #define VFFT_IL_ROW_PAIR_RADICES(X)
+
+/* ── row16x16 ── fwd 0 · bwd 0 · pair 0 */
+#define VFFT_IL_ROW16X16_FWD_RADICES(X)
+#define VFFT_IL_ROW16X16_BWD_RADICES(X)
+#define VFFT_IL_ROW16X16_PAIR_RADICES(X)
+
+/* ── row16x4 ── fwd 1 · bwd 1 · pair 1 */
+VFFT_IL_DECL(radix64_z_row16x4_fwd_avx2_f32)
+VFFT_IL_DECL(radix64_z_row16x4_bwd_avx2_f32)
+#define VFFT_IL_ROW16X4_FWD_RADICES(X) X(64)
+#define VFFT_IL_ROW16X4_BWD_RADICES(X) X(64)
+#define VFFT_IL_ROW16X4_PAIR_RADICES(X) X(64)
+
+/* ── row16x8 ── fwd 1 · bwd 1 · pair 1 */
+VFFT_IL_DECL(radix128_z_row16x8_fwd_avx2_f32)
+VFFT_IL_DECL(radix128_z_row16x8_bwd_avx2_f32)
+#define VFFT_IL_ROW16X8_FWD_RADICES(X) X(128)
+#define VFFT_IL_ROW16X8_BWD_RADICES(X) X(128)
+#define VFFT_IL_ROW16X8_PAIR_RADICES(X) X(128)
+
+/* ── row1x2 ── fwd 1 · bwd 1 · pair 1 */
+VFFT_IL_DECL(radix2_z_row1x2_fwd_avx2_f32)
+VFFT_IL_DECL(radix2_z_row1x2_bwd_avx2_f32)
+#define VFFT_IL_ROW1X2_FWD_RADICES(X) X(2)
+#define VFFT_IL_ROW1X2_BWD_RADICES(X) X(2)
+#define VFFT_IL_ROW1X2_PAIR_RADICES(X) X(2)
+
+/* ── row1x4 ── fwd 1 · bwd 1 · pair 1 */
+VFFT_IL_DECL(radix4_z_row1x4_fwd_avx2_f32)
+VFFT_IL_DECL(radix4_z_row1x4_bwd_avx2_f32)
+#define VFFT_IL_ROW1X4_FWD_RADICES(X) X(4)
+#define VFFT_IL_ROW1X4_BWD_RADICES(X) X(4)
+#define VFFT_IL_ROW1X4_PAIR_RADICES(X) X(4)
+
+/* ── row2x4 ── fwd 1 · bwd 1 · pair 1 */
+VFFT_IL_DECL(radix8_z_row2x4_fwd_avx2_f32)
+VFFT_IL_DECL(radix8_z_row2x4_bwd_avx2_f32)
+#define VFFT_IL_ROW2X4_FWD_RADICES(X) X(8)
+#define VFFT_IL_ROW2X4_BWD_RADICES(X) X(8)
+#define VFFT_IL_ROW2X4_PAIR_RADICES(X) X(8)
+
+/* ── row32x16 ── fwd 0 · bwd 0 · pair 0 */
+#define VFFT_IL_ROW32X16_FWD_RADICES(X)
+#define VFFT_IL_ROW32X16_BWD_RADICES(X)
+#define VFFT_IL_ROW32X16_PAIR_RADICES(X)
+
+/* ── row4x4 ── fwd 1 · bwd 1 · pair 1 */
+VFFT_IL_DECL(radix16_z_row4x4_fwd_avx2_f32)
+VFFT_IL_DECL(radix16_z_row4x4_bwd_avx2_f32)
+#define VFFT_IL_ROW4X4_FWD_RADICES(X) X(16)
+#define VFFT_IL_ROW4X4_BWD_RADICES(X) X(16)
+#define VFFT_IL_ROW4X4_PAIR_RADICES(X) X(16)
+
+/* ── row4x4y ── fwd 0 · bwd 0 · pair 0 */
+#define VFFT_IL_ROW4X4Y_FWD_RADICES(X)
+#define VFFT_IL_ROW4X4Y_BWD_RADICES(X)
+#define VFFT_IL_ROW4X4Y_PAIR_RADICES(X)
+
+/* ── row4x8 ── fwd 1 · bwd 1 · pair 1 */
+VFFT_IL_DECL(radix32_z_row4x8_fwd_avx2_f32)
+VFFT_IL_DECL(radix32_z_row4x8_bwd_avx2_f32)
+#define VFFT_IL_ROW4X8_FWD_RADICES(X) X(32)
+#define VFFT_IL_ROW4X8_BWD_RADICES(X) X(32)
+#define VFFT_IL_ROW4X8_PAIR_RADICES(X) X(32)
+
+/* ── row4x8y ── fwd 0 · bwd 0 · pair 0 */
+#define VFFT_IL_ROW4X8Y_FWD_RADICES(X)
+#define VFFT_IL_ROW4X8Y_BWD_RADICES(X)
+#define VFFT_IL_ROW4X8Y_PAIR_RADICES(X)
+
+/* ── row8x8 ── fwd 0 · bwd 0 · pair 0 */
+#define VFFT_IL_ROW8X8_FWD_RADICES(X)
+#define VFFT_IL_ROW8X8_BWD_RADICES(X)
+#define VFFT_IL_ROW8X8_PAIR_RADICES(X)
 
 /* ── rowb44 ── fwd 0 · bwd 0 · pair 0 */
 #define VFFT_IL_ROWB44_FWD_RADICES(X)
@@ -851,7 +927,7 @@ VFFT_IL_DECL(radix8_z_tmgd_fwd_avx2_f32)
 
 /* ── the row family: X(radix, tag) = the batched row kernel of the plain row passes, and the
  * turned-store twin for the 2D turn route ── */
-#define VFFT_IL_ROW_CHOICE(X)
+#define VFFT_IL_ROW_CHOICE(X) X(2, row1x2) X(4, row1x4) X(8, row2x4) X(16, row4x4) X(32, row4x8) X(64, row16x4) X(128, row16x8)
 #define VFFT_IL_ROWT_CHOICE(X)
 
 /* ── the fused K=1 forms: X(N, form, tag) = the mono route's form at N (form 0 = the solo n1), and
@@ -862,6 +938,6 @@ VFFT_IL_DECL(radix8_z_tmgd_fwd_avx2_f32)
 /* zil-f32-avx2: 4 cells DECLARED ABSENT at avx2_f32:
  *   4  codelet_zsplit: t0tp/tld radix 4 is not a whole number of 8-lane blocks (law: R % VW == 0)
  */
-/* 183 declarations over 145 kinds */
+/* 199 declarations over 157 kinds */
 
 #endif

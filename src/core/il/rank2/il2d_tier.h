@@ -1318,7 +1318,7 @@ static void _il2d_cmt_body(const void *v, const vfft_real *src, vfft_real *dst)
             }
             else if (dense && w <= (size_t)c->natswcap)
                 _il2d_col_pass_nat_strip(src, dst, a->N1, hp1, k, w, c->nst, c->R, c->L, fns, tabs, a->reverse,
-                                         c->natperm, c->natsscr[a->tid > 0 ? a->tid : 0], c->ahead);
+                                         c->natperm, c->natsscr[a->tid > 0 ? a->tid : 0], c->ahead, NULL);
             else
                 _il2d_col_pass_nat_range(src, dst, a->N1, hp1, k, k + w, c->nst, c->R, c->L, fns, tabs, a->reverse,
                                          c->natperm, c->natscr,
@@ -1652,14 +1652,36 @@ static int _il2d_ro_of(const struct vfft_plan_s *h)
 
 #define VFFT_IL2D_RB2_CHUNK 64 //!< the most rows in a chunk: a worker's scratch is CHUNK x N2
 /* The rows in a chunk of the two passes are raced, as the tile of ZTURN-T is. The candidates
- * are sizes of a chunk in KB: rows = KB x 1024 / (16 N2), held between 2 and CHUNK. The
+ * are sizes of a chunk in KB: as many rows of N2 points as they hold, between 2 and CHUNK. The
  * choice is recorded as rbk= beside ro=3, and VFFT_IL2D_RB2_KB sets it by hand. */
 static const int VFFT_IL2D_RB2_KB_LADDER[4] = {4, 8, 16, 32};
 //! Returns the rows of a chunk of kb KB.
 static size_t _il2d_rb2_rows(int kb, size_t rn)
 {
-    size_t r = (size_t)kb * 1024 / (16 * rn);
+    size_t r = (size_t)kb * 1024 / ((size_t)VFFT_CX_BYTES * rn);
     return r < 2 ? 2 : (r > VFFT_IL2D_RB2_CHUNK ? VFFT_IL2D_RB2_CHUNK : r);
+}
+//! The executor of a one-kernel 1D plan: defined in il/il_execute.h.
+static int _k1x_mono(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
+/*!
+ * @brief Runs a run of rows on a row plan that is one kernel, by calling the kernel itself.
+ *
+ * In float the way through the plan costs as much as a short row (VFFT_POLICY_IL_ND_EXEC). A
+ * kernel keeps nothing, so every worker runs the same one.
+ *
+ * @return 1 when the rows ran; 0 when the row plan is not one kernel, and nothing ran
+ */
+static inline int _il2d_rows_mono(const struct vfft_plan_s *rp, vfft_dir_t dir, const vfft_real *in, size_t pin,
+                                  vfft_real *out, size_t pout, size_t nrows)
+{
+    vfft_oop11_fn fn;
+    size_t i;
+    if (!VFFT_POLICY_IL_ND_EXEC || !rp || rp->k1_exec != _k1x_mono)
+        return 0;
+    fn = (dir == VFFT_FORWARD) ? rp->k1_mono_ilf : rp->k1_mono_ilb;
+    for (i = 0; i < nrows; i++)
+        fn(in + 2 * i * pin, NULL, out + 2 * i * pout, NULL, NULL, NULL, 1, 0, 1, 0, 1);
+    return 1;
 }
 /*! Returns the form of a stage kernel of a pair that loops over rows: the same body, with the
  *  loop over the rows inside the kernel (count = rows x Ls lanes, input pitch Gs, output
@@ -1817,6 +1839,9 @@ static void _il2d_rows_exec2(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
             }
         return;
     }
+    //! A row plan that is one kernel: the loop over the kernel, where the policy has it.
+    if (!h->il2d_fs_tw && _il2d_rows_mono(inplace ? h->il2d_row : h->il2d_csk_row, dir, in, pin, base, pitch, nrows))
+        return;
     /* A call for each row, from another plane: the out-of-place 1D plan of N2. Worker t > 0
      * runs its clone, in the threaded skewed form. */
     if (!inplace)
@@ -1836,7 +1861,9 @@ static void _il2d_rows_exec2(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
  * The column pass before it left the lines of these rows in the caches of the other workers.
  * With a call of the row plan for each row, the lines of the next row are fetched while one
  * runs (vfft_policy_il2d_fetch_row): those of the destination for writing, and those of
- * another source for reading. The row kernel and the two passes take many rows in one call.
+ * another source for reading. The row kernel and the two passes take many rows in one call; in
+ * the float library, where every short row has a row kernel, the kernel takes a few rows in a
+ * call, and the lines of the next ones are fetched in the same way.
  *
  * @param h     the plan
  * @param tid   the worker: 0 runs the row plan, and t > 0 its clone
@@ -1851,9 +1878,28 @@ static void _il2d_rows_mt(struct vfft_plan_s *h, int tid, vfft_dir_t dir, const 
                           vfft_real *out, size_t lo, size_t hi)
 {
     const size_t rn = (size_t)h->N2;
-    const int ahead = h->il2d_col.ahead && !h->il2d_rowb && !h->il2d_rowb2 &&
+    const int ahead = h->il2d_col.ahead && (!h->il2d_rowb || VFFT_POLICY_IL_ND_EXEC) && !h->il2d_rowb2 &&
                       vfft_policy_il2d_fetch_row(2 * rn * sizeof(vfft_real), in != out);
     size_t r;
+    if (ahead && h->il2d_rowb)
+    {
+        const size_t u = vfft_policy_il2d_fetch_rows(2 * rn * sizeof(vfft_real)); //!< the rows of one call
+        size_t i;
+        for (r = lo; r < hi; r += u)
+        {
+            const size_t n = hi - r < u ? hi - r : u, m = hi - r - n < u ? hi - r - n : u;
+            for (i = 0; r == lo && i < n; i++)
+                _il2d_lines_fetch(out + 2 * (r + i) * rn, 2 * rn, 1);
+            for (i = 0; i < m; i++)
+            {
+                if (in != out)
+                    _il2d_lines_fetch(in + 2 * (r + n + i) * pin, 2 * rn, 0);
+                _il2d_lines_fetch(out + 2 * (r + n + i) * rn, 2 * rn, 1);
+            }
+            _il2d_rows_exec2(h, tid, dir, in + 2 * r * pin, pin, out + 2 * r * rn, rn, rn, r, 1, n);
+        }
+        return;
+    }
     if (!ahead)
     {
         _il2d_rows_exec2(h, tid, dir, in + 2 * lo * pin, pin, out + 2 * lo * rn, rn, rn, lo, 1, hi - lo);
@@ -1939,7 +1985,7 @@ static void _il2d_rfw_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_rea
     _il2d_rows_exec2(h, 0, dir, sre, rn, dre, rn, rn, 0, 1, (size_t)h->N);
     for (k = 0; k < rn; k += w)
         _il2d_col_pass_nat_strip(dre, dre, c->N, rn, k, (rn - k < w) ? rn - k : w, c->nst, c->R, c->L,
-                                 fwd ? c->f : c->b, fwd ? c->tf : c->tb, !fwd, c->natperm, c->natsscr[0], /*ahead=*/0);
+                                 fwd ? c->f : c->b, fwd ? c->tf : c->tb, !fwd, c->natperm, c->natsscr[0], /*ahead=*/0, NULL);
 }
 /*! Tells whether the plan can run that walk: complex, on one thread, with a natural chain of
  *  two stages or more, no Bluestein axis, neither the turned form nor the skewed form, and a
@@ -2311,7 +2357,7 @@ static void _il2d_c2c_mt_tramp(void *v)
                 _il2d_col_pass_nat_strip(a->src, a->dst, h->N, rn, k, w,
                                          h->il2d_col.nst, h->il2d_col.R, h->il2d_col.L, fns,
                                          tabs, !a->fwd, h->il2d_col.natperm,
-                                         h->il2d_col.natsscr[a->tid > 0 ? a->tid : 0], h->il2d_col.ahead);
+                                         h->il2d_col.natsscr[a->tid > 0 ? a->tid : 0], h->il2d_col.ahead, NULL);
             else
                 _il2d_col_pass_nat_range(a->src, a->dst, h->N, rn, k, k + w,
                                          h->il2d_col.nst, h->il2d_col.R, h->il2d_col.L, fns,
@@ -3040,6 +3086,9 @@ static void _il2d_arm_exec_mt_sw(void *v)
  * @brief Lists the strip widths to race: from 8 to 256 columns, where a strip of N1 x sw
  *        complex values fits the L2.
  *
+ * In the float library the list moves up by one step, from 16 to 512, where a strip of 512
+ * columns can run: it has the bytes of 256 columns in double.
+ *
  * On several threads, every width up to the range of columns of a worker (N2 / T) is a
  * candidate: a worker walks its range in strips of sw, and the last one is narrower where sw
  * does not divide the range (mode 5 of _il2d_c2c_mt_tramp; the strips of _il2d_cmt_body). So
@@ -3058,9 +3107,11 @@ static void _il2d_arm_exec_mt_sw(void *v)
  */
 static int _il2d_sw_ladder(int N1, size_t N2, int T, int *out, int max)
 {
-    static const int SW[] = {8, 16, 32, 64, 128, 256};
+    static const int SW[] = {8, 16, 32, 64, 128, 256, 512};
+    const int up = VFFT_CX_BYTES == 8 && (T > 1 ? N2 / (size_t)T : N2) >= 512 &&
+                   vfft_policy_fits_l2_lanes((size_t)N1, 512);
     int i, n = 0;
-    for (i = 0; i < 6 && n < max; i++)
+    for (i = up; i < 6 + up && n < max; i++)
     {
         const int w = SW[i];
         if ((size_t)w > N2 || (T > 1 ? (size_t)w > N2 / (size_t)T : N2 % (size_t)w != 0))
@@ -3263,7 +3314,8 @@ static void _il2d_ip_reset(void *v)
  * plane by up to `grow` in a call (the length that it transforms: the transforms are not
  * scaled), so its sample is kept finite: grow^reps stays below 1e290 for a plane that
  * starts near 1 and is laid again before every sample (_il2d_ip_reset). grow <= 1 is a
- * candidate out of place, whose input never changes. */
+ * candidate out of place, whose input never changes. In float a long sample in place overflows:
+ * the kernels take the same time on infinities and on finite values, so the sample is not cut. */
 static int _il2d_race_reps_ns(void (*run)(void *), void *ctx, double grow, double target_ns);
 //! Returns the runs in one sample, sized to 0.3 ms of the work of the candidate.
 static int _il2d_race_reps(void (*run)(void *), void *ctx, double grow)
@@ -5159,12 +5211,21 @@ static int _il2d_shortlist_on(const struct vfft_wisdom_s *W)
 {
     return W && W->vw2.isa != 0 && !W->vw2_off_2d;
 }
-/*! Above 0 while the 2D plan under creation is a part of a larger plan: the plane of a volume
- *  (il/rank3/fftnd_il.h), or the plane of a batch (il/rank2/fft2d_create_il.h). The plane
- *  fits the caches while the volume or the batch around it may not, so its staged last stage
- *  stores its finished rows past the cache (il2d_rows_cached; the rule
- *  vfft_policy_il2d_rows_cached of il/planning/policy_il.h was measured on single planes). */
-static int _il2d_part_depth = 0;
+/*! How many planes of its size the larger plan holds while the 2D plan under creation is a part
+ *  of one: the plane of a volume (il/rank3/fftnd_il.h), or the plane of a batch
+ *  (il/rank2/fft2d_create_il.h); 1 for a plan of its own. The plane fits the caches while the
+ *  volume or the batch around it may not, so the count decides with the size whether its staged
+ *  last stage stores its finished rows through the cache (il2d_rows_cached; the rule is
+ *  vfft_policy_il2d_part_rows_cached of il/planning/policy_il.h). */
+static size_t _il2d_part_planes = 1;
+/*! The planes of the volume whose axis 0 runs after this plane, and reads its rows again
+ *  (VFFT_POLICY_ILND_PLANES_FIRST); 0 for none. */
+static size_t _il2d_part_again = 0;
+/*! The race of the chains of axis 0 of a volume that runs its planes first: the create of the volume
+ *  (il/rank3/fftnd_il.h) sets it around the build of that axis, and the pool of chains is then
+ *  raced in the passes that such a volume runs. It has the result of _il2d_race_chains. NULL
+ *  elsewhere. */
+static int (*_il2d_vol_chain_hook)(int N, size_t rn, int ncand, int (*cand)[8], const int *lens, double *best_ns) = NULL;
 //! The store of the larger create that this plan is a part of, and its request; NULL without one.
 static struct vfft_wisdom_s *_il2d_sl_root = NULL;
 static const vfft_cfg_t *_il2d_sl_root_cfg = NULL;
@@ -5766,7 +5827,9 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                  * is timed on one thread; its band width is raced again on the whole execute.
                  * The last argument is the pitch at which the serial walk of the plan lays the
                  * natural pass's own buffers. */
-                int win = _il2d_race_chains(N, rn, ncand, cand,
+                int win = _il2d_vol_chain_hook
+                              ? _il2d_vol_chain_hook(N, rn, ncand, cand, lens, &bns)
+                              : _il2d_race_chains(N, rn, ncand, cand,
                                             lens, &bns, nat_req, /*banded=*/bnd, &bwl,
                                             key->lm ? key->nthreads : (key->rank == 2 && key->real) ? key->nthreads
                                                                                                     : 1,
@@ -6759,19 +6822,19 @@ static void _il2d_axis_bank(struct vfft_plan_s *h, struct vfft_wisdom_s *W, cons
     vw2_2d_il_chain_bank(&W->vw2, N1, N2, h->il2d_col.R, h->il2d_col.nst,
                          h->il2d_col.wl, h->il2d_col.tfuse, _il2d_ro_of(h),
                          mt ? h->il2d_col.colmt : -1, mt ? h->nthreads : -1,
-                         (N1 & (N1 - 1)) ? h->il2d_col.blu : -1, best, ord, h->nthreads);
+                         (N1 & (N1 - 1)) ? h->il2d_col.blu : -1, best, ord, h->nthreads, _il2d_ip_row(cfg));
     //! sw= the column tile, rbk= the chunk of the two passes, turn= and csk= the two forms.
-    vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "sw", bwc);
-    vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "rbk", bkb);
-    vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "turn", h->il2d_turn);
-    vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "csk", h->il2d_csk);
+    vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "sw", bwc, _il2d_ip_row(cfg));
+    vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "rbk", bkb, _il2d_ip_row(cfg));
+    vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "turn", h->il2d_turn, _il2d_ip_row(cfg));
+    vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "csk", h->il2d_csk, _il2d_ip_row(cfg));
     if (mt)
     {
-        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "mtarm", h->il2d_col.natarm);
-        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "msw", h->il2d_col.msw);
+        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "mtarm", h->il2d_col.natarm, _il2d_ip_row(cfg));
+        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "msw", h->il2d_col.msw, _il2d_ip_row(cfg));
         if (h->il2d_col.nat)
-            vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "nls", h->il2d_col.natst);
-        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "mtns", (int)best);
+            vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "nls", h->il2d_col.natst, _il2d_ip_row(cfg));
+        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "mtns", (int)best, _il2d_ip_row(cfg));
     }
     _vw2_persist(W, cfg);
 }
@@ -7584,6 +7647,7 @@ static void _il2d_children_put(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, s
     ck.n1 = N2;
     ck.ord = ord;
     ck.nthreads = T;
+    ck.ip = _il2d_ip_row(cfg);
     vw2__ilcol_key(&ck, &pk);
     changed |= vfft_child_row_update(&W->vw2, &pk, "rp_", h->il2d_rowS);
     changed |= vfft_child_row_update(&W->vw2, &pk, "turn_", h->il2d_turnS);
@@ -7870,7 +7934,7 @@ static void _il2d_leaf_race_1t(struct vfft_plan_s *h, struct vfft_wisdom_s *W, c
                     win ? "strided" : "staged");
     }
     h->il2d_col.natst = win ? 0 : 1;
-    if (vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, 1, "nls", h->il2d_col.natst) == 0)
+    if (vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, 1, "nls", h->il2d_col.natst, _il2d_ip_row(cfg)) == 0)
         _vw2_persist(W, cfg);
     if (zo != z)
         vfft_aligned_free(zo);
@@ -7996,7 +8060,7 @@ static void _il2d_rfw_race_1t(struct vfft_plan_s *h, struct vfft_wisdom_s *W, co
     if (!h->il2d_rfw)
     {
         _il2d_nat_sscr_free(&h->il2d_col);
-        if (h->il2d_csk_row && !h->il2d_csk_scr)
+        if (h->il2d_csk_row && !h->il2d_csk_scr && !VFFT_POLICY_IL2D_SROW) //! else _il2d_srow_settle frees it
         {
             vfft_destroy(h->il2d_csk_row);
             h->il2d_csk_row = NULL;
@@ -8004,7 +8068,7 @@ static void _il2d_rfw_race_1t(struct vfft_plan_s *h, struct vfft_wisdom_s *W, co
             h->il2d_cskS = NULL;
         }
     }
-    if (nw > 0 && vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, 1, "rfw", h->il2d_rfw) == 0)
+    if (nw > 0 && vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, 1, "rfw", h->il2d_rfw, _il2d_ip_row(cfg)) == 0)
         _vw2_persist(W, cfg);
     if (zo != z)
         vfft_aligned_free(zo);
@@ -8075,7 +8139,21 @@ static void _il2d_child_final(struct vfft_plan_s *h, struct vfft_wisdom_s *W, co
     struct vfft_wisdom_s *SW = _il2d_shortlist_store(W, cfg, &scfg);
     if (h->transform != VFFT_C2C || !SW)
         return;
-    if (h->il2d_turn)
+    if (h->il2d_srow)
+    {
+        //! Rows first, each to its scrambled place: the out-of-place row plan, where no row kernel runs them.
+        if (h->il2d_rowb_f)
+            return;
+        slot = &h->il2d_csk_row;
+        wslot = &h->il2d_cskw;
+        wn = &h->il2d_cskw_n;
+        Sslot = &h->il2d_cskS;
+        N = N2;
+        ip = 0;
+        due = due_csk;
+        what = "scrambled rows-first row";
+    }
+    else if (h->il2d_turn)
     {
         slot = &h->il2d_turn_plan;
         wslot = &h->il2d_turnw;
@@ -8298,7 +8376,7 @@ static void _il2d_c2c_mt_race(struct vfft_plan_s *h,
         vw2_2d_il_chain_bank(&W->vw2, N1, N2, h->il2d_col.R, h->il2d_col.nst,
                              h->il2d_col.wl, h->il2d_col.tfuse, _il2d_ro_of(h),
                              0, h->nthreads,
-                             (N1 & (N1 - 1)) ? h->il2d_col.blu : -1, 0.0, vfft_policy_ord_rankn(cfg), h->nthreads);
+                             (N1 & (N1 - 1)) ? h->il2d_col.blu : -1, 0.0, vfft_policy_ord_rankn(cfg), h->nthreads, _il2d_ip_row(cfg));
         _vw2_persist(W, cfg);
         return;
     }
@@ -8449,18 +8527,18 @@ static void _il2d_c2c_mt_race(struct vfft_plan_s *h,
     {
         const int ord = vfft_policy_ord_rankn(cfg);
         //! Every row holds chain=: it tells whether the plan has a row.
-        const int have_row = vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "chain", -1) >= 0;
+        const int have_row = vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "chain", -1, _il2d_ip_row(cfg)) >= 0;
         vw2_2d_il_chain_bank(&W->vw2, N1, N2, h->il2d_col.R, h->il2d_col.nst,
                              h->il2d_col.wl, h->il2d_col.tfuse, _il2d_ro_of(h),
                              h->il2d_col.colmt, h->nthreads,
                              (N1 & (N1 - 1)) ? h->il2d_col.blu : -1,
-                             have_row ? 0.0 : (h->il2d_col.colmt ? mt : st), ord, h->nthreads);
+                             have_row ? 0.0 : (h->il2d_col.colmt ? mt : st), ord, h->nthreads, _il2d_ip_row(cfg));
         //! The threaded form, beside cmt and cmtt: it is read back at that thread count only.
-        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "mtarm", h->il2d_col.natarm);
-        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "msw", h->il2d_col.msw);
+        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "mtarm", h->il2d_col.natarm, _il2d_ip_row(cfg));
+        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "msw", h->il2d_col.msw, _il2d_ip_row(cfg));
         if (h->il2d_col.nat)
-            vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "nls", h->il2d_col.natst);
-        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "mtns", (int)(h->il2d_col.colmt ? mt : st));
+            vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "nls", h->il2d_col.natst, _il2d_ip_row(cfg));
+        vw2_2d_il_tok_seti(&W->vw2, N1, N2, ord, h->nthreads, "mtns", (int)(h->il2d_col.colmt ? mt : st), _il2d_ip_row(cfg));
     }
     _vw2_persist(W, cfg);
 }

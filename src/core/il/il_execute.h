@@ -19,7 +19,7 @@
  *   _k1x_*                    the executors of 1D plans, one for each engine
  *   _vfft_real_execute_il     execute of a 1D real plan: the execute of its engine
  *   _vfft_real_bind_exec      stores the executor of a 1D real plan
- *   _k2x_*                    the executors of 2D plans that never fork
+ *   _k2x_*, _k3x_*            the executors of plans of rank 2 and above that never fork
  *   _vfft_k1_bind_exec        stores the executor of a complex plan and of a 2D real plan
  *   _vfft_il_execute          the general path: execute by the kind of plan
  * @endverbatim
@@ -601,7 +601,60 @@ static int _lm_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin,
 //! Defined in il/rank2/lm_batch2d_il.h.
 static int _lm2d_exec(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
 /*!
- * @brief Tells whether the stored executor of a 1D plan runs on the calling thread alone.
+ * @name The executors of complex plans of rank 2 and above that never fork
+ *
+ * _vfft_k1_bind_exec stores them where VFFT_POLICY_IL_ND_EXEC says so.
+ * @{
+ */
+/*! The skewed form with a row kernel: two kernel calls, the calls of _il2d_csk_exec. The column
+ *  kernel reads the whole plane into the scratch before a row is written, so out may equal in. */
+static int _k2x_il2d_c2c_2kf(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
+{
+    const size_t rn = (size_t)h->N2, P = VFFT_IL2D_CSK_PITCH(rn);
+    vfft_real *T = h->il2d_csk_scr;
+    (void)dir;
+    h->il2d_csk_f(zin, NULL, T, NULL, NULL, NULL, rn, 0, P, 0, rn);
+    h->il2d_rowb_f(T, NULL, zout, NULL, NULL, NULL, 1, P, 1, rn, (size_t)h->N);
+    return 0;
+}
+//! The same, backward.
+static int _k2x_il2d_c2c_2kb(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
+{
+    const size_t rn = (size_t)h->N2, P = VFFT_IL2D_CSK_PITCH(rn);
+    vfft_real *T = h->il2d_csk_scr;
+    (void)dir;
+    h->il2d_csk_b(zin, NULL, T, NULL, NULL, NULL, rn, 0, P, 0, rn);
+    h->il2d_rowb_b(T, NULL, zout, NULL, NULL, NULL, 1, P, 1, rn, (size_t)h->N);
+    return 0;
+}
+//! The same for either direction.
+static int _k2x_il2d_c2c_2k(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
+{
+    return dir == VFFT_FORWARD ? _k2x_il2d_c2c_2kf(h, dir, zin, zout) : _k2x_il2d_c2c_2kb(h, dir, zin, zout);
+}
+//! The plan that runs its rows first, each to its scrambled place (il/rank2/il2d_srow.h).
+static int _k2x_il2d_srow(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
+{
+    _il2d_srow_exec(h, dir, zin, zout);
+    return 0;
+}
+//! Defined below.
+static int _k2x_il2d_c2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
+//! Rank 3 to 7: the serial walk of the plan.
+static int _k3x_ilnd_c2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
+{
+    _ilnd_execute_st(h->ilnd, dir, zin, zout);
+    return 0;
+}
+//! Rank 3 to 7: the walk of il/rank2/il2d_srow.h along the first axis.
+static int _k3x_ilnd_srow(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
+{
+    _il2d_srow_exec(h->ilnd->as2d, dir, zin, zout);
+    return 0;
+}
+//! @}
+/*!
+ * @brief Tells whether the stored executor of a plan runs on the calling thread alone.
  *
  * A plan created for several threads often runs on one: its engine has no threaded form, or the
  * planner found one thread faster. Its execute needs no pin for the calling thread
@@ -617,6 +670,11 @@ static int _k1_exec_never_forks(const struct vfft_plan_s *h)
         return h->lmz->T <= 1;
     if (h->lm) //! a lane-major batch: the 1D passes hand out work only where the plan chose the threaded pass
         return h->N2 == 0 && !h->il2d_col.colmt;
+    //! Bound only where the plan never forks.
+    if (VFFT_POLICY_IL_ND_EXEC && (h->k1_exec == _k2x_il2d_c2c_2k || h->k1_exec == _k2x_il2d_c2c ||
+                                   h->k1_exec == _k2x_il2d_srow || h->k1_exec == _k3x_ilnd_c2c ||
+                                   h->k1_exec == _k3x_ilnd_srow))
+        return 1;
     if (h->k1zcp)
         return h->k1zcp->T <= 1;
     if (h->k1_exec == _k1x_zcp_batch) //! bound only where the batch runs serially
@@ -694,12 +752,14 @@ static int _il2d_real_never_forks(const struct vfft_plan_s *h)
  * @verbatim
  *   a lane-major batch                 its column pass or its ZCP plan, both directions
  *   a 2D real plan that never forks    the two passes, in the form the plan was built for
- *   a 2D complex plan on one thread    its walk
+ *   a 2D complex plan on one thread    its walk; the float library: two kernel calls, for the
+ *                                      skewed form with a row kernel
+ *   rank 3 to 7 on one thread          its serial walk, in the float library
  *   one 1D complex transform           its engine
  *   a contiguous batch of them         its loop, where the engine is ZCP and the loop is serial
  * @endverbatim
- * Every other plan keeps the general path: the other contiguous batches, a batch of planes, rank 3
- * and above, and the 2D plans that thread. k1_go, the entry that vfft_execute jumps to, is set
+ * Every other plan keeps the general path: the other contiguous batches, a batch of planes, and
+ * the plans of rank 2 and above that thread. k1_go, the entry that vfft_execute jumps to, is set
  * only where the executor never declines. The 2D real executors decline a call whose buffers
  * do not fit the plan's placement.
  *
@@ -745,16 +805,47 @@ static vfft_plan _vfft_k1_bind_exec(vfft_plan hp)
                        : (h->il2d_rx_stk < 0 && h->il2d_cxd_stk < 0) ? _k2x_il2d_c2r_d2k : _k2x_il2d_c2r_d2ks;
         return hp;
     }
-    /* A 2D complex plan on one thread: its walk, both directions. A threaded plan keeps the
-     * general path. */
+    /* The walk that runs the rows first, each to its scrambled place. Where it hands out work, the
+     * plan keeps the general path. The forms below are not its own: their scratch is freed. */
+    if (h->il2d_srow && !h->pq_inner && !h->tcb && !h->ilnd && !h->ilndr)
+    {
+        if (h->nthreads <= 1 || !h->il2d_srow->mt)
+        {
+            h->k1_exec = _k2x_il2d_srow;
+            h->k1_go[VFFT_FORWARD] = h->k1_go[VFFT_BACKWARD] = _k2x_il2d_srow;
+        }
+        return hp;
+    }
+    /* The skewed form with a row kernel, where no pass hands out work: its two kernel calls. The
+     * child of a four-step twists its rows, and keeps the walk. */
+    if (VFFT_POLICY_IL_ND_EXEC && h->transform == VFFT_C2C && h->layout == (int)VFI_LAYOUT_IL && h->N2 > 0 &&
+        h->il2d_row && !h->pq_inner && !h->tcb && !h->ilnd && !h->ilndr && (h->nthreads <= 1 || !h->il2d_col.colmt) &&
+        h->il2d_csk && !h->il2d_turn && h->il2d_rowb && !h->il2d_rowb2 && !h->il2d_fs_tw)
+    {
+        h->k1_exec = _k2x_il2d_c2c_2k;
+        h->k1_go[VFFT_FORWARD] = _k2x_il2d_c2c_2kf;
+        h->k1_go[VFFT_BACKWARD] = _k2x_il2d_c2c_2kb;
+        return hp;
+    }
+    /* A 2D complex plan on one thread, and in float one for several threads that was measured to be
+     * faster on one: its walk, both directions. A threaded plan keeps the general path. */
     if (h->transform == VFFT_C2C && h->layout == (int)VFI_LAYOUT_IL && h->N2 > 0 && h->il2d_row &&
-        !h->pq_inner && !h->tcb && !h->ilnd && !h->ilndr && h->nthreads <= 1)
+        !h->pq_inner && !h->tcb && !h->ilnd && !h->ilndr &&
+        (h->nthreads <= 1 || (VFFT_POLICY_IL_ND_EXEC && !h->il2d_col.colmt)))
     {
         h->k1_exec = _k2x_il2d_c2c;
         h->k1_go[VFFT_FORWARD] = h->k1_go[VFFT_BACKWARD] = _k2x_il2d_c2c;
         return hp;
     }
     if (h->transform != VFFT_C2C || h->layout != (int)VFI_LAYOUT_IL) return hp;
+    /* Rank 3 to 7 on one thread, or where one thread was measured to be faster: the serial walk,
+     * both directions. */
+    if (VFFT_POLICY_IL_ND_EXEC && h->ilnd && !h->pq_inner && !h->tcb && (h->nthreads <= 1 || h->ilnd->mt <= 0))
+    {
+        h->k1_exec = _ilnd_walk(h->ilnd) ? _k3x_ilnd_srow : _k3x_ilnd_c2c;
+        h->k1_go[VFFT_FORWARD] = h->k1_go[VFFT_BACKWARD] = h->k1_exec;
+        return hp;
+    }
     if (h->tcb && h->tcb->k1zcp && h->tcb->k1zcp->T <= 1 && !h->tc_mt)
     {
         h->k1_exec = _k1x_zcp_batch;
@@ -835,7 +926,7 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
         _pq_execute(h, dir, sre, dre);
         return;
     }
-    /* A contiguous batch: K transforms, each in a block of its own (tcb_sn doubles at the
+    /* A contiguous batch: K transforms, each in a block of its own (tcb_sn real values at the
      * source, tcb_dn at the destination). The inner plan holds everything else. */
     if (h->tcb)
         {
@@ -931,6 +1022,12 @@ static void _vfft_il_execute(vfft_plan h, vfft_dir_t dir,
                                       : rn;
                 if (!dre)
                     dre = sre; //! no destination: in place
+                //! Rows first, each to its scrambled place, on one thread or on several.
+                if (h->il2d_srow)
+                {
+                    _il2d_srow_exec(h, dir, sre, dre);
+                    return;
+                }
                 /* The threaded walk of the plan's form, when the plan has one. It returns 0 when
                  * it cannot run, and the serial walk below serves the call. */
                 if (h->il2d_col.colmt && h->nthreads > 1 &&

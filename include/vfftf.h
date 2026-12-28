@@ -12,16 +12,18 @@
  *
  * vfft_malloc, vfft_free and vfft_error (vfft.h) serve both precisions.
  *
- * What is served at FP32: VFFT_C2C, rank 1, power-of-two n[0], INTERLEAVED,
- * in place or out of place, natural order, one transform or a batch, any
- * nthreads. Every other configuration is refused: vfftf_create() returns NULL
- * and vfft_error() says why. The configuration struct, the flags and the
- * directions are vfft.h's; the data is complex float pairs (re, im).
+ * What is served at FP32: VFFT_C2C, rank 1 to 7 with every extent a power of
+ * two up to 2^24, INTERLEAVED, in place or out of place, natural order, one
+ * transform or a batch of either geometry, any nthreads. Every other
+ * configuration is refused: vfftf_create() returns NULL and vfft_error() says
+ * why. The configuration struct, the flags and the directions are vfft.h's; the
+ * data is complex float pairs (re, im).
  *
  * vfftf_create() plans by measuring, with or without VFFT_FLAG_PATIENT; it
- * refuses VFFT_FLAG_ESTIMATE. FP32 has its own wisdom: wisdom2f_oop.txt in the
- * same store directory as the FP64 shards. Neither precision reads the other's
- * file.
+ * refuses VFFT_FLAG_ESTIMATE. FP32 has its own wisdom in the same store
+ * directory as the FP64 shards: wisdom2f_oop.txt for rank 1, wisdom2f_2d.txt
+ * for rank 2, wisdom2f_3d.txt for rank 3 to 7. Neither precision reads the
+ * other's files.
  *
  * The library carries FP32 only when it was built with VFFT_ENABLE_FLOAT
  * (CMake option, OFF by default).

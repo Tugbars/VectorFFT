@@ -29,6 +29,8 @@
  *   turn_, csk_, tpc_, plane_
  *                 the turn plan, the row plan of the skewed pass, the turned prime column
  *                 plan, the 2D plan of a plane
+ *   one_          on the row of a contiguous batch of the float library: the plan of one of its
+ *                 transforms, at the thread counts at which the batch builds it
  *   dst_, dct_    the 1D real FFT inside a real-to-real transform: dst_ in DST-II and
  *                 DST-III (il/real/dst.h) and in DST-I, dct_ in DCT-I
  *                 (il/real/dct1_dst1.h). It is the same rule one rank lower: a real-to-real

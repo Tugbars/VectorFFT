@@ -106,7 +106,6 @@ static vfft_plan _vfft_il_create(const vfft_cfg_t *cfg,
             return NULL;
         }
     }
-#ifndef VFFT_FLOAT                              // the float library serves 1D interleaved complex transforms only
     if (cfg->dims >= 3 && K > 1 && cfg->transform == VFFT_C2C && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
         return _vfft_create_lm3d_il(cfg, W, K); //! a lane-major batch of complex transforms of rank 3 to 7
     //! A contiguous batch of volumes, complex or real: a queue over the plan of one volume.
@@ -137,16 +136,6 @@ static vfft_plan _vfft_il_create(const vfft_cfg_t *cfg,
     }
     if (K > 1 && cfg->transform == VFFT_C2C && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
         return _vfft_create_lm1d_il(cfg, W, N, K); //! a lane-major batch of 1D complex transforms
-#else
-    /* The float library: the 2D complex plan that a four-step builds as its child (vfft_api.h
-     * refuses every 2D request from a caller), and the lane-major batch of 1D transforms. */
-    if (cfg->dims == 2 && K == 1 && cfg->transform == VFFT_C2C)
-        return _vfft_create_2d_il(cfg, W, K);
-    if (cfg->dims >= 2)
-        return NULL;
-    if (K > 1 && cfg->transform == VFFT_C2C && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
-        return _vfft_create_lm1d_il(cfg, W, N, K); //! a lane-major batch of 1D complex transforms
-#endif
     if (cfg->transform == VFFT_C2C && cfg->placement == VFFT_INPLACE)
         return _c2c_ip_create_il(cfg, W, N, K);  //! one complex transform in place
     if (cfg->transform == VFFT_C2C && cfg->placement == VFFT_OUTOFPLACE)

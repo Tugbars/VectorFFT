@@ -174,6 +174,7 @@ type kind =
       ; port : int (* --cil-port P, as on Cil *)
       ; plane : bool (* --cil-plane: the in-place form of a two-loop kernel (the tag's i) *)
       ; ymm : bool (* --cil-ymm: at avx512_f32, the 256-bit construction (the tag's y) *)
+      ; rows : bool (* --cil-rowloop: over the `count` rows of a plane (the tag row<A>x<M>) *)
       }
   | K1_mono of
       { r1 : int option

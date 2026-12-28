@@ -36,13 +36,13 @@ static void _pq_probe_run(struct vfft_plan_s *p, vfft_dir_t dir, int ip,
     else
         _vfft_exec6((vfft_plan)p, dir, (vfft_real *)seed, NULL, buf, NULL);
 }
-/*! Compares two outputs of the check over its region: rows of cols doubles, at the given
+/*! Compares two outputs of the check over its region: rows of cols reals, at the given
  *  pitch. The region is one row of the whole block; or, for C2R in place, the real columns:
  *  the pad after the reals of a row belongs to no output, and two plans leave it differently.
  *  It gives the largest magnitude, the largest difference, and whether the two regions are
  *  the same bit for bit. */
 static void _pq_probe_cmp(const vfft_real *a, const vfft_real *b, size_t rows, size_t pitch,
-                          size_t cols, vfft_real *mx, vfft_real *md, int *same)
+                          size_t cols, double *mx, double *md, int *same)
 {
     size_t r, i;
     *mx = 0.0; *md = 0.0; *same = 1;
@@ -71,6 +71,27 @@ static void _pq_drop_clones(struct vfft_plan_s ***set, int *n)
     free(*set);
     *set = NULL;
     *n = 0;
+}
+
+/*! Creates a plan of one transform for a batch of K: the first plan, or a clone. What it races, it
+ *  races as one of K. root is the store of the batch where the plan has a private store
+ *  (vfft_policy_pq_own_rows), and else NULL: the 1D shortlists are those of the batch's store. */
+static struct vfft_plan_s *_pq_create_one(const vfft_cfg_t *ic, size_t K, struct vfft_wisdom_s *root, const vfft_cfg_t *cfg)
+{
+    struct vfft_wisdom_s *const prev = _il2d_sl_root;
+    const vfft_cfg_t *const prevc = _il2d_sl_root_cfg;
+    struct vfft_plan_s *p;
+    if (root)
+    {
+        _il2d_sl_root = root;
+        _il2d_sl_root_cfg = cfg;
+    }
+    _il2d_part_planes *= K; //! a plane of a batch
+    p = (struct vfft_plan_s *)_vfft_create_cfg(ic);
+    _il2d_part_planes /= K;
+    _il2d_sl_root = prev;
+    _il2d_sl_root_cfg = prevc;
+    return p;
 }
 
 /*!
@@ -103,6 +124,8 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
     char shape[96];
     vfft_cfg_t ic;
     struct vfft_plan_s *h;
+    struct vfft_wisdom_s *oneS = NULL, *root = NULL; //!< the private store of the plan of one transform
+    vw2_key_t bk;                                    //!< and the row of the batch, which keeps it
     {
         size_t off = 0;
         int i;
@@ -129,15 +152,6 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
         _vfft_warn("vfft_create: interleaved %s batch %s x %zu: out of memory (the plan)", _vfft_tname(cfg->transform), shape, K);
         return NULL;
     }
-    _il2d_part_depth++;                              //! a plane of a batch (_il2d_part_depth)
-    h->pq_inner =
-        (struct vfft_plan_s *)_vfft_create_cfg(&ic); //! it warns by itself
-    _il2d_part_depth--;
-    if (!h->pq_inner)
-    {
-        free(h);
-        return NULL;
-    }
     h->transform = cfg->transform;
     h->placement = cfg->placement;
     h->layout = (int)cfg->layout;
@@ -155,7 +169,26 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
     h->K = K;
     h->nthreads = _vfft_plan_threads(cfg);
     h->pq_n = K;
-    /* The distance from one transform to the next, in doubles: a block of the size of one
+    //! Where the caches do not hold the batch, its plan of one transform is stored on its own row.
+    if (_il2d_shortlist_on(W) && vfft_policy_pq_own_rows(N1q, (long long)(leadq / (size_t)N1q * lastq), K, ipq))
+    {
+        _pq_row_key(h, cfg, &bk);
+        oneS = vfft_child_store_for(&W->vw2, &bk, "one_");
+        if (oneS)
+        {
+            root = W;
+            ic.wisdom = (vfft_wisdom *)oneS;
+            ic.wisdom_write = 0;
+        }
+    }
+    h->pq_inner = _pq_create_one(&ic, K, root, cfg); //! it warns by itself
+    if (!h->pq_inner)
+    {
+        vfft_child_store_free(oneS);
+        free(h);
+        return NULL;
+    }
+    /* The distance from one transform to the next, in real values: a block of the size of one
      * transform, one after another, which is the contiguous geometry of a batch. */
     if (cfg->transform == VFFT_C2C)
     {
@@ -217,8 +250,21 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
         if (ps && p0 && p1 && h->pq_w && T >= 2)
         {
             size_t i2;
+#ifdef VFFT_FLOAT
+            /* Noise, which a float holds exactly. A nearly constant plane leaves every output but the
+             * first few near zero, below the tolerance of a float, where any two plans would agree. */
+            unsigned sd = 0x9e3779b9u ^ ((unsigned)h->pq_sdist << 1); //!< odd, so never zero
+            for (i2 = 0; i2 < h->pq_sdist; i2++)
+            {
+                sd ^= sd << 13;
+                sd ^= sd >> 17;
+                sd ^= sd << 5;
+                ps[i2] = (vfft_real)((double)(sd >> 8) / (double)(1u << 24) - 0.5);
+            }
+#else
             for (i2 = 0; i2 < h->pq_sdist; i2++)
                 ps[i2] = 1.0 + 1e-6 * (double)(i2 & 511);
+#endif
             /* The check. The clones are created from the row of one thread, and the first plan
              * from the row of its own thread count: two plans that may differ in their
              * rounding. A demand for the same bits as the first plan would fail whenever the
@@ -231,23 +277,20 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
             _pq_probe_run(h->pq_inner, pd, ipq, ps, p0, h->pq_sdist);
             for (t = 0; t < T && ok; t++)
             {
-                _il2d_part_depth++; //! a plane of a batch, as the first plan
-                h->pq_w[t] =
-                    (struct vfft_plan_s *)_vfft_create_cfg(&ic);
-                _il2d_part_depth--;
+                h->pq_w[t] = _pq_create_one(&ic, K, root, cfg);
                 if (!h->pq_w[t])
                 {
                     ok = 0;
                     break;
                 }
-                //! The first clone: the reference for the rest, within 1e-10 of the first plan.
+                //! The first clone: the reference for the rest, within VFFT_SAME_TOL of the first plan.
                 if (t == 0)
                 {
                     double mx, md;
                     int same;
                     _pq_probe_run(h->pq_w[0], pd, ipq, ps, p1, h->pq_sdist);
                     _pq_probe_cmp(p0, p1, prow, ppitch, pcols, &mx, &md, &same);
-                    if (!(md <= 1e-10 * (mx > 0 ? mx : 1.0)))
+                    if (!(md <= VFFT_SAME_TOL * (mx > 0 ? mx : 1.0)))
                         ok = 0;
                 }
                 else
@@ -266,9 +309,9 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
             {
                 _vfft_warn("%s queue %s: a clone did not build, "
                            "or the clones disagree (bitwise among "
-                           "themselves, 1e-10 against the primary) — "
+                           "themselves, %.0e against the primary) — "
                            "queue declines, the serial loop serves",
-                           rankq > 3 ? "block" : rank3 ? "volume" : "plane", shape);
+                           rankq > 3 ? "block" : rank3 ? "volume" : "plane", shape, VFFT_SAME_TOL);
                 for (t = 0; t < T; t++)
                     if (h->pq_w[t])
                         vfft_destroy(h->pq_w[t]);
@@ -279,13 +322,15 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
             /* The clones of the groups, for a real batch of rank 3 and a complex batch of rank 4
              * to 7 (vfft_policy_pq_groups_ok in il/planning/policy_il.h): K plans for
              * G = T / K threads, each the plan of one volume at G threads. Such a plan reads
-             * the row of the single volume at nthreads = G: the first clone races where the
-             * row is missing, and the others repeat it; the rows are saved with those of the
-             * first plan, and the clones themselves save nothing. When the request
+             * the row of the single volume at nthreads = G or, where the batch keeps rows of
+             * its own (vfft_policy_pq_own_rows), the one_ row at nthreads = G on the row of the
+             * batch: the first clone races where the row is missing, and the others repeat it;
+             * the rows are saved with those of the first plan, and the clones themselves save
+             * nothing. When the request
              * recalibrates, the first clone holds the flag and races its row again, and the
              * others repeat it. Every clone has to be able to run as a group
              * (_ilndr_group_ok in il/rank3/fftnd_real_il.h). The check is the same: the first
-             * within 1e-10 of the first plan, the others bit for bit the first. A plan that
+             * within VFFT_SAME_TOL of the first plan, the others bit for bit the first. A plan that
              * cannot run as a group, a clone that does not build, or a failed check leaves no
              * set: the groups are then no candidate of the race. */
             if (h->pq_wn > 0 && rankq >= 3 && vfft_policy_pq_groups_ok(cfg, K, h->nthreads))
@@ -304,9 +349,7 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
                         double mx, md;
                         int same;
                         ic.recalibrate = (t == 0) ? cfg->recalibrate : 0;
-                        _il2d_part_depth++; //! a plane of a batch, as the first plan
-                        h->pq_g[t] = (struct vfft_plan_s *)_vfft_create_cfg(&ic);
-                        _il2d_part_depth--;
+                        h->pq_g[t] = _pq_create_one(&ic, K, root, cfg);
                         ng = t + 1;
                         if (!h->pq_g[t])
                         {
@@ -322,7 +365,7 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
                         }
                         _pq_probe_run(h->pq_g[t], pd, ipq, ps, t == 0 ? p1 : p0, h->pq_sdist);
                         _pq_probe_cmp(p0, p1, prow, ppitch, pcols, &mx, &md, &same);
-                        if (t == 0 ? !(md <= 1e-10 * (mx > 0 ? mx : 1.0)) : !same)
+                        if (t == 0 ? !(md <= VFFT_SAME_TOL * (mx > 0 ? mx : 1.0)) : !same)
                             okg = 0;
                     }
                 }
@@ -344,9 +387,9 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
                     }
                     else
                         _vfft_warn("volume queue %s: a G=%d clone did not build, or the clones "
-                                   "disagree (bitwise among themselves, 1e-10 against the primary) "
+                                   "disagree (bitwise among themselves, %.0e against the primary) "
                                    "— the groups arm is absent, loop and queue race",
-                                   shape, G);
+                                   shape, G, VFFT_SAME_TOL);
                     _pq_drop_clones(&h->pq_g, &ng);
                     vfft_aligned_free(h->pq_bar);
                     h->pq_bar = NULL;
@@ -369,6 +412,10 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
             h->pq_bar = NULL;
         }
     }
+    //! The rows of the plan of one transform go on the row of the batch, which its race has written by now.
+    if (oneS && vw2_pq_row_ensure(&W->vw2, &bk) && vfft_child_row_update(&W->vw2, &bk, "one_", oneS))
+        _vw2_persist(W, cfg);
+    vfft_child_store_free(oneS);
     return h;
 }
 
@@ -407,7 +454,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     //! The thread count of the plan: it is in the key of its rows.
     const int il2d_T = _vfft_plan_threads(cfg) > 0 ? _vfft_plan_threads(cfg) : 1;
     /* A real plan in place has one padded plane, races of its own and rows of its own
-     * (pl=ip); the row of a complex plan does not depend on the placement. il2d_ipP is the
+     * (pl=ip). For the row of a complex plan see il2d_cip below. il2d_ipP is the
      * row pitch of that plane, in complex values: the hp1 of the caller, or the pitch of the
      * rule for a plan that chooses its own pitch (owned_buffers = 1). A plan off hp1 is the
      * plan at its own pitch (il2d_ip = 2): the choices that depend on the pitch are its own,
@@ -444,6 +491,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
      * natural pass, and records on its own row, ord=nat. It never shares the chain of the
      * row of the scrambled order. */
     const int il2d_ord = vfft_policy_ord_rankn(cfg);
+    const int il2d_cip = _il2d_ip_row(cfg); //!< and the placement in the key of the row of a complex plan
     int il2d_tbl_done = 0;                 //! 1: the tables of N1 are built already
     vfft_real *il2d_bluchf = NULL, *il2d_bluchb = NULL;
     vfft_real *il2d_blukf = NULL, *il2d_blukb = NULL;
@@ -474,7 +522,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
          * locals of this function take its result, and they are copied to h->il2d_col where
          * the plan is filled, further down. */
         {
-            const vw2_ilcol_key_t ck = { 2, N1, N2, 0, il2d_ord, 0, 0, il2d_T };
+            const vw2_ilcol_key_t ck = { 2, N1, N2, 0, il2d_ord, 0, 0, il2d_T, il2d_cip };
             memset(&col, 0, sizeof col);
             if (!_il2d_col_build(W, cfg, &ck, N1, (size_t)N2,
                                  vfft_policy_rankn_axis_nat(2, 0, il2d_ord), &col,
@@ -524,7 +572,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             /* The row plan, as a child: a private store, filled from the row of this plan (the
              * rp_ tokens). It never reads or writes a 1D row. */
             {
-                const vw2_ilcol_key_t ck2 = { 2, N1, N2, 0, il2d_ord, 0, 0, il2d_T };
+                const vw2_ilcol_key_t ck2 = { 2, N1, N2, 0, il2d_ord, 0, 0, il2d_T, il2d_cip };
                 vw2__ilcol_key(&ck2, &il2d_pk);
                 il2d_rowS = vfft_child_store_for(&W->vw2, &il2d_pk, "rp_");
                 //! The child of a four-step (il/rank1/k1_fourstep.h) takes its rows from there.
@@ -601,7 +649,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 {
                     const int Tn = _vfft_plan_threads(cfg) > 0 ? _vfft_plan_threads(cfg) : 1;
                     il2d_rowb2_scr = (vfft_real *)vfft_aligned_alloc((size_t)Tn * 2 * (size_t)VFFT_IL2D_RB2_CHUNK
-                                                            * (size_t)N2 * sizeof(double));
+                                                            * (size_t)N2 * sizeof(vfft_real));
                 }
                 if (!il2d_rowb2_scr)
                     il2d_rowb2_leaf_f = il2d_rowb2_mid_f = il2d_rowb2_t2t_b = il2d_rowb2_n1_b = NULL;
@@ -629,7 +677,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             if (il2d_row && !il2d_blu && il2d_rowt_f && vfft_policy_rankn_axis_nat(2, 0, il2d_ord) &&
                 !vfft_policy_il2d_turn_races(N1, N2, il2d_T))
             {
-                if (vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "turn", 0) == 1)
+                if (vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "turn", 0, il2d_cip) == 1)
                     il2d_bro = -1;
             }
             else if (il2d_row && !il2d_blu && il2d_rowt_f && vfft_policy_rankn_axis_nat(2, 0, il2d_ord))
@@ -661,7 +709,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     }
                 }
                 if (il2d_turn_plan && !vfft_dev_switch("VFFT_IL2D_ROWOOP") &&
-                    vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "turn", 0) == 1)
+                    vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "turn", 0, il2d_cip) == 1)
                     il2d_turn = 1;
                 if (il2d_turn_plan && vfft_dev_switch("VFFT_IL2D_ROWOOP") && atoi(vfft_dev_switch("VFFT_IL2D_ROWOOP")) == 4)
                     il2d_turn = 1;
@@ -675,17 +723,26 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
              * The child of a four-step has no such form: the four-step multiplies by its
              * twiddles between the columns and the rows, in the row order of the column chain,
              * and this form has no place for them and leaves the rows in natural order. */
+            //! 1: the row of the plan names the walk of il/rank2/il2d_srow.h: the skewed form is not built.
+            const int il2d_srow_on = _il2d_srow_admits(N1, N2, il2d_ord, il2d_blu) &&
+                                     _il2d_srow_named(W, cfg, N1, N2, il2d_ord, il2d_T);
             if (!_k1fs_child_is(N1, N2))
             {
+#ifdef VFFT_FLOAT
+                //! The last column stage of the chain [N1]: at 32 and 64 points its blocked form.
+                il2d_csk_f = vfft_il2p_n1c_fn(N1, 0);
+                il2d_csk_b = vfft_il2p_n1c_fn(N1, 1);
+#else
                 il2d_csk_f = vfft_k1_mono_ilc_fn(N1, 0);
                 il2d_csk_b = vfft_k1_mono_ilc_fn(N1, 1);
+#endif
             }
             if (!il2d_csk_f || !il2d_csk_b)
                 il2d_csk_f = il2d_csk_b = NULL;
             /* It has a column stage of its own, the kernel of radix N1, which is natural by
              * construction: the form stands beside the chain of the row, whatever chain the
              * chain race has chosen. */
-            if (il2d_row && !il2d_blu && il2d_csk_f)
+            if (il2d_row && !il2d_blu && il2d_csk_f && !il2d_srow_on)
             {
                 il2d_csk_scr = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N1 * ((size_t)N2 + 8) * sizeof(vfft_real));
                 if (il2d_csk_scr)
@@ -709,7 +766,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     il2d_csk_row = il2d_cskS ? _il2d_child_create(W, cfg, &oc, &il2d_cskS, &il2d_csk_due) : NULL;
                 }
                 if (il2d_csk_scr && !vfft_dev_switch("VFFT_IL2D_ROWOOP") && !vfft_dev_switch("VFFT_IL2D_CSK") &&
-                    vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "csk", 0) == 1)
+                    vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "csk", 0, il2d_cip) == 1)
                     il2d_csk = 1;
                 if (il2d_csk_scr && vfft_dev_switch("VFFT_IL2D_CSK") && atoi(vfft_dev_switch("VFFT_IL2D_CSK")) == 1)
                     il2d_csk = 1;
@@ -725,7 +782,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 cfg->placement == VFFT_OUTOFPLACE && il2d_T <= 1 && W && !W->vw2_off_2d)
             {
                 int rw[3];
-                const int named = !cfg->recalibrate && vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rfw", 0) > 0;
+                const int named = !cfg->recalibrate && vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rfw", 0, il2d_cip) > 0;
                 //! No row yet: the race of the whole execute runs below, also for a row with ro=1.
                 const int cold = (il2d_bwl < 0 || il2d_bro < 0 || il2d_bro == 1) && !vfft_dev_switch("VFFT_IL2D_WL") &&
                                  !vfft_dev_switch("VFFT_IL2D_CSK") && !vfft_dev_switch("VFFT_IL2D_ROWOOP") && !vfft_dev_switch("VFFT_IL2D_TFUSE");
@@ -752,11 +809,34 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     il2d_csk_row = il2d_cskS ? _il2d_child_create(W, cfg, &oc, &il2d_cskS, &il2d_csk_due) : NULL;
                 }
             }
+            /* The same plan for the walk that runs the rows first, each to its scrambled place
+             * (il/rank2/il2d_srow.h), where N2 has no row kernel and no form above has built it. */
+            if (il2d_row && !il2d_csk_row && !il2d_rowb_f && _il2d_srow_admits(N1, N2, il2d_ord, il2d_blu) &&
+                (il2d_srow_on || _il2d_srow_open(W, cfg, N1, N2, il2d_ord, il2d_T)))
+            {
+                vfft_cfg_t oc;
+                memset(&oc, 0, sizeof oc);
+                oc.transform = VFFT_C2C;
+                oc.placement = VFFT_OUTOFPLACE;
+                oc.rigor = cfg->rigor;
+                oc.dims = 1;
+                oc.n[0] = N2;
+                oc.howmany = 1;
+                oc.order = VFI_ORDER_NATURAL;
+                oc.layout = VFI_LAYOUT_IL;
+                oc.nthreads = 1;
+                vfft_child_store_free(il2d_cskS); //! from a form above that found no memory for its plan
+                il2d_cskS = vfft_child_store_for(&W->vw2, &il2d_pk, "csk_");
+                oc.wisdom = (vfft_wisdom *)il2d_cskS;
+                oc.wisdom_write = 0;
+                oc.recalibrate = cfg->recalibrate;
+                il2d_csk_row = il2d_cskS ? _il2d_child_create(W, cfg, &oc, &il2d_cskS, &il2d_csk_due) : NULL;
+            }
             /* The rows in a chunk of the two passes: from rbk= on the row, in KB of chunk (8 where
              * the row holds none); VFFT_IL2D_RB2_KB sets it by hand. */
             if (il2d_rowb2_leaf_f)
             {
-                int kb = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rbk", 8);
+                int kb = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rbk", 8, il2d_cip);
                 if (vfft_dev_switch("VFFT_IL2D_RB2_KB") && atoi(vfft_dev_switch("VFFT_IL2D_RB2_KB")) > 0)
                     kb = atoi(vfft_dev_switch("VFFT_IL2D_RB2_KB"));
                 il2d_rowb2_ch = (int)_il2d_rb2_rows(kb, (size_t)N2);
@@ -820,25 +900,25 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 if (il2d_wl == 0 && il2d_bwl == 0 && !vfft_dev_switch("VFFT_IL2D_WC") && !vfft_dev_switch("VFFT_IL2D_WL") &&
                     !cfg->recalibrate && W)
                     il2d_wc = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T,
-                                                 "sw", 0);
+                                                 "sw", 0, il2d_cip);
                 if (il2d_wl > 0 && !il2d_nat && vfft_dev_switch("VFFT_IL2D_STAGED") &&
                     atoi(vfft_dev_switch("VFFT_IL2D_STAGED")) == 1)
                 {
                     /* The pad of the staged band: the smallest even pad for which the leg stride
-                     * of every stage from the cut on, 16 D pitch bytes, and the stride of the last
-                     * stage, 16 pitch bytes, are no multiple of 4096. */
+                     * of every stage from the cut on, D pitch complex values, and the stride of the
+                     * last stage, pitch complex values, are no multiple of 4096 bytes. */
                     int sk;
                     for (sk = 2; sk <= 32; sk += 2)
                     {
                         const int pit = N2 + sk;
-                        int s3, ok2 = ((16 * (size_t)pit) % 4096) != 0;
+                        int s3, ok2 = ((VFFT_CX_BYTES * (size_t)pit) % 4096) != 0;
                         for (s3 = il2d_cut;
                              ok2 && s3 < il2d_nst; s3++)
                         {
                             const int Dv =
                                 il2d_L[s3] / il2d_R[s3];
                             if (Dv > 1 &&
-                                ((16 * (size_t)Dv * pit) % 4096) == 0)
+                                ((VFFT_CX_BYTES * (size_t)Dv * pit) % 4096) == 0)
                                 ok2 = 0;
                         }
                         if (ok2)
@@ -851,7 +931,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     {
                         il2d_bandscr = (vfft_real *)vfft_aligned_alloc(
                             2 * (size_t)il2d_wl * il2d_pitch
-                            * sizeof(double));
+                            * sizeof(vfft_real));
                         if (il2d_bandscr)
                             il2d_staged = 1;
                         else
@@ -1242,11 +1322,12 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         const int T = h->nthreads > 0 ? h->nthreads : 1;
         h->il2d_col.natstage = _il2d_stage_alloc(T, Rl, h->il2d_col.rn);
     }
-    /* The finished rows of that stage are stored through the cache where the caches hold the plane
-     * (vfft_policy_il2d_rows_cached in il/planning/policy_il.h). That is not done for a part of a
-     * larger plan. Set for every plan: the chain race on several threads can put a chain of several
-     * stages on a plan that comes to it with one stage. */
-    h->il2d_rows_cached = !_il2d_part_depth && vfft_policy_il2d_rows_cached(N1, (long long)h->il2d_col.rn);
+    /* The finished rows of that stage are stored through the cache where the caches hold the plane,
+     * or all the planes that this one is a part of (vfft_policy_il2d_part_rows_cached in
+     * il/planning/policy_il.h). Set for every plan: the chain race on several threads can put a chain
+     * of several stages on a plan that comes to it with one stage. */
+    h->il2d_rows_cached = vfft_policy_il2d_part_rows_cached(N1, (long long)h->il2d_col.rn, _il2d_part_planes,
+                                                             _il2d_part_again);
     h->il2d_col.blu = il2d_blu;
     h->il2d_col.bluchf = il2d_bluchf;
     h->il2d_col.bluchb = il2d_bluchb;
@@ -1338,9 +1419,9 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         {
             const int ord = il2d_ord; //! the order of the request
             h->il2d_col.colmt = il2d_bcmt;
-            h->il2d_col.natarm = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "mtarm", 0) : 0;
-            h->il2d_col.msw = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "msw", 0) : 0;
-            h->il2d_col.natst = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "nls", 1) : 1;
+            h->il2d_col.natarm = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "mtarm", 0, il2d_cip) : 0;
+            h->il2d_col.msw = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "msw", 0, il2d_cip) : 0;
+            h->il2d_col.natst = il2d_bcmt ? vw2_2d_il_tok_geti(&W->vw2, N1, N2, ord, h->nthreads, "nls", 1, il2d_cip) : 1;
         }
         /* A replay takes the threading of its row; without one it refuses, and the plan, built
          * serial, is destroyed by the replay. */
@@ -1353,7 +1434,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         /* One thread: the form of the last stage that the row names (nls=), else staged. The
          * race below writes that token; so does the estimate (il/estimate/estimate_nd_il.h),
          * by its rule for the last stage. */
-        h->il2d_col.natst = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "nls", 1) != 0;
+        h->il2d_col.natst = vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "nls", 1, il2d_cip) != 0;
     /* The last stage on one thread (_il2d_leaf_race_1t in il/rank2/il2d_tier.h): a plan whose
      * race of the whole execute ran in this create times its last stage staged and at its
      * natural stride, on the whole transform, and records nls=. */
@@ -1375,8 +1456,13 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             _il2d_rfw_race_1t(h, W, cfg, N1, N2);
         else if (!cfg->recalibrate && !vfft_dev_switch("VFFT_IL2D_WL") && !vfft_dev_switch("VFFT_IL2D_CSK") && !vfft_dev_switch("VFFT_IL2D_ROWOOP") &&
                  !vfft_dev_switch("VFFT_IL2D_TFUSE"))
-            _il2d_rfw_set(h, vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rfw", 0));
+            _il2d_rfw_set(h, vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "rfw", 0, il2d_cip));
     }
+    /* The walk that runs the rows first, each to its scrambled place (_il2d_srow_settle in
+     * il/rank2/il2d_srow.h): the choice on the row, or the race of its chains and forms against the
+     * walk that the plan has by now. */
+    if (h->transform == VFFT_C2C && h->il2d_row && _il2d_srow_admits(N1, N2, il2d_ord, h->il2d_col.blu))
+        _il2d_srow_settle(h, W, cfg, il2d_ord);
     /* The final of the child plan (_il2d_child_final in il/rank2/il2d_tier.h). The form of the
      * plan is settled: the candidates of the shortlist for the 1D plan that the form runs are
      * timed on the whole transform, and the winner stays. */
@@ -1391,7 +1477,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
      * (vw2_2d_forms_rebank): the build of the column pass raced them before the race of the
      * whole execute wrote the row. */
     if (h->transform == VFFT_C2C && W && !W->vw2_off_2d && !vfft_dev_switch("VFFT_IL2D_FORMS") &&
-        vw2_2d_forms_rebank(&W->vw2, 0, N1, N2, il2d_fm, il2d_ord, il2d_T, 0))
+        vw2_2d_forms_rebank(&W->vw2, 0, N1, N2, il2d_fm, il2d_ord, il2d_T, il2d_cip))
         _vw2_persist(W, cfg);
     /* The race of the band width of a real plan. It runs only when the environment sets
      * nothing: a chain set by hand skips the row, and must never record, since what is set

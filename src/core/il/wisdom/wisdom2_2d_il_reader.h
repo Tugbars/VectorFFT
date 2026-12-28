@@ -5,7 +5,9 @@
  * @brief The rows of the interleaved plans of rank 2 and above: their reading and writing.
  *
  * One plan, one row. The row of a 2D plan has the key t=c2c (t=r2c for a real plan) rank=2
- * n=N1xN2 q=1 ord= place=oop lay=il, and holds the measured choices of the plan as tokens:
+ * n=N1xN2 q=1 ord= place=oop lay=il, and holds the measured choices of the plan as tokens. An
+ * in-place real plan, and an in-place complex plan of the float library, have rows of their own,
+ * place=ip; the complex plans of the double library use one row in both placements.
  * @verbatim
  *   chain=      the radices of the column pass, joined by dots. The chain is raced: the
  *               largest radices first is often not the fastest.
@@ -28,9 +30,13 @@
  *               tile, the lanes at a time, its threads, and 1 where they cut the transform
  *               (il/rank1/zcv.h)
  *   rx=, rxs=   the row engine of a real plan (il/rank2/il2d_real_plan.h)
+ *   srow=       float, natural order: the walk that runs the rows first, each to its scrambled
+ *               place: the chain and the form of it, or 0 where another walk won
+ *               (il/rank2/il2d_srow.h)
  *   s=, cmts=, cmtp=
  *               rank 3 and above: the structure of the plan, the structure of its threaded
  *               form, and the workers of its plane phase (il/rank3/fftnd_il.h)
+ *   nsp=        float, rank 3 and above: 1 = the strips of the first axis store past the cache
  * @endverbatim
  * A token that is absent means not measured, and a reader reports it as -1. The lookup goes
  * through vw2_lookup, so a row without a layout, or a split row, can come back in its second
@@ -68,7 +74,8 @@
  *              its own, away from the caller's pitch: the same place=ip row, with the
  *              choices that depend on the pitch as a second set of tokens, named with the
  *              suffix _p. 0 = place=oop: the out-of-place real row, and the row of a complex
- *              plan, which does not depend on the placement.
+ *              plan. In double a complex plan has that row alone, for both placements; in
+ *              float the plan in place has its own, ip = 1 (VFFT_POLICY_IL_ND_IP_ROWS).
  *   lm         1 = the row of a lane-major 1D batch (il/rank1/lm_batch_il.h): rank 1, n0 =
  *              N, and n1 = K written as q = K with lay=lm; a row of its own beside the row
  *              of the contiguous batch of q = K. The tokens of the column pass are plain.
@@ -128,7 +135,7 @@ static inline void vw2__ilcol_key(const vw2_ilcol_key_t *ck, vw2_key_t *k)
         k->lay = VW2_LAY_LM;
     }
     if (ck->ip)
-        k->pl = VW2_PL_IP; //! the in-place real plan has a row of its own
+        k->pl = VW2_PL_IP; //! an in-place plan with a row of its own: real, or complex in float
 }
 
 /*! Writes the key of the row of a column pass as text, with the axis where it is not the first:
@@ -230,14 +237,14 @@ static inline int vw2_ilcol_chain_lookup(const vw2_store_t *s, const vw2_ilcol_k
     *nst = m;
     return 1;
 }
-//! The same for a 2D complex plan of N1 x N2, at order ord and T threads.
+//! The same for a 2D complex plan of N1 x N2, at order ord and T threads; ip as in the key.
 static inline int vw2_2d_il_chain_lookup(const vw2_store_t *s, int N1,
                                          int N2, int *Rs, int *nst,
                                          int *wl, int *tf, int *ro,
                                          int *cmt, int *cmtt, int *blu,
-                                         int ord, int T)
+                                         int ord, int T, int ip)
 {
-    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T };
+    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T, ip };
     return vw2_ilcol_chain_lookup(s, &ck, Rs, nst, wl, tf, ro, cmt, cmtt, blu);
 }
 
@@ -397,14 +404,14 @@ static inline int vw2_ilcol_chain_bank(vw2_store_t *st, const vw2_ilcol_key_t *c
     }
     return vw2__2d_bank(st, r, 0);
 }
-//! The same for a 2D complex plan of N1 x N2, at order ord and T threads.
+//! The same for a 2D complex plan of N1 x N2, at order ord and T threads; ip as in the key.
 static inline int vw2_2d_il_chain_bank(vw2_store_t *st, int N1, int N2,
                                        const int *Rs, int nst,
                                        int wl, int tf, int ro,
                                        int cmt, int cmtt, int blu, double ns,
-                                       int ord, int T)
+                                       int ord, int T, int ip)
 {
-    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T };
+    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T, ip };
     return vw2_ilcol_chain_bank(st, &ck, Rs, nst, wl, tf, ro, cmt, cmtt, blu, ns);
 }
 
@@ -539,14 +546,15 @@ static inline int vw2_ilcol_zcp_drop(vw2_store_t *st, const vw2_ilcol_key_t *ck)
 
 /*! Reads one integer token of the row of a 2D complex plan: the strip width of the serial
  *  walk without bands (sw=), and the threaded form with the width of its strips (mtarm=,
- *  msw=), on the row for the thread count of the plan. An absent row or token gives dflt. */
+ *  msw=), on the row for the thread count of the plan, and for its placement where ip is 1.
+ *  An absent row or token gives dflt. */
 static inline int vw2_2d_il_tok_geti(const vw2_store_t *s, int N1, int N2, int ord, int T,
-                                     const char *name, int dflt)
+                                     const char *name, int dflt, int ip)
 {
     vw2_key_t k;
     const vw2_rec_t *r;
     const char *v;
-    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T };
+    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T, ip };
     vw2__ilcol_key(&ck, &k);
     r = vw2_lookup(s, &k);
     if (!r) return dflt;
@@ -555,15 +563,35 @@ static inline int vw2_2d_il_tok_geti(const vw2_store_t *s, int N1, int N2, int o
 }
 //! Sets one integer token of that row. Returns 0; -1 when the row does not exist.
 static inline int vw2_2d_il_tok_seti(vw2_store_t *st, int N1, int N2, int ord, int T,
-                                     const char *name, int val)
+                                     const char *name, int val, int ip)
 {
     vw2_key_t k;
     char vb[24];
-    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T };
+    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T, ip };
     vw2__ilcol_key(&ck, &k);
     if (!vw2_lookup(st, &k)) return -1;
     snprintf(vb, sizeof vb, "%d", val);
     return vw2_update_field(st, &k, name, vb) == VW2_OK ? 0 : -1;
+}
+/*! Reads one text token of that row: the walk that runs the rows first (srow=;
+ *  il/rank2/il2d_srow.h). NULL when the row or the token is absent. */
+static inline const char *vw2_2d_il_tok_gets(const vw2_store_t *s, int N1, int N2, int ord, int T, const char *name, int ip)
+{
+    vw2_key_t k;
+    const vw2_rec_t *r;
+    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T, ip };
+    vw2__ilcol_key(&ck, &k);
+    r = vw2_lookup(s, &k);
+    return r ? vw2_rec_get(r, name) : NULL;
+}
+//! Sets one text token of that row. Returns 0; -1 when the row does not exist.
+static inline int vw2_2d_il_tok_sets(vw2_store_t *st, int N1, int N2, int ord, int T, const char *name, const char *val, int ip)
+{
+    vw2_key_t k;
+    vw2_ilcol_key_t ck = { 2, N1, N2, 0, ord, 0, 0, T, ip };
+    vw2__ilcol_key(&ck, &k);
+    if (!vw2_lookup(st, &k)) return -1;
+    return vw2_update_field(st, &k, name, val) == VW2_OK ? 0 : -1;
 }
 
 /*!
@@ -875,6 +903,22 @@ static inline int vw2_ilnd_int_bank(vw2_store_t *s, const vw2_ilcol_key_t *ck,
     snprintf(b, sizeof b, "%d", val);
     return vw2_update_field(s, &k, name, b) == VW2_OK;
 }
+//! Reads one text token of that row; NULL when the row, or the token, does not exist.
+static inline const char *vw2_ilnd_tok_gets(const vw2_store_t *s, const vw2_ilcol_key_t *ck, const char *name)
+{
+    vw2_key_t k;
+    const vw2_rec_t *r;
+    vw2__ilcol_key(ck, &k);
+    r = vw2_lookup(s, &k);
+    return r ? vw2_rec_get(r, name) : NULL;
+}
+//! Sets one text token of that row. Returns 1 on success.
+static inline int vw2_ilnd_tok_sets(vw2_store_t *s, const vw2_ilcol_key_t *ck, const char *name, const char *val)
+{
+    vw2_key_t k;
+    vw2__ilcol_key(ck, &k);
+    return vw2_update_field(s, &k, name, val) == VW2_OK;
+}
 //! Reads the structure, s=.
 static inline int vw2_ilnd_arm_lookup(const vw2_store_t *s, const vw2_ilcol_key_t *ck)
 {
@@ -944,7 +988,9 @@ static inline int vw2_2d_forms_rebank(vw2_store_t *s, int is_real, int N1,
  * 1 = the queue, 2 = the groups; ran= is K, and ns= the time of a batch in the way that won.
  * There is one row for each shape, K, thread count, placement, order and direction: a change
  * of any of them is another row, and no row serves another. The rows with K = 1 carry no
- * pq= token.
+ * pq= token. In float the row also holds, under the prefix one_, the rows of the plan that runs one
+ * transform of a batch that the caches do not hold (vfft_policy_pq_own_rows in
+ * il/planning/policy_il.h); there it exists on one thread too, without pq=.
  */
 static inline void vw2__pq_key(vw2_key_t *k, int t, int rank, int n0, int n1, int n2, size_t K, int ord, int pl,
                                uint8_t lay, int T)
@@ -959,6 +1005,26 @@ static inline int vw2_pq_lookup(const vw2_store_t *s, const vw2_key_t *k)
     const vw2_rec_t *r = vw2_lookup(s, k);
     const char *v = r ? vw2_rec_get(r, "pq") : NULL;
     return v ? atoi(v) : -1;
+}
+//! Makes sure that the batch has a row, for its one_ tokens: a row without pq=. Returns 1 when it has.
+static inline int vw2_pq_row_ensure(vw2_store_t *st, const vw2_key_t *k)
+{
+    vw2_rec_t rec;
+    char b[48];
+    int i;
+    for (i = 0; i < st->nrec; i++)
+        if (vw2_key_eq(&st->rec[i].key, k))
+            return 1;
+    memset(&rec, 0, sizeof rec);
+    rec.key = *k;
+    snprintf(b, sizeof b, "%lld", (long long)k->q);
+    if (vw2_rec_set(&rec, 2, "ran", b) != VW2_OK || vw2_rec_set(&rec, 2, "src", "race") != VW2_OK)
+    {
+        vw2_rec_free(&rec);
+        return 0;
+    }
+    vw2__2d_stamp_date(&rec);
+    return vw2__2d_bank(st, &rec, 0) == VW2_OK;
 }
 /*! Records the row of a batch, in place of an older one. ns <= 0 records no measure, as for
  *  the rows that the estimate writes. */

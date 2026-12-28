@@ -1492,7 +1492,7 @@ static inline vfft_real *_vfft_il3p_vtw2(int legs, int blocks, int cols,
 {
 #if VFFT_IL_VW >= 8
     vfft_real *tw512 = (vfft_real *)vfft_aligned_alloc(vfft_vtw512_il3p_doubles(legs, blocks, cols)
-                                              * sizeof(double));
+                                              * sizeof(vfft_real));
     if (tw512) vfft_vtw512_il3p_fill(tw512, legs, blocks, cols, modulus, conj);
     return tw512;
 #endif

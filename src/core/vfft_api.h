@@ -295,29 +295,34 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
         return 0;
     }
 #ifdef VFFT_FLOAT
-    /* The float library (include/vfftf.h) serves 1D interleaved complex transforms in natural
-     * order at a power-of-two length up to 2^24, one or a batch, planned by measuring.
-     * Everything else is refused here. */
+    /* The float library (include/vfftf.h) serves interleaved complex transforms of rank 1 to 7 in
+     * natural order, every extent a power of two up to 2^24, one or a batch, planned by
+     * measuring. Everything else is refused here. An extent of 1 is allowed beside others: it
+     * is dropped below, as in the double library. */
     {
-        const int n0 = p->n[0];
         const char *why = NULL;
+        int at = 0; //!< the extent that the message names
         if (p->transform != VFFT_C2C)
             why = "VFFT_C2C only";
-        else if (p->rank > 1)
-            why = "rank 1 only";
         else if (p->layout != VFFT_LAYOUT_INTERLEAVED)
             why = "VFFT_LAYOUT_INTERLEAVED only";
         else if (p->order != VFFT_ORDER_NATURAL)
             why = "VFFT_ORDER_NATURAL only";
         else if (p->flags & (VFFT_FLAG_ESTIMATE | VFFT_FLAG_OWN_PITCH))
             why = "planned by measuring only (VFFT_FLAG_ESTIMATE and VFFT_FLAG_OWN_PITCH are not served at FP32)";
-        else if (n0 < 2 || (n0 & (n0 - 1)) != 0)
-            why = "a power-of-two n[0] of 2 or more only";
-        else if (n0 > VFFT_K1FS_MAX_N)
-            why = "n[0] up to 16777216";
+        else
+            for (int a = 0; a < (p->rank < 1 ? 1 : p->rank) && !why; a++)
+            {
+                const int na = p->n[a];
+                at = a;
+                if (na < (p->rank <= 1 ? 2 : 1) || (na & (na - 1)) != 0)
+                    why = "extents that are powers of two only (n[0] of 2 or more at rank 1)";
+                else if (na > VFFT_K1FS_MAX_N)
+                    why = "extents up to 16777216";
+            }
         if (why)
         {
-            _vfft_warn("vfftf_create: n[0] = %d: the FP32 library serves %s", n0, why);
+            _vfft_warn("vfftf_create: n[%d] = %d: the FP32 library serves %s", at, p->n[at], why);
             return 0;
         }
     }

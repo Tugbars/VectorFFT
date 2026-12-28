@@ -825,6 +825,25 @@ static inline void _thread_pool_wait_n(int n) {
     }
 }
 /*!
+ * @brief Waits for one share of the running hand-out, but not past a point in time.
+ *
+ * It is for the caller's own share. The caller waits for all the workers at the end of the
+ * hand-out in any case; a share that can take over work from a worker that is late waits here
+ * first, on the flag that the pool waits on.
+ *
+ * @param t      the share, 1 or more: that of worker t - 1
+ * @param until  the reading of the time stamp counter at which the wait ends
+ * @return 1 when the share is done, 0 when the time is over
+ */
+static inline int thread_pool_wait_share(int t, unsigned long long until) {
+    while (!_thread_pool_slots[t - 1].done) {
+        if (__rdtsc() >= until)
+            return 0;
+        _mm_pause();
+    }
+    return 1;
+}
+/*!
  * @brief Hands out work to T threads and waits for all of it.
  *
  * Share t goes to worker t - 1, for t from 1 to T - 1, and the caller runs share 0 itself.

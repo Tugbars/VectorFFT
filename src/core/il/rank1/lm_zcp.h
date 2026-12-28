@@ -10,7 +10,8 @@
  * (vfft_zcp_band_lanes).
  *
  * The row of the batch names the engine. With zcp= the batch runs on ZCP, cut as the row says; else
- * the column pass of the row runs. Both placements share the row, as they do with the column pass.
+ * the column pass of the row runs. In double both placements share the row, as they do with the
+ * column pass; in float each has its own (VFFT_POLICY_IL_ND_IP_ROWS).
  *
  * A batch without a row is measured. The column pass is planned as for every other batch. Then the
  * cuts of ZCP race in heats (il/planning/heats.h), and the fastest of them meet the column pass in one
@@ -30,7 +31,7 @@
 #define VFFT_LMZ_FINAL 3 //!< the cuts that meet the column pass in the last race
 
 //! The key of the row of a batch.
-static void _lmz_key(vw2_ilcol_key_t *ck, int N, size_t K, int ord, int T)
+static void _lmz_key(vw2_ilcol_key_t *ck, int N, size_t K, int ord, int T, int ip)
 {
     memset(ck, 0, sizeof *ck);
     ck->rank = 1;
@@ -39,6 +40,7 @@ static void _lmz_key(vw2_ilcol_key_t *ck, int N, size_t K, int ord, int T)
     ck->ord = ord;
     ck->nthreads = T;
     ck->lm = 1;
+    ck->ip = VFFT_POLICY_IL_ND_IP_ROWS && ip;
 }
 //! A cut as the fields of its row.
 static void _lmz_to_row(vw2_ilcol_zcp_t *z, const vfft_zcv_cut_t *c)
@@ -202,8 +204,8 @@ static int _lmz_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vw2_i
     }
     for (i = 0; i < ncuts; i++)
         idx[i] = i;
-    //! A plan: its twiddles, about 64 bytes for each point, and planes for at most all lanes.
-    each = (size_t)N * (64 + 16 * K);
+    //! A plan: its twiddles, about 4 values for each point, and planes for at most all lanes.
+    each = (size_t)N * VFFT_CX_BYTES * (4 + K);
     ntop = vfft_heats_run(_lmz_heat, &r, idx, ncuts, (int)(VFFT_LMZ_HEAT_BYTES / each > VFFT_HEATS_MAX ? VFFT_HEATS_MAX
                                                                                                     : VFFT_LMZ_HEAT_BYTES / each),
                           VFFT_LMZ_FINAL, 3, top, NULL, &heats);
@@ -273,7 +275,7 @@ static vfft_plan _vfft_create_lm1d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
     int again = 0; //! 1: the row named a cut that this plan cannot run
     if (cfg->transform != VFFT_C2C || ord != VW2_ORD_NAT || !vfft_zcp_band_lanes(N, K))
         return _vfft_create_lm_il(cfg, W, N, K);
-    _lmz_key(&ck, N, K, ord, T);
+    _lmz_key(&ck, N, K, ord, T, cfg->placement == VFFT_INPLACE);
     if (W && !W->vw2_off_2d && !cfg->recalibrate && vw2_ilcol_zcp_lookup(&W->vw2, &ck, &row))
     {
         vfft_zcv_cut_t cut;

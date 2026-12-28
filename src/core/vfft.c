@@ -274,6 +274,7 @@ long _vfft_create_race_count = 0;
 /*! A batch of 2D planes: the race between its forms, which is defined with the execute of
  *  such a batch (il/rank2/plane_queue.h). */
 static double _pq_mt_race(struct vfft_plan_s *h);
+static void _pq_row_key(const struct vfft_plan_s *h, const vfft_cfg_t *cfg, vw2_key_t *k);
 static void _pq_mt_replay_or_race(struct vfft_plan_s *h,
                                   struct vfft_wisdom_s *W,
                                   const vfft_cfg_t *cfg);
@@ -579,6 +580,7 @@ static int _vw2_may_save(const struct vfft_wisdom_s *W, const vfft_cfg_t *cfg);
  * column code it uses. */
 #include "il/rank1/il_rader_stage.h"
 #include "il/rank2/il2d_tier.h" // the interleaved 2D transform, complex and real: its passes, its threading, its races
+#include "il/rank2/il2d_srow.h" // 2D complex: the walk that runs the rows first, each to its scrambled place
 
 static int _vfft_save_enabled(void);
 /*!
@@ -1143,6 +1145,8 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
             TC_NEQ("lane-major batch's turned prime pass"); //! its 1D plan must be the same too
         return 1;
     }
+    if (!_il2d_srow_same(a->il2d_srow, b->il2d_srow))
+        TC_NEQ("the rows-first walk of a plane");
     if (!a->zfsr != !b->zfsr)
         TC_NEQ("real four-step");
     if (a->zfsr)
@@ -1739,7 +1743,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
     }
     /* The creates that are reached before the layout fork. Each stores executors of its own
      * in the plan, and returns here: the fork's _vfft_k1_bind_exec would replace them. */
-// The float library serves 1D interleaved complex transforms only.
+// The float library serves interleaved complex transforms only.
 #ifndef VFFT_FLOAT
     if (cfg->dims == 2 && (cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && K > 1 &&
         cfg->layout == VFI_LAYOUT_IL && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR)
@@ -2241,9 +2245,11 @@ static const char *_vfft_plan_route(vfft_plan p)
         return h->il2d_col.blu ? (h->il2d_col.tpc ? "lm+tpc" : "lm+blu") : "lm";
     /* A 2D interleaved plan: the form of its column pass. +rb and +rb2 mark batched rows,
      * turn the whole plane run through the 1D engine, csk the skewed column pass, tpc the
-     * turned pass of a prime N1. */
+     * turned pass of a prime N1, srow the walk with the rows first (il/rank2/il2d_srow.h). */
     if (h->N2 > 0 && h->N3 == 0 && h->il2d_col.nst > 0)
     {
+        if (h->il2d_srow)
+            return h->il2d_srow->rk[0] ? "srow+rb" : "srow";
         if (h->il2d_turn)
             return "turn";
         if (h->il2d_col.blu)

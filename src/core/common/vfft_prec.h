@@ -11,8 +11,8 @@
  * cosines and sines of every table, which are computed in double or long double and rounded
  * once when they are stored.
  *
- * The float library serves the 1D complex transform, interleaved, at the lengths that are
- * powers of two (include/vfftf.h). The engines outside that are not compiled into it.
+ * The float library serves the complex transforms of rank 1 to 7, interleaved, where every
+ * extent is a power of two (include/vfftf.h). Its front door refuses the rest.
  */
 #ifndef VFFT_PREC_H
 #define VFFT_PREC_H
@@ -59,5 +59,15 @@ typedef double vfft_real;
 
 //! The bytes of one complex number: 16 in double, 8 in float. The planning rules are in bytes.
 #define VFFT_CX_BYTES ((long)(2 * sizeof(vfft_real)))
+
+/*! How far two plans of one transform may differ, as a part of the largest output, before a check
+ *  calls one of them wrong. Two right plans differ by their rounding, a few units in the last
+ *  place of the largest value; a kernel in the wrong place differs in the first digits. The
+ *  limit lies far from both. */
+#ifdef VFFT_FLOAT
+#define VFFT_SAME_TOL 1e-5
+#else
+#define VFFT_SAME_TOL 1e-10
+#endif
 
 #endif // VFFT_PREC_H

@@ -342,9 +342,9 @@ typedef struct {
 
 #ifdef VFFT_FLOAT
 #define VW2_FILE_STEM "wisdom2f_" //!< every shard name of this library starts so
-/* The float library: every row goes to the first shard (vw2_shard_route), so wisdom2f_oop.txt
- * is the one file that it writes. The other entries keep the shape of the table, and their
- * files are never created. */
+/* The float library: the rows of rank 1 go to the first shard, whatever their order and
+ * placement, and those of rank 2 and above to the last two (vw2_shard_route). The other
+ * entries keep the shape of the table, and their files are never created. */
 static const char *vw2_shard_name[VW2_NSHARDS] = {
     "wisdom2f_oop.txt", "wisdom2f_scr.txt", "wisdom2f_real.txt",
     "wisdom2f_prime.txt", "wisdom2f_2d.txt", "wisdom2f_3d.txt"
@@ -930,14 +930,14 @@ static inline int vw2_ref_parse(const char *val, vw2_key_t *k)
  *  section 2.1). A save writes a row where it lives and never chooses again. */
 static inline int vw2_shard_route(const vw2_key_t *k, const char *eng)
 {
-#ifdef VFFT_FLOAT
-    (void)k; (void)eng;
-    return VW2_SHARD_OOP; //! the float library: one file for every order and placement
-#endif
     if (k->rank == 2) return VW2_SHARD_2D;
     if (k->rank >= 3) return VW2_SHARD_3D;
     //! The candidates of a pass of a 2D plan: with the 2D rows, never a 1D row.
     if (k->role == VW2_ROLE_SHORTLIST) return VW2_SHARD_2D;
+#ifdef VFFT_FLOAT
+    (void)eng;
+    return VW2_SHARD_OOP; //! the float library: one file for rank 1, whatever the order and the placement
+#endif
     if (eng && (!strcmp(eng, "bluestein") || !strcmp(eng, "rader"))) return VW2_SHARD_PRIME;
     if (k->t == VW2_T_R2C || k->t == VW2_T_C2R) return VW2_SHARD_REAL;
     if (k->t == VW2_T_C2C) {

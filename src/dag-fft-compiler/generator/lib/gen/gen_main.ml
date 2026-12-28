@@ -698,6 +698,7 @@ let run (argv : string array) : unit =
            ~port:!cil_port
            ~plane:!cil_plane
            ~ymm:!cil_ymm
+           ~rows:!cil_rowloop
            ~tangent:!cil_tangent
            ~dir:(if !cil_bwd then C2c_il.Bwd else C2c_il.Fwd)
            ~chain_a

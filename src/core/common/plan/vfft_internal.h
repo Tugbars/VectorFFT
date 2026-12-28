@@ -147,7 +147,7 @@ struct vfft_plan_s
     struct vfft_plan_s **pq_w;
     int pq_wn;
     size_t pq_n;                           //!< the number of planes (howmany)
-    //! The distance from one plane to the next in doubles, at the source and at the destination.
+    //! The distance from one plane to the next in real values, at the source and at the destination.
     size_t pq_sdist, pq_ddist;
     int pq_mt;                             //!< the form measured fastest: 0 the loop, 1 the queue, 2 the groups
     /*! The groups form: K groups of pq_G = T / K threads, one group to a volume, all at once.
@@ -248,7 +248,7 @@ struct vfft_plan_s
      *  through the child plan. */
     int lm_G;
     vfft_real *lm_gscr;                    //!< its scratch areas, one for each worker
-    size_t lm_gscr_sz;                     //!< the distance between them in doubles
+    size_t lm_gscr_sz;                     //!< the distance between them in real values
     int lm_gscr_n;                         //!< how many there are
     //! @}
 
@@ -269,7 +269,7 @@ struct vfft_plan_s
     /*! How the batch uses its threads: 1 gives every thread a slab of whole transforms, 0 runs
      *  a serial loop. Measured at create, or read from the wisdom store (_tc_mt_decide). */
     int tc_mt;
-    /*! The size of one transform's block in doubles, at the source and at the destination. The
+    /*! The size of one transform's block in real values, at the source and at the destination. The
      *  two sides of a real transform differ (N reals, and 2 (N/2 + 1) doubles of half
      *  spectrum), so both are computed once, at create, and stored. */
     size_t tcb_sn, tcb_dn;
@@ -383,6 +383,9 @@ struct vfft_plan_s
      *  destination, then the column chain runs in place on the destination, in strips of this
      *  many columns. 0: off. Measured against the other forms at create. */
     int il2d_rfw;
+    /*! Rows first, each to its scrambled place, and then the column stages in place
+     *  (il/rank2/il2d_srow.h). NULL: the plan runs one of the other walks. */
+    struct vfft_il2d_srow_s *il2d_srow;
     /*! 1: the finished rows of the natural last stage are stored through the cache; 0: they
      *  are stored past it. The policy decides by whether the planes of the walk fit the caches. */
     int il2d_rows_cached;
@@ -451,7 +454,7 @@ struct vfft_plan_s
     int il2d_ip;
     size_t il2d_ipP;
     vfft_real *own_plane;                  //!< a buffer that the plan owns; vfft_destroy frees it. No code sets it
-    //! The row pitch in doubles that the plan chose; vfft_info reports it as the stride.
+    //! The row pitch in real values that the plan chose; vfft_info reports it as the stride.
     size_t own_pitch;
     /*! The rank that the caller named, where it is above the rank of the plan: the extents of 1
      *  of the request were dropped (_vfft_api_translate in vfft_api.h). 0 otherwise. */

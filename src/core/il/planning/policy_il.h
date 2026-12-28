@@ -278,12 +278,12 @@ static inline int vfft_policy_lm_real_short(int L)
  *
  * A chain of kernels runs in dense tiles: lanes are copied into a small dense buffer,
  * transformed there, and copied back. That never loses to walking the plane, whose columns
- * collide in the cache. A chain that opens with a Rader stage walks the plane: the cost of
- * the Rader stage hides the collisions, and the copies of a tile only add to it, so no
- * widths are measured for it. The widest tile stays below K: the whole plane as one tile
- * would be the walk plus two copies. With fewer than eight lanes there is no width, and the
- * walk serves. The real batches and natural order are not under this rule: they measure
- * their forms themselves.
+ * collide in the cache; a chain of one stage is another matter (vfft_policy_lm_walk_races).
+ * A chain that opens with a Rader stage walks the plane: the cost of the Rader stage hides the
+ * collisions, and the copies of a tile only add to it, so no widths are measured for it. The
+ * widest tile stays below K: the whole plane as one tile would be the walk plus two copies.
+ * With fewer than eight lanes there is no width, and the walk serves. The real batches and
+ * natural order are not under this rule: they measure their forms themselves.
  *
  * @param rader_stage  1 when the chain opens with a Rader stage
  * @return 1 for dense tiles, 0 for the walk
@@ -291,6 +291,22 @@ static inline int vfft_policy_lm_real_short(int L)
 static inline int vfft_policy_lm_serial_tiles(int rader_stage)
 {
     return !rader_stage;
+}
+
+/*! 1: a serial lane-major C2C batch whose chain has one stage times the walk over the plane beside
+ *  its dense tiles (vfft_policy_lm_walk_races). Such a chain reads the plane once and writes it once,
+ *  and a tile adds two copies to that. The walk wins while the rows that the kernel takes together
+ *  find room in the L1 data cache: a short axis, or a batch whose rows are no power of two apart.
+ *  Where they collide the tile wins, so neither is taken by rule. On several threads the plan keeps
+ *  a scratch for its serial tile, so the form that was timed is the form that runs, from the row too.
+ *  In double the measuring planner times the tiles alone; the estimate takes the walk. */
+#define VFFT_POLICY_LM_WALK (VFFT_CX_BYTES == 8)
+/*! Tells whether the walk is timed.
+ *
+ *  @param one_stage  1 when the chain has one stage */
+static inline int vfft_policy_lm_walk_races(int one_stage)
+{
+    return VFFT_POLICY_LM_WALK && one_stage;
 }
 
 /*!
@@ -320,7 +336,7 @@ static inline int vfft_policy_il2d_blu_races(int rader_stage)
  *
  * A column is composite (even) or odd when N1 is not a power of two and every prime factor
  * of it is a chain radix. The level of a plane is the cache that holds its input and its
- * output together, at 32 bytes for each point. */
+ * output together, two complex values for each point. */
 /*! The kind of a column length: 1 composite, 2 odd, 0 neither (a power of two, or a length for
  *  the prime engine). */
 static inline int vfft_policy_il2d_colclass(int N1)
@@ -332,7 +348,7 @@ static inline int vfft_policy_il2d_colclass(int N1)
 //! The level of a plane: 1 fits the L1 data cache, 2 fits L2, 3 fits L3, 4 fits none.
 static inline int vfft_policy_il2d_level(int N1, long long lanes)
 {
-    const long long b = 32LL * (long long)N1 * lanes;
+    const long long b = 2LL * VFFT_CX_BYTES * (long long)N1 * lanes; //! the input and the output
     const long long l1 = vfft_cpu_l1d_bytes(), l2 = vfft_cpu_l2_bytes(), l3 = vfft_cpu_l3_bytes();
     if (b <= l1)
         return 1;
@@ -458,6 +474,94 @@ static inline int vfft_policy_il2d_rows_cached(int N1, long long lanes)
     const long long l2 = vfft_cpu_l2_bytes(), l3 = vfft_cpu_l3_bytes();
     const long long plane = (long long)N1 * lanes * VFFT_CX_BYTES;
     return (l2 > 0 && 3 * plane <= l2) || (l3 > 0 && 4 * plane < l3);
+}
+/*!
+ * @brief The same for a plane that is one of several: the planes of a volume, or of a batch.
+ *
+ * The reader of the result reads all of them, so in the float library the rule is the one of a
+ * single plane for the bytes of all planes together. The double library stores the rows of such
+ * a plane past the cache whatever their size.
+ *
+ * In a volume that runs its planes first (VFFT_POLICY_ILND_PLANES_FIRST), the reader is axis 0 of
+ * the same transform. Past the cache is then right only where the cache would have lost the rows
+ * in any case: where the last level does not hold the volume and its source.
+ *
+ * @param N1      the column length
+ * @param lanes   the row length, in complex elements
+ * @param planes  the planes of the volume or of the batch; 1 for a plan of its own
+ * @param again   the planes that the first axis of the volume reads again; 0 for none
+ * @return 1 for ordinary stores, 0 for stores that bypass the cache
+ */
+static inline int vfft_policy_il2d_part_rows_cached(int N1, long long lanes, size_t planes, size_t again)
+{
+#ifdef VFFT_FLOAT
+    if (again)
+    {
+        const long long l2 = vfft_cpu_l2_bytes(), l3 = vfft_cpu_l3_bytes(), last = l3 > 0 ? l3 : l2;
+        return last <= 0 || 2 * (long long)N1 * lanes * (long long)again * VFFT_CX_BYTES <= last;
+    }
+    return vfft_policy_il2d_rows_cached(N1, lanes * (long long)planes);
+#else
+    (void)again;
+    return planes == 1 && vfft_policy_il2d_rows_cached(N1, lanes);
+#endif
+}
+/*! Tells whether complex plans of rank 2 and above race forms that store their finished rows past
+ *  the cache through a staging (_il2d_digit_past in il/rank2/il2d_cols.h), where the caches do not
+ *  hold the data (vfft_policy_il2d_part_rows_cached). The double library does not race them. */
+#define VFFT_POLICY_IL_PAST (VFFT_CX_BYTES == 8)
+/*!
+ * @brief Gives the columns that one call of a stage kernel puts into that staging.
+ *
+ * R rows of them fill half of the L1 data cache; the input of the kernel comes through the other
+ * half.
+ *
+ * @param R  the rows that the kernel stores: its radix
+ * @return the columns, a multiple of 16
+ */
+static inline size_t vfft_policy_il2d_past_run(int R)
+{
+    const size_t n = ((size_t)vfft_cpu_l1d_bytes() / 2 / ((size_t)R * VFFT_CX_BYTES)) & ~(size_t)15;
+    return n < 16 ? 16 : n;
+}
+/*!
+ * @brief Gives the planes that a race of one plane of a volume or of a batch goes through in turn.
+ *
+ * Where the caches do not hold all the planes, every plane is cold when its turn comes. A race on
+ * one plane would find it warm, and choose the wrong form. So the race goes on to the next plane
+ * with every run, over as many of them as fill the last cache twice.
+ *
+ * @param bytes   the source and the destination of one plane
+ * @param planes  the planes of the volume or of the batch
+ * @return the planes, 1 or more
+ */
+static inline size_t vfft_policy_il2d_cold_planes(size_t bytes, size_t planes)
+{
+    const long l2 = vfft_cpu_l2_bytes(), l3 = vfft_cpu_l3_bytes(), last = l3 > 0 ? l3 : l2;
+    const size_t n = last > 0 && bytes ? 2 * (size_t)last / bytes + 1 : 1;
+    return n < planes ? n : planes ? planes : 1;
+}
+/*!
+ * @brief Tells whether the plan that runs one transform of a contiguous batch is stored for the batch,
+ *        and not shared with the plan of a single transform.
+ *
+ * A single transform that the caches hold is raced warm. In a batch that they do not hold, the same
+ * transform is raced cold (vfft_policy_il2d_cold_planes), and other forms win: the choice of one is
+ * the wrong one for the other. A batch that the caches hold races what the single transform races;
+ * and a transform that the last cache does not hold is cold in its own race too. Both share its row.
+ * In double no race depends on it, and the row is always shared.
+ *
+ * @param N1       the extent of the first axis
+ * @param rest     the product of the other extents, in complex elements
+ * @param K        the transforms of the batch
+ * @param inplace  1 for a batch in place
+ * @return 1 for rows of its own, on the row of the batch (one_)
+ */
+static inline int vfft_policy_pq_own_rows(int N1, long long rest, size_t K, int inplace)
+{
+    const long long l2 = vfft_cpu_l2_bytes(), l3 = vfft_cpu_l3_bytes(), last = l3 > 0 ? l3 : l2;
+    return VFFT_POLICY_IL_PAST && K > 1 && !vfft_policy_il2d_part_rows_cached(N1, rest, K, 0) &&
+           (inplace ? 1 : 2) * (long long)N1 * rest * VFFT_CX_BYTES <= last;
 }
 /*! Tells whether a tile width w is legal over K lanes in a serial lane-major batch: below K
  *  for scrambled order, up to K for natural order, where the whole plane may be one dense
@@ -995,15 +1099,87 @@ static inline int vfft_policy_il2d_band_ok(int N, int nst, const int *L, int w)
     return w >= 8 && vfft_policy_il2d_wl_cut(N, nst, L, w) >= 0;
 }
 
+/*! Tells whether every worker of the queue of a contiguous batch starts on a range of planes of
+ *  its own (_pq_tramp_own in il/rank2/plane_queue.h), in place of one counter for all. */
+#define VFFT_POLICY_PQ_OWN (VFFT_CX_BYTES == 8)
+/*!
+ * @brief Tells whether the workers of that queue leave each other's planes alone.
+ *
+ * Where the input and the output of a range fit the L2 of a core, its planes stay there from one
+ * execute to the next. Another core that takes one of them moves its lines first, and that lasts
+ * longer than the plane itself. Every worker then runs its own range and no more, and the
+ * caller, which waits for all of them in any case, helps a worker that is late. Where a range does
+ * not fit, its planes come from farther away for every worker alike, and helping at once evens
+ * out how long they wait for them.
+ *
+ * @param P      the planes of the batch
+ * @param T      the workers
+ * @param bytes  the input and the output of one plane
+ * @return 1 when they do, 0 when a worker that is done helps the others at once
+ */
+static inline int vfft_policy_pq_stay(size_t P, int T, size_t bytes)
+{
+    const long long l2 = vfft_cpu_l2_bytes();
+    return l2 > 0 && (P + (size_t)T - 1) / (size_t)T <= (size_t)l2 / (bytes ? bytes : 1);
+}
+/*!
+ * @brief Gives the planes that a worker of that queue takes in one turn.
+ *
+ * About 16 KB of input and output, so that taking them costs nothing beside running them, but no
+ * more than a quarter of a range, so that a range which a slow core has not finished can still be
+ * shared.
+ *
+ * @param P      the planes of the batch
+ * @param T      the workers
+ * @param bytes  the input and the output of one plane
+ * @return the planes of a turn, 1 or more
+ */
+static inline size_t vfft_policy_pq_turn(size_t P, int T, size_t bytes)
+{
+    const size_t by_size = 16384 / (bytes ? bytes : 1), quarter = P / (size_t)(T > 0 ? T : 1) / 4;
+    const size_t n = by_size < quarter ? by_size : quarter;
+    return n ? n : 1;
+}
+
+/*! Tells whether complex plans of rank 2 and above that never fork get executors of their own
+ *  (_k2x_il2d_c2c_2k and _k3x_ilnd_c2c in il/il_execute.h), and rows that are one kernel are called
+ *  without their plan (_il2d_rows_mono). A plane or a row takes half as long in float as in double,
+ *  so the way through the general path weighs twice as much there: a plane of 4 x 4 takes less time
+ *  than the way to its two kernels. */
+#define VFFT_POLICY_IL_ND_EXEC (VFFT_CX_BYTES == 8)
+/*! Whether a complex plan of rank 2 and above, or a lane-major batch of any rank, keeps a row
+ *  for each placement (place=ip beside place=oop). In double one row serves both: the plan in
+ *  place runs the choice that was measured out of place, or the other way round. In float each
+ *  placement is measured for itself. The placement changes what a form costs: a walk that needs a
+ *  second plane has one for nothing out of place and pays for it in place, where the plane alone may
+ *  still lie in the last cache and the two no longer do. */
+#define VFFT_POLICY_IL_ND_IP_ROWS (VFFT_CX_BYTES == 8)
+
+/*! Tells whether a complex volume of rank 3 to 7 in natural order runs its planes before axis 0 in
+ *  the forward direction too, as every backward transform does. Out of place the planes then go
+ *  from the source to the destination, and axis 0, whose rows lie far apart, runs in place: it
+ *  touches one volume and not two, so half as many lines compete for the same sets of the
+ *  caches. In place the count of the passes is the same in both orders. The double library runs
+ *  axis 0 first. */
+#define VFFT_POLICY_ILND_PLANES_FIRST (VFFT_CX_BYTES == 8)
+
+/*! Tells whether a 2D complex plan of natural order races the walk that runs the rows first, each
+ *  to its scrambled place, and the column stages in place after them (il/rank2/il2d_srow.h),
+ *  against the walks that run the columns first. A complex volume of rank 3 to 7 races it along its
+ *  first axis, with whole planes as the rows, against its other forms. The double library runs the
+ *  columns first. */
+#define VFFT_POLICY_IL2D_SROW (VFFT_CX_BYTES == 8)
+
 //! The longest row that a one-pass row kernel holds whole in registers: half the register file.
-#define VFFT_POLICY_IL2D_ROW_WHOLE_MAX (VFFT_IL_VW == 8 ? 64 : 16)
+#define VFFT_POLICY_IL2D_ROW_WHOLE_MAX ((VFFT_IL_ZMM ? 16 : 8) * (VFFT_IL_VW / 2))
 /*!
  * @brief Tells whether the one-pass row kernel is the row engine of a 2D C2C plan without a
  *        race.
  *
  * It is when the kernel exists and holds its row in the vector registers: a whole-row form
  * of up to VFFT_POLICY_IL2D_ROW_WHOLE_MAX points, which is half the register file (16 points
- * with 16 registers of 2, 64 with 32 registers of 4), or a split form (vfft_il_row_split).
+ * with 16 registers of 2, 64 with 32 registers of 4; twice that in the float library, whose
+ * registers hold twice the points), or a split form (vfft_il_row_split).
  * The 1D plan for each row and the two-pass rows are then not measured against it: where
  * the row stays in the registers they do not win. A split form at a length that ZCP has
  * (vfft_zcp_band) is measured: ZCP needs fewer operations for a row, and the row kernel fewer
@@ -1565,8 +1741,10 @@ static inline int vfft_policy_ilnd_mt_serial_arm(long bytes)
  * wherever its first axis permutes (a chain of two stages or more, not Bluestein's method)
  * and the buffers of the strips exist. The cycle form runs threaded only where the strips
  * cannot. The two are not measured against each other at several threads; on one thread both
- * are measured. The rule is applied where the threaded race builds its candidates
- * (_ilnd_mt_race, il/rank3/fftnd_il.h). */
+ * are measured. A complex plan that runs its planes first (VFFT_POLICY_ILND_PLANES_FIRST)
+ * measures both on several threads too: its planes go to their scrambled places on the way, so
+ * the cycle form moves none of them after axis 0. The rule is applied where the threaded race
+ * builds its candidates (_ilnd_mt_race, il/rank3/fftnd_il.h). */
 
 /* A second rule that has no function here: a threaded 3D R2C plan may share out its first
  * axis by stage and by group of butterflies, with one start of the threads for each stage
@@ -1765,6 +1943,20 @@ static inline int vfft_policy_il2d_fetch_row(size_t row, int move)
 }
 
 /*!
+ * @brief Gives the rows that the row kernel transforms in one call of a threaded row pass that
+ *        fetches the next rows: eight cache lines of them, or one row that is longer.
+ *
+ * Eight lines read and eight written are the misses that a core can hold at once.
+ *
+ * @param row  the bytes of a row
+ * @return the rows of a call, 1 or more
+ */
+static inline size_t vfft_policy_il2d_fetch_rows(size_t row)
+{
+    return row < 512 ? 512 / row : 1;
+}
+
+/*!
  * @brief How a kernel serves the columns that do not fill a vector.
  *
  * The column loop of an interleaved kernel runs whole vectors. With 4 complex elements in a
@@ -1789,6 +1981,11 @@ static inline int vfft_policy_il2d_fetch_row(size_t row, int move)
  * transform takes 128-bit passes, so that its remainder is bit for bit the code of the
  * narrower build. With 2 complex elements in a vector, at most one column is left over, and
  * it takes one 128-bit pass.
+ *
+ * The kernels of the float library have a rule of their own, in the same function of the
+ * generator. A complex element there is 64 bits. With 4 of them in a vector, a 128-bit pass takes
+ * two columns that are left over, and a 64-bit pass the last one. With 8, one masked 512-bit pass
+ * takes them all. A kernel that stores one column for each vector takes them one at a time.
  */
 typedef enum
 {

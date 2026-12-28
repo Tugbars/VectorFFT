@@ -2824,7 +2824,7 @@ let zil_retarget ~(isa : string) (cells : (string * string list) list)
 ;;
 
 (* ── THE FP32 cil CORPUS (2026-11-10) ──
-   The FP32 scope is 1D complex-to-complex, interleaved, power-of-two N. Its kernels are the
+   The FP32 scope is complex-to-complex of rank 1 to 7, interleaved, every extent a power of two. Its kernels are the
    FP64 pure-IL cells of the power-of-two c2c cil kinds -- n1 (shared), n1c / t2c (shared/col)
    and their blocked forms (shared/col/blocked), n1t / t2 / t2t (pair2p) and the blocked pair
    forms (pair2p/blocked), t2tg (chain3) -- DERIVED from the avx2 list above by kind, so the
@@ -2832,9 +2832,11 @@ let zil_retarget ~(isa : string) (cells : (string * string list) list)
    outside its corpus (gates/recipes.tsv, the replay arm: plain argv), which at FP32 are
    ordinary cells, plus the ZTURN-T stage kernels of the pow2 chains (zil_f32_ztt_in_scope,
    below), and the column stage with the twiddle before the butterfly (t2cp plain and blocked: the lane-major
-   natural column pass's forward stage, 2026-11-28; the flat DIT that also takes t2cp serves no power of two).
-   Not FP32: odd radixes, the flat t2cs family, rows, real, the half stores, the tangent bodies, the split-body
-   mids (msz), the mono. *)
+   natural column pass's forward stage, 2026-11-28, and the stage of the walks that run the rows or the planes
+   first; the flat DIT that also takes t2cp serves no power of two). The row kernels are fused bodies of FP32's own
+   (zil_f32_row_cells, below).
+   Not FP32: odd radixes, the flat t2cs family, FP64's row kernels, real, the half stores, the tangent bodies, the
+   split-body mids (msz), the mono. *)
 let zil_f32_extra_cells : (string * string list) list =
   let row r flags = r :: flags @ [ "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] in
   [ "radix16_z_n1tb44_avx2.c", row "16" [ "--cil-n1t"; "--cil-blocked"; "--cil-split"; "4.4"; "--cil-form-tag" ]
@@ -2843,6 +2845,8 @@ let zil_f32_extra_cells : (string * string list) list =
   ; "radix32_z_n1tb48_avx2.c", row "32" [ "--cil-n1t"; "--cil-blocked"; "--cil-split"; "4.8"; "--cil-form-tag" ]
   ; "radix32_z_t2b_avx2.c", row "32" [ "--cil-t2"; "--cil-blocked" ]
   ; "radix32_z_t2b48_avx2.c", row "32" [ "--cil-t2"; "--cil-blocked"; "--cil-split"; "4.8"; "--cil-form-tag" ]
+  ; "radix16_z_n1cconj_avx2.c", row "16" [ "--cil-n1c"; "--cil-conj" ]
+  ; "radix16_z_n1cconj_bwd_avx2.c", row "16" [ "--cil-n1c"; "--cil-conj"; "--cil-bwd" ]
   ]
 ;;
 
@@ -2956,6 +2960,63 @@ let zil_f32_mono_cells ~(isa : string) : (string * string list) list =
     (zil_f32_mono_forms ~isa)
 ;;
 
+(* THE FP32 ROW KERNELS: the fused K=1 bodies in a loop over the rows of a plane (--cil-rowloop,
+   the tag row<A>x<M>), the row pass of the 2D engine in one call. One kernel for each length and
+   ISA, both directions, in and out of place; the shape is the one that timed fastest inside the
+   loop on the 14900KF. avx512_f32: the 256-bit text up to 32 points, then 512-bit shapes, up to the
+   longest that is one DAG there. *)
+let zil_f32_row_forms ~(isa : string) : (int * mono_form) list =
+  let f ymm (a, m) = { fa = a; fm = m; ymm } in
+  let small = [ 2, f false (1, 2); 4, f false (1, 4); 8, f false (2, 4) ] in
+  match isa with
+  | "avx2_f32" ->
+    small @ [ 16, f false (4, 4); 32, f false (4, 8); 64, f false (16, 4); 128, f false (16, 8) ]
+  | "avx512_f32" ->
+    small
+    @ [ 16, f true (4, 4)
+      ; 32, f true (4, 8)
+      ; 64, f false (8, 8)
+      ; 128, f false (16, 8)
+      ; 256, f false (16, 16)
+      ; 512, f false (32, 16)
+      ]
+  | i -> failwith ("Corpus.zil_f32_row_forms: not an FP32 isa: " ^ i)
+;;
+
+let zil_f32_row_cells ~(isa : string) : (string * string list) list =
+  let uarch =
+    match isa with
+    | "avx2_f32" -> "raptor_lake_avx2"
+    | _ -> "sapphire_rapids_avx512"
+  in
+  List.concat_map
+    (fun (n, (fo : mono_form)) ->
+       let port =
+         if zil_f32_mono_small fo || n = 16 || (isa = "avx512_f32" && not fo.ymm) then 0 else 50
+       in
+       let argv bwd =
+         [ string_of_int n; "--cil-k1"; "--cil-chain"; Printf.sprintf "%d:%d" fo.fa fo.fm ]
+         @ (if zil_f32_mono_buffered ~isa fo then [ "--cil-plane" ] else [])
+         @ (if fo.ymm then [ "--cil-ymm" ] else [])
+         @ [ "--cil-rowloop" ]
+         @ (if port <> 0 then [ "--cil-port"; string_of_int port ] else [])
+         @ (if bwd then [ "--cil-bwd" ] else [])
+         @ [ "--isa"; isa; "--uarch"; uarch ]
+       in
+       let tag =
+         Printf.sprintf
+           "row%dx%d%s%s"
+           fo.fa
+           fo.fm
+           (if fo.ymm then "y" else "")
+           (if zil_f32_mono_buffered ~isa fo then "i" else "")
+       in
+       [ Printf.sprintf "radix%d_z_%s_%s.c" n tag isa, argv false
+       ; Printf.sprintf "radix%d_z_%s_bwd_%s.c" n tag isa, argv true
+       ])
+    (zil_f32_row_forms ~isa)
+;;
+
 let zil_f32_in_scope (c : Codelet.t) : bool =
   let pow2 r = r >= 2 && r land (r - 1) = 0 in
   match c.Codelet.kind with
@@ -2992,9 +3053,9 @@ let zil_f32_ztt_in_scope (c : Codelet.t) : bool =
   | _ -> false
 ;;
 
-(* FP32 keeps the EAGER construction where FP64 moved to the cosine and sine parts (--cil-conj is
-   FP64 only, 2026-11-11): such a cell enters the FP32 corpus as its eager twin -- the flag off and
-   "conj" out of the file name -- so every FP32 kernel regenerates as it was. *)
+(* A cell of the cosine and sine parts (--cil-conj) enters the FP32 corpus as its eager twin -- the
+   flag off and "conj" out of the file name; the radix-16 column leaf, where the construction wins,
+   is listed beside it (zil_f32_extra_cells), and the lookups prefer it. *)
 let zil_f32_eager ((file, tail) : string * string list) : string * string list =
   if List.mem "--cil-conj" tail
   then (
@@ -3179,6 +3240,7 @@ let matrix_files (quadrant : string) : (string * string list) list =
        (* the retargeted FP64-derived cells, then this ISA's own mono forms (literal per ISA) *)
        fst (zil_f32_retarget ~isa (Lazy.force zil_f32_base_cells))
        @ zil_f32_mono_cells ~isa
+       @ zil_f32_row_cells ~isa
        @ zil_f32_ztt16_cells ~isa
      | None -> assert false)
   | q when zil_quadrant_isa q <> None ->

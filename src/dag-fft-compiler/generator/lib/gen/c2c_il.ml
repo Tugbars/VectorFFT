@@ -257,9 +257,9 @@ let emit
       ~(uarch : Uarch.t)
   : string
   =
-  (* FP32 (2026-11-10): the interleaved c2c kinds of the power-of-two 1D scope, and nothing
+  (* FP32 (2026-11-10): the interleaved c2c kinds of the power-of-two scope, and nothing
      else -- n1, n1c, t2c (plain and blocked, and forward with the twiddle before the butterfly: t2cp, the
-     lane-major natural column pass's stage, 2026-11-28), n1t and t2 (plain and blocked), and the
+     stage of the column passes that run in reverse), n1t and t2 (plain and blocked), and the
      backward t2's turned stores t2t / t2tg (plain and blocked). Every other FP32 request
      refuses here, loudly, before any FP64-only rendering can be reached. *)
   let f32 = Isa.is_f32 isa in
@@ -304,15 +304,13 @@ let emit
            isa.Isa.name)
     | None -> ());
   (* THE COSINE AND SINE PARTS (--cil-conj, 2026-11-11, Cx_conj): the body of the monolithic column
-     leaf n1c at a power-of-two radix, FP64, built so that every output pair shares one swap. Every
+     leaf n1c at a power-of-two radix, built so that every output pair shares one swap. Every
      other combination refuses here (the twiddled, blocked and row kinds follow one at a time,
      docs/design/il_avx512_kernel_operations.md). *)
   if conj
   then (
     let why =
-      if f32
-      then Some "FP32"
-      else if kind <> N1C
+      if kind <> N1C
       then Some (Printf.sprintf "the %s kind (n1c only so far)" (kind_name kind))
       else if radix < 4 || radix land (radix - 1) <> 0
       then Some (Printf.sprintf "radix %d (a power of two >= 4)" radix)
@@ -3097,6 +3095,29 @@ let emit
    on spill-free radices (16 = 4x4, 64 = 8x8) BEAT the reference library,
    while those landing on r16/r32 (256, 1024) sat at 0.85x of it. Emitters
    take the plan as INPUT. *)
+(* the pieces the FP32 one-call kernels and their row loops share: what a row loop does with its
+   arguments, the arguments a kernel leaves alone, the head of the loop *)
+let rows_line ~(n : int) ~(bwd : bool) : string =
+  Printf.sprintf
+    "One call transforms count rows of %d single-precision complex points, each in natural order: \
+     row k is read from zin + 2 k Gs and stored to zout + 2 k OGs, so Gs and OGs are the pitches of \
+     the two planes in complex values. No other argument is used.%s"
+    n
+    (if bwd then " The backward DFT is not normalized." else "")
+;;
+
+let k1_unused ~(rows : bool) : string =
+  if rows
+  then
+    "    (void)zin_unused; (void)zout_unused; (void)tw_re; (void)tw_im;\n\
+    \    (void)Ls; (void)OLs;\n"
+  else
+    "    (void)zin_unused; (void)zout_unused; (void)tw_re; (void)tw_im;\n\
+    \    (void)Ls; (void)Gs; (void)OLs; (void)OGs; (void)count;\n"
+;;
+
+let rows_loop = "    for (size_t k = 0; k < count; ++k, zin += 2 * Gs, zout += 2 * OGs) {\n"
+
 (* ═══════════════════════════════════════════════════════════════
  *  THE FP32 FUSED K=1 (2026-11-11) -- --cil-k1 --cil-chain A:M at avx2_f32 / avx512_f32
  *
@@ -3134,8 +3155,15 @@ let emit
  * A, M powers of two, per .. 64. The 256-bit construction is also emitted under the avx512_f32
  * name (the tag's y: the AVX2 kernel with 32 registers to hold its values). The 11-argument z
  * ABI, every argument but zin and zout ignored: one transform per call. --cil-port P as on the
- * other FP32 kinds. *)
+ * other FP32 kinds.
+ *
+ * rows (--cil-rowloop): the same body in a loop over the `count` rows of a plane, row k from
+ * zin + 2 k Gs to zout + 2 k OGs, one row in each iteration: the row pass of a plane in one call
+ * (the tag row<A>x<M>). A call for each row would load the constants again and pay the call and
+ * its saved registers each time. A row's loads precede its stores, so zout may be zin with the same
+ * pitch; the two-loop construction therefore takes this form with its own plane only. *)
 let emit_k1_f32
+      ~(rows : bool)
       ~(dir : dir)
       ~(a : int)
       ~(m : int)
@@ -3174,6 +3202,13 @@ let emit_k1_f32
       (Printf.sprintf
          "codelet_cil: --cil-plane is the in-place form of a two-loop kernel; N = %d is one DAG here \
           and legal in place as it is"
+         n);
+  if rows && buffered && not plane
+  then
+    failwith
+      (Printf.sprintf
+         "codelet_cil: the row loop runs in place and out of place with one kernel: at N = %d, a \
+          two-loop kernel, it needs --cil-plane"
          n);
   (* the 256-bit construction under the avx512_f32 name: the tag's y *)
   let ymm512 = isa.Isa.name = "avx512_f32" && Isa.bits isa = 256 in
@@ -3315,8 +3350,9 @@ let emit_k1_f32
   let table = Buffer.create 4096 in
   let sym =
     Printf.sprintf
-      "radix%d_z_mono%dx%d%s%s_%s_%s"
+      "radix%d_z_%s%dx%d%s%s_%s_%s"
       n
+      (if rows then "row" else "mono")
       a
       m
       (if ymm512 then "y" else "")
@@ -3574,7 +3610,9 @@ let emit_k1_f32
          [ 4; 8; 16; 32; 64 ])
   in
   let buf = Buffer.create 65536 in
-  Kernel_header.main_body ~what:"the whole transform, each statement once" (Buffer.contents body);
+  Kernel_header.main_body
+    ~what:(if rows then "one row, each statement once" else "the whole transform, each statement once")
+    (Buffer.contents body);
   Buffer.add_string
     buf
     (Kernel_header.make
@@ -3582,16 +3620,21 @@ let emit_k1_f32
        ~symbol:sym
        ~title:
          (Printf.sprintf
-            "the whole %d-point %s DFT in one call, as %d x %d"
+            (if rows
+             then ("the %d-point %s DFT of every row of a plane, as %d x %d" : _ format4)
+             else "the whole %d-point %s DFT in one call, as %d x %d")
             n
             (if bwd then "backward" else "forward")
             a
             m)
-       ([ Printf.sprintf
-            "One call is one transform of %d single-precision complex points in natural order: \
-             zin is the input and zout the output, and no other argument is used.%s"
-            n
-            (if bwd then " The backward DFT is not normalized." else "")
+       ([ (if rows
+           then rows_line ~n ~bwd
+           else
+             Printf.sprintf
+               "One call is one transform of %d single-precision complex points in natural order: \
+                zin is the input and zout the output, and no other argument is used.%s"
+               n
+               (if bwd then " The backward DFT is not normalized." else ""))
         ; (if not buffered
            then
              Printf.sprintf
@@ -3599,11 +3642,13 @@ let emit_k1_f32
                 columns, the DFT of %d points across the registers, multiplies each output by its \
                 twiddle, and transposes the registers. Pass 2 takes the DFT of %d points across \
                 the rows, and stores. Every twiddle is a constant of the file. Every output \
-                depends on every input, so all the loads come before the first store: zout may \
-                be zin."
+                depends on every input, so all the loads%s come before the first store: zout may \
+                be zin%s."
                per
                a
                m
+               (if rows then " of a row" else "")
+               (if rows then ", with the same pitch" else "")
            else if plane
            then
              Printf.sprintf
@@ -3611,11 +3656,12 @@ let emit_k1_f32
                 of the kernel. Loop 1, over the groups of %d columns: the DFT of %d points, the \
                 twiddles from a table of the file, the transpose, and the rows stored to the \
                 plane. Loop 2: the DFT of %d points across the rows of the plane, stored to zout. \
-                Loop 1 has read all of zin before loop 2 stores, so zout may be zin: this is the \
-                in-place kernel of the size."
+                Loop 1 has read all of %s before loop 2 stores, so zout may be zin%s."
                per
                a
                m
+               (if rows then "the row" else "zin")
+               (if rows then ", with the same pitch" else ": this is the in-place kernel of the size")
            else
              Printf.sprintf
                "The transform is two loops with a work plane between them, and the plane is zout. \
@@ -3661,10 +3707,7 @@ let emit_k1_f32
        ~symbol:sym
        ~target_attr:(Isa.cx_target_attr isa)
        ());
-  Buffer.add_string
-    buf
-    "    (void)zin_unused; (void)zout_unused; (void)tw_re; (void)tw_im;\n\
-    \    (void)Ls; (void)Gs; (void)OLs; (void)OGs; (void)count;\n";
+  Buffer.add_string buf (k1_unused ~rows);
   if plane
   then
     Buffer.add_string
@@ -3672,7 +3715,9 @@ let emit_k1_f32
       (Printf.sprintf
          "    float P[%d] __attribute__((aligned(64)));   /* the plane between the two loops: N complex */\n"
          (2 * n));
+  if rows then Buffer.add_string buf rows_loop;
   Buffer.add_buffer buf body;
+  if rows then Buffer.add_string buf "    }\n";
   Buffer.add_string buf "}\n";
   Buffer.contents buf
 ;;
@@ -3690,8 +3735,21 @@ let emit_k1_f32
  *                (the odd ones'); both four-point transforms at once in the interleaved pairs
  *                [a b]: 15 operations.
  * Every load precedes every store: zin == zout is legal. The same 256-bit text under both FP32
- * ISA names. The 11-argument z ABI, every argument but zin and zout ignored. *)
-let emit_k1_f32_small ~(dir : dir) ~(a : int) ~(m : int) ~(isa : Isa.t) ~uarch:(_ : Uarch.t) : string =
+ * ISA names. The 11-argument z ABI, every argument but zin and zout ignored.
+ *
+ * rows (--cil-rowloop): the loop over the rows of a plane, as in emit_k1_f32. A row of 2 or 4
+ * points fills half a vector, so two rows go through together, one in each 128-bit half: the
+ * halves are loaded from the two rows and stored to them, and the operations between are those of
+ * one row. An odd last row runs the one-row text, so a row's bits do not depend on its neighbours. *)
+let emit_k1_f32_small
+      ~(rows : bool)
+      ~(dir : dir)
+      ~(a : int)
+      ~(m : int)
+      ~(isa : Isa.t)
+      ~uarch:(_ : Uarch.t)
+  : string
+  =
   if not (Isa.is_f32 isa && Isa.bits isa = 256)
   then failwith "codelet_cil: the FP32 small K=1 kernels are 256-bit text (emit_k1 passes that form)";
   let n = a * m in
@@ -3705,7 +3763,14 @@ let emit_k1_f32_small ~(dir : dir) ~(a : int) ~(m : int) ~(isa : Isa.t) ~uarch:(
   let bwd = dir = Bwd in
   let f = Isa.flit isa in
   let sym =
-    Printf.sprintf "radix%d_z_mono%dx%d_%s_%s" n a m (if bwd then "bwd" else "fwd") isa.Isa.name
+    Printf.sprintf
+      "radix%d_z_%s%dx%d_%s_%s"
+      n
+      (if rows then "row" else "mono")
+      a
+      m
+      (if bwd then "bwd" else "fwd")
+      isa.Isa.name
   in
   let consts, body =
     match n with
@@ -3754,8 +3819,70 @@ let emit_k1_f32_small ~(dir : dir) ~(a : int) ~(m : int) ~(isa : Isa.t) ~uarch:(
         \    _mm256_storeu_ps(zout, _mm256_fmadd_ps(h, _KF, p));        /* X0 X1 X2 X3 */\n\
         \    _mm256_storeu_ps(zout + 8, _mm256_fnmadd_ps(h, _KF, p));   /* X4 X5 X6 X7 */\n" )
   in
+  (* the row loop of 2 and 4 points: rows k and k + 1 in the low and the high half *)
+  let consts, body, pair_note =
+    if not rows
+    then consts, body, ""
+    else (
+      let one = String.concat "\n" (List.map (fun l -> if l = "" then l else "    " ^ l) (String.split_on_char '\n' body)) in
+      let two at name note =
+        Printf.sprintf
+          "        const __m256 %s = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(zin%s)), \
+           _mm_loadu_ps(zin + 2 * Gs%s), 1);   /* %s */\n"
+          name
+          at
+          at
+          note
+      in
+      let halves at v =
+        Printf.sprintf
+          "        _mm_storeu_ps(zout%s, _mm256_castps256_ps128(%s));\n\
+          \        _mm_storeu_ps(zout + 2 * OGs%s, _mm256_extractf128_ps(%s, 1));\n"
+          at
+          v
+          at
+          v
+      in
+      let wide name k =
+        Printf.sprintf
+          "static const __m256 %s = { %s };   /* the same for two rows */\n"
+          name
+          (String.concat ", " (List.map f (k @ k)))
+      in
+      let pairs text =
+        "    for (; count >= 2; count -= 2, zin += 4 * Gs, zout += 4 * OGs) {\n"
+        ^ text
+        ^ "    }\n    if (count) {\n"
+        ^ one
+        ^ "    }\n"
+      in
+      match n with
+      | 2 ->
+        ( consts ^ wide "_K2w" [ 1.0; 1.0; -1.0; -1.0 ]
+        , pairs
+            (two "" "x" "x0 x1 of both rows"
+             ^ "        const __m256 t = _mm256_shuffle_ps(x, x, 0x4E);\n\
+               \        const __m256 y = _mm256_fmadd_ps(x, _K2w, t);\n"
+             ^ halves "" "y")
+        , " Two rows run together, one in each half of a vector, and an odd last row alone." )
+      | 4 ->
+        ( consts ^ wide "_K4w" (if bwd then [ 1.0; 1.0; -1.0; 1.0 ] else [ 1.0; 1.0; 1.0; -1.0 ])
+        , pairs
+            (two "" "lo" "x0 x1 of both rows"
+             ^ two " + 4" "hi" "x2 x3 of both rows"
+             ^ "        const __m256 s = _mm256_add_ps(lo, hi);\n\
+               \        const __m256 d = _mm256_sub_ps(lo, hi);\n\
+               \        const __m256 p = _mm256_shuffle_ps(s, d, 0x44);   /* s0 d0 */\n\
+               \        const __m256 q = _mm256_shuffle_ps(s, d, 0xBE);   /* s1, d1 with re and im swapped */\n\
+               \        const __m256 y0 = _mm256_fmadd_ps(q, _K4w, p);\n\
+               \        const __m256 y1 = _mm256_fnmadd_ps(q, _K4w, p);\n"
+             ^ halves "" "y0"
+             ^ halves " + 4" "y1")
+        , " Two rows run together, one in each half of a vector, and an odd last row alone." )
+      | _ -> consts, rows_loop ^ one ^ "    }\n", "")
+  in
   let buf = Buffer.create 4096 in
-  Kernel_header.main_body ~what:"the whole transform" body;
+  Kernel_header.main_body ~what:(if rows then "the loop over the rows" else "the whole transform") body;
   Buffer.add_string
     buf
     (Kernel_header.make
@@ -3763,22 +3890,33 @@ let emit_k1_f32_small ~(dir : dir) ~(a : int) ~(m : int) ~(isa : Isa.t) ~uarch:(
        ~symbol:sym
        ~title:
          (Printf.sprintf
-            "the whole %d-point %s DFT in one call, in the lanes of %s"
+            (if rows
+             then ("the %d-point %s DFT of every row of a plane, in the lanes of %s" : _ format4)
+             else "the whole %d-point %s DFT in one call, in the lanes of %s")
             n
             (if bwd then "backward" else "forward")
             (match n with
              | 2 -> "one 128-bit vector"
              | 4 -> "two 128-bit vectors"
              | _ -> "two 256-bit vectors"))
-       [ Printf.sprintf
-           "One call is one transform of %d single-precision complex points in natural order: zin \
-            is the input and zout the output, and no other argument is used. There are too few \
-            points for a transform across registers, so the stages run inside the vectors, \
-            through exchanges of halves and interleaves, and every sign and quarter turn is the \
-            constant of a fused multiply-add. All the loads come before the first store: zout \
-            may be zin.%s"
-           n
-           (if bwd then " The backward DFT is not normalized." else "")
+       [ (if rows
+          then
+            rows_line ~n ~bwd
+            ^ " There are too few points for a transform across registers, so the stages run inside \
+               the vectors, through exchanges of halves and interleaves, and every sign and quarter \
+               turn is the constant of a fused multiply-add."
+            ^ pair_note
+            ^ " The loads of a row come before its first store: zout may be zin, with the same pitch."
+          else
+            Printf.sprintf
+              "One call is one transform of %d single-precision complex points in natural order: zin \
+               is the input and zout the output, and no other argument is used. There are too few \
+               points for a transform across registers, so the stages run inside the vectors, \
+               through exchanges of halves and interleaves, and every sign and quarter turn is the \
+               constant of a fused multiply-add. All the loads come before the first store: zout \
+               may be zin.%s"
+              n
+              (if bwd then " The backward DFT is not normalized." else ""))
        ]);
   Buffer.add_string buf "#include <immintrin.h>\n#include <stddef.h>\n\n";
   Buffer.add_string buf consts;
@@ -3791,10 +3929,7 @@ let emit_k1_f32_small ~(dir : dir) ~(a : int) ~(m : int) ~(isa : Isa.t) ~uarch:(
        ~symbol:sym
        ~target_attr:(Isa.cx_target_attr isa)
        ());
-  Buffer.add_string
-    buf
-    "    (void)zin_unused; (void)zout_unused; (void)tw_re; (void)tw_im;\n\
-    \    (void)Ls; (void)Gs; (void)OLs; (void)OGs; (void)count;\n";
+  Buffer.add_string buf (k1_unused ~rows);
   Buffer.add_string buf body;
   Buffer.add_string buf "}\n";
   Buffer.contents buf
@@ -3804,6 +3939,7 @@ let emit_k1
       ~(port : int)
       ~(plane : bool)
       ~(ymm : bool)
+      ~(rows : bool)
       ~(tangent : bool)
       ~(dir : dir)
       ~(chain_a : int list)
@@ -3829,15 +3965,16 @@ let emit_k1
       then (
         if port <> 0 || plane || ymm
         then failwith "codelet_cil: the FP32 small K=1 kernels (below 16 points) take no setting";
-        emit_k1_f32_small ~dir ~a ~m ~isa:isa256 ~uarch)
+        emit_k1_f32_small ~rows ~dir ~a ~m ~isa:isa256 ~uarch)
       else (
         if ymm && Isa.bits isa = 256
         then failwith "codelet_cil: --cil-ymm is the 256-bit form at avx512_f32; avx2_f32 is 256 bits already";
-        emit_k1_f32 ~dir ~a ~m ~port ~plane ~isa:(if ymm then isa256 else isa) ~uarch)
+        emit_k1_f32 ~rows ~dir ~a ~m ~port ~plane ~isa:(if ymm then isa256 else isa) ~uarch)
     | _ -> failwith "codelet_cil: FP32 --cil-k1 takes --cil-chain A:M, one factor per pass")
   else (
   if port <> 0 then failwith "codelet_cil: --cil-port is an FP32 setting";
   if plane || ymm then failwith "codelet_cil: --cil-plane and --cil-ymm are FP32 settings";
+  if rows then failwith "codelet_cil: --cil-rowloop on --cil-k1 is an FP32 setting (FP64: --cil-row)";
   Cx_render.colstride := false;
   (* the mono path never column-strides *)
   let ctx =

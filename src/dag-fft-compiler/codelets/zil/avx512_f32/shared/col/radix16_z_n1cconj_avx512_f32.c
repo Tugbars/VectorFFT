@@ -1,0 +1,260 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Tuğbars Heptaşkın */
+/* radix16_z_n1cconj_fwd_avx512_f32 - a 16-point forward DFT down the columns of a plane, without
+ * twiddles.
+ * Generated file: change the generator, not this file.
+ *
+ * What it computes
+ *   For each of `count` adjacent columns k of a plane whose rows are Ls apart: the forward DFT of
+ *   the 16 values zin[2*(l*Ls + k)], l = 0..15. Output p of column k goes to zout[2*(p*OLs + k)].
+ *   No twiddle table: tw_re and tw_im are not used. The stage works in place: zout may be zin.
+ *   Any count of at least 1. The main loop takes 8 columns for each iteration; what it leaves: 1
+ *   to 7 columns in one masked 512-bit pass.
+ *   Built on the cosine and the sine parts of its values, so that the two outputs of a pair share
+ *   one swap of the real and the imaginary parts.
+ *
+ * Figures, one iteration of the main loop: 8 columns
+ *   register width         512 bits (zmm): 16 floats in a register, 32 registers
+ *   arithmetic             72: 38 add/sub, 0 mul, 34 fused multiply-add, 0 sign flips
+ *   shuffles               14
+ *   loads / stores         16 / 16
+ *   values alive at once   20 at most, in the order written
+ *   stack, compiler        not measured for this code
+ *
+ * Made by
+ *   gen_radix.exe 16 --cil-n1c --cil-conj --isa avx512_f32 --uarch sapphire_rapids_avx512 --emit-c
+ */
+#include <immintrin.h>
+#include <stddef.h>
+
+static const __m512 _M_IM = { 0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f, 0.0f, -0.0f };  /* negate im lanes: x*(-i) */
+static const __m512 _ZW0_c = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+static const __m512 _ZW0_s = { -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f };
+static const __m512 _ZW1_c = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+static const __m512 _ZW1_s = { 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f };
+
+__attribute__((target("avx512f,avx512dq,avx512vl,fma")))
+void radix16_z_n1cconj_fwd_avx512_f32(
+    const float *            zin,
+    const float *            zin_unused,
+    float       *            zout,
+    float       *            zout_unused,
+    const float * tw_re, const float * tw_im,
+    size_t Ls, size_t Gs, size_t OLs, size_t OGs, size_t count)
+{
+    (void)zin_unused; (void)zout_unused; (void)tw_im; (void)Gs; (void)OGs; (void)tw_re;
+    size_t k = 0;
+    for (; k + 8 <= count; k += 8) {
+        const __m512 z0 = _mm512_loadu_ps(&zin[2*((size_t)0*Ls + k)]);
+        const __m512 z1 = _mm512_loadu_ps(&zin[2*((size_t)1*Ls + k)]);
+        const __m512 z2 = _mm512_loadu_ps(&zin[2*((size_t)2*Ls + k)]);
+        const __m512 z3 = _mm512_loadu_ps(&zin[2*((size_t)3*Ls + k)]);
+        const __m512 z4 = _mm512_loadu_ps(&zin[2*((size_t)4*Ls + k)]);
+        const __m512 z5 = _mm512_loadu_ps(&zin[2*((size_t)5*Ls + k)]);
+        const __m512 z6 = _mm512_loadu_ps(&zin[2*((size_t)6*Ls + k)]);
+        const __m512 z7 = _mm512_loadu_ps(&zin[2*((size_t)7*Ls + k)]);
+        const __m512 z8 = _mm512_loadu_ps(&zin[2*((size_t)8*Ls + k)]);
+        const __m512 z9 = _mm512_loadu_ps(&zin[2*((size_t)9*Ls + k)]);
+        const __m512 z10 = _mm512_loadu_ps(&zin[2*((size_t)10*Ls + k)]);
+        const __m512 z11 = _mm512_loadu_ps(&zin[2*((size_t)11*Ls + k)]);
+        const __m512 z12 = _mm512_loadu_ps(&zin[2*((size_t)12*Ls + k)]);
+        const __m512 z13 = _mm512_loadu_ps(&zin[2*((size_t)13*Ls + k)]);
+        const __m512 z14 = _mm512_loadu_ps(&zin[2*((size_t)14*Ls + k)]);
+        const __m512 z15 = _mm512_loadu_ps(&zin[2*((size_t)15*Ls + k)]);
+        const __m512 z16 = _mm512_sub_ps(z0, z8);
+        const __m512 z17 = _mm512_add_ps(z0, z8);
+        const __m512 z36 = _mm512_sub_ps(z1, z9);
+        const __m512 z37 = _mm512_add_ps(z1, z9);
+        const __m512 z22 = _mm512_sub_ps(z2, z10);
+        const __m512 z23 = _mm512_add_ps(z2, z10);
+        const __m512 z42 = _mm512_sub_ps(z3, z11);
+        const __m512 z43 = _mm512_add_ps(z3, z11);
+        const __m512 z19 = _mm512_sub_ps(z4, z12);
+        const __m512 z18 = _mm512_add_ps(z4, z12);
+        const __m512 z20 = _mm512_add_ps(z17, z18);
+        const __m512 z21 = _mm512_sub_ps(z17, z18);
+        const __m512 z38 = _mm512_add_ps(z5, z13);
+        const __m512 z39 = _mm512_sub_ps(z5, z13);
+        const __m512 z41 = _mm512_sub_ps(z37, z38);
+        const __m512 z52 = _mm512_fmadd_ps(_mm512_set1_ps(0.414213568f), z36, z39);
+        const __m512 z53 = _mm512_fnmadd_ps(_mm512_set1_ps(0.414213568f), z39, z36);
+        const __m512 z40 = _mm512_add_ps(z37, z38);
+        const __m512 z24 = _mm512_sub_ps(z6, z14);
+        const __m512 z25 = _mm512_add_ps(z6, z14);
+        const __m512 z31 = _mm512_add_ps(z22, z24);
+        const __m512 z27 = _mm512_sub_ps(z23, z25);
+        const __m512 z30 = _mm512_sub_ps(z22, z24);
+        const __m512 z33 = _mm512_fmadd_ps(_mm512_set1_ps(0.707106769f), z31, z19);
+        const __m512 z35 = _mm512_fnmadd_ps(_mm512_set1_ps(0.707106769f), z31, z19);
+        const __m512 z26 = _mm512_add_ps(z23, z25);
+        const __m512 z32 = _mm512_fmadd_ps(_mm512_set1_ps(0.707106769f), z30, z16);
+        const __m512 z34 = _mm512_fnmadd_ps(_mm512_set1_ps(0.707106769f), z30, z16);
+        const __m512 z28 = _mm512_add_ps(z20, z26);
+        const __m512 z29 = _mm512_sub_ps(z20, z26);
+        const __m512 z44 = _mm512_add_ps(z7, z15);
+        const __m512 z45 = _mm512_sub_ps(z7, z15);
+        const __m512 z47 = _mm512_sub_ps(z43, z44);
+        const __m512 z54 = _mm512_fmadd_ps(_mm512_set1_ps(0.414213568f), z45, z42);
+        const __m512 z55 = _mm512_fnmadd_ps(_mm512_set1_ps(0.414213568f), z42, z45);
+        const __m512 z46 = _mm512_add_ps(z43, z44);
+        const __m512 z57 = _mm512_add_ps(z52, z54);
+        const __m512 z58 = _mm512_add_ps(z53, z55);
+        const __m512 z65 = _mm512_add_ps(z41, z47);
+        const __m512 z49 = _mm512_sub_ps(z40, z46);
+        const __m512 z56 = _mm512_sub_ps(z53, z55);
+        const __m512 z59 = _mm512_sub_ps(z52, z54);
+        const __m512 z61 = _mm512_fmadd_ps(_mm512_set1_ps(0.923879504f), z57, z33);
+        const __m512 z63 = _mm512_fmadd_ps(_mm512_set1_ps(0.923879504f), z58, z35);
+        const __m512 z64 = _mm512_sub_ps(z41, z47);
+        const __m512 z67 = _mm512_fmadd_ps(_mm512_set1_ps(0.707106769f), z65, z27);
+        const __m512 z69 = _mm512_fnmadd_ps(_mm512_set1_ps(0.707106769f), z65, z27);
+        const __m512 z71 = _mm512_fnmadd_ps(_mm512_set1_ps(0.923879504f), z58, z35);
+        const __m512 z73 = _mm512_fnmadd_ps(_mm512_set1_ps(0.923879504f), z57, z33);
+        const __m512 z48 = _mm512_add_ps(z40, z46);
+        const __m512 z50 = _mm512_add_ps(z28, z48);
+        const __m512 z51 = _mm512_sub_ps(z28, z48);
+        const __m512 z60 = _mm512_fmadd_ps(_mm512_set1_ps(0.923879504f), z56, z32);
+        const __m512 z62 = _mm512_fnmadd_ps(_mm512_set1_ps(0.923879504f), z59, z34);
+        const __m512 z66 = _mm512_fmadd_ps(_mm512_set1_ps(0.707106769f), z64, z21);
+        const __m512 z68 = _mm512_fnmadd_ps(_mm512_set1_ps(0.707106769f), z64, z21);
+        const __m512 z70 = _mm512_fmadd_ps(_mm512_set1_ps(0.923879504f), z59, z34);
+        const __m512 z72 = _mm512_fnmadd_ps(_mm512_set1_ps(0.923879504f), z56, z32);
+        const __m512 z75 = _mm512_fmadd_ps(_ZW0_s, _mm512_permute_ps(z61, 0xB1), z60);
+        const __m512 z76 = _mm512_fnmadd_ps(_ZW0_s, _mm512_permute_ps(z61, 0xB1), z60);
+        const __m512 z78 = _mm512_fmadd_ps(_ZW0_s, _mm512_permute_ps(z67, 0xB1), z66);
+        const __m512 z79 = _mm512_fnmadd_ps(_ZW0_s, _mm512_permute_ps(z67, 0xB1), z66);
+        const __m512 z81 = _mm512_fmadd_ps(_ZW1_s, _mm512_permute_ps(z71, 0xB1), z70);
+        const __m512 z82 = _mm512_fnmadd_ps(_ZW1_s, _mm512_permute_ps(z71, 0xB1), z70);
+        const __m512 z84 = _mm512_fmadd_ps(_ZW0_s, _mm512_permute_ps(z49, 0xB1), z29);
+        const __m512 z85 = _mm512_fnmadd_ps(_ZW0_s, _mm512_permute_ps(z49, 0xB1), z29);
+        const __m512 z87 = _mm512_fmadd_ps(_ZW0_s, _mm512_permute_ps(z63, 0xB1), z62);
+        const __m512 z88 = _mm512_fnmadd_ps(_ZW0_s, _mm512_permute_ps(z63, 0xB1), z62);
+        const __m512 z90 = _mm512_fmadd_ps(_ZW1_s, _mm512_permute_ps(z69, 0xB1), z68);
+        const __m512 z91 = _mm512_fnmadd_ps(_ZW1_s, _mm512_permute_ps(z69, 0xB1), z68);
+        const __m512 z93 = _mm512_fmadd_ps(_ZW1_s, _mm512_permute_ps(z73, 0xB1), z72);
+        const __m512 z94 = _mm512_fnmadd_ps(_ZW1_s, _mm512_permute_ps(z73, 0xB1), z72);
+        _mm512_storeu_ps(&zout[2*((size_t)0*OLs + k)], z50);
+        _mm512_storeu_ps(&zout[2*((size_t)1*OLs + k)], z76);
+        _mm512_storeu_ps(&zout[2*((size_t)2*OLs + k)], z79);
+        _mm512_storeu_ps(&zout[2*((size_t)3*OLs + k)], z82);
+        _mm512_storeu_ps(&zout[2*((size_t)4*OLs + k)], z85);
+        _mm512_storeu_ps(&zout[2*((size_t)5*OLs + k)], z88);
+        _mm512_storeu_ps(&zout[2*((size_t)6*OLs + k)], z91);
+        _mm512_storeu_ps(&zout[2*((size_t)7*OLs + k)], z94);
+        _mm512_storeu_ps(&zout[2*((size_t)8*OLs + k)], z51);
+        _mm512_storeu_ps(&zout[2*((size_t)9*OLs + k)], z93);
+        _mm512_storeu_ps(&zout[2*((size_t)10*OLs + k)], z90);
+        _mm512_storeu_ps(&zout[2*((size_t)11*OLs + k)], z87);
+        _mm512_storeu_ps(&zout[2*((size_t)12*OLs + k)], z84);
+        _mm512_storeu_ps(&zout[2*((size_t)13*OLs + k)], z81);
+        _mm512_storeu_ps(&zout[2*((size_t)14*OLs + k)], z78);
+        _mm512_storeu_ps(&zout[2*((size_t)15*OLs + k)], z75);
+    }
+    if (k < count) {  /* FP32 tail: 1..7 leftover complex in ONE k-masked zmm pass */
+        const __mmask16 _tm = (__mmask16)((1u << (2u * (unsigned)(count - k))) - 1u);
+        const __m512 z0 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)0*Ls + k)]);
+        const __m512 z1 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)1*Ls + k)]);
+        const __m512 z2 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)2*Ls + k)]);
+        const __m512 z3 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)3*Ls + k)]);
+        const __m512 z4 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)4*Ls + k)]);
+        const __m512 z5 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)5*Ls + k)]);
+        const __m512 z6 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)6*Ls + k)]);
+        const __m512 z7 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)7*Ls + k)]);
+        const __m512 z8 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)8*Ls + k)]);
+        const __m512 z9 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)9*Ls + k)]);
+        const __m512 z10 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)10*Ls + k)]);
+        const __m512 z11 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)11*Ls + k)]);
+        const __m512 z12 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)12*Ls + k)]);
+        const __m512 z13 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)13*Ls + k)]);
+        const __m512 z14 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)14*Ls + k)]);
+        const __m512 z15 = _mm512_maskz_loadu_ps(_tm, &zin[2*((size_t)15*Ls + k)]);
+        const __m512 z16 = _mm512_sub_ps(z0, z8);
+        const __m512 z17 = _mm512_add_ps(z0, z8);
+        const __m512 z36 = _mm512_sub_ps(z1, z9);
+        const __m512 z37 = _mm512_add_ps(z1, z9);
+        const __m512 z22 = _mm512_sub_ps(z2, z10);
+        const __m512 z23 = _mm512_add_ps(z2, z10);
+        const __m512 z42 = _mm512_sub_ps(z3, z11);
+        const __m512 z43 = _mm512_add_ps(z3, z11);
+        const __m512 z19 = _mm512_sub_ps(z4, z12);
+        const __m512 z18 = _mm512_add_ps(z4, z12);
+        const __m512 z20 = _mm512_add_ps(z17, z18);
+        const __m512 z21 = _mm512_sub_ps(z17, z18);
+        const __m512 z38 = _mm512_add_ps(z5, z13);
+        const __m512 z39 = _mm512_sub_ps(z5, z13);
+        const __m512 z41 = _mm512_sub_ps(z37, z38);
+        const __m512 z52 = _mm512_fmadd_ps(_mm512_set1_ps(0.414213568f), z36, z39);
+        const __m512 z53 = _mm512_fnmadd_ps(_mm512_set1_ps(0.414213568f), z39, z36);
+        const __m512 z40 = _mm512_add_ps(z37, z38);
+        const __m512 z24 = _mm512_sub_ps(z6, z14);
+        const __m512 z25 = _mm512_add_ps(z6, z14);
+        const __m512 z31 = _mm512_add_ps(z22, z24);
+        const __m512 z27 = _mm512_sub_ps(z23, z25);
+        const __m512 z30 = _mm512_sub_ps(z22, z24);
+        const __m512 z33 = _mm512_fmadd_ps(_mm512_set1_ps(0.707106769f), z31, z19);
+        const __m512 z35 = _mm512_fnmadd_ps(_mm512_set1_ps(0.707106769f), z31, z19);
+        const __m512 z26 = _mm512_add_ps(z23, z25);
+        const __m512 z32 = _mm512_fmadd_ps(_mm512_set1_ps(0.707106769f), z30, z16);
+        const __m512 z34 = _mm512_fnmadd_ps(_mm512_set1_ps(0.707106769f), z30, z16);
+        const __m512 z28 = _mm512_add_ps(z20, z26);
+        const __m512 z29 = _mm512_sub_ps(z20, z26);
+        const __m512 z44 = _mm512_add_ps(z7, z15);
+        const __m512 z45 = _mm512_sub_ps(z7, z15);
+        const __m512 z47 = _mm512_sub_ps(z43, z44);
+        const __m512 z54 = _mm512_fmadd_ps(_mm512_set1_ps(0.414213568f), z45, z42);
+        const __m512 z55 = _mm512_fnmadd_ps(_mm512_set1_ps(0.414213568f), z42, z45);
+        const __m512 z46 = _mm512_add_ps(z43, z44);
+        const __m512 z57 = _mm512_add_ps(z52, z54);
+        const __m512 z58 = _mm512_add_ps(z53, z55);
+        const __m512 z65 = _mm512_add_ps(z41, z47);
+        const __m512 z49 = _mm512_sub_ps(z40, z46);
+        const __m512 z56 = _mm512_sub_ps(z53, z55);
+        const __m512 z59 = _mm512_sub_ps(z52, z54);
+        const __m512 z61 = _mm512_fmadd_ps(_mm512_set1_ps(0.923879504f), z57, z33);
+        const __m512 z63 = _mm512_fmadd_ps(_mm512_set1_ps(0.923879504f), z58, z35);
+        const __m512 z64 = _mm512_sub_ps(z41, z47);
+        const __m512 z67 = _mm512_fmadd_ps(_mm512_set1_ps(0.707106769f), z65, z27);
+        const __m512 z69 = _mm512_fnmadd_ps(_mm512_set1_ps(0.707106769f), z65, z27);
+        const __m512 z71 = _mm512_fnmadd_ps(_mm512_set1_ps(0.923879504f), z58, z35);
+        const __m512 z73 = _mm512_fnmadd_ps(_mm512_set1_ps(0.923879504f), z57, z33);
+        const __m512 z48 = _mm512_add_ps(z40, z46);
+        const __m512 z50 = _mm512_add_ps(z28, z48);
+        const __m512 z51 = _mm512_sub_ps(z28, z48);
+        const __m512 z60 = _mm512_fmadd_ps(_mm512_set1_ps(0.923879504f), z56, z32);
+        const __m512 z62 = _mm512_fnmadd_ps(_mm512_set1_ps(0.923879504f), z59, z34);
+        const __m512 z66 = _mm512_fmadd_ps(_mm512_set1_ps(0.707106769f), z64, z21);
+        const __m512 z68 = _mm512_fnmadd_ps(_mm512_set1_ps(0.707106769f), z64, z21);
+        const __m512 z70 = _mm512_fmadd_ps(_mm512_set1_ps(0.923879504f), z59, z34);
+        const __m512 z72 = _mm512_fnmadd_ps(_mm512_set1_ps(0.923879504f), z56, z32);
+        const __m512 z75 = _mm512_fmadd_ps(_ZW0_s, _mm512_permute_ps(z61, 0xB1), z60);
+        const __m512 z76 = _mm512_fnmadd_ps(_ZW0_s, _mm512_permute_ps(z61, 0xB1), z60);
+        const __m512 z78 = _mm512_fmadd_ps(_ZW0_s, _mm512_permute_ps(z67, 0xB1), z66);
+        const __m512 z79 = _mm512_fnmadd_ps(_ZW0_s, _mm512_permute_ps(z67, 0xB1), z66);
+        const __m512 z81 = _mm512_fmadd_ps(_ZW1_s, _mm512_permute_ps(z71, 0xB1), z70);
+        const __m512 z82 = _mm512_fnmadd_ps(_ZW1_s, _mm512_permute_ps(z71, 0xB1), z70);
+        const __m512 z84 = _mm512_fmadd_ps(_ZW0_s, _mm512_permute_ps(z49, 0xB1), z29);
+        const __m512 z85 = _mm512_fnmadd_ps(_ZW0_s, _mm512_permute_ps(z49, 0xB1), z29);
+        const __m512 z87 = _mm512_fmadd_ps(_ZW0_s, _mm512_permute_ps(z63, 0xB1), z62);
+        const __m512 z88 = _mm512_fnmadd_ps(_ZW0_s, _mm512_permute_ps(z63, 0xB1), z62);
+        const __m512 z90 = _mm512_fmadd_ps(_ZW1_s, _mm512_permute_ps(z69, 0xB1), z68);
+        const __m512 z91 = _mm512_fnmadd_ps(_ZW1_s, _mm512_permute_ps(z69, 0xB1), z68);
+        const __m512 z93 = _mm512_fmadd_ps(_ZW1_s, _mm512_permute_ps(z73, 0xB1), z72);
+        const __m512 z94 = _mm512_fnmadd_ps(_ZW1_s, _mm512_permute_ps(z73, 0xB1), z72);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)0*OLs + k)], _tm, z50);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)1*OLs + k)], _tm, z76);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)2*OLs + k)], _tm, z79);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)3*OLs + k)], _tm, z82);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)4*OLs + k)], _tm, z85);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)5*OLs + k)], _tm, z88);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)6*OLs + k)], _tm, z91);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)7*OLs + k)], _tm, z94);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)8*OLs + k)], _tm, z51);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)9*OLs + k)], _tm, z93);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)10*OLs + k)], _tm, z90);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)11*OLs + k)], _tm, z87);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)12*OLs + k)], _tm, z84);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)13*OLs + k)], _tm, z81);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)14*OLs + k)], _tm, z78);
+        _mm512_mask_storeu_ps(&zout[2*((size_t)15*OLs + k)], _tm, z75);
+    }
+}

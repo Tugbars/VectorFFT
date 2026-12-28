@@ -18,8 +18,8 @@
 
 /*! Builds the key of a request of rank 2 or above. lay is the layout of the caller, on a
  *  request and on a new row alike (format 1.2); a row from before 1.2, with no layout,
- *  serves both layouts through the second phase of vw2_lookup. The placement is always out
- *  of place: these rows do not depend on it. */
+ *  serves both layouts through the second phase of vw2_lookup. The placement is out of place: most
+ *  of these rows do not depend on it, and the caller sets it where one does. */
 static inline void vw2__2d_key(vw2_key_t *k, int t, int rank,
                                int n0, int n1, int n2, int ord, uint8_t lay,
                                int nthreads)
@@ -30,7 +30,7 @@ static inline void vw2__2d_key(vw2_key_t *k, int t, int rank,
     k->n[0] = n0; k->n[1] = n1; k->n[2] = n2;
     k->q = 1;
     k->ord = (int8_t)ord;
-    k->pl = VW2_PL_OOP;                                   //! the rows ignore the placement
+    k->pl = VW2_PL_OOP;                                   //! the caller changes it where the row depends on it
     k->lay = lay;
     k->nthreads = (uint8_t)(nthreads > 1 ? nthreads : 0); //! the thread count of the plan (1.3)
 }

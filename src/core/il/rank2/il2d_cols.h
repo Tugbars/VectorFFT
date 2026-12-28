@@ -41,6 +41,14 @@
 #include "fft2d_real_il.h"       // _il2d_row_cmul, for the Bluestein pass
 #include "common/support/diag.h" // _vfft_warn: the chain builder reports what it refuses
 
+/*! Tells whether the row of a complex plane is that of the plan in place (place=ip;
+ *  VFFT_POLICY_IL_ND_IP_ROWS). The child plane of a four-step has the one row, place=oop: the
+ *  four-step times it in its role, and writes that row. */
+static inline int _il2d_ip_row(const vfft_cfg_t *cfg)
+{
+    return VFFT_POLICY_IL_ND_IP_ROWS && cfg->placement == VFFT_INPLACE && !_k1fs_child_is(cfg->n[0], cfg->n[1]);
+}
+
 /*!
  * @brief Builds the twiddle tables of a chain (defined at the end of the file).
  *
@@ -935,6 +943,40 @@ static inline void _il2d_group_fetch(const vfft_real *plane, size_t rn, size_t k
         _il2d_lines_fetch(plane + 2 * ((row + (size_t)r * step) * rn + k), 2 * w, own);
 }
 
+/*! Returns the reals of the staging of _il2d_digit_past, which serves every radix. */
+static inline size_t _il2d_past_cap(void)
+{
+    size_t n = 0, v;
+    int R;
+    for (R = 2; R <= 64; R *= 2)
+    {
+        v = 2 * (size_t)R * _il2d_scr_cap(vfft_policy_il2d_past_run(R));
+        if (v > n)
+            n = v;
+    }
+    return n;
+}
+/*! Runs one digit of a stage over w columns, and stores its R rows past the cache. The rows are
+ *  finished: this pass over the data does not read them again. The kernel puts a few columns of them
+ *  into the staging, and each row goes on from there in whole lines. Stores of the kernel itself
+ *  past the cache would open R lines at once, and a core has no buffers for so many.
+ *
+ *  The pitches are those of the kernel: the input rows lie is apart, the output rows os. tab is the
+ *  table of this digit; NULL for a stage without twiddles. The caller issues the store fence. */
+static void _il2d_digit_past(vfft_il2p_fn fn, const vfft_real *in, size_t is, const vfft_real *tab,
+                             vfft_real *out, size_t os, int R, size_t w, vfft_real *stage)
+{
+    const size_t u = vfft_policy_il2d_past_run(R);
+    size_t k, r;
+    for (k = 0; k < w; k += u)
+    {
+        const size_t n = w - k < u ? w - k : u, sp = _il2d_scr_pitch(n);
+        fn(in + 2 * k, NULL, stage, NULL, tab, NULL, is, 0, sp, tab != NULL, n);
+        for (r = 0; r < (size_t)R; r++)
+            _il2d_row_stream(out + 2 * (r * os + k), stage + 2 * r * sp, n, 1);
+    }
+}
+
 /*! The natural pass over one strip [k, k + w), through a scratch with the pitch of the strip.
  *  scr is a dense block of N1 x w, with the row pitch sp = _il2d_scr_pitch(w), that stays in
  *  the L1 or the L2: the reordering happens in cache, and the strip is written back in
@@ -949,15 +991,18 @@ static inline void _il2d_group_fetch(const vfft_real *plane, size_t rn, size_t k
  *
  *  With `ahead`, the rows of the plane that the next call of the kernel reads or writes, in
  *  stage 0 and in the last stage, are fetched before each call
- *  (vfft_policy_il2d_fetch_next); those that are written, before the first call as well. */
+ *  (vfft_policy_il2d_fetch_next); those that are written, before the first call as well.
+ *
+ *  With a staging, the stage that writes the plane stores past the cache (_il2d_digit_past; the
+ *  caller issues the store fence). NULL: it stores through the cache. */
 static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N1,
                                      size_t rn, size_t k, size_t w, int nst,
                                      const int *Rst, const int *Lst,
                                      vfft_il2p_fn const *fns,
                                      vfft_real *const *tabs, int reverse,
-                                     const int *perm, vfft_real *scr, int ahead)
+                                     const int *perm, vfft_real *scr, int ahead, vfft_real *stage)
 {
-    const int Rl = Rst[nst - 1], nb = N1 / Rl;
+    const int Rl = Rst[nst - 1], nb = N1 / Rl, past = VFFT_POLICY_IL_PAST && stage;
     const size_t nstride = (size_t)nb * rn, sp = _il2d_scr_pitch(w);
     const int R0 = Rst[0], D0 = Lst[0] / R0;
     const size_t cx = 2 * sizeof(vfft_real);
@@ -991,10 +1036,16 @@ static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N
                        (size_t)D * sp, sp, (size_t)D * sp, (size_t)D, w);
             }
         }
-        if (al)
+        if (al && !past)
             _il2d_group_fetch(dst, rn, k, w, (size_t)perm[0], (size_t)nb, Rl, 1);
         for (b = 0; b < nb; b++)
         {
+            if (past)
+            {
+                _il2d_digit_past(fns[nst - 1], scr + 2 * (size_t)b * Rl * sp, sp, NULL,
+                                 dst + 2 * ((size_t)perm[b * Rl] * rn + k), nstride, Rl, w, stage);
+                continue;
+            }
             if (al && b + 1 < nb)
                 _il2d_group_fetch(dst, rn, k, w, (size_t)perm[(b + 1) * Rl], (size_t)nb, Rl, 1);
             fns[nst - 1](scr + 2 * (size_t)b * Rl * sp, NULL,
@@ -1029,6 +1080,12 @@ static void _il2d_col_pass_nat_strip(const vfft_real *src, vfft_real *dst, int N
             for (d = 0; d < D0; d++)
             {
                 const size_t row = (size_t)b * Lst[0] + (size_t)d;
+                if (past)
+                {
+                    _il2d_digit_past(fns[0], scr + 2 * row * sp, (size_t)D0 * sp, tabs[0] + (size_t)d * (R0 - 1) * VFFT_IL_T2CREC,
+                                     dst + 2 * (row * rn + k), (size_t)D0 * rn, R0, w, stage);
+                    continue;
+                }
                 if (a0 && d == 0)
                     _il2d_group_fetch(dst, rn, k, w, row, (size_t)D0, R0, 1);
                 if (a0 && d + 1 < D0)
@@ -1184,11 +1241,11 @@ static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
                    N1, rn, M);
         return 0;
     }
-    *chf = (double *)vfft_aligned_alloc(2 * (size_t)N1 * sizeof(double));
-    *chb = (double *)vfft_aligned_alloc(2 * (size_t)N1 * sizeof(double));
-    *kf = (double *)vfft_aligned_alloc(2 * (size_t)M * sizeof(double));
-    *kb = (double *)vfft_aligned_alloc(2 * (size_t)M * sizeof(double));
-    *scr = (double *)vfft_aligned_alloc(2 * (size_t)M * rn * sizeof(double));
+    *chf = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N1 * sizeof(vfft_real));
+    *chb = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N1 * sizeof(vfft_real));
+    *kf = (vfft_real *)vfft_aligned_alloc(2 * (size_t)M * sizeof(vfft_real));
+    *kb = (vfft_real *)vfft_aligned_alloc(2 * (size_t)M * sizeof(vfft_real));
+    *scr = (vfft_real *)vfft_aligned_alloc(2 * (size_t)M * rn * sizeof(vfft_real));
     za = (vfft_real *)vfft_aligned_calloc(2 * (size_t)M, sizeof(vfft_real));
     zb2 = (vfft_real *)vfft_aligned_alloc(2 * (size_t)M * sizeof(vfft_real));
     if (*chf && *chb && *kf && *kb && *scr && za && zb2)
@@ -1232,7 +1289,7 @@ static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
     {
         if (oom) *oom = 1;
         _vfft_warn("vfft_create: IL column pass %dx%zu: out of memory (the Bluestein column route at M=%d needs %.1f MB)",
-                   N1, rn, M, (2.0 * (double)M * (double)rn + 4.0 * (double)M + 4.0 * (double)N1) * sizeof(double) / 1048576.0);
+                   N1, rn, M, (2.0 * (double)M * (double)rn + 4.0 * (double)M + 4.0 * (double)N1) * sizeof(vfft_real) / 1048576.0);
         vfft_aligned_free(*chf); vfft_aligned_free(*chb); vfft_aligned_free(*kf); vfft_aligned_free(*kb); vfft_aligned_free(*scr);
         *chf = *chb = *kf = *kb = *scr = NULL;
         for (s2 = 0; s2 < *nst; s2++)

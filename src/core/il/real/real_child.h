@@ -20,7 +20,7 @@
  */
 #ifndef VFFT_IL_REAL_CHILD_H
 #define VFFT_IL_REAL_CHILD_H
-#ifndef VFFT_FLOAT // double precision only: the float library has 1D complex transforms only
+#ifndef VFFT_FLOAT // double precision only: the float library has complex transforms only
 
 #include <stdio.h>
 #include <stdlib.h>

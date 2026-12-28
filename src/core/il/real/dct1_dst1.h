@@ -51,7 +51,7 @@
  */
 #ifndef VFFT_IL_REAL_DCT1_DST1_H
 #define VFFT_IL_REAL_DCT1_DST1_H
-#ifndef VFFT_FLOAT // double precision only: the float library has 1D complex transforms only
+#ifndef VFFT_FLOAT // double precision only: the float library has complex transforms only
 
 #include <immintrin.h>
 #include <stdlib.h>

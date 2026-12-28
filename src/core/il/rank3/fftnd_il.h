@@ -66,8 +66,31 @@
  *              moved. The planes then run in place. It needs a chain that permutes
  * @endverbatim
  *
+ * Planes first (VFFT_POLICY_ILND_PLANES_FIRST in il/planning/policy_il.h: the float library, in
+ * natural order). The forward transform then takes the order of the backward one: every plane
+ * goes from the source to its scrambled position, and axis 0 runs its stages in reverse, in
+ * place, with the forward kernels that take the twiddle before the butterfly (ax0u). Out of
+ * place, axis 0 then touches one volume and not two. In the strip form the planes run first too,
+ * and stay at their positions. Out of place, a band is wl planes at their scrambled positions
+ * and the later stages of axis 0 on them; the first stages follow over the whole volume.
+ * An axis 0 with a kernel for the whole of N1 races that chain of one stage against the chain of
+ * several (alt); the winner alone stays on the plan. Where the caches do not hold the volume, the
+ * strips may store their finished rows past the cache (nsp).
+ *
+ * The walk of planes (VFFT_POLICY_IL2D_SROW: the float library, in natural order). Seen from axis 0
+ * the volume is a plane whose rows are whole planes, and il/rank2/il2d_srow.h can run it as one
+ * (as2d). Every plane goes to its scrambled place, and a block of a stage of axis 0 is finished, its
+ * planes and all its stages, before the next block starts. On several threads each worker finishes
+ * blocks of its own, and the few stages that join the blocks follow after one wait: the workers
+ * exchange their data once, in long runs. By planes (below), the whole of axis 0 runs over data that
+ * lies in the caches of the other cores. The walk is raced last, at the thread count of the plan,
+ * with the structure of the plan, against the form that the other races chose; the row holds the
+ * result (srow=). VFFT_ILND_SROW sets it by hand, and any other variable that sets a form of this
+ * file leaves it out.
+ *
  * Threading. Two partitions. Both only limit the loops of the serial walk to ranges, so the
- * threaded output has the bits of the serial one.
+ * threaded output has the bits of the serial one; but not where the blocks of rank 4 to 7 run as
+ * a contiguous batch, whose plan is planned for itself.
  * @verbatim
  *   1  bands   (wl > 0) the stages before the cut over the whole volume, split by digits
  *              (whole planes for each digit, one run of the pool for each stage); then
@@ -81,7 +104,9 @@
  * @endverbatim
  * In the cycle form the structure is not folded into the bands, because it runs in the order
  * of the cycles: both partitions end with a phase in which each worker has cycles of its own
- * (bound the longest first) and a plane of buffer of its own.
+ * (bound the longest first) and a plane of buffer of its own. Where the planes run first
+ * (backward, and in float forward too) that phase is the first one, and out of place it has no
+ * cycles: each plane goes from src straight to its place.
  *
  * The threaded race, at the thread count of the plan, races the structure with the
  * partition: by planes over each structure that can be built, and serial, with the structure
@@ -89,7 +114,8 @@
  * il/planning/policy_il.h). The partition by bands is not raced, because by planes nearly
  * always wins; it runs when the row holds cmt=1, or when VFFT_ILND_MT=1 sets it. Natural
  * order threads in the strip form wherever axis 0 permutes, and in the cycle form only where
- * it does not. The structure that wins on one thread is often not the one that wins
+ * it does not; in float, where the planes run first, the race has both forms wherever axis 0
+ * permutes. The structure that wins on one thread is often not the one that wins
  * threaded, so both are always raced. The result is on the row of the plan at its thread
  * count (nthreads=): cmt= (0 serial, 1 bands, 2 planes), cmts= (the structure of the
  * threaded plan) and cmtf= (its form of natural order). The row of one thread keeps its own
@@ -132,9 +158,9 @@
  * only. On several threads the blocks can also run as a contiguous batch
  * (_ilnd_build_batch).
  *
- * What runs here: C2C, rank 3 to 7, one transform for a plan, in either placement (one plan
- * and one row for both: every pass accepts src == dst); every order at rank 3, and natural
- * order above it.
+ * What runs here: C2C, rank 3 to 7, one transform for a plan, in either placement (every pass
+ * accepts src == dst); every order at rank 3, and natural order above it. In double one row
+ * serves both placements, in float each has its own (VFFT_POLICY_IL_ND_IP_ROWS).
  *
  * vfft.c includes it after il/rank2/il2d_tier.h (the builder and the passes of a column, and
  * _tc_clone_equiv), after il/rank1/k1_commit.h and the readers of the wisdom rows, and
@@ -168,6 +194,7 @@ static int _ilnd_child_equiv(const struct vfft_plan_s *a, const struct vfft_plan
     else if (x->natarm != y->natarm) why = "natural arm";
     else if (x->blu != y->blu) why = "N-arm";
     else if (x->colmt != y->colmt) why = "column MT";
+    else if (!_il2d_srow_same(a->il2d_srow, b->il2d_srow)) why = "rows-first walk";
     else
     {
         for (s = 0; s < x->nst && !why; s++)
@@ -189,9 +216,23 @@ typedef struct vfft_ilnd_s {
     size_t plane;                //!< complex values behind one index of axis 0: N[1] .. N[rank-1]
     int arm;                     //!< the structure that runs: 1 a child plan for each plane, 2 flat
     vfft_ilcol_t ax0;            //!< axis 0: N[0] rows over `plane` values; wl and cut: its bands
+    /*! Axis 0 forward over planes that stand in scrambled order, for a volume that runs its planes
+     *  first (VFFT_POLICY_ILND_PLANES_FIRST): the reversed walk of the backward pass, with the
+     *  forward kernels that take the twiddle before the butterfly in b, and the forward tables in
+     *  tb. ax0 owns the tables. upf: 1 when the pass exists. */
+    vfft_ilcol_t ax0u;
+    int upf;
+    /*! The other axis 0 while the create races two of them: a chain of several stages, and the
+     *  chain of one stage. alt_on: the one that the plan holds, 0 the first; alt holds the other.
+     *  NULL when the plan is built. */
+    struct _ilnd_ax0_s *alt;
+    int alt_on;
     struct vfft_plan_s *child;   //!< structure 1: the plan one rank lower; natural: out of place
     vfft_ilcol_t ax1;            //!< structure 2: N[1] rows over N[2] values, for each plane
     struct vfft_plan_s *row;     //!< structure 2: the 1D row plan, in place, in natural order
+    /*! Structure 2: the row kernel of N[2], forward and backward, which runs the rows of a plane in
+     *  one call; NULL where the row plan runs them. */
+    vfft_oop11_fn rowk[2];
     /*! The private stores of the children. Their rows travel on the row of this plan, as
      *  plane_ and rp_ tokens (il/wisdom/wisdom2_child.h). */
     struct vfft_wisdom_s *childS, *rowS;
@@ -225,16 +266,53 @@ typedef struct vfft_ilnd_s {
      *  raced at T, and recorded as cmtp=. */
     int ptw;
     int *cycwp;                  //!< the cycles bound over the plane team (ptw > 0); NULL: none
-    double *buf;                 //!< one plane: the buffer of the serial walk
-    double **bufw;               //!< mt_t - 1 planes: the buffers of the workers
+    vfft_real *buf;                 //!< one plane: the buffer of the serial walk
+    vfft_real **bufw;               //!< mt_t - 1 planes: the buffers of the workers
     int nbufw;
     /* The strip form (nf = 2): axis 0 in strips of columns that stay in the cache, with natural
      * order at its output, and no pass that moves planes. */
     int nf;                      //!< the form of natural order: 1 cycles (walks above), 2 strips
     int nsw;                     //!< the strip width, in columns: raced
-    double **sscr;               //!< nsscr strip scratches of N[0] * nsw values, one for a worker
+    int nsp;                     //!< 1: the strips store their finished rows past the cache: raced
+    vfft_real **sscr;               //!< nsscr strip scratches of N[0] * nsw values, one for a worker
     int nsscr;
+    size_t sscr_n;               //!< the reals of such a scratch; the staging for nsp lies after them
+    /*! The volume as a plane of N[0] rows, for the walk of il/rank2/il2d_srow.h, which this plan struct
+     *  holds (il2d_srow). NULL: the plan runs one of the forms above. */
+    struct vfft_plan_s *as2d;
 } vfft_ilnd_t;
+//! Returns the walk of planes that the plan runs, or NULL.
+static inline const vfft_il2d_srow_t *_ilnd_walk(const vfft_ilnd_t *d)
+{
+    return VFFT_POLICY_IL2D_SROW && d->as2d ? d->as2d->il2d_srow : NULL;
+}
+
+/*! An axis 0 as the races of the create exchange it: a chain, its forms, and the tables of natural
+ *  order that follow from the chain. */
+typedef struct _ilnd_ax0_s {
+    vfft_ilcol_t ax0, ax0u;
+    int upf, ncyc;
+    int *natp, *natinv, *walk_f, *walk_b, *coff, *cycw, *cycwp;
+    char forms0[64];
+} _ilnd_ax0_t;
+//! Puts the axis 0 of that number (alt_on) into the plan, and the other one aside.
+static void _ilnd_ax0_use(vfft_ilnd_t *d, int which)
+{
+    _ilnd_ax0_t *const a = d->alt;
+    _ilnd_ax0_t t;
+    if (!a || d->alt_on == which)
+        return;
+    t = *a;
+    a->ax0 = d->ax0; a->ax0u = d->ax0u; a->upf = d->upf; a->ncyc = d->ncyc;
+    a->natp = d->natp; a->natinv = d->natinv; a->walk_f = d->walk_f; a->walk_b = d->walk_b;
+    a->coff = d->coff; a->cycw = d->cycw; a->cycwp = d->cycwp;
+    memcpy(a->forms0, d->forms0, sizeof a->forms0);
+    d->ax0 = t.ax0; d->ax0u = t.ax0u; d->upf = t.upf; d->ncyc = t.ncyc;
+    d->natp = t.natp; d->natinv = t.natinv; d->walk_f = t.walk_f; d->walk_b = t.walk_b;
+    d->coff = t.coff; d->cycw = t.cycw; d->cycwp = t.cycwp;
+    memcpy(d->forms0, t.forms0, sizeof d->forms0);
+    d->alt_on = which;
+}
 
 //! Writes a shape for the messages, as N1xN2x...xNr.
 static const char *_ilnd_shape(const int *N, int rank, char *b, size_t n)
@@ -277,7 +355,7 @@ static int _ilnd_col_equiv(const vfft_ilcol_t *x, const vfft_ilcol_t *y)
 }
 /*! Tells whether a clone of a child of rank 3 or more (a plan of this file) is equivalent to
  *  the child, level by level: the shape, the structure, the form of natural order and its
- *  strip width, axis 0, and the plans of the structure. Those are the 2D child
+ *  strip width, the walk of planes, axis 0, and the plans of the structure. Those are the 2D child
  *  (_ilnd_child_equiv) or the child one rank lower (this check again), or axis 1 and the row
  *  plan of the flat structure. */
 static int _ilnd_plan_equiv(const struct vfft_plan_s *a, const struct vfft_plan_s *b)
@@ -285,12 +363,12 @@ static int _ilnd_plan_equiv(const struct vfft_plan_s *a, const struct vfft_plan_
     const vfft_ilnd_t *x = a ? a->ilnd : NULL, *y = b ? b->ilnd : NULL;
     int i;
     if (!x || !y || x->rank != y->rank || x->arm != y->arm || x->nat != y->nat || x->nf != y->nf ||
-        (x->nf == 2 && x->nsw != y->nsw))
+        (x->nf == 2 && (x->nsw != y->nsw || x->nsp != y->nsp)))
         return 0;
     for (i = 0; i < x->rank; i++)
         if (x->N[i] != y->N[i])
             return 0;
-    if (!_ilnd_col_equiv(&x->ax0, &y->ax0))
+    if (!_il2d_srow_same(_ilnd_walk(x), _ilnd_walk(y)) || !_ilnd_col_equiv(&x->ax0, &y->ax0))
         return 0;
     if (x->arm == 1)
     {
@@ -303,15 +381,17 @@ static int _ilnd_plan_equiv(const struct vfft_plan_s *a, const struct vfft_plan_
 
 /*! Runs the structure on one plane, from src to dst; src == dst is in place. Worker 0 runs on
  *  the plans of this plan, and worker t > 0 on its clones. The child and the row plan accept
- *  src == dst; the natural pass of axis 1 goes through its scratch. */
+ *  src == dst; the natural pass of axis 1 goes through its scratch. spent tells that the
+ *  transform does not read src again, so a forward pass may write to it; it is 0 for a plane of
+ *  the source of the caller. */
 static void _ilnd_plane_t(const vfft_ilnd_t *d, int tid, vfft_dir_t dir,
-                          const double *src, double *dst)
+                          const vfft_real *src, vfft_real *dst, int spent)
 {
     const int rev = (dir == VFFT_BACKWARD);
     if (d->arm == 1)
     {
         struct vfft_plan_s *c = tid > 0 ? d->childw[tid - 1] : d->child;
-        _vfft_exec6((vfft_plan)c, dir, (double *)src, NULL, dst, NULL);
+        _vfft_exec6((vfft_plan)c, dir, (vfft_real *)src, NULL, dst, NULL);
     }
     else
     {
@@ -319,33 +399,63 @@ static void _ilnd_plane_t(const vfft_ilnd_t *d, int tid, vfft_dir_t dir,
         struct vfft_plan_s *row = tid > 0 ? d->roww[tid - 1] : d->row;
         const size_t rn = (size_t)d->N[2];
         size_t r;
-        if (ax1->nat && ax1->natperm && src != dst)
+        if (ax1->nat && ax1->natperm && src != dst && (rev || spent))
             /* Out of place, one plane is free: forward, the source (a position of a cycle that
              * was read already); backward, the destination (not written yet). So the natural
              * pass of axis 1 runs its stages before the last one in that plane, and not in
              * its own scratch: one pass over the plane fewer, with the same arithmetic. */
             _il2d_col_pass_nat(src, dst, ax1->N, rn, rn, ax1->nst, ax1->R, ax1->L,
                                rev ? ax1->b : ax1->f, rev ? ax1->tb : ax1->tf, rev,
-                               ax1->natperm, rev ? dst : (double *)src, NULL);
+                               ax1->natperm, rev ? dst : (vfft_real *)src, NULL);
         else
             _il2d_col_exec(ax1, src, dst, rev);
+        if (d->rowk[rev])
+        {
+            d->rowk[rev](dst, NULL, dst, NULL, NULL, NULL, 1, rn, 1, rn, (size_t)d->N[1]);
+            return;
+        }
+        if (_il2d_rows_mono(row, dir, dst, rn, dst, rn, (size_t)d->N[1]))
+            return;
         for (r = 0; r < (size_t)d->N[1]; r++)
             _vfft_exec6((vfft_plan)row, dir, dst + 2 * r * rn, NULL,
                          dst + 2 * r * rn, NULL);
     }
 }
-//! The same on one plane in place, on the plans of this plan.
-static void _ilnd_plane(const vfft_ilnd_t *d, vfft_dir_t dir, double *pl)
+//! The planes of the volume as the rows of the walk of il/rank2/il2d_srow.h, which declares it.
+static void _ilnd_srow_rows(const vfft_ilnd_t *d, int tid, vfft_dir_t dir, const vfft_real *in, size_t pin,
+                            vfft_real *out, size_t pout, size_t n, int spent)
 {
-    _ilnd_plane_t(d, 0, dir, pl, pl);
+    size_t i;
+    for (i = 0; i < n; i++)
+        _ilnd_plane_t(d, tid, dir, in + 2 * i * pin, out + 2 * i * pout, spent);
+}
+//! The same on one plane in place, on the plans of this plan.
+static void _ilnd_plane(const vfft_ilnd_t *d, vfft_dir_t dir, vfft_real *pl)
+{
+    _ilnd_plane_t(d, 0, dir, pl, pl, 1);
+}
+/*! Tells whether this direction runs the planes first, and then axis 0 in place on the
+ *  destination, in natural order: backward always, and forward by
+ *  VFFT_POLICY_ILND_PLANES_FIRST. In the strip form every plane stays at its position. In the cycle
+ *  form it goes to its scrambled place on the way, and axis 0 needs no scratch (ax0u). */
+static int _ilnd_planes_first(const vfft_ilnd_t *d, int rev)
+{
+    return rev || d->upf || (VFFT_POLICY_ILND_PLANES_FIRST && d->nf == 2);
+}
+/*! Returns the pass of axis 0 of this direction, and sets *up to 1 when its stages run in reverse,
+ *  over rows in scrambled order. */
+static const vfft_ilcol_t *_ilnd_axis0(const vfft_ilnd_t *d, int rev, int *up)
+{
+    *up = rev || d->upf;
+    return !rev && d->upf ? &d->ax0u : &d->ax0;
 }
 
 /*! The walk of natural order over the cycles [c_lo, c_hi) of one direction, in place on the
  *  volume, with one plane of buffer. It saves the first plane of the cycle, fills each
  *  freed position with the plane that belongs there (run out of place through the
  *  structure), and the saved plane closes the cycle. A fixed point runs in place. */
-static void _ilnd_nat_cycles(const vfft_ilnd_t *d, int tid, vfft_dir_t dir, double *cube,
-                             double *buf, const int *walk, int c_lo, int c_hi)
+static void _ilnd_nat_cycles(const vfft_ilnd_t *d, int tid, vfft_dir_t dir, vfft_real *cube,
+                             vfft_real *buf, const int *walk, int c_lo, int c_hi)
 {
     const size_t P = 2 * d->plane;
     int c, i;
@@ -354,14 +464,14 @@ static void _ilnd_nat_cycles(const vfft_ilnd_t *d, int tid, vfft_dir_t dir, doub
         const int lo = d->coff[c], hi = d->coff[c + 1], len = hi - lo;
         if (len == 1)
         {
-            double *pl = cube + (size_t)walk[lo] * P;
-            _ilnd_plane_t(d, tid, dir, pl, pl);
+            vfft_real *pl = cube + (size_t)walk[lo] * P;
+            _ilnd_plane_t(d, tid, dir, pl, pl, 1);
             continue;
         }
-        memcpy(buf, cube + (size_t)walk[lo] * P, P * sizeof(double));
+        memcpy(buf, cube + (size_t)walk[lo] * P, P * sizeof(vfft_real));
         for (i = lo + 1; i < hi; i++)
-            _ilnd_plane_t(d, tid, dir, cube + (size_t)walk[i] * P, cube + (size_t)walk[i - 1] * P);
-        _ilnd_plane_t(d, tid, dir, buf, cube + (size_t)walk[hi - 1] * P);
+            _ilnd_plane_t(d, tid, dir, cube + (size_t)walk[i] * P, cube + (size_t)walk[i - 1] * P, 1);
+        _ilnd_plane_t(d, tid, dir, buf, cube + (size_t)walk[hi - 1] * P, 1);
     }
 }
 
@@ -369,45 +479,47 @@ static void _ilnd_nat_cycles(const vfft_ilnd_t *d, int tid, vfft_dir_t dir, doub
  *  columns, each through the strip scratch of its worker (_il2d_col_pass_nat_strip in
  *  il/rank2/il2d_cols.h). The output is in natural order, in place, and no plane is moved. */
 static void _ilnd_nats_strips(const vfft_ilnd_t *d, int tid, vfft_dir_t dir,
-                              const double *src, double *dst, size_t k_lo, size_t k_hi)
+                              const vfft_real *src, vfft_real *dst, size_t k_lo, size_t k_hi)
 {
     const vfft_ilcol_t *c = &d->ax0;
     const int rev = (dir == VFFT_BACKWARD);
     const size_t rn = d->plane, sw = (size_t)d->nsw;
-    double *scr = d->sscr[tid];
+    vfft_real *scr = d->sscr[tid], *const stage = VFFT_POLICY_IL_PAST && d->nsp ? scr + d->sscr_n : NULL;
     size_t k;
     for (k = k_lo; k < k_hi; k += sw)
     {
         const size_t w = (k_hi - k < sw) ? k_hi - k : sw;
         _il2d_col_pass_nat_strip(src, dst, c->N, rn, k, w, c->nst, c->R, c->L,
-                                 rev ? c->b : c->f, rev ? c->tb : c->tf, rev, d->natp, scr, /*ahead=*/0);
+                                 rev ? c->b : c->f, rev ? c->tb : c->tf, rev, d->natp, scr, /*ahead=*/0, stage);
     }
+    if (VFFT_POLICY_IL_PAST && stage)
+        _mm_sfence();
 }
 //! The serial execute of the strip form.
 static void _ilnd_nats_execute_st(const vfft_ilnd_t *d, vfft_dir_t dir,
-                                  const double *src, double *dst)
+                                  const vfft_real *src, vfft_real *dst)
 {
     const int rev = (dir == VFFT_BACKWARD);
     const size_t N0 = (size_t)d->N[0], rn = d->plane;
     size_t p;
-    //! Forward: the strips write dst in natural order, and the planes finish in place.
-    if (!rev)
+    //! Axis 0 first: the strips write dst in natural order, and the planes finish in place.
+    if (!_ilnd_planes_first(d, rev))
     {
         _ilnd_nats_strips(d, 0, dir, src, dst, 0, rn);
         for (p = 0; p < N0; p++)
             _ilnd_plane(d, dir, dst + 2 * p * rn);
         return;
     }
-    /* Backward: the planes first (out of place, each plane goes from src to dst at the same
-     * position), and then the strips, in place on dst. */
+    /* The planes first (out of place, each plane goes from src to dst at the same position), and
+     * then the strips, in place on dst. */
     for (p = 0; p < N0; p++)
-        _ilnd_plane_t(d, 0, dir, src + 2 * p * rn, dst + 2 * p * rn);
+        _ilnd_plane_t(d, 0, dir, src + 2 * p * rn, dst + 2 * p * rn, 0);
     _ilnd_nats_strips(d, 0, dir, dst, dst, 0, rn);
 }
 
 //! The serial execute.
 static void _ilnd_execute_st(const vfft_ilnd_t *d, vfft_dir_t dir,
-                             const double *src, double *dst)
+                             const vfft_real *src, vfft_real *dst)
 {
     const int rev = (dir == VFFT_BACKWARD);
     const vfft_ilcol_t *c = &d->ax0;
@@ -421,15 +533,37 @@ static void _ilnd_execute_st(const vfft_ilnd_t *d, vfft_dir_t dir,
             _ilnd_nats_execute_st(d, dir, src, dst);
             return;
         }
-        if (!rev)
+        if (!_ilnd_planes_first(d, rev))
         {
             _il2d_col_exec(c, src, dst, 0);
             _ilnd_nat_cycles(d, 0, dir, dst, d->buf, d->walk_f, 0, d->ncyc);
             return;
         }
+        {
+            int up;
+            c = _ilnd_axis0(d, rev, &up);
+        }
+        /* The planes first, with bands of wl planes, out of place: the planes of a band, then the
+         * later stages of axis 0 on them while the caches still hold them. The first stages follow
+         * over the whole volume. */
+        if (VFFT_POLICY_ILND_PLANES_FIRST && src != dst && c->wl > 0 && !c->blu)
+        {
+            const size_t wl = (size_t)c->wl;
+            size_t b0;
+            for (b0 = 0; b0 < N0; b0 += wl)
+            {
+                vfft_real *const bd = dst + 2 * b0 * rn;
+                for (p = 0; p < wl; p++)
+                    _ilnd_plane_t(d, 0, dir, src + 2 * (size_t)d->natp[b0 + p] * rn, bd + 2 * p * rn, 0);
+                _il2d_col_stages(bd, bd, c->wl, rn, c->cut, c->nst, c->R, c->L, c->b, c->tb, 1);
+            }
+            if (c->cut > 0)
+                _il2d_col_stages(dst, dst, c->N, rn, 0, c->cut, c->R, c->L, c->b, c->tb, 1);
+            return;
+        }
         if (src != dst)
             for (p = 0; p < N0; p++) //! out of place: each plane straight to its place
-                _ilnd_plane_t(d, 0, dir, src + 2 * p * rn, dst + 2 * (size_t)d->natinv[p] * rn);
+                _ilnd_plane_t(d, 0, dir, src + 2 * p * rn, dst + 2 * (size_t)d->natinv[p] * rn, 0);
         else
             _ilnd_nat_cycles(d, 0, dir, dst, d->buf, d->walk_b, 0, d->ncyc);
         _il2d_col_exec(c, dst, dst, 1);
@@ -441,7 +575,7 @@ static void _ilnd_execute_st(const vfft_ilnd_t *d, vfft_dir_t dir,
         const int cut = c->cut, nst = c->nst;
         const size_t wl = (size_t)c->wl;
         vfft_il2p_fn const *fns = rev ? c->b : c->f;
-        double *const *tabs = rev ? c->tb : c->tf;
+        vfft_real *const *tabs = rev ? c->tb : c->tf;
         size_t b0;
         //! With VFFT_ILND_PROF set, the time of each phase is printed.
         static int prof = -1;
@@ -456,8 +590,8 @@ static void _ilnd_execute_st(const vfft_ilnd_t *d, vfft_dir_t dir,
             tp = vfft_now_ns() - t0;
         for (b0 = 0; b0 < N0; b0 += wl)
         {
-            const double *bs = (!rev && cut > 0) ? dst + 2 * b0 * rn : src + 2 * b0 * rn;
-            double *bd = dst + 2 * b0 * rn;
+            const vfft_real *bs = (!rev && cut > 0) ? dst + 2 * b0 * rn : src + 2 * b0 * rn;
+            vfft_real *bd = dst + 2 * b0 * rn;
             double ta = prof ? vfft_now_ns() : 0, tb;
             _il2d_col_stages(bs, bd, (int)wl, rn, cut, nst, c->R, c->L, fns, tabs, rev);
             tb = prof ? vfft_now_ns() : 0;
@@ -496,19 +630,20 @@ static void _ilnd_execute_st(const vfft_ilnd_t *d, vfft_dir_t dir,
 }
 
 /* The threaded execute. Every phase limits the loops of the serial walk to the range of a
- * worker: no arithmetic changes, and the output has the same bits as on one thread. */
+ * worker: no arithmetic changes, and the output has the same bits as on one thread. The one
+ * exception is the batch plan of the blocks at rank 4 to 7 (_ilnd_build_batch), a plan of its own. */
 
 //! The argument of one worker in one phase.
 typedef struct
 {
     const vfft_ilnd_t *d;
-    const double *src;
-    double *dst;
+    const vfft_real *src;
+    vfft_real *dst;
     vfft_dir_t dir;
     /*! The phase: 0 bands, 1 strips of columns, 2 planes, 3 cycles (natural), 4 planes moved to
-     *  their scrambled places (natural, backward, out of place), 5 natural strips (the strip
-     *  form), 6 planes from src to dst at the same position (the strip form, backward
-     *  and out of place: its planes do not move). */
+     *  their scrambled places (natural, out of place, the planes first), 5 natural strips (the
+     *  strip form), 6 planes from src to dst at the same position (out of place, where the planes
+     *  run first and do not move: the strip form, and an axis 0 of one stage). */
     int mode, tid;
     int nt; //!< the workers of the phase
     size_t lo, hi;
@@ -519,11 +654,11 @@ static void _ilnd_mt_tramp(void *v)
 {
     _ilnd_mt_arg *a = (_ilnd_mt_arg *)v;
     const vfft_ilnd_t *d = a->d;
-    const vfft_ilcol_t *c = &d->ax0;
-    const int rev = (a->dir == VFFT_BACKWARD);
+    int up;
+    const vfft_ilcol_t *c = _ilnd_axis0(d, a->dir == VFFT_BACKWARD, &up);
     const size_t rn = d->plane;
-    vfft_il2p_fn const *fns = rev ? c->b : c->f;
-    double *const *tabs = rev ? c->tb : c->tf;
+    vfft_il2p_fn const *fns = up ? c->b : c->f;
+    vfft_real *const *tabs = up ? c->tb : c->tf;
     size_t i, b;
     switch (a->mode)
     {
@@ -532,36 +667,36 @@ static void _ilnd_mt_tramp(void *v)
         for (b = a->lo; b < a->hi; b++)
         {
             const size_t b0 = b * (size_t)c->wl;
-            const double *bs = (!rev && c->cut > 0) ? a->dst + 2 * b0 * rn
-                                                    : a->src + 2 * b0 * rn;
-            double *bd = a->dst + 2 * b0 * rn;
+            const vfft_real *bs = (!up && c->cut > 0) ? a->dst + 2 * b0 * rn
+                                                   : a->src + 2 * b0 * rn;
+            vfft_real *bd = a->dst + 2 * b0 * rn;
             _il2d_col_stages(bs, bd, c->wl, rn, c->cut, c->nst, c->R, c->L,
-                             fns, tabs, rev);
+                             fns, tabs, up);
             if (!d->nat)
                 for (i = 0; i < (size_t)c->wl; i++)
-                    _ilnd_plane_t(d, a->tid, a->dir, bd + 2 * i * rn, bd + 2 * i * rn);
+                    _ilnd_plane_t(d, a->tid, a->dir, bd + 2 * i * rn, bd + 2 * i * rn, 1);
         }
         break;
     case 1:
         //! A strip of columns: the whole chain of axis 0; a Bluestein goes by windows of columns.
         if (c->blu && c->tpc)
-            _il2d_tpc_cols_range(c, a->src, a->dst, rn, a->lo, a->hi, rev);
+            _il2d_tpc_cols_range(c, a->src, a->dst, rn, a->lo, a->hi, up);
         else if (c->blu)
             _il2d_blu_cols_range(a->src, a->dst, c->N, rn, a->lo, a->hi, c->blu,
                                  c->nst, c->R, c->L, c->f, c->b, c->tf, c->tb,
-                                 rev ? c->bluchb : c->bluchf,
-                                 rev ? c->blukb : c->blukf, c->bluscr);
+                                 up ? c->bluchb : c->bluchf,
+                                 up ? c->blukb : c->blukf, c->bluscr);
         else
             _il2d_col_pass_range(a->src, a->dst, c->N, rn, a->lo, a->hi, c->nst,
-                                 c->R, c->L, fns, tabs, rev);
+                                 c->R, c->L, fns, tabs, up);
         break;
     case 3:
     {
         /* Natural order: the cycles of this worker, with its own plane of buffer. The cycles
          * are bound for the plane team. When the pool gives fewer workers, the cycles of
          * worker b run on worker b mod nt, so no cycle is skipped. */
-        double *buf = a->tid > 0 ? d->bufw[a->tid - 1] : d->buf;
-        const int *walk = rev ? d->walk_b : d->walk_f;
+        vfft_real *buf = a->tid > 0 ? d->bufw[a->tid - 1] : d->buf;
+        const int *walk = up ? d->walk_b : d->walk_f;
         const int *cw = d->ptw > 0 ? d->cycwp : d->cycw;
         int cyc;
         for (cyc = 0; cyc < d->ncyc; cyc++)
@@ -570,23 +705,23 @@ static void _ilnd_mt_tramp(void *v)
         break;
     }
     case 4:
-        //! Natural, backward, out of place: the planes [lo, hi) of src to their scrambled places.
+        //! Natural, the planes first, out of place: the planes [lo, hi) of src to their scrambled places.
         for (i = a->lo; i < a->hi; i++)
             _ilnd_plane_t(d, a->tid, a->dir, a->src + 2 * i * rn,
-                          a->dst + 2 * (size_t)d->natinv[i] * rn);
+                          a->dst + 2 * (size_t)d->natinv[i] * rn, 0);
         break;
     case 5:
         //! The strip form: the columns [lo, hi) of this worker, through its own strip scratch.
         _ilnd_nats_strips(d, a->tid, a->dir, a->src, a->dst, a->lo, a->hi);
         break;
     case 6:
-        //! The strip form, backward, out of place: the planes [lo, hi) from src to dst.
+        //! The planes first, out of place: the planes [lo, hi) from src to dst.
         for (i = a->lo; i < a->hi; i++)
-            _ilnd_plane_t(d, a->tid, a->dir, a->src + 2 * i * rn, a->dst + 2 * i * rn);
+            _ilnd_plane_t(d, a->tid, a->dir, a->src + 2 * i * rn, a->dst + 2 * i * rn, 0);
         break;
     default: //! the planes [lo, hi) of dst, in place
         for (i = a->lo; i < a->hi; i++)
-            _ilnd_plane_t(d, a->tid, a->dir, a->dst + 2 * i * rn, a->dst + 2 * i * rn);
+            _ilnd_plane_t(d, a->tid, a->dir, a->dst + 2 * i * rn, a->dst + 2 * i * rn, 1);
     }
 }
 
@@ -599,7 +734,7 @@ static inline size_t _ilnd_phase_cut(int mode, size_t units, int T, int t)
     return (mode == 1 || mode == 5) ? _il2d_lanes_cut(units, T, t) : units * (size_t)t / (size_t)T;
 }
 //! Runs one phase on T workers; the caller is worker 0.
-static void _ilnd_mt_phase(const vfft_ilnd_t *d, const double *src, double *dst,
+static void _ilnd_mt_phase(const vfft_ilnd_t *d, const vfft_real *src, vfft_real *dst,
                            vfft_dir_t dir, int mode, size_t units, int T)
 {
     _ilnd_mt_arg a[THREAD_POOL_MAX_DISPATCH];
@@ -640,7 +775,7 @@ static int _ilnd_half_team(int N1, int T)
 }
 
 //! Defined in il/rank2/plane_queue.h.
-static void _pq_execute(struct vfft_plan_s *h, vfft_dir_t dir, const double *sre, double *dre);
+static void _pq_execute(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *sre, vfft_real *dre);
 /*!
  * @brief Builds the batch plan of the block phase, at rank 4 to 7 on several threads. Returns
  *        1 when the plan holds one.
@@ -706,7 +841,7 @@ static int _ilnd_build_batch(vfft_ilnd_t *d, const vfft_cfg_t *cfg, int T)
 /*! Runs the N[0] blocks through the structure, block i of src to block i of dst (src == dst:
  *  in place). The batch plan runs them where the plan holds one; else they go as ranges of
  *  blocks over the plane team. */
-static void _ilnd_blocks_mt(const vfft_ilnd_t *d, vfft_dir_t dir, const double *src, double *dst, int Tp)
+static void _ilnd_blocks_mt(const vfft_ilnd_t *d, vfft_dir_t dir, const vfft_real *src, vfft_real *dst, int Tp)
 {
     if (d->bq)
         _pq_execute(d->bq, dir, src, dst);
@@ -717,11 +852,11 @@ static void _ilnd_blocks_mt(const vfft_ilnd_t *d, vfft_dir_t dir, const double *
 /*! Runs axis 0 threaded in one direction, from src to dst: by bands (the stages before the
  *  cut split by digits, and then the bands), or by strips of columns. Returns 0 when axis 0
  *  cannot run threaded that way. */
-static int _ilnd_mt_axis0(const vfft_ilnd_t *d, vfft_dir_t dir, const double *src, double *dst,
+static int _ilnd_mt_axis0(const vfft_ilnd_t *d, vfft_dir_t dir, const vfft_real *src, vfft_real *dst,
                           int T, int *prof_split, int *prof_serial)
 {
-    const vfft_ilcol_t *c = &d->ax0;
-    const int rev = (dir == VFFT_BACKWARD);
+    int up;
+    const vfft_ilcol_t *c = _ilnd_axis0(d, dir == VFFT_BACKWARD, &up);
     const size_t N0 = (size_t)d->N[0], rn = d->plane;
     //! By bands: the stages before the cut over the whole volume, split by digits; then the bands.
     if (d->mt == 1)
@@ -731,10 +866,10 @@ static int _ilnd_mt_axis0(const vfft_ilnd_t *d, vfft_dir_t dir, const double *sr
         int s;
         if (c->wl <= 0 || c->blu || nb < 2)
             return 0;
-        if (!rev && c->cut > 0)
+        if (!up && c->cut > 0)
             for (s = 0; s < c->cut; s++)
             {
-                const double *ssrc = (s == 0) ? src : dst;
+                const vfft_real *ssrc = (s == 0) ? src : dst;
                 if (!_il2d_stage_digits_mt(ssrc, dst, c->N, rn, rn, c->R[s], c->L[s],
                                            c->f[s], c->tf[s], T))
                 {
@@ -745,8 +880,8 @@ static int _ilnd_mt_axis0(const vfft_ilnd_t *d, vfft_dir_t dir, const double *sr
                 else
                     (*prof_split)++;
             }
-        _ilnd_mt_phase(d, (!rev && c->cut > 0) ? dst : src, dst, dir, 0, nb, Tb);
-        if (rev && c->cut > 0)
+        _ilnd_mt_phase(d, (!up && c->cut > 0) ? dst : src, dst, dir, 0, nb, Tb);
+        if (up && c->cut > 0)
             for (s = c->cut - 1; s >= 0; s--)
                 if (!_il2d_stage_digits_mt(dst, dst, c->N, rn, rn, c->R[s], c->L[s],
                                            c->b[s], c->tb[s], T))
@@ -761,8 +896,8 @@ static int _ilnd_mt_axis0(const vfft_ilnd_t *d, vfft_dir_t dir, const double *sr
          * 1D plan runs on the clone of each worker. */
         if (Ts >= 2 && !c->tpc)
             _ilnd_mt_phase(d, src, dst, dir, 1, rn, Ts);
-        else if (!c->tpc || !_il2d_tpc_cols_mt(c, src, dst, rn, rev, T))
-            _il2d_col_exec(c, src, dst, rev);
+        else if (!c->tpc || !_il2d_tpc_cols_mt(c, src, dst, rn, up, T))
+            _il2d_col_exec(c, src, dst, up);
         return 1;
     }
 }
@@ -771,7 +906,7 @@ static int _ilnd_mt_axis0(const vfft_ilnd_t *d, vfft_dir_t dir, const double *sr
  *  serial. With VFFT_ILND_PROF set, it prints the time of each phase of every threaded
  *  execute; the variable is read once. */
 static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
-                            const double *src, double *dst)
+                            const vfft_real *src, vfft_real *dst)
 {
     const vfft_ilcol_t *c = &d->ax0;
     const int rev = (dir == VFFT_BACKWARD);
@@ -792,14 +927,15 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
     if (prof)
         t0 = vfft_now_ns();
     /* The strip form threads by planes: ranges of columns through the strip scratch of each
-     * worker, and then ranges of planes. */
+     * worker, and then ranges of planes; or the planes first (_ilnd_planes_first). */
     if (d->nat && d->nf == 2)
     {
         const int Ts = _il2d_lanes_team(rn, T);
         const int Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
+        const int pf = _ilnd_planes_first(d, rev);
         if (Ts < 2 && Tp < 2)
             return 0;
-        if (!rev)
+        if (!pf)
         {
             _ilnd_mt_phase(d, src, dst, dir, 5, rn, Ts);
             if (prof)
@@ -815,15 +951,16 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
         }
         if (prof)
             fprintf(stderr, "[ilnd-prof] natural-strip s=%d T=%d sw=%d strips=%.0f planes=%.0f total=%.0f\n",
-                    d->arm, T, d->nsw, rev ? vfft_now_ns() - t1 : t1 - t0,
-                    rev ? t1 - t0 : vfft_now_ns() - t1, vfft_now_ns() - t0);
+                    d->arm, T, d->nsw, pf ? vfft_now_ns() - t1 : t1 - t0,
+                    pf ? t1 - t0 : vfft_now_ns() - t1, vfft_now_ns() - t0);
         _vfft_ilnd_mt_count++;
         return 1;
     }
     if (d->nat)
     {
         const int Tp = _ilnd_plane_team(d->N[0], d->ptw, T);
-        if (!rev)
+        const int pf = _ilnd_planes_first(d, rev);
+        if (!pf)
         {
             if (!_ilnd_mt_axis0(d, dir, src, dst, T, &nsplit, &nserial))
                 return 0;
@@ -837,9 +974,9 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
         }
         else
         {
-            //! No plane to move: block i of src to block i of dst, through the batch plan.
-            if (d->bq && d->ncyc == d->N[0])
-                _pq_execute(d->bq, dir, src, dst);
+            //! No plane to move: block i of src to block i of dst.
+            if (d->ncyc == d->N[0] && (d->bq || !rev))
+                _ilnd_blocks_mt(d, dir, src, dst, Tp);
             else if (src != dst)
                 _ilnd_mt_phase(d, src, dst, dir, 4, N0, Tp);
             else
@@ -852,7 +989,7 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
         if (prof)
             fprintf(stderr, "[ilnd-prof] natural %s s=%d T=%d axis0=%.0f planes=%.0f total=%.0f\n",
                     d->mt == 1 ? "band" : "plane", d->arm, T,
-                    rev ? vfft_now_ns() - t1 : t1 - t0, rev ? t1 - t0 : vfft_now_ns() - t1,
+                    pf ? vfft_now_ns() - t1 : t1 - t0, pf ? t1 - t0 : vfft_now_ns() - t1,
                     vfft_now_ns() - t0);
         _vfft_ilnd_mt_count++;
         return 1;
@@ -891,11 +1028,11 @@ static int _ilnd_execute_mt(const vfft_ilnd_t *d, vfft_dir_t dir,
  * to 7. It is the threaded natural walk above, run by G members that are threads of the
  * pool already: one group of the K that the batch runs in one run of the pool. So no member
  * may ask the pool for anything. The phases are those of _ilnd_execute_mt at T = G, over the
- * same ranges (the bodies of _ilnd_mt_tramp), so the output has the bits of the threaded
- * walk and of the serial one. Every join is a wait of each member on the barrier of the
- * group; a member beyond the team of a phase does nothing, and waits. The block phase is
- * that of the plane team, on the clone of the child of each member: the batch plan of the
- * blocks asks the pool for workers, and is not used here. Whether the plan can run this way
+ * same ranges (the bodies of _ilnd_mt_tramp), so the output has the bits of the serial walk.
+ * Every join is a wait of each member on the barrier of the group; a member beyond the team of
+ * a phase does nothing, and waits. The block phase is that of the plane team, on the clone of
+ * the child of each member: the batch plan of the blocks asks the pool for workers, and is not
+ * used here. Whether the plan can run this way
  * is decided once, at the create of the batch (_ilnd_group_ok): inside the run, no member
  * can turn back alone. The group execute of the real plans, _ilndr_execute_group in
  * il/rank3/fftnd_real_il.h, is built the same way. */
@@ -913,7 +1050,7 @@ static void _ilnd_group_sync(_vfft_grp_barrier_t *bar, int *sense)
 #endif
 }
 //! Runs the share of this member in one phase, split as _ilnd_mt_phase splits it over the team Tt.
-static void _ilnd_group_phase(const vfft_ilnd_t *d, const double *src, double *dst, vfft_dir_t dir, int mode,
+static void _ilnd_group_phase(const vfft_ilnd_t *d, const vfft_real *src, vfft_real *dst, vfft_dir_t dir, int mode,
                               size_t units, int Tt, int member)
 {
     _ilnd_mt_arg a;
@@ -932,12 +1069,14 @@ static void _ilnd_group_phase(const vfft_ilnd_t *d, const double *src, double *d
  *  in the pool, so two members of one group would share it); a half plane team in the cycle
  *  form (its cycles are bound for that team alone); and a plan whose block phase is the
  *  batch plan (it asks the pool for workers). A plan that runs serial at G belongs to the
- *  queue, not to a group. */
+ *  queue, not to a group. The walk of planes, where it threads, always runs as a group. */
 static int _ilnd_group_ok(const vfft_ilnd_t *d, int G)
 {
     if (!d || G < 2 || d->rank < 4 || !d->nat || d->arm != 1 || d->mt != 2 || d->mt_t != G || d->wn1 < G - 1 ||
         d->plane < 2)
         return 0;
+    if (_ilnd_walk(d))
+        return 1;
     if (d->ax0.blu || d->ax0.tpc || d->ax0.rd0 || d->bq)
         return 0;
     if (d->nf == 2)
@@ -945,17 +1084,23 @@ static int _ilnd_group_ok(const vfft_ilnd_t *d, int G)
     return d->cycw != NULL && d->nbufw >= G - 1 && d->ptw == 0;
 }
 //! Runs the share of one member of a group in the whole execute.
-static void _ilnd_execute_group(const vfft_ilnd_t *d, vfft_dir_t dir, const double *src, double *dst, int member,
+static void _ilnd_execute_group(const vfft_ilnd_t *d, vfft_dir_t dir, const vfft_real *src, vfft_real *dst, int member,
                                 int G, _vfft_grp_barrier_t *bar)
 {
     const int rev = (dir == VFFT_BACKWARD);
     const size_t N0 = (size_t)d->N[0], rn = d->plane;
     const int Ts = _il2d_lanes_team(rn, G), Tp = _ilnd_plane_team(d->N[0], d->ptw, G);
+    const int pf = _ilnd_planes_first(d, rev);
     int sense = 0;
-    //! The strip form: the strips, and then the blocks in place; backward, the other way round.
+    if (_ilnd_walk(d))
+    {
+        _il2d_srow_group(d->as2d, dir, src, dst, member, G, bar);
+        return;
+    }
+    //! The strip form: the strips, and then the blocks in place; or the blocks first.
     if (d->nf == 2)
     {
-        if (!rev)
+        if (!pf)
         {
             _ilnd_group_phase(d, src, dst, dir, 5, rn, Ts, member);
             _ilnd_group_sync(bar, &sense);
@@ -970,8 +1115,9 @@ static void _ilnd_execute_group(const vfft_ilnd_t *d, vfft_dir_t dir, const doub
         return;
     }
     /* The cycle form: the ranges of columns over axis 0, and then the cycles of every member.
-     * Backward: the blocks to their scrambled places, or the cycles in place; then axis 0. */
-    if (!rev)
+     * The planes first: the blocks to their scrambled places, or the cycles in place; then axis
+     * 0. */
+    if (!pf)
     {
         _ilnd_group_phase(d, src, dst, dir, 1, rn, Ts, member);
         _ilnd_group_sync(bar, &sense);
@@ -987,8 +1133,15 @@ static void _ilnd_execute_group(const vfft_ilnd_t *d, vfft_dir_t dir, const doub
 
 //! The execute: threaded where the plan threads and the threaded form can run, else serial.
 static void vfft_ilnd_execute(const vfft_ilnd_t *d, vfft_dir_t dir,
-                              const double *src, double *dst)
+                              const vfft_real *src, vfft_real *dst)
 {
+    if (_ilnd_walk(d))
+    {
+        _il2d_srow_exec(d->as2d, dir, src, dst);
+        if (d->mt > 0)
+            _vfft_ilnd_mt_count++;
+        return;
+    }
     if (d->mt > 0 && d->mt_t > 1 && _ilnd_execute_mt(d, dir, src, dst))
         return;
     _ilnd_execute_st(d, dir, src, dst);
@@ -1058,6 +1211,18 @@ static void _ilnd_free_arm(vfft_ilnd_t *d, int arm)
     }
 }
 
+//! Frees the axis 0 that the races of the create did not choose.
+static void _ilnd_alt_free(vfft_ilnd_t *d)
+{
+    _ilnd_ax0_t *const a = d->alt;
+    if (!a)
+        return;
+    _il2d_col_free(&a->ax0);
+    free(a->natp); free(a->natinv); free(a->walk_f); free(a->walk_b); free(a->coff); free(a->cycw); free(a->cycwp);
+    free(a);
+    d->alt = NULL;
+    d->alt_on = 0;
+}
 //! Frees the tables and the buffers of natural order.
 static void _ilnd_free_nat(vfft_ilnd_t *d)
 {
@@ -1095,15 +1260,16 @@ static void _ilnd_free_strips(vfft_ilnd_t *d)
  *  scratches that it had: the strip form of one thread, which has them, stays a candidate. */
 static int _ilnd_strips_ensure(vfft_ilnd_t *d, int T, int maxw)
 {
-    double **scr;
+    const size_t one = 2 * (size_t)d->N[0] * _il2d_scr_cap((size_t)maxw), staging = VFFT_POLICY_IL_PAST ? _il2d_past_cap() : 0;
+    vfft_real **scr;
     int t;
-    if (d->nsscr >= T)
+    if (d->nsscr >= T && d->sscr_n >= one)
         return 1;
-    scr = (double **)vfft_plain_calloc((size_t)T, sizeof *scr);
+    scr = (vfft_real **)vfft_plain_calloc((size_t)T, sizeof *scr);
     if (!scr)
         return 0;
     for (t = 0; t < T; t++)
-        if (!(scr[t] = (double *)vfft_aligned_alloc(2 * (size_t)d->N[0] * _il2d_scr_cap((size_t)maxw) * sizeof(double))))
+        if (!(scr[t] = (vfft_real *)vfft_aligned_alloc((one + staging) * sizeof(vfft_real))))
         {
             while (t-- > 0)
                 vfft_aligned_free(scr[t]);
@@ -1112,6 +1278,7 @@ static int _ilnd_strips_ensure(vfft_ilnd_t *d, int T, int maxw)
         }
     _ilnd_free_strips(d);
     d->sscr = scr;
+    d->sscr_n = one;
     d->nsscr = T;
     return 1;
 }
@@ -1132,28 +1299,40 @@ static void _ilnd_free_cycles(vfft_ilnd_t *d)
     d->nbufw = 0;
 }
 /*! Lists the strip widths for this shape, and returns their count: 8 to 1024 columns, with the
- *  strip scratch within the L2 (N[0] * w * 16 bytes). The form needs a chain that permutes
+ *  strip scratch within the L2 (N[0] * w values). In the float library the list is 16 to 2048,
+ *  the same bytes, where a strip of 2048 can run. The form needs a chain that permutes
  *  (two stages or more, no Bluestein): otherwise axis 0 is natural already, and the cycle
  *  form does all the work. */
 static int _ilnd_sw_pool(const vfft_ilnd_t *d, int *out, int max)
 {
-    static const int SW[] = { 8, 16, 32, 64, 128, 256, 512, 1024 };
+    static const int SW[] = { 8, 16, 32, 64, 128, 256, 512, 1024, 2048 };
+    const int up = VFFT_CX_BYTES == 8 && d->plane >= 2048 && vfft_policy_fits_l2_lanes((size_t)d->N[0], 2048);
     int n = 0, i;
     if (d->ax0.blu || d->ax0.nst < 2)
         return 0;
-    for (i = 0; i < 8 && n < max; i++)
+    for (i = up; i < 8 + up && n < max; i++)
         if (vfft_policy_fits_l2_lanes((size_t)d->N[0], (size_t)SW[i]) && (size_t)SW[i] <= d->plane)
             out[n++] = SW[i];
     return n;
 }
 
+//! Frees the plane that the volume is seen as, with its walk.
+static void _ilnd_as2d_free(vfft_ilnd_t *d)
+{
+    if (d->as2d)
+        _il2d_srow_free(d->as2d->il2d_srow);
+    free(d->as2d);
+    d->as2d = NULL;
+}
 //! Frees the state of a plan of rank 3 to 7.
 static void vfft_ilnd_destroy(vfft_ilnd_t *d)
 {
     if (!d)
         return;
+    _ilnd_as2d_free(d);
     _ilnd_free_arm(d, 1);
     _ilnd_free_arm(d, 2);
+    _ilnd_alt_free(d);
     _ilnd_free_nat(d);
     _ilnd_free_strips(d);
     _il2d_col_free(&d->ax0);
@@ -1194,9 +1373,12 @@ static int _ilnd_build_clones(vfft_ilnd_t *d, const vfft_cfg_t *cfg, int T, int 
         for (t = 0; t < n; t++)
         {
             struct vfft_plan_s *c;
-            _il2d_part_depth++; //! a plane of a volume, as for the child itself
+            const size_t again = _il2d_part_again;
+            _il2d_part_planes *= (size_t)d->N[0]; //! a plane of a volume, as for the child itself
+            _il2d_part_again = VFFT_POLICY_ILND_PLANES_FIRST ? (size_t)d->N[0] : 0;
             c = (struct vfft_plan_s *)_vfft_create_cfg(&cc);
-            _il2d_part_depth--;
+            _il2d_part_planes /= (size_t)d->N[0];
+            _il2d_part_again = again;
             d->childw[t] = c;
             if (!c || !(d->rank == 3 ? _ilnd_child_equiv(d->child, c) : _ilnd_plan_equiv(d->child, c)) || c->nthreads > 1)
             {
@@ -1248,10 +1430,10 @@ static int _ilnd_build_clones(vfft_ilnd_t *d, const vfft_cfg_t *cfg, int T, int 
             d->ax1w[t].bluscr = NULL;
             d->ax1w[t].natscr = NULL;
             if (d->ax1.blu)
-                d->ax1w[t].bluscr = (double *)vfft_aligned_alloc(
-                    2 * (size_t)d->ax1.blu * (size_t)d->N[2] * sizeof(double));
+                d->ax1w[t].bluscr = (vfft_real *)vfft_aligned_alloc(
+                    2 * (size_t)d->ax1.blu * (size_t)d->N[2] * sizeof(vfft_real));
             if (d->ax1.nat)
-                d->ax1w[t].natscr = (double *)vfft_aligned_alloc(2 * pl * sizeof(double));
+                d->ax1w[t].natscr = (vfft_real *)vfft_aligned_alloc(2 * pl * sizeof(vfft_real));
             if (!c || !_tc_clone_equiv(d->row, c) || c->tcb || c->tcbw ||
                 (d->ax1.blu && !d->ax1w[t].bluscr) || (d->ax1.nat && !d->ax1w[t].natscr))
             {
@@ -1282,7 +1464,8 @@ static int _ilnd_nat_build(vfft_ilnd_t *d)
     d->walk_b = (int *)vfft_plain_malloc((size_t)N0 * sizeof(int));
     d->coff = (int *)vfft_plain_malloc(((size_t)N0 + 1) * sizeof(int));
     visited = (int *)vfft_plain_calloc((size_t)N0, sizeof(int));
-    d->buf = (double *)vfft_aligned_alloc(2 * d->plane * sizeof(double));
+    if (!d->buf) //! the second axis 0 of a race shares it
+        d->buf = (vfft_real *)vfft_aligned_alloc(2 * d->plane * sizeof(vfft_real));
     if (!d->natp || !d->natinv || !d->walk_f || !d->walk_b || !d->coff || !visited || !d->buf)
     {
         free(visited);
@@ -1412,13 +1595,13 @@ static int _ilnd_nat_bind(vfft_ilnd_t *d, int T)
     }
     if (d->nbufw < T - 1)
     {
-        double **nb = (double **)vfft_plain_realloc(d->bufw, (size_t)(T - 1) * sizeof *nb);
+        vfft_real **nb = (vfft_real **)vfft_plain_realloc(d->bufw, (size_t)(T - 1) * sizeof *nb);
         if (!nb)
             return 0;
         d->bufw = nb;
         for (t = d->nbufw; t < T - 1; t++)
         {
-            d->bufw[t] = (double *)vfft_aligned_alloc(2 * d->plane * sizeof(double));
+            d->bufw[t] = (vfft_real *)vfft_aligned_alloc(2 * d->plane * sizeof(vfft_real));
             if (!d->bufw[t])
             {
                 d->nbufw = t;
@@ -1446,9 +1629,74 @@ static void _ilnd_apply_wl(vfft_ilcol_t *c, int wl)
     c->cut = cut >= 0 ? cut : 0;
     c->tfuse = (cut >= 0 && wl > 0);
 }
+//! Sets the bands of axis 0 of the plan, in both of its passes.
+static void _ilnd_set_wl(vfft_ilnd_t *d, int wl)
+{
+    _ilnd_apply_wl(&d->ax0, wl);
+    d->ax0u.wl = d->ax0.wl;
+    d->ax0u.cut = d->ax0.cut;
+    d->ax0u.tfuse = d->ax0.tfuse;
+}
+/*! Builds the forward pass of axis 0 over planes in scrambled order (ax0u) from the chain of axis
+ *  0: natural order, planes first, a chain of kernels. The pass is the transpose of the forward
+ *  walk, which the natural lane-major batches run too (il/rank1/lm_batch_il.h). */
+static void _ilnd_up_build(vfft_ilnd_t *d)
+{
+    const vfft_ilcol_t *c = &d->ax0;
+    int s;
+    d->upf = 0;
+    if (!VFFT_POLICY_ILND_PLANES_FIRST || !d->nat || c->blu || c->tpc || c->rd0 || c->nst < 1)
+        return;
+    d->ax0u = *c;
+    for (s = 0; s < c->nst - 1; s++)
+        if (!(d->ax0u.b[s] = vfft_il2p_t2cp_col_fn(c->R[s])))
+            return;
+    d->ax0u.b[c->nst - 1] = c->f[c->nst - 1];
+    memcpy(d->ax0u.tb, c->tf, sizeof c->tf);
+    d->upf = 1;
+}
+/*! Builds the chain of one stage as a second axis 0 for the races, where the plan holds a chain of
+ *  several stages and N[0] has a kernel. One stage leaves axis 0 in natural order, with one pass
+ *  over the volume and no scratch. It loses where the N[0] rows of a column share the sets of the
+ *  L1 and are more than its ways, so it is raced: on the whole volume, at the thread count of the
+ *  plan. Without memory, or without the kernel, there is no second axis 0. */
+static void _ilnd_alt_build(vfft_ilnd_t *d)
+{
+    _ilnd_ax0_t *a;
+    vfft_ilcol_t *c;
+    const char *nm[VFFT_IL2P_COL_MAXFORMS];
+    if (!VFFT_POLICY_ILND_PLANES_FIRST || !d->nat || d->alt || d->ax0.blu || d->ax0.nst < 2)
+        return;
+    a = (_ilnd_ax0_t *)vfft_plain_calloc(1, sizeof *a);
+    if (!a)
+        return;
+    c = &a->ax0;
+    c->N = d->N[0];
+    c->rn = d->plane;
+    c->R[0] = d->N[0];
+    c->nst = 1;
+    if (!_il2d_resolve(c->R, 1, c->f, c->b) || _il2d_build_tables(c->N, 1, c->R, c->L, c->tf, c->tb))
+    {
+        free(a);
+        return;
+    }
+    if (vfft_il2p_col_forms(c->R[0], 0, nm) > 1)
+        (void)_il2d_race_forms(c->N, c->rn, c->R, 1, c->f, c->b, a->forms0, sizeof a->forms0, 0, 1, 0, 0);
+    d->alt = a;
+    d->alt_on = 0;
+    _ilnd_ax0_use(d, 1);
+    if (!_ilnd_nat_build(d))
+    {
+        _ilnd_ax0_use(d, 0);
+        _ilnd_alt_free(d);
+        return;
+    }
+    _ilnd_up_build(d);
+    _ilnd_ax0_use(d, 0);
+}
 /*! Lists the candidate widths of the bands, as the 2D race of the band width does: 0 (no
  *  bands), the widths of the list that can be used, and the spans of the stages of the
- *  chain with which a band stays in the L2 (w * plane * 16 bytes). Returns the count. */
+ *  chain with which a band, w planes, stays in the L2. Returns the count. */
 static int _ilnd_wl_pool(const vfft_ilcol_t *c, int *out, int max)
 {
     int n = 0, p, s;
@@ -1473,6 +1721,300 @@ static int _ilnd_wl_pool(const vfft_ilcol_t *c, int *out, int max)
             out[n++] = w;
     }
     return n;
+}
+
+/* The race of the chains of axis 0, for a volume that runs its planes first. The pool holds every
+ * chain of N[0]. A chain is timed in place on the volume, in the passes in which the volume may
+ * run it: the reversed walk over planes in scrambled order (ax0u), over whole stages and in
+ * bands; and the strips through the scratch. The chain of one stage is not in this race: the
+ * create races it on the whole volume (_ilnd_alt_build). First every chain runs in two passes,
+ * the whole stages and strips of a middle width; then the chains near the best of them run in
+ * all their passes.
+ *
+ * The threads. Where a threaded plan never runs on one thread (vfft_policy_ilnd_mt_serial_arm), every
+ * candidate runs on the workers of the plan: the threads share the last cache and the memory, and
+ * the chain and the strips that are fastest on one of them alone need not be fastest there. Where
+ * the caches do not hold the volume, the strips are raced both ways: through the cache and past it. */
+
+//! What the create tells that race beside its arguments, and what the race finds beside the chain.
+static struct
+{
+    int T;      //!< the threads of every candidate
+    int past;   //!< 1: the strips that store past the cache are candidates
+    int sw, sp; //!< the fastest strips of the chain that won: their width, and 1 for past the cache; sw 0: none
+} _ilnd_cr;     //!< the lock of the create guards it
+
+//! One chain of that race, with its tables: c forward, u the reversed walk.
+typedef struct { vfft_ilcol_t c, u; int *perm; } _ilnd_chain_t;
+/*! One candidate: a chain in one pass. sw: the width of its strips, sp 1 when they store past the
+ *  cache; sw 0: the reversed walk, with bands of wl. scr: a strip scratch and its staging for each
+ *  worker, scr_n reals apart. ns: its time. */
+typedef struct { const _ilnd_chain_t *h; vfft_real *z, *scr; size_t scr_n; int sw, sp, wl; double ns; char name[40]; } _ilnd_chain_arm_t;
+//! The share of one worker of a candidate: the columns [lo, hi).
+static void _ilnd_chain_range(const _ilnd_chain_arm_t *a, int tid, size_t lo, size_t hi)
+{
+    const vfft_ilcol_t *c = &a->h->c, *u = &a->h->u;
+    if (a->sw)
+    {
+        const size_t sw = (size_t)a->sw;
+        vfft_real *const scr = a->scr + (size_t)tid * a->scr_n, *const stage = a->sp ? scr + a->scr_n - _il2d_past_cap() : NULL;
+        size_t k;
+        for (k = lo; k < hi; k += sw)
+            _il2d_col_pass_nat_strip(a->z, a->z, c->N, c->rn, k, hi - k < sw ? hi - k : sw, c->nst, c->R, c->L,
+                                     c->f, c->tf, 0, a->h->perm, scr, /*ahead=*/0, stage);
+        if (stage)
+            _mm_sfence();
+    }
+    else
+        _il2d_col_pass_range(a->z, a->z, u->N, u->rn, lo, hi, u->nst, u->R, u->L, u->b, u->tb, 1);
+}
+typedef struct { const _ilnd_chain_arm_t *a; int tid, team; } _ilnd_chain_arg_t;
+static void _ilnd_chain_tramp(void *v)
+{
+    const _ilnd_chain_arg_t *g = (const _ilnd_chain_arg_t *)v;
+    const size_t rn = g->a->h->c.rn;
+    _ilnd_chain_range(g->a, g->tid, _il2d_lanes_cut(rn, g->team, g->tid), _il2d_lanes_cut(rn, g->team, g->tid + 1));
+}
+//! Runs the candidate, in place on the volume.
+static void _ilnd_chain_arm_run(void *v)
+{
+    const _ilnd_chain_arm_t *a = (const _ilnd_chain_arm_t *)v;
+    if (_ilnd_cr.T > 1)
+    {
+        _ilnd_chain_arg_t g[THREAD_POOL_MAX_DISPATCH];
+        const int team = _il2d_lanes_team(a->h->c.rn, thread_pool_workers_for(_ilnd_cr.T));
+        int t;
+        if (team > 1)
+        {
+            for (t = 0; t < team; t++)
+            {
+                g[t].a = a;
+                g[t].tid = t;
+                g[t].team = team;
+            }
+            thread_pool_run(team, _ilnd_chain_tramp, g, sizeof g[0]);
+            return;
+        }
+    }
+    if (a->sw)
+    {
+        _ilnd_chain_range(a, 0, 0, a->h->c.rn);
+        return;
+    }
+    {
+        vfft_ilcol_t u = a->h->u;
+        _ilnd_apply_wl(&u, a->wl);
+        _il2d_col_exec(&u, a->z, a->z, 1);
+    }
+}
+//! Frees the tables of the chains of that race.
+static void _ilnd_chains_free(_ilnd_chain_t *h, int n)
+{
+    int i, s;
+    for (i = 0; i < n; i++)
+    {
+        for (s = 0; s < h[i].c.nst; s++)
+        {
+            vfft_aligned_free(h[i].c.tf[s]);
+            vfft_aligned_free(h[i].c.tb[s]);
+        }
+        free(h[i].perm);
+    }
+    free(h);
+}
+/*! Races the candidates of one round and writes the best time of every chain into best (1e300 for a
+ *  chain without a candidate here). Heats of VFFT_RACE_MAX_ARMS at most. */
+static void _ilnd_chain_round(_ilnd_chain_arm_t *a, int na, const _ilnd_chain_t *h, int rounds, double *best, const char *what)
+{
+    vfft_race_arm_t arms[VFFT_RACE_MAX_ARMS];
+    double ns[VFFT_RACE_MAX_ARMS];
+    int lo, i, reps;
+    const int mt = _ilnd_cr.T > 1;
+    if (na < 1)
+        return;
+    //! A sample runs a tenth of a millisecond or more; on several threads about one.
+    reps = _il2d_race_reps_ns(_ilnd_chain_arm_run, &a[0], 0.0, mt ? VFFT_IL2D_MT_SAMPLE_NS : 1e5);
+    for (lo = 0; lo < na; lo += VFFT_RACE_MAX_ARMS)
+    {
+        const int n = na - lo < VFFT_RACE_MAX_ARMS ? na - lo : VFFT_RACE_MAX_ARMS;
+        const vfft_race_proto_t proto = { rounds, reps, VFFT_RACE_MIN, 1, mt ? 1 : 0, NULL, NULL, mt ? 0 : 1, mt ? 1 : 0 };
+        for (i = 0; i < n; i++)
+        {
+            arms[i].name = a[lo + i].name;
+            arms[i].run = _ilnd_chain_arm_run;
+            arms[i].ctx = &a[lo + i];
+        }
+        vfft_race_run(&proto, arms, n, ns);
+        for (i = 0; i < n; i++)
+        {
+            const int k = (int)(a[lo + i].h - h);
+            a[lo + i].ns = ns[i];
+            if (ns[i] < best[k])
+                best[k] = ns[i];
+        }
+        if (getenv("VFFT_IL2D_LOG"))
+        {
+            fprintf(stderr, "[ilnd] chain race of axis 0 (%s, T=%d, %d reps):", what, _ilnd_cr.T, reps);
+            for (i = 0; i < n; i++)
+                fprintf(stderr, " %s=%.0f", a[lo + i].name, ns[i]);
+            fprintf(stderr, "\n");
+        }
+    }
+}
+//! Adds one candidate to a round.
+static void _ilnd_chain_arm(_ilnd_chain_arm_t *a, const _ilnd_chain_t *h, vfft_real *z, vfft_real *scr, size_t scr_n, int sw, int sp,
+                            int wl)
+{
+    int s, off = 0;
+    a->h = h; a->z = z; a->scr = scr; a->scr_n = scr_n; a->sw = sw; a->sp = sp; a->wl = wl;
+    for (s = 0; s < h->c.nst && off < (int)sizeof a->name - 13; s++)
+        off += snprintf(a->name + off, sizeof a->name - (size_t)off, "%s%d", s ? "." : "", h->c.R[s]);
+    snprintf(a->name + off, sizeof a->name - (size_t)off, "/%s%d%s", sw ? "sw" : "wl", sw ? sw : wl, sp ? "p" : "");
+}
+/*! The race. Returns the index of the winner in the pool. Where no chain of several stages builds, that
+ *  is the chain of one stage, which is not timed; -1 when the pool holds none either: the caller then
+ *  has no chain. VFFT_IL2D_RACE_OOM, with a warning, without memory. */
+static int _ilnd_chain_race(int N, size_t rn, int ncand, int (*cand)[8], const int *lens, double *best_ns)
+{
+    static const int SW[] = { 16, 32, 64, 128, 256, 512, 1024, 2048 };
+    enum { KEEP = 8 };
+    const int T = _ilnd_cr.T > 1 ? _ilnd_cr.T : 1;
+    _ilnd_chain_t *h = (_ilnd_chain_t *)vfft_plain_calloc((size_t)(ncand > 0 ? ncand : 1), sizeof *h);
+    int *ix = (int *)vfft_plain_malloc((size_t)(ncand > 0 ? ncand : 1) * sizeof *ix);
+    double *best = (double *)vfft_plain_malloc((size_t)(ncand > 0 ? ncand : 1) * sizeof *best);
+    _ilnd_chain_arm_t *a = (_ilnd_chain_arm_t *)vfft_plain_malloc((size_t)(3 * (ncand > 0 ? ncand : 1) + KEEP * 32) * sizeof *a);
+    vfft_real *z = NULL, *scr = NULL;
+    int sws[8], nsw = 0, n = 0, na = 0, i, k, win = -1, one = -1, sp;
+    size_t q, scr_n = 0;
+    _ilnd_cr.sw = _ilnd_cr.sp = 0;
+    if (!h || !ix || !best || !a)
+        goto oom;
+    for (i = 0; i < 8; i++)
+        if ((size_t)SW[i] <= rn && vfft_policy_fits_l2_lanes((size_t)N, (size_t)SW[i]))
+            sws[nsw++] = SW[i];
+    z = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N * rn * sizeof(vfft_real));
+    if (nsw) //! whole pages, so that two workers meet in one at most
+        scr_n = (2 * (size_t)N * _il2d_scr_cap((size_t)sws[nsw - 1]) + _il2d_past_cap() + 1023) & ~(size_t)1023;
+    scr = nsw ? (vfft_real *)vfft_aligned_alloc((size_t)T * scr_n * sizeof(vfft_real)) : NULL;
+    if (!z || (nsw && !scr))
+        goto oom;
+    for (q = 0; q < 2 * (size_t)N * rn; q++)
+        z[q] = 1.0 + 1e-6 * (double)(q & 1023);
+    for (i = 0; i < ncand; i++)
+    {
+        _ilnd_chain_t *const e = &h[n];
+        int s, ok = 1;
+        if (lens[i] < 2)
+        {
+            one = i;
+            continue;
+        }
+        memset(e, 0, sizeof *e);
+        e->c.N = N;
+        e->c.rn = rn;
+        memcpy(e->c.R, cand[i], sizeof e->c.R);
+        if (!_il2d_resolve(e->c.R, lens[i], e->c.f, e->c.b))
+            continue;
+        if (_il2d_build_tables(N, lens[i], e->c.R, e->c.L, e->c.tf, e->c.tb))
+            goto oom;
+        e->c.nst = lens[i];
+        ix[n++] = i; //! from here on its tables are freed with the others
+        e->perm = _il2d_nat_perm(e->c.R, e->c.nst, N);
+        e->u = e->c;
+        for (s = 0; s < e->c.nst - 1; s++)
+            if (!(e->u.b[s] = vfft_il2p_t2cp_col_fn(e->c.R[s])))
+                ok = 0;
+        e->u.b[e->c.nst - 1] = e->c.f[e->c.nst - 1];
+        memcpy(e->u.tb, e->c.tf, sizeof e->c.tf);
+        if (ok)
+            _ilnd_chain_arm(&a[na++], e, z, scr, scr_n, 0, 0, 0);
+        for (sp = 0; e->perm && nsw && sp <= _ilnd_cr.past; sp++)
+            _ilnd_chain_arm(&a[na++], e, z, scr, scr_n, sws[nsw / 2], sp, 0);
+    }
+    for (i = 0; i < n; i++)
+        best[i] = 1e300;
+    _ilnd_chain_round(a, na, h, 2, best, "first round");
+    /* The second round: the chains within a third of the best time, eight at most, in all their
+     * passes. It settles the strips too where only this race times them: on several threads, and
+     * past the cache. */
+    if (n > 1 || (n > 0 && (T > 1 || _ilnd_cr.past)))
+    {
+        int keep[KEEP], nk = 0;
+        double lim = 1e300;
+        for (i = 0; i < n; i++)
+            if (best[i] < lim)
+                lim = best[i];
+        lim *= 4.0 / 3.0;
+        for (k = 0; k < KEEP; k++)
+        {
+            int b = -1, j, seen;
+            for (i = 0; i < n; i++)
+            {
+                for (seen = 0, j = 0; j < nk; j++)
+                    seen |= keep[j] == i;
+                if (!seen && best[i] <= lim && (b < 0 || best[i] < best[b]))
+                    b = i;
+            }
+            if (b < 0)
+                break;
+            keep[nk++] = b;
+        }
+        if (nk > 1 || T > 1 || _ilnd_cr.past)
+        {
+            na = 0;
+            for (k = 0; k < nk; k++)
+            {
+                const _ilnd_chain_t *const e = &h[keep[k]];
+                int wls[14], nwl = T > 1 ? (wls[0] = 0, 1) : _ilnd_wl_pool(&e->u, wls, 14), up = 1, s;
+                for (s = 0; s < e->c.nst; s++)
+                    up &= e->u.b[s] != NULL;
+                for (i = 0; up && i < nwl; i++)
+                    _ilnd_chain_arm(&a[na++], e, z, scr, scr_n, 0, 0, wls[i]);
+                for (i = 0; e->perm && i < nsw; i++)
+                    for (sp = 0; sp <= _ilnd_cr.past; sp++)
+                        _ilnd_chain_arm(&a[na++], e, z, scr, scr_n, sws[i], sp, 0);
+            }
+            for (i = 0; i < n; i++)
+                best[i] = 1e300;
+            _ilnd_chain_round(a, na, h, 5, best, "second round");
+        }
+    }
+    for (i = 0; i < n; i++)
+        if (best[i] < 1e300 && (win < 0 || best[i] < best[win]))
+            win = i;
+    if (win >= 0)
+    {
+        double b_ns = 1e300;
+        for (i = 0; i < na; i++) //! the fastest strips of that chain
+            if (a[i].h == &h[win] && a[i].sw && a[i].ns < b_ns)
+            {
+                b_ns = a[i].ns;
+                _ilnd_cr.sw = a[i].sw;
+                _ilnd_cr.sp = a[i].sp;
+            }
+        *best_ns = best[win];
+        win = ix[win];
+    }
+    else if (one >= 0)
+    {
+        //! The pool holds the chain of one stage alone. Its time is not measured here.
+        *best_ns = 1.0;
+        win = one;
+    }
+    _ilnd_chains_free(h, n);
+    free(ix); free(best); free(a);
+    vfft_aligned_free(z);
+    vfft_aligned_free(scr);
+    return win;
+oom:
+    if (h)
+        _ilnd_chains_free(h, n);
+    free(ix); free(best); free(a);
+    vfft_aligned_free(z);
+    vfft_aligned_free(scr);
+    _vfft_warn("vfft_create: axis 0 of %dx%zu: out of memory (measuring its chains needs %.1f MB)", N, rn,
+               2.0 * (double)N * (double)rn * sizeof(vfft_real) / 1048576.0);
+    return VFFT_IL2D_RACE_OOM;
 }
 
 //! The builders of the two structures.
@@ -1511,15 +2053,18 @@ static int _ilnd_build_child(vfft_ilnd_t *d, struct vfft_wisdom_s *W, const vfft
     {
         struct vfft_wisdom_s *const prev = _il2d_sl_root;
         const vfft_cfg_t *const prevc = _il2d_sl_root_cfg;
+        const size_t again = _il2d_part_again;
         if (!prev && _il2d_shortlist_on(W))
         {
             _il2d_sl_root = W;
             _il2d_sl_root_cfg = cfg;
         }
-        //! A plane of a volume: its last stage stores its finished rows past the cache.
-        _il2d_part_depth++;
+        //! A plane of a volume: how its last stage stores its finished rows depends on all of them.
+        _il2d_part_planes *= (size_t)d->N[0];
+        _il2d_part_again = VFFT_POLICY_ILND_PLANES_FIRST ? (size_t)d->N[0] : 0;
         d->child = (struct vfft_plan_s *)_vfft_create_cfg(&cc);
-        _il2d_part_depth--;
+        _il2d_part_planes /= (size_t)d->N[0];
+        _il2d_part_again = again;
         _il2d_sl_root = prev;
         _il2d_sl_root_cfg = prevc;
     }
@@ -1575,6 +2120,14 @@ static int _ilnd_build_flat(vfft_ilnd_t *d, struct vfft_wisdom_s *W,
         _il2d_col_free(&d->ax1);
         return 0;
     }
+    /* The row kernel, where a row fits its registers and no race is needed, as in 2D
+     * (vfft_policy_il2d_row_fixed). */
+    if (VFFT_POLICY_IL_ND_EXEC && d->N[2] <= VFFT_POLICY_IL2D_ROW_WHOLE_MAX && vfft_il_row_fn(d->N[2], 0) &&
+        vfft_il_row_fn(d->N[2], 1))
+    {
+        d->rowk[0] = vfft_il_row_fn(d->N[2], 0);
+        d->rowk[1] = vfft_il_row_fn(d->N[2], 1);
+    }
     return 1;
 }
 
@@ -1584,15 +2137,16 @@ static int _ilnd_build_flat(vfft_ilnd_t *d, struct vfft_wisdom_s *W,
  * of the other placement, and the two can differ. */
 
 //! One candidate of that race: a structure, a band width, a form and a strip width.
-typedef struct { vfft_ilnd_t *d; double *z; double *zo; int arm; int wl; int nf; int sw; char name[24]; } _ilnd_arm_ctx_t;
+typedef struct { vfft_ilnd_t *d; vfft_real *z; vfft_real *zo; int arm; int wl; int nf; int sw; int one; char name[24]; } _ilnd_arm_ctx_t;
 //! Runs the candidate: sets its choices on the plan, and runs the serial execute.
 static void _ilnd_arm_run(void *v)
 {
     _ilnd_arm_ctx_t *c = (_ilnd_arm_ctx_t *)v;
+    _ilnd_ax0_use(c->d, c->one);
     c->d->arm = c->arm;
     c->d->nf = c->nf;
     c->d->nsw = c->sw;
-    _ilnd_apply_wl(&c->d->ax0, c->wl);
+    _ilnd_set_wl(c->d, c->wl);
     _ilnd_execute_st(c->d, VFFT_FORWARD, c->z, c->zo);
 }
 
@@ -1601,11 +2155,12 @@ static void _ilnd_arm_run(void *v)
  * candidate runs the whole forward transform through the code that the execute runs. */
 
 //! One candidate of the threaded race; ok falls to 0 when it could not run threaded.
-typedef struct { vfft_ilnd_t *d; double *z; double *zo; int mt; int arm; int nf; int ptw; int ok; char name[28]; } _ilnd_mt_ctx_t;
+typedef struct { vfft_ilnd_t *d; vfft_real *z; vfft_real *zo; int mt; int arm; int nf; int ptw; int ok; int one; char name[36]; } _ilnd_mt_ctx_t;
 //! Runs the candidate.
 static void _ilnd_mt_arm_run(void *v)
 {
     _ilnd_mt_ctx_t *c = (_ilnd_mt_ctx_t *)v;
+    _ilnd_ax0_use(c->d, c->one);
     c->d->arm = c->arm;
     c->d->nf = c->nf;
     c->d->ptw = c->ptw;
@@ -1631,26 +2186,35 @@ static void _ilnd_mt_arm_run(void *v)
  * @param arm_out   receives the structure
  * @param nf_out    receives the form of natural order
  * @param ptw_out   receives the plane team; 0 is the full team
+ * @param one_io    the axis 0 that won on one thread (alt_on); receives that of the winner
  */
 static void _ilnd_mt_race(vfft_ilnd_t *d, const int s0, const int nf0, const int strip_ok,
-                          const int hw, int *mt_out, int *arm_out, int *nf_out, int *ptw_out)
+                          const int hw, int *mt_out, int *arm_out, int *nf_out, int *ptw_out, int *one_io)
 {
     const size_t T = (size_t)d->N[0] * d->plane;
     //! The buffers, in the placement of the plan: in place, zo is z.
-    double *z = (double *)vfft_aligned_alloc(2 * T * sizeof(double));
-    double *zo = d->ip ? z : (double *)vfft_aligned_alloc(2 * T * sizeof(double));
-    //! Serial (small volumes only); for each structure the full team and the half team: 5 at most.
-    _ilnd_mt_ctx_t cx[5];
-    vfft_race_arm_t arms[5];
-    double ns[5];
-    int na = 0, a, best = -1, st, reps, rounds;
-    //! The candidates of the half team in the cycle form need its cycles bound; its strips do not.
-    const int hcyc = hw > 0 && (!d->nat || _ilnd_nat_bind_team(d, hw));
-    const size_t cb = T * 16;
+    vfft_real *z = (vfft_real *)vfft_aligned_alloc(2 * T * sizeof(vfft_real));
+    vfft_real *zo = d->ip ? z : (vfft_real *)vfft_aligned_alloc(2 * T * sizeof(vfft_real));
+    /* Serial (small volumes only); for each structure the full team and the half team; and that for
+     * each form that threads: the strips, the cycles of the chain (where the planes run first), and
+     * the axis 0 of one stage: 13 at most. */
+    _ilnd_mt_ctx_t cx[13];
+    vfft_race_arm_t arms[13];
+    double ns[13];
+    const int one0 = *one_io;
+    int na = 0, a, best = -1, st, v, reps, rounds, hcyc[2] = { 0, 0 };
+    const size_t cb = T * VFFT_CX_BYTES;
     const int serial_ok = vfft_policy_ilnd_mt_serial_arm(cb > (size_t)0x7fffffff ? 0x7fffffffL : (long)cb);
     size_t i;
-    for (a = 0; a < 5; a++)
+    for (a = 0; a < 13; a++)
         ns[a] = 1e300;
+    //! The candidates of the half team in the cycle form need its cycles bound; its strips do not.
+    for (v = d->alt ? 1 : 0; v >= 0; v--)
+    {
+        _ilnd_ax0_use(d, v);
+        hcyc[v] = hw > 0 && (!d->nat || _ilnd_nat_bind_team(d, hw));
+    }
+    _ilnd_ax0_use(d, one0);
     *mt_out = 0;
     *arm_out = s0;
     *nf_out = nf0;
@@ -1684,22 +2248,24 @@ static void _ilnd_mt_race(vfft_ilnd_t *d, const int s0, const int nf0, const int
         if (rounds < 3) rounds = 3;
         if (rounds > 15) rounds = 15;
     }
-#define ILND_ARM(MT, ARM, NF, PTW, NAME) do { \
+#define ILND_ARM(MT, ARM, NF, PTW, ONE, NAME) do { \
         cx[na].d = d; cx[na].z = z; cx[na].zo = zo; cx[na].mt = (MT); cx[na].arm = (ARM); cx[na].nf = (NF); \
-        cx[na].ptw = (PTW); cx[na].ok = 1; \
+        cx[na].ptw = (PTW); cx[na].ok = 1; cx[na].one = (ONE); \
         snprintf(cx[na].name, sizeof cx[na].name, "%s/%s%s", NAME, (ARM) == 1 ? "child" : "flat", \
-                 (NF) == 2 ? "/strip" : ""); \
+                 (NF) == 2 ? "/strip" : (ONE) ? "/one" : ""); \
         if (PTW) snprintf(cx[na].name + strlen(cx[na].name), sizeof cx[na].name - strlen(cx[na].name), "/pt%d", (PTW)); \
         arms[na].name = cx[na].name; arms[na].run = _ilnd_mt_arm_run; arms[na].ctx = &cx[na]; na++; \
     } while (0)
     /* The candidates. The partition is by planes: by bands is not raced, because it rarely
      * wins. Serial is raced on a small volume only (vfft_policy_ilnd_mt_serial_arm in
      * il/planning/policy_il.h). Natural order threads in the strip form wherever axis 0
-     * permutes (strip_ok), and in the cycle form only where it does not. Both structures are
-     * always raced: which of them wins threaded does not follow from one thread. The half
-     * plane team runs beside the full one wherever it exists (_ilnd_half_team). */
+     * permutes (strip_ok), and in the cycle form only where it does not, or where the planes run
+     * first: axis 0 then takes the planes in their scrambled places, and no plane moves after it.
+     * Both structures are always raced: which of them wins threaded does not follow from one
+     * thread; nor does the axis 0 of one stage. The half plane team runs beside the full one
+     * wherever it exists (_ilnd_half_team). */
     if (serial_ok)
-        ILND_ARM(0, s0, nf0, 0, "serial");
+        ILND_ARM(0, s0, nf0, 0, one0, "serial");
     for (st = 1; st <= 2; st++)
     {
         const int have = (st == 1) ? (d->child != NULL && d->wn1 > 0) : (d->row != NULL && d->wn2 > 0);
@@ -1707,15 +2273,21 @@ static void _ilnd_mt_race(vfft_ilnd_t *d, const int s0, const int nf0, const int
             continue;
         if (strip_ok)
         {
-            ILND_ARM(2, st, 2, 0, "plane");
+            ILND_ARM(2, st, 2, 0, 0, "plane");
             if (hw > 0)
-                ILND_ARM(2, st, 2, hw, "plane");
+                ILND_ARM(2, st, 2, hw, 0, "plane");
         }
-        else
+        if (!strip_ok || (VFFT_POLICY_ILND_PLANES_FIRST && d->nat))
         {
-            ILND_ARM(2, st, 1, 0, "plane");
-            if (hcyc)
-                ILND_ARM(2, st, 1, hw, "plane");
+            ILND_ARM(2, st, 1, 0, 0, "plane");
+            if (hcyc[0])
+                ILND_ARM(2, st, 1, hw, 0, "plane");
+        }
+        if (d->alt)
+        {
+            ILND_ARM(2, st, 1, 0, 1, "plane");
+            if (hcyc[1])
+                ILND_ARM(2, st, 1, hw, 1, "plane");
         }
     }
 #undef ILND_ARM
@@ -1735,7 +2307,9 @@ static void _ilnd_mt_race(vfft_ilnd_t *d, const int s0, const int nf0, const int
         *arm_out = cx[best].arm;
         *nf_out = cx[best].nf;
         *ptw_out = cx[best].mt == 2 ? cx[best].ptw : 0;
+        *one_io = cx[best].one;
     }
+    _ilnd_ax0_use(d, *one_io);
     if (zo != z) vfft_aligned_free(zo);
     vfft_aligned_free(z);
     if (getenv("VFFT_IL2D_LOG"))
@@ -1746,10 +2320,114 @@ static void _ilnd_mt_race(vfft_ilnd_t *d, const int s0, const int nf0, const int
         for (a = 0; a < na; a++)
             fprintf(stderr, " %s=%.0f%s", cx[a].name, ns[a], cx[a].ok ? "" : "(no engage)");
         fprintf(stderr, " -> %s/%s%s", *mt_out == 0 ? "serial" : *mt_out == 1 ? "band" : "plane",
-                *arm_out == 1 ? "child" : "flat", *nf_out == 2 ? "/strip" : "");
+                *arm_out == 1 ? "child" : "flat", *nf_out == 2 ? "/strip" : *one_io ? "/one" : "");
         if (*ptw_out) fprintf(stderr, "/pt%d", *ptw_out);
         fprintf(stderr, "\n");
     }
+}
+
+//! Tells whether the environment names another form of the plan, which then stays.
+static int _ilnd_srow_pinned_off(void)
+{
+    static const char *const other[] = { "VFFT_ILND_ARM", "VFFT_ILND_WL", "VFFT_ILND_NF", "VFFT_ILND_SW",
+                                         "VFFT_ILND_MT",  "VFFT_ILND_PT", "VFFT_IL2D_CHAIN" };
+    size_t i;
+    for (i = 0; i < sizeof other / sizeof other[0]; i++)
+        if (vfft_dev_switch(other[i]))
+            return 1;
+    return 0;
+}
+/*!
+ * @brief Settles whether the plan runs the walk of planes along its first axis: by the environment,
+ *        by its row, or by the race of il/rank2/il2d_srow.h, which it records (srow=). The last
+ *        choice of the create.
+ *
+ * The walk takes the structure that the plan has, and its clones where it threads. The plan that
+ * runs it frees what only the other forms use: the buffers of the cycles, the scratches of the
+ * strips and the batch plan of the block phase.
+ *
+ * After a failed allocation of the create nothing is raced: a form, or a clone for it, may be missing
+ * for want of memory only. The walk that the row names runs, and the row stays as it is.
+ *
+ * @param d     the plan, complete with the form that it has
+ * @param W     the wisdom bundle
+ * @param cfg   the request
+ * @param key0  the key of the row of the plan
+ */
+static void _ilnd_srow_settle(vfft_ilnd_t *d, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, const vw2_ilcol_key_t *key0)
+{
+    const char *const e = vfft_dev_switch("VFFT_ILND_SROW"), *t = e;
+    const int store = W && !W->vw2_off_2d;
+    struct vfft_plan_s *h;
+    vfft_il2d_srow_t *w = NULL;
+    char shp[96], tok[64];
+    if (!VFFT_POLICY_IL2D_SROW || !d->nat || d->ax0.blu || (!e && (!store || _ilnd_srow_pinned_off())))
+        return;
+    if (d->plane > (size_t)INT_MAX)
+        return; //! the walk counts the row of its plane in an int
+    if (!e)
+        t = cfg->recalibrate ? NULL : vw2_ilnd_tok_gets(&W->vw2, key0, "srow");
+    if (t && !strcmp(t, "0"))
+        return; //! another form is faster
+    if (t) //! a copy: the create of the clones below may move the rows of the store
+    {
+        snprintf(tok, sizeof tok, "%s", t);
+        t = tok;
+    }
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
+    if (!h)
+        return;
+    _ilnd_shape(d->N, d->rank, shp, sizeof shp);
+    h->transform = VFFT_C2C;
+    h->placement = cfg->placement;
+    h->layout = (int)cfg->layout;
+    h->N = d->N[0];
+    h->N2 = (int)d->plane;
+    h->K = 1;
+    h->nthreads = 1;
+    h->ilnd = d;
+    d->as2d = h;
+    if (d->mt_t > 1) //! a clone of the structure for each worker
+    {
+        const int n = _ilnd_build_clones(d, cfg, d->mt_t, d->arm);
+        if (n > 0)
+        {
+            h->il2d_cskw_n = n;
+            h->nthreads = d->mt_t;
+        }
+    }
+    if (t)
+        w = _il2d_srow_parse(h, t);
+    if (e && !w)
+        _vfft_warn("VFFT_ILND_SROW=\"%s\" does not run at %s, T=%d -- ignored", e, shp, h->nthreads);
+    if (!e && !w && !vfft_alloc_failed() && !vfft_replay_refuse("the walk of the row c2c n=%s T=%d: the row holds no choice that runs (srow=)", shp, d->mt_t))
+    {
+        char text[64];
+        w = _il2d_srow_race(h, text, sizeof text);
+        if (text[0])
+        {
+            (void)vw2_ilcol_row_ensure(&W->vw2, key0, d->ax0.R, d->ax0.nst);
+            if (vw2_ilnd_tok_sets(&W->vw2, key0, "srow", text))
+                _vw2_persist(W, cfg);
+        }
+    }
+    h->il2d_srow = w;
+    if (w)
+    {
+        d->mt = w->mt && h->nthreads > 1 ? 2 : 0;
+        d->ptw = 0;
+        if (d->bq)
+        {
+            vfft_destroy((vfft_plan)d->bq);
+            d->bq = NULL;
+        }
+        _ilnd_free_cycles(d);
+        _ilnd_free_strips(d);
+    }
+    else
+        _ilnd_as2d_free(d);
+    if (d->mt == 0)
+        _ilnd_free_clones(d, d->arm);
 }
 
 /* The create: complex, rank 3 to 7, either placement; every order at rank 3, and natural order
@@ -1766,7 +2444,8 @@ static vfft_plan _ilnd_oom(vfft_ilnd_t *d, const vfft_cfg_t *cfg, const char *wh
 }
 /*! Creates the plan of a complex transform of rank 3 to 7. The choices are settled in this
  *  order: the chain of axis 0; then the structure, the band width and the form of natural
- *  order, in one race on one thread; then the threading, at the thread count of the plan.
+ *  order, in one race on one thread; then the threading, at the thread count of the plan; then
+ *  whether the walk of planes takes the place of all that (_ilnd_srow_settle).
  *  Each choice is set by hand (an environment variable), else read from the row, else
  *  raced. Returns NULL, with a warning, when the request is refused or memory runs out. */
 static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
@@ -1786,8 +2465,11 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
     int arm = 0, wl = 0, s_src = 0, wl_src = 0, mt_src = 0;
     int mts = 0; //! the structure of the threaded plan
     //! The form of natural order (1 cycles, 2 strips), and then the strip widths.
-    int nfc[2], nnf = 0, nf = 1, mtf = 1, nf_src = 0, nf_raced = 0;
+    int nfc[2], nnf = 0, nf = 1, mtf = 1, nf_src = 0, nf_raced = 0, nf_only = 0;
     int sws[8], nsw = 0, sw = 0, maxsw = 0, sw_best = 0, tot = 0;
+    int a0;      //! 1: axis 0 was built
+    int one = 0; //! the axis 0 that won on one thread: 1 the chain of one stage (_ilnd_alt_build)
+    int cr_sw = 0; //! the width of the strips that the race of the chains found on several threads; 0: none
     const int usable_w = (W && !W->vw2_off_2d);
     const int nthr = _vfft_plan_threads(cfg);
     //! Set by hand, and then never recorded: the structure, the band width, the threading.
@@ -1795,10 +2477,11 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
     const char *wpin = vfft_dev_switch("VFFT_ILND_WL");
     const char *mpin = vfft_dev_switch("VFFT_ILND_MT");
     const char *ptpin = vfft_dev_switch("VFFT_ILND_PT"); //! with VFFT_ILND_MT=2: the plane team
-    /* In place, the same plan and the same row are used: every pass accepts src == dst. Axis 0
-     * goes from src to dst; the bands and the structure run in place; the strips work column
-     * by column; and the walk of natural order is in place by its nature. The output has the
-     * bits of the plan out of place. */
+    /* In place, the same walks run: every pass accepts src == dst. Axis 0 goes from src to dst;
+     * the bands and the structure run in place; the strips work column by column; and the walk
+     * of natural order is in place by its nature. In double one row serves both placements, so
+     * the output has the bits of the plan out of place; in float each placement has a row and
+     * races of its own (VFFT_POLICY_IL_ND_IP_ROWS). */
     if (rank < 3 || rank > 7)
     {
         _vfft_warn("vfft_create: the rank-N INTERLEAVED c2c tier serves ranks 3 to 7 (got rank %d)", rank);
@@ -1871,15 +2554,33 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
     }
     key0.ord = nat ? VW2_ORD_NAT : VW2_ORD_SCR; key0.axis = 0; key0.real = 0;
     key0.nthreads = nthr; //! the row of this thread count
-    if (!_il2d_col_build(W, cfg, &key0, N1, d->plane,
+    key0.ip = VFFT_POLICY_IL_ND_IP_ROWS && cfg->placement == VFFT_INPLACE; //! and, in float, of this placement
+    _il2d_vol_chain_hook = VFFT_POLICY_ILND_PLANES_FIRST && nat ? _ilnd_chain_race : NULL;
+    _ilnd_cr.T = 1;
+    _ilnd_cr.past = _ilnd_cr.sw = _ilnd_cr.sp = 0;
+    if (_il2d_vol_chain_hook)
+    {
+        const size_t vb = (size_t)N1 * d->plane * VFFT_CX_BYTES;
+        if (nthr > 1 && !vfft_policy_ilnd_mt_serial_arm(vb > (size_t)0x7fffffff ? 0x7fffffffL : (long)vb))
+            _ilnd_cr.T = nthr;
+        _ilnd_cr.past = VFFT_POLICY_IL_PAST && !vfft_policy_il2d_part_rows_cached(N2, (long long)(d->plane / (size_t)N2),
+                                                                                  _il2d_part_planes * (size_t)N1, (size_t)N1);
+    }
+    a0 = _il2d_col_build(W, cfg, &key0, N1, d->plane,
                          vfft_policy_rankn_axis_nat(rank, 0, key0.ord), &d->ax0,
-                         d->forms0, sizeof d->forms0, &bwl, &btf, &bro, &bcmt, &bcmtt, &bblu, NULL))
+                         d->forms0, sizeof d->forms0, &bwl, &btf, &bro, &bcmt, &bcmtt, &bblu, NULL);
+    _il2d_vol_chain_hook = NULL;
+    if (!a0)
     {
         free(d);
         return NULL;
     }
+    //! The strips that the race of the chains found; a child plan of this file races its own later.
+    cr_sw = _ilnd_cr.T > 1 ? _ilnd_cr.sw : 0;
+    d->nsp = _ilnd_cr.sp;
     if (nat && !_ilnd_nat_build(d))
         return _ilnd_oom(d, cfg, "the natural-order permutation tables");
+    _ilnd_up_build(d);
     /* The candidate structures: set by hand (never recorded), else the row (s=), else both.
      * Above rank 3 the structure is the child alone, a plan of this file one rank lower. */
     if (rank > 3)
@@ -1921,7 +2622,8 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
         wl_src = 2;
     }
     else
-        nwl = _ilnd_wl_pool(&d->ax0, wls, 14);
+        //! An axis 0 of one stage behind the planes has no bands.
+        nwl = d->upf && d->ax0.nst < 2 ? (wls[0] = 0, 1) : _ilnd_wl_pool(&d->ax0, wls, 14);
     //! Every structure that a candidate needs is built.
     {
         int i, ok1 = 0, ok2 = 0, want1 = 0, want2 = 0;
@@ -1962,14 +2664,19 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
         const char *spin = vfft_dev_switch("VFFT_ILND_SW");
         int bnf = 0, i, sp[8], nsp;
         nsp = _ilnd_sw_pool(d, sp, 8);
+        nf_only = nsp == 0; //! no strip has a width here: the cycles alone, whatever the memory
         if (spin && atoi(spin) > 0 && nsp > 0)
         {
             sws[nsw++] = atoi(spin);
+            d->nsp = VFFT_POLICY_IL_PAST && spin[strlen(spin) - 1] == 'p'; //! VFFT_ILND_SW=256p: past the cache
+            cr_sw = 0;
         }
         else if (usable_w && !cfg->recalibrate && nsp > 0 &&
                  vw2_ilnd_int_lookup(&W->vw2, &key0, "nsw") > 0)
         {
             sws[nsw++] = vw2_ilnd_int_lookup(&W->vw2, &key0, "nsw");
+            d->nsp = VFFT_POLICY_IL_PAST && vw2_ilnd_int_lookup(&W->vw2, &key0, "nsp") > 0;
+            cr_sw = 0;
         }
         else
             for (i = 0; i < nsp; i++)
@@ -1992,6 +2699,9 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
         {
             nfc[nnf++] = 1;
             nfc[nnf++] = 2;
+            //! Nothing is settled yet: the axis 0 of one stage is a candidate too.
+            if (!wpin && !spin && !vfft_dev_switch("VFFT_IL2D_CHAIN"))
+                _ilnd_alt_build(d);
         }
         //! The strip form is a candidate only with a width and its scratch.
         if ((nfc[0] == 2 || (nnf > 1 && nfc[1] == 2)) &&
@@ -2008,7 +2718,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
     {
         const int has_cycle = (nfc[0] == 1 || (nnf > 1 && nfc[1] == 1));
         const int has_strip = (nfc[0] == 2 || (nnf > 1 && nfc[1] == 2));
-        tot = (has_cycle ? nsarm * nwl : 0) + (has_strip ? nsarm * nsw : 0);
+        tot = (has_cycle ? nsarm * nwl : 0) + (has_strip ? nsarm * nsw : 0) + (d->alt ? nsarm : 0);
         nf_raced = (has_cycle && has_strip);
         //! One candidate: nothing to race.
         if (tot == 1)
@@ -2025,8 +2735,8 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
     {
         const size_t T = (size_t)N1 * d->plane;
         //! The buffers, in the placement of the plan: in place, zo is z.
-        double *z = (double *)vfft_aligned_alloc(2 * T * sizeof(double));
-        double *zo = d->ip ? z : (double *)vfft_aligned_alloc(2 * T * sizeof(double));
+        vfft_real *z = (vfft_real *)vfft_aligned_alloc(2 * T * sizeof(vfft_real));
+        vfft_real *zo = d->ip ? z : (vfft_real *)vfft_aligned_alloc(2 * T * sizeof(vfft_real));
         _ilnd_arm_ctx_t ac[VFFT_RACE_MAX_ARMS];
         vfft_race_arm_t arms[VFFT_RACE_MAX_ARMS];
         double ns[VFFT_RACE_MAX_ARMS];
@@ -2059,6 +2769,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                     ac[na].wl = wls[wi];
                     ac[na].nf = 1;
                     ac[na].sw = 0;
+                    ac[na].one = 0;
                     snprintf(ac[na].name, sizeof ac[na].name, "%s/wl%d",
                              sarm[si] == 1 ? "child" : "flat", wls[wi]);
                     arms[na].name = ac[na].name;
@@ -2076,6 +2787,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                     ac[na].wl = 0;
                     ac[na].nf = 2;
                     ac[na].sw = sws[wi];
+                    ac[na].one = 0;
                     snprintf(ac[na].name, sizeof ac[na].name, "%s/strip%d",
                              sarm[si] == 1 ? "child" : "flat", sws[wi]);
                     arms[na].name = ac[na].name;
@@ -2083,6 +2795,14 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                     arms[na].ctx = &ac[na];
                     na++;
                 }
+            if (d->alt && na < VFFT_RACE_MAX_ARMS)
+            {
+                ac[na].d = d; ac[na].z = z; ac[na].zo = zo;
+                ac[na].arm = sarm[si]; ac[na].wl = 0; ac[na].nf = 1; ac[na].sw = 0; ac[na].one = 1;
+                snprintf(ac[na].name, sizeof ac[na].name, "%s/one", sarm[si] == 1 ? "child" : "flat");
+                arms[na].name = ac[na].name; arms[na].run = _ilnd_arm_run; arms[na].ctx = &ac[na];
+                na++;
+            }
         }
         {
             //! Candidates on one thread pause before the race; the minimum of three rounds.
@@ -2096,6 +2816,8 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
         wl = ac[best].wl;
         nf = ac[best].nf;
         sw = ac[best].sw;
+        one = ac[best].one;
+        _ilnd_ax0_use(d, one); //! the row below names its chain
         /* The best strip width is kept even when the cycle form won: the threaded race may
          * still run the strip form, at that width. */
         {
@@ -2131,12 +2853,18 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                 banked = 1;
             if (nsarm > 1 && vw2_ilnd_arm_bank(&W->vw2, &key0, arm))
                 banked = 1;
-            if (nwl > 1 && nf == 1 && vw2_ilcol_chain_bank(&W->vw2, &key0, d->ax0.R, d->ax0.nst,
+            if ((nwl > 1 || one) && nf == 1 && vw2_ilcol_chain_bank(&W->vw2, &key0, d->ax0.R, d->ax0.nst,
                                                            wl, wl > 0, -1, -1, -1, -1, 0.0) == VW2_OK)
                 banked = 1;
-            if (nf_raced && vw2_ilnd_int_bank(&W->vw2, &key0, "nf", nf))
+            /* The form is recorded where both were raced, and also where the cycles are the only
+             * form and the axis 0 of one stage was a candidate: a row without nf= says that
+             * nothing is settled, and every create would race that candidate again. */
+            if ((nf_raced || (d->alt && nf_only)) && vw2_ilnd_int_bank(&W->vw2, &key0, "nf", nf))
                 banked = 1;
             if (nf == 2 && nsw > 1 && !vfft_dev_switch("VFFT_ILND_SW") && vw2_ilnd_int_bank(&W->vw2, &key0, "nsw", sw))
+                banked = 1;
+            if (VFFT_POLICY_IL_PAST && nf == 2 && nsw > 1 && !vfft_dev_switch("VFFT_ILND_SW") &&
+                vw2_ilnd_int_bank(&W->vw2, &key0, "nsp", d->nsp))
                 banked = 1;
             //! The forms of the kernels of axis 0, which were raced before the row existed.
             if (vw2_ilcol_forms_rebank(&W->vw2, &key0, d->forms0))
@@ -2150,7 +2878,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
     mtf = nf;
     d->nf = nf;
     d->nsw = (nf == 2) ? sw : sw_best; //! the strips of the threaded race run at sw_best
-    _ilnd_apply_wl(&d->ax0, wl);
+    _ilnd_set_wl(d, wl);
     /* The threading, at the thread count of the plan: set by hand, else the row of this thread
      * count (cmt=, cmts=), else the race of the partitions and the structures. The structure
      * that wins on one thread need not win threaded, so both structures are kept, with their
@@ -2188,7 +2916,10 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
             mts = rank > 3 ? 1 : (bs == 1 || bs == 2) ? bs : arm; //! above rank 3: the child alone
             mtf = (bf == 1 || bf == 2) ? bf : nf;
             if (mtf == 2 && d->nsw <= 0)
+            {
                 d->nsw = vw2_ilnd_int_lookup(&W->vw2, &key0, "nsw");
+                d->nsp = VFFT_POLICY_IL_PAST && vw2_ilnd_int_lookup(&W->vw2, &key0, "nsp") > 0;
+            }
             //! A strip form on the row needs a width, the plane partition and a permuting chain.
             if (mtf == 2 && (d->nsw <= 0 || d->mt != 2 || _ilnd_sw_pool(d, sws, 8) == 0))
                 mtf = 1;
@@ -2213,11 +2944,21 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
         else
         {
             //! Both structures, each with its clones, are raced against serial.
-            int mt_v = 0, arm_v = arm, nf_v = nf, ptw_v = 0;
+            int mt_v = 0, arm_v = arm, nf_v = nf, ptw_v = 0, one_v = one, moved;
             const int hw = _ilnd_half_team(d->N[0], nthr);
+            //! The width that the race of the chains found on the threads of the plan.
+            if (cr_sw > 0)
+                d->nsw = cr_sw;
             //! The strip form threads when its width is set and every worker has a scratch.
             const int strip_ok = nat && (nf == 2 || (nnf > 1)) && d->nsw > 0 &&
                                  _ilnd_strips_ensure(d, nthr, maxsw > d->nsw ? maxsw : d->nsw);
+            //! The other axis 0 threads with its own cycles.
+            if (d->alt)
+            {
+                _ilnd_ax0_use(d, !one);
+                (void)_ilnd_nat_bind(d, nthr); //! without memory, its candidates do not run
+                _ilnd_ax0_use(d, one);
+            }
             if (_ilnd_build_child(d, W, cfg, &key0))
                 c1 = _ilnd_build_clones(d, cfg, nthr, 1);
             //! Rank 4 to 7: the threaded candidates time the block phase through the batch plan.
@@ -2227,7 +2968,12 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
             if (rank == 3 && _ilnd_build_flat(d, W, cfg, &key0))
                 c2 = _ilnd_build_clones(d, cfg, nthr, 2);
             if (c1 || c2)
-                _ilnd_mt_race(d, arm, nf, strip_ok, hw, &mt_v, &arm_v, &nf_v, &ptw_v);
+                _ilnd_mt_race(d, arm, nf, strip_ok, hw, &mt_v, &arm_v, &nf_v, &ptw_v, &one_v);
+            /* The row holds one chain, that of the plan that runs. Where the threaded winner has the
+             * other axis 0, the choices of one thread, which were made for the first, go with it. */
+            moved = mt_v > 0 && one_v != one;
+            if (moved)
+                _ilnd_set_wl(d, 0);
             d->mt = mt_v;
             d->ptw = ptw_v;
             mts = (mt_v > 0) ? arm_v : arm;
@@ -2238,8 +2984,10 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
             if (usable_w && !pin && !wpin && !vfft_alloc_failed())
             {
                 int banked = 0;
-                if (vw2_ilcol_chain_bank(&W->vw2, &key0, d->ax0.R, d->ax0.nst, -1, -1, -1,
+                if (vw2_ilcol_chain_bank(&W->vw2, &key0, d->ax0.R, d->ax0.nst, moved ? 0 : -1, moved ? 0 : -1, -1,
                                          d->mt, nthr, -1, 0.0) == VW2_OK)
+                    banked = 1;
+                if (moved && vw2_ilnd_int_bank(&W->vw2, &key0, "nf", mtf))
                     banked = 1;
                 if (vw2_ilnd_mts_bank(&W->vw2, &key0, mts))
                     banked = 1;
@@ -2247,6 +2995,8 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                     banked = 1;
                 //! The width of the strip form beside cmtf=2: reading the row needs both.
                 if (strip_ok && mtf == 2 && d->nsw > 0 && vw2_ilnd_int_bank(&W->vw2, &key0, "nsw", d->nsw))
+                    banked = 1;
+                if (VFFT_POLICY_IL_PAST && strip_ok && mtf == 2 && d->nsw > 0 && vw2_ilnd_int_bank(&W->vw2, &key0, "nsp", d->nsp))
                     banked = 1;
                 /* The plane team beside cmt=2 whenever it was raced, the width of the full team
                  * included: reading the row needs both. */
@@ -2279,6 +3029,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
             mts = arm;
         }
     }
+    _ilnd_alt_free(d); //! the plan holds the axis 0 that runs
     /* The structure that runs: the threaded one when the plan threads (it is right on one
      * thread too, and the pool may give the plan one thread), and else that of one thread.
      * The other structure and its clones are freed. */
@@ -2310,6 +3061,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
         free(d->cycwp);
         d->cycwp = NULL;
     }
+    _ilnd_srow_settle(d, W, cfg, &key0);
     if (getenv("VFFT_IL2D_LOG"))
     {
         static const char *SRC[] = { "?", "env", "wisdom", "race", "only-buildable" };
@@ -2323,6 +3075,13 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                 nat ? (d->nf == 2 ? " (natural: STRIP form, width " : " (natural: cycle form, cycles ") : "");
         if (nat)
             fprintf(stderr, "%d, src=%s)\n", d->nf == 2 ? d->nsw : d->ncyc, SRC[nf_src]);
+        if (_ilnd_walk(d))
+        {
+            char text[64];
+            const vfft_il2d_srow_t *w = _ilnd_walk(d);
+            _il2d_srow_text(w, d->ip, w->scr != NULL, w->mt, w->cut, w->past, text, sizeof text);
+            fprintf(stderr, "[ilnd] %s: runs the walk of planes in its place: %s\n", shp, text);
+        }
     }
     h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)

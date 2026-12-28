@@ -69,6 +69,8 @@
 #define vfft_zrf_mt_passes vfftf_zrf_mt_passes
 #define vfft_ztt_mt_passes vfftf_ztt_mt_passes
 #define vfft_zttr_mt_passes vfftf_zttr_mt_passes
+#define vfft__fingerprint vfftf__fingerprint
+#define vfft__fp_counters vfftf__fp_counters
 #define vfft_tool_ilfd_chain vfftf_tool_ilfd_chain
 #define vfft_tool_ilfd_destroy vfftf_tool_ilfd_destroy
 #define vfft_tool_ilfd_exec vfftf_tool_ilfd_exec

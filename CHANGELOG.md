@@ -5,6 +5,17 @@ version can change how a function behaves, so compile your program again with ea
 
 ## 0.99.0 beta (unreleased)
 
+### New
+
+- Single precision (the `vfftf_` functions, in a library built with `VFFT_ENABLE_FLOAT`): complex
+  transforms (C2C) of rank 2 to 7 whose extents are all powers of two, such as 1024 x 1024,
+  128 x 128 x 128 or 16 x 16 x 16 x 16. Until now single precision served one dimension only. One
+  transform, a contiguous batch or a lane-major batch (`howmany` above 1), out of place and in
+  place, forward and backward, on one thread or several; for interleaved data in natural order, as
+  at rank 1. An extent of 1 beside others is allowed. `vfftf_create` plans them by measuring and
+  keeps the results in the wisdom folder in two new files, `wisdom2f_2d.txt` for rank 2 and
+  `wisdom2f_3d.txt` for rank 3 to 7.
+
 ### Faster
 
 - Complex transforms (C2C) of a power of two in natural order in double precision, in a library
@@ -21,6 +32,11 @@ version can change how a function behaves, so compile your program again with ea
   thread keeps longer pieces of the data, on AMD's the rows are shorter and threads are used from
   4,096 points on. The measuring planner tries both ways. One transform of 8,192 points in place
   on four or more threads goes back to the kernels from before 0.98.0 on Intel's CPUs.
+- Single precision: lane-major batches (`howmany` above 1) of 1D complex transforms of 2 to 64
+  points, above all batches of 2, 4, 8 or 16 points that fit the CPU's L1 data cache.
+  `vfftf_create` now also times the form that works on the data itself, without copying it to a
+  buffer and back, and keeps a result of its own for each placement. So a batch in place is
+  measured once more; `VFFT_FLAG_RECALIBRATE` measures one out of place again.
 
 ### Fixed
 

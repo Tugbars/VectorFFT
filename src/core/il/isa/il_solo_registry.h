@@ -258,6 +258,11 @@ static inline vfft_oop11_fn vfft_il_n1ccs_fn(int R, int bwd)
  *             128-bit halves in the place of loads of halves
  *   n1ccs     loads of halves
  * @endverbatim
+ * The float library has one kind, row<A>x<M> and with 256-bit vectors in the AVX-512 build
+ * row<A>x<M>y: the whole-transform kernel of the length, A points by M, inside a loop over the rows.
+ * Those of 2 and 4 points take two rows for each iteration, and those of 2, 4 and 8 points have no
+ * stage across the registers.
+ *
  * The call is that of n1ccs:
  * @verbatim
  *   fn(z, NULL, z, NULL, NULL, NULL, 1, pitch, 1, pitch, rows)
@@ -280,8 +285,10 @@ static inline vfft_oop11_fn vfft_il_row_fn(int R, int bwd)
  *  rowb<m1><p1>, whose stage 1 goes through the array S[]. 0 for a kernel that holds the
  *  whole row (row, rowswap, n1ccs), and for no kernel. vfft_policy_il2d_row_fixed reads it:
  *  a kernel that holds a whole row of more points than half of the registers hold (16 at
- *  256 bits, 64 at 512 bits) is measured, not taken by rule. The generator writes the tags
- *  (emit_row in c2c_il.ml): "swap"? "row" "b<m1><p1>"? "t"?. */
+ *  256 bits, 64 at 512 bits; twice that in float) is measured, not taken by rule. The generator
+ *  writes the tags (emit_row in c2c_il.ml): "swap"? "row" "b<m1><p1>"? "t"?. No kernel of the float
+ *  library has a stage in parts: its tags are row<A>x<M> and row<A>x<M>y (emit_k1_f32 and
+ *  emit_k1_f32_small). */
 static inline int vfft_il_row_split(int R)
 {
     switch (R)
