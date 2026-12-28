@@ -209,7 +209,7 @@ static int *_ilndr_nat_perm(const int *R, int nst, int N)
     int *p, j;
     if (nst >= 2)
         return _il2d_nat_perm(R, nst, N);
-    p = (int *)malloc((size_t)N * sizeof(int));
+    p = (int *)vfft_plain_malloc((size_t)N * sizeof(int));
     if (p)
         for (j = 0; j < N; j++) p[j] = j;
     return p;
@@ -217,7 +217,7 @@ static int *_ilndr_nat_perm(const int *R, int nst, int N)
 //! Returns the inverse of a permutation.
 static int *_ilndr_inv_of(const int *p, int N)
 {
-    int *q = (int *)malloc((size_t)N * sizeof(int));
+    int *q = (int *)vfft_plain_malloc((size_t)N * sizeof(int));
     int j;
     if (q)
         for (j = 0; j < N; j++) q[p[j]] = j;
@@ -226,7 +226,7 @@ static int *_ilndr_inv_of(const int *p, int N)
 //! Returns the permutation of C2R: position j holds the real index (N - nat[j]) mod N.
 static int *_ilndr_neg_of(const int *nat, int N)
 {
-    int *p = (int *)malloc((size_t)N * sizeof(int));
+    int *p = (int *)vfft_plain_malloc((size_t)N * sizeof(int));
     int j;
     if (p)
         for (j = 0; j < N; j++) p[j] = (N - nat[j]) % N;
@@ -277,7 +277,7 @@ static inline int _ilndr_payonce_ax1(int blu, int tpc)
  *  spill most and waited longest, ask for the rows of each iteration themselves. */
 static inline void _ilndr_plane_own(const vfft_ilndr_t *d, double *pl)
 {
-    if (vfft_policy_ilndr_owns((long)(2 * d->plane * sizeof(double))))
+    if (vfft_policy_ilndr_owns(2 * d->plane * sizeof(double)))
         _il2d_row_own(pl, 2 * d->plane);
 }
 /*! The planes [q_lo, q_hi) of the child structure: the 2D real plan, from each real plane to
@@ -763,10 +763,10 @@ static int _ilndr_cycles(vfft_ilndr_t *d)
 {
     const int N1 = d->N[0];
     int q0, n = 0, i, j, k = 0;
-    d->cycs = (int *)malloc((size_t)N1 * sizeof(int));
-    d->cycl = (int *)malloc((size_t)N1 * sizeof(int));
-    d->seq = (int *)malloc((size_t)N1 * sizeof(int));
-    d->cyc0 = (int *)malloc((size_t)N1 * sizeof(int));
+    d->cycs = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
+    d->cycl = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
+    d->seq = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
+    d->cyc0 = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
     if (!d->cycs || !d->cycl || !d->seq || !d->cyc0 || !d->vis)
         return 0;
     memset(d->vis, 0, (size_t)N1);
@@ -1433,7 +1433,7 @@ static int _ilndr_build_clones(vfft_ilndr_t *d, const vfft_cfg_t *cfg, int T)
     cc.nthreads = 1;
     cc.wisdom = (vfft_wisdom *)d->childS;
     cc.wisdom_write = 0;
-    d->cw = (struct vfft_plan_s **)calloc((size_t)n, sizeof *d->cw);
+    d->cw = (struct vfft_plan_s **)vfft_plain_calloc((size_t)n, sizeof *d->cw);
     if (!d->cw)
         return 0;
     for (t = 0; t < n; t++)
@@ -1453,7 +1453,7 @@ static int _ilndr_build_clones(vfft_ilndr_t *d, const vfft_cfg_t *cfg, int T)
     //! The axis-1 planes of the workers, for the pay-once structure in place.
     if (d->c2r && d->ip && d->ax1_on && d->npbw < n)
     {
-        d->pbw = (double **)calloc((size_t)n, sizeof *d->pbw);
+        d->pbw = (double **)vfft_plain_calloc((size_t)n, sizeof *d->pbw);
         if (d->pbw)
             for (t = 0; t < n; t++)
             {
@@ -1470,11 +1470,11 @@ static int _ilndr_build_clones(vfft_ilndr_t *d, const vfft_cfg_t *cfg, int T)
     {
         const int m = d->ncyc + n + 1;
         int p;
-        d->pcb = (double **)calloc((size_t)m, sizeof *d->pcb);
-        d->pc_a = (int *)malloc((size_t)m * sizeof(int));
-        d->pc_n = (int *)malloc((size_t)m * sizeof(int));
-        d->pc_next = (int *)malloc((size_t)m * sizeof(int));
-        d->pc_w = (int *)malloc((size_t)m * sizeof(int));
+        d->pcb = (double **)vfft_plain_calloc((size_t)m, sizeof *d->pcb);
+        d->pc_a = (int *)vfft_plain_malloc((size_t)m * sizeof(int));
+        d->pc_n = (int *)vfft_plain_malloc((size_t)m * sizeof(int));
+        d->pc_next = (int *)vfft_plain_malloc((size_t)m * sizeof(int));
+        d->pc_w = (int *)vfft_plain_malloc((size_t)m * sizeof(int));
         if (d->pcb && d->pc_a && d->pc_n && d->pc_next && d->pc_w)
             for (p = 0; p < m; p++)
             {
@@ -1486,7 +1486,7 @@ static int _ilndr_build_clones(vfft_ilndr_t *d, const vfft_cfg_t *cfg, int T)
     //! The strip scratches of the workers.
     if (d->sscr && d->nsscrw < n)
     {
-        d->sscrw = (double **)calloc((size_t)n, sizeof *d->sscrw);
+        d->sscrw = (double **)vfft_plain_calloc((size_t)n, sizeof *d->sscrw);
         if (d->sscrw)
             for (t = 0; t < n; t++)
             {
@@ -1628,7 +1628,7 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
                    _vfft_tname(cfg->transform), K, N1, N2, N3, ip ? "in place" : "out of place");
         return NULL;
     }
-    d = (vfft_ilndr_t *)calloc(1, sizeof *d);
+    d = (vfft_ilndr_t *)vfft_plain_calloc(1, sizeof *d);
     if (!d)
         return _ilndr_oom(NULL, cfg, "the tier descriptor");
     d->N[0] = N1; d->N[1] = N2; d->N[2] = N3;
@@ -1676,8 +1676,8 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
     {
         int j;
         d->ax0bwd = 1;
-        d->nat0 = (int *)malloc((size_t)N1 * sizeof(int));
-        d->neg0 = (int *)malloc((size_t)N1 * sizeof(int));
+        d->nat0 = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
+        d->neg0 = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
         if (!d->nat0 || !d->neg0)
             return _ilndr_oom(d, cfg, "the axis-0 permutations");
         for (j = 0; j < N1; j++) { d->nat0[j] = j; d->neg0[j] = j; }
@@ -1689,11 +1689,11 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
         vfft_ilndr_destroy(d);
         return NULL;
     }
-    if (c2r && !d->ax0bwd)
-        d->neg0 = _ilndr_neg_of(d->nat0, N1);
+    if (c2r && !d->ax0bwd && !(d->neg0 = _ilndr_neg_of(d->nat0, N1)))
+        return _ilndr_oom(d, cfg, "the axis-0 permutation");
     if (c2r && ip && d->neg0 && !(d->pos0 = _ilndr_inv_of(d->neg0, N1)))
         return _ilndr_oom(d, cfg, "the axis-0 position permutation");
-    if (c2r && ip && (!(d->vis = (char *)malloc((size_t)N1)) || !_ilndr_cycles(d)))
+    if (c2r && ip && (!(d->vis = (char *)vfft_plain_malloc((size_t)N1)) || !_ilndr_cycles(d)))
         //! The cycles of the positions of the planes: for the serial walk and the deal to workers.
         return _ilndr_oom(d, cfg, "the in-place cycle tables");
     /* R2C in the form in place: with two stages or more, axis 0 has a natural descriptor of its
@@ -2249,7 +2249,8 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
             vfft_aligned_free(mseed);
             //! The choice of one thread is set again.
             d->arm = arm; d->nf = nf; d->cut = cut; d->wl = wl;
-            if (usable_w && mraced)
+            //! After a failed allocation a structure or its clones may be missing: not stored.
+            if (usable_w && mraced && !vfft_alloc_failed())
             {
                 int banked = 0;
                 if (vw2_ilcol_row_ensure(&W->vw2, &key0, d->ax0.R, d->ax0.nst)) banked = 1;
@@ -2287,7 +2288,7 @@ static vfft_plan _vfft_create_fftnd_real_il(const vfft_cfg_t *cfg, struct vfft_w
      * rank the candidates by its noise. It is read once here, and never on the execute path. */
     d->prof = getenv("VFFT_ILNDR_PROF") != NULL;
     //! The plan struct.
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
         return _ilndr_oom(d, cfg, "the plan handle");
     h->transform = cfg->transform;

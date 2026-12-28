@@ -76,6 +76,7 @@
 #include "common/math/pi.h"
 #include "common/math/tw_exact.h"   // cos and sin of 2 pi f / N, rounded once: the fold tables
 #include "common/support/threads.h" // the thread pool, for the threaded fold
+#include "common/support/zalloc.h"  // vfft_plain_malloc
 
 //! Counts the folds that ran threaded; defined in vfft.c.
 extern long _vfft_zr2c_fold_mt_count;
@@ -97,7 +98,7 @@ static void _zr2c_init_aff(int N, double *affS, double *affC,
                            double *bwdS, double *bwdC)
 {
     int top = N / 4;
-    double *tc = (double *)malloc(2 * (size_t)(top + 1) * sizeof(double)), *ts = tc ? tc + top + 1 : NULL;
+    double *tc = (double *)vfft_plain_malloc(2 * (size_t)(top + 1) * sizeof(double)), *ts = tc ? tc + top + 1 : NULL;
     if (tc)
         vfft_cs2pi_table(N, top + 1, tc, ts); //! cos and sin of 2 pi f / N, each rounded once
     for (int f = 0; f <= top; f++)

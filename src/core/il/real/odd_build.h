@@ -323,7 +323,7 @@ static struct vfft_plan_s *_zrb_build_plan(const vfft_cfg_t *cfg, int N, int M, 
         return NULL;
     _ilprime_desc_str(d, kind, sizeof kind, shape, sizeof shape);
     vfft_zrb_name_inner(zp, kind, shape, d->tw);
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
     {
         vfft_zrb_destroy(zp);
@@ -749,7 +749,8 @@ static struct vfft_plan_s *_real_il_odd_race(const vfft_cfg_t *cfg, int N, struc
     vfft_aligned_free(a); vfft_aligned_free(b); vfft_aligned_free(ref);
     {
         struct vfft_plan_s *hw = arm[win];
-        if (W && !W->vw2_off_oop)
+        //! At several threads not after a failed allocation: a threaded candidate may have been missing.
+        if (W && !W->vw2_off_oop && (Tk <= 1 || !vfft_alloc_failed()))
         {
             //! The real Bluestein goes on the row with the child of a four-step inner plan (fs_ tokens).
             const int rc = hw->zrf ? vw2_real_il_bank_zrf(&W->vw2, N, c2r, ip, Tk, hw->zrf->R, hw->zrf->K, hw->zrf->nomsz,

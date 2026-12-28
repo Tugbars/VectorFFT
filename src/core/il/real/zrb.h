@@ -99,7 +99,7 @@ static inline vfft_zrb_plan_t *vfft_zrb_create(int N, int M, _ilprime_inner_prov
     vfft_zrb_plan_t *p;
     int ok, n, j;
     if (N < 3 || !(N & 1) || M < vfft_zrb_min_m(N)) return NULL;
-    p = (vfft_zrb_plan_t *)calloc(1, sizeof *p);
+    p = (vfft_zrb_plan_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p) return NULL;
     p->N = N; p->h = (N - 1) / 2; p->M = M;
     snprintf(p->ikind, sizeof p->ikind, "?");

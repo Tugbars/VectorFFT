@@ -436,7 +436,7 @@ static inline vfft_ztt_plan_t *_ztt_create(int N, const int *chain, int nf, int 
             fprintf(stderr, "[ztt] N=%d: refused: %s\n", N, why);
         return NULL;
     }
-    p = (vfft_ztt_plan_t *)calloc(1, sizeof *p);
+    p = (vfft_ztt_plan_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p) return NULL;
     p->N = N;
     p->nf = nf;

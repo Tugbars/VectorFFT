@@ -91,6 +91,11 @@ struct vfft_plan_s
     size_t K;
     //! The thread count that the plan was created for; an execute uses at most that many.
     int nthreads;
+    /*! The thread count that the pool counts the plan with (thread_pool_plan_retain), and that
+     *  vfft_destroy gives back. 0 until the create hands the plan out (_vfft_create_cfg, and
+     *  _vfft_create_estimate for the real-to-real transforms): a plan that its own create destroys
+     *  before that gives nothing back. */
+    int pool_ref;
     /*! The copy buffer of an out-of-place interleaved real plan, for a call with one buffer: the
      *  kernels cannot run with out == in, so the input is copied here first. It has the input's
      *  size and is allocated at create, because execute allocates nothing. */

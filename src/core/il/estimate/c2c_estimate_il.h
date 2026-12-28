@@ -569,9 +569,9 @@ static inline char *est__payload_text(const vw2_rec_t *r)
     for (i = 0; i < r->ntok; i++)
         if (r->tok[i].sect == 1)
             len += strlen(r->tok[i].name) + strlen(r->tok[i].val) + 2;
-    v = (char **)malloc(((size_t)r->ntok + 1) * sizeof *v);
-    pool = (char *)malloc(len);
-    out = (char *)malloc(len);
+    v = (char **)vfft_plain_malloc(((size_t)r->ntok + 1) * sizeof *v);
+    pool = (char *)vfft_plain_malloc(len);
+    out = (char *)vfft_plain_malloc(len);
     if (!v || !pool || !out)
     {
         free(v);
@@ -606,7 +606,7 @@ static inline void est__snap_free(est__snap_t *s, int n)
 //! Copies the rows of a store. Returns NULL when memory runs out.
 static inline est__snap_t *est__snap_take(const vw2_store_t *st)
 {
-    est__snap_t *s = (est__snap_t *)calloc((size_t)st->nrec + 1, sizeof *s);
+    est__snap_t *s = (est__snap_t *)vfft_plain_calloc((size_t)st->nrec + 1, sizeof *s);
     int i;
     if (!s)
         return NULL;
@@ -922,7 +922,11 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
         if (r2r)
         {
             if (hd)
-                thread_pool_plan_retain(((struct vfft_plan_s *)hd)->nthreads);
+            {
+                struct vfft_plan_s *const hp = (struct vfft_plan_s *)hd;
+                hp->pool_ref = hp->nthreads;
+                thread_pool_plan_retain(hp->pool_ref);
+            }
             return hd;
         }
     }

@@ -26,6 +26,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "common/support/zalloc.h" // vfft_plain_malloc
 
 #define VFFT_HEATS_MAX 32 //!< the most candidates in one heat
 
@@ -51,8 +52,8 @@ typedef void (*vfft_heat_fn)(void *hctx, const int *idx, int n, double *ns);
 static int vfft_heats_run(vfft_heat_fn heat, void *hctx, const int *idx, int n, int cap, int keep, int carry,
                           int *top, double *topns, int *heats)
 {
-    int *surv = (int *)malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
-    int *next = (int *)malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
+    int *surv = (int *)vfft_plain_malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
+    int *next = (int *)vfft_plain_malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
     double hns[VFFT_HEATS_MAX];
     int ns = n, got = 0, h, k;
     if (cap > VFFT_HEATS_MAX)

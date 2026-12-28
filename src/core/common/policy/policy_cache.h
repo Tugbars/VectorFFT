@@ -11,10 +11,11 @@
  * one for its use. One shared function, negated for the second use, would get the unknown
  * case backwards.
  *
- * Both take the byte count already computed, as a long, and the caller multiplies. long has
- * 32 bits on Windows, so taking the factors here, or widening them, would change how an
- * expression like (long)N1 * w * 16 wraps. The count must be positive: never a difference,
- * and never a product that wrapped. It needs cpu_cache.h in scope.
+ * Both take the byte count already computed, as a long, which has 32 bits on Windows: a product
+ * like (long)N1 * w * 16 wraps there from 2 GiB on. A caller that has the factors calls
+ * vfft_policy_fits_l2_lanes (il/planning/policy_il.h), which forms the bytes in size_t. The
+ * count must be positive: never a difference, and never a product that wrapped. It needs
+ * cpu_cache.h in scope.
  */
 #ifndef VFFT_POLICY_CACHE_H
 #define VFFT_POLICY_CACHE_H

@@ -79,6 +79,7 @@
 #include <errno.h>
 #include <limits.h>
 #include "common/support/build_isa.h" // VFFT_ISA_NAME: the build whose rows a store serves
+#include "common/support/zalloc.h"    // vfft_plain_malloc
 
 #if defined(_WIN32)
 #  include <windows.h>
@@ -340,6 +341,7 @@ typedef struct {
  * this table alone, and not of the format (README, section 2.1). */
 
 #ifdef VFFT_FLOAT
+#define VW2_FILE_STEM "wisdom2f_" //!< every shard name of this library starts so
 /* The float library: every row goes to the first shard (vw2_shard_route), so wisdom2f_oop.txt
  * is the one file that it writes. The other entries keep the shape of the table, and their
  * files are never created. */
@@ -348,6 +350,7 @@ static const char *vw2_shard_name[VW2_NSHARDS] = {
     "wisdom2f_prime.txt", "wisdom2f_2d.txt", "wisdom2f_3d.txt"
 };
 #else
+#define VW2_FILE_STEM "wisdom2_" //!< every shard name of this library starts so
 static const char *vw2_shard_name[VW2_NSHARDS] = {
     "wisdom2_oop.txt", "wisdom2_scr.txt", "wisdom2_real.txt",
     "wisdom2_prime.txt", "wisdom2_2d.txt", "wisdom2_3d.txt"
@@ -546,7 +549,7 @@ static const vw2_envlaw_t vw2_env_law[] = {
 static inline char *vw2__strdup(const char *s)
 {
     size_t n = strlen(s) + 1;
-    char *p = (char *)malloc(n);
+    char *p = (char *)vfft_plain_malloc(n);
     if (p) memcpy(p, s, n);
     return p;
 }
@@ -713,7 +716,7 @@ static inline int vw2_rec_set(vw2_rec_t *r, int sect, const char *name, const ch
         }
     if (r->ntok == r->captok) {
         int nc = r->captok ? r->captok * 2 : 8;
-        vw2_tok_t *nt = (vw2_tok_t *)realloc(r->tok, (size_t)nc * sizeof *nt);
+        vw2_tok_t *nt = (vw2_tok_t *)vfft_plain_realloc(r->tok, (size_t)nc * sizeof *nt);
         if (!nt) { vw2__oom(); return VW2_ENOMEM; }
         r->tok = nt; r->captok = nc;
     }
@@ -962,7 +965,7 @@ static inline int vw2__aside_push(vw2_store_t *s, int shard, const char *line)
 {
     if (s->nasd[shard] == s->capasd[shard]) {
         int nc = s->capasd[shard] ? s->capasd[shard] * 2 : 64;
-        char **np = (char **)realloc(s->aside[shard], (size_t)nc * sizeof *np);
+        char **np = (char **)vfft_plain_realloc(s->aside[shard], (size_t)nc * sizeof *np);
         if (!np) { vw2__oom(); return VW2_ENOMEM; }
         s->aside[shard] = np; s->capasd[shard] = nc;
     }
@@ -999,7 +1002,7 @@ static inline int vw2__opaque_push(vw2_store_t *s, int shard, const char *line)
 {
     if (s->nopq[shard] == s->capopq[shard]) {
         int nc = s->capopq[shard] ? s->capopq[shard] * 2 : 8;
-        char **np = (char **)realloc(s->opaque[shard], (size_t)nc * sizeof *np);
+        char **np = (char **)vfft_plain_realloc(s->opaque[shard], (size_t)nc * sizeof *np);
         if (!np) { vw2__oom(); return VW2_ENOMEM; }
         s->opaque[shard] = np; s->capopq[shard] = nc;
     }
@@ -1102,7 +1105,7 @@ static inline void vw2__path(const vw2_store_t *s, int shard, char *out, size_t 
 static inline char *vw2__readline(FILE *f, int *oom)
 {
     size_t cap = 4096, len = 0;
-    char *buf = (char *)malloc(cap);
+    char *buf = (char *)vfft_plain_malloc(cap);
     if (!buf) { *oom = 1; return NULL; }
     for (;;) {
         if (!fgets(buf + len, (int)(cap - len), f)) {
@@ -1112,7 +1115,7 @@ static inline char *vw2__readline(FILE *f, int *oom)
         len += strlen(buf + len);
         if (len && buf[len - 1] == '\n') break;
         if (cap - len < 2) {
-            char *nb = (char *)realloc(buf, cap *= 2);
+            char *nb = (char *)vfft_plain_realloc(buf, cap *= 2);
             if (!nb) { free(buf); *oom = 1; return NULL; }
             buf = nb;
         }
@@ -1231,7 +1234,7 @@ static inline int vw2__load_shard(vw2_store_t *s, int shard)
                 if (!had) {
                     const size_t kl = vw2__line_keylen(line), ll = strlen(line);
                     const char *nm = vw2_isa_name[rec.key.isa];
-                    t = (char *)malloc(ll + strlen(nm) + 6);
+                    t = (char *)vfft_plain_malloc(ll + strlen(nm) + 6);
                     if (!t) { vw2__oom(); vw2_rec_free(&rec); free(line); fclose(f); return VW2_ENOMEM; }
                     memcpy(t, line, kl);
                     sprintf(t + kl, " isa=%s%s", nm, line + kl);
@@ -1242,7 +1245,7 @@ static inline int vw2__load_shard(vw2_store_t *s, int shard)
             } else if (r == 1) {
                 if (s->nrec == s->caprec) {
                     int nc = s->caprec ? s->caprec * 2 : 64;
-                    vw2_rec_t *nr = (vw2_rec_t *)realloc(s->rec, (size_t)nc * sizeof *nr);
+                    vw2_rec_t *nr = (vw2_rec_t *)vfft_plain_realloc(s->rec, (size_t)nc * sizeof *nr);
                     if (!nr) { vw2__oom(); vw2_rec_free(&rec); free(line); fclose(f); return VW2_ENOMEM; }
                     s->rec = nr; s->caprec = nc;
                 }
@@ -1373,7 +1376,7 @@ static inline int vw2__migrate_nthreads(vw2_store_t *s)
         for (j = 0; TWIN[j][0]; j++) vw2__rec_del(r, TWIN[j][0]);
         if (s->nrec == s->caprec) {
             int nc = s->caprec ? s->caprec * 2 : 64;
-            vw2_rec_t *grown = (vw2_rec_t *)realloc(s->rec, (size_t)nc * sizeof *grown);
+            vw2_rec_t *grown = (vw2_rec_t *)vfft_plain_realloc(s->rec, (size_t)nc * sizeof *grown);
             if (!grown) { vw2__oom(); vw2_rec_free(&nr); return split; }
             s->rec = grown; s->caprec = nc;
             r = &s->rec[i];
@@ -1490,7 +1493,7 @@ static inline void vw2__sweep_tmps(const char *dir)
     char pat[640], full[900];
     WIN32_FIND_DATAA fd;
     HANDLE h;
-    snprintf(pat, sizeof pat, "%s/wisdom2_*.txt.tmp*", dir);
+    snprintf(pat, sizeof pat, "%s/" VW2_FILE_STEM "*.txt.tmp*", dir);
     h = FindFirstFileA(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return; //! nothing to remove: no lock file is made
     {
@@ -1513,7 +1516,7 @@ static inline void vw2__sweep_tmps(const char *dir)
     if (!d) return;
     while ((e = readdir(d)) != NULL) {
         const char *n = e->d_name;
-        if (!strncmp(n, "wisdom2_", 8) && strstr(n, ".txt.tmp")) {
+        if (!strncmp(n, VW2_FILE_STEM, sizeof VW2_FILE_STEM - 1) && strstr(n, ".txt.tmp")) {
             if (!tried) { lk = vw2__lock(dir, 0); tried = 1; }
             if (lk == VW2_LOCK_NONE) break;
             snprintf(full, sizeof full, "%s/%s", dir, n);
@@ -1912,7 +1915,7 @@ static inline int vw2__bank_pinned(vw2_store_t *s, vw2_rec_t *rec, int shard)
     }
     if (s->nrec == s->caprec) {
         int nc = s->caprec ? s->caprec * 2 : 64;
-        vw2_rec_t *nr = (vw2_rec_t *)realloc(s->rec, (size_t)nc * sizeof *nr);
+        vw2_rec_t *nr = (vw2_rec_t *)vfft_plain_realloc(s->rec, (size_t)nc * sizeof *nr);
         if (!nr) { vw2__oom(); return VW2_ENOMEM; }
         s->rec = nr; s->caprec = nc;
     }

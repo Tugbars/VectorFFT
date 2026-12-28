@@ -123,9 +123,12 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
      * same plan, and with that leave a threaded first plan would not qualify where its
      * clones would. The check of the clones also reads one plane through every plan. */
     ic.destroy_input = 0;
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
+    {
+        _vfft_warn("vfft_create: interleaved %s batch %s x %zu: out of memory (the plan)", _vfft_tname(cfg->transform), shape, K);
         return NULL;
+    }
     _il2d_part_depth++;                              //! a plane of a batch (_il2d_part_depth)
     h->pq_inner =
         (struct vfft_plan_s *)_vfft_create_cfg(&ic); //! it warns by itself
@@ -209,7 +212,7 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
         ps = (vfft_real *)vfft_aligned_alloc(h->pq_sdist * sizeof(vfft_real));
         p0 = (vfft_real *)vfft_aligned_alloc(h->pq_ddist * sizeof(vfft_real));
         p1 = (vfft_real *)vfft_aligned_alloc(h->pq_ddist * sizeof(vfft_real));
-        h->pq_w = (struct vfft_plan_s **)calloc(
+        h->pq_w = (struct vfft_plan_s **)vfft_plain_calloc(
             (size_t)T, sizeof *h->pq_w);
         if (ps && p0 && p1 && h->pq_w && T >= 2)
         {
@@ -289,7 +292,7 @@ static vfft_plan _vfft_create_pq_il(const vfft_cfg_t *cfg,
             {
                 const int G = h->nthreads / (int)K;
                 int okg = 1, declined = 0, ng = 0;
-                h->pq_g = (struct vfft_plan_s **)calloc(K, sizeof *h->pq_g);
+                h->pq_g = (struct vfft_plan_s **)vfft_plain_calloc(K, sizeof *h->pq_g);
                 h->pq_bar = (_vfft_grp_barrier_t *)vfft_aligned_alloc(K * sizeof *h->pq_bar);
                 if (h->pq_g && h->pq_bar)
                 {
@@ -382,6 +385,13 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                                    size_t K)
 {
     int N1 = cfg->n[0], N2 = cfg->n[1];
+    //! The plan, filled at the end: allocated here, where a create without memory holds nothing yet.
+    struct vfft_plan_s *const h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
+    if (!h)
+    {
+        _vfft_warn("vfft_create: IL 2D %s %dx%d: out of memory (the plan)", _vfft_tname(cfg->transform), N1, N2);
+        return NULL;
+    }
     /* The 2D plan of the interleaved library. A plan without a row races its chain and its
      * forms, and records them; a request that cannot be served is refused with a warning. The
      * split library is never used in its place. */
@@ -457,6 +467,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
     if (cfg->transform == VFFT_C2C &&
         cfg->layout == VFI_LAYOUT_IL)
     {
+        vfft_ilcol_t col; //!< the column pass, which the plan takes over
         /* The column pass (_il2d_col_build in il/rank2/il2d_tier.h, the function that a plan of
          * rank 3 and above runs for each column axis): the chain, the forms, the Bluestein,
          * natural order, the race between the chain and the Bluestein, and the tables. The
@@ -464,13 +475,15 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
          * the plan is filled, further down. */
         {
             const vw2_ilcol_key_t ck = { 2, N1, N2, 0, il2d_ord, 0, 0, il2d_T };
-            vfft_ilcol_t col;
             memset(&col, 0, sizeof col);
             if (!_il2d_col_build(W, cfg, &ck, N1, (size_t)N2,
                                  vfft_policy_rankn_axis_nat(2, 0, il2d_ord), &col,
                                  il2d_fm, sizeof il2d_fm, &il2d_bwl, &il2d_btf,
                                  &il2d_bro, &il2d_bcmt, &il2d_bcmtt, &il2d_bblu, NULL))
+            {
+                free(h);
                 return NULL;
+            }
             /* The thread count of the plan is in the key of the row: a threaded plan reads a row
              * of its own, complete in itself, through the same tokens as a plan on one thread. */
             il2d_nst = col.nst;
@@ -543,6 +556,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                            "unsupported (no wrapper by owner law)",
                            N1, N2);
                 vfft_child_store_free(il2d_rowS);
+                _il2d_col_free(&col);
+                free(h);
                 return NULL;
             }
             /* The row kernel (ro=2): the kernel of N2 that takes a run of rows in one call, with
@@ -874,6 +889,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             _vfft_warn("vfft_create: IL 2D real %dx%d — the rows of an even N2 run as a batch of "
                        "N1 1D real transforms, and a batch of one row has no wrapper; the cell refuses",
                        N1, N2);
+            free(h);
             return NULL;
         }
         /* An odd N2. The 1D real engine needs an even length, so an odd row runs as a complex
@@ -995,6 +1011,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                 vfft_child_store_free(il2d_rowS);
                 if (il2d_rcol_own)
                     _il2d_col_free(&il2d_rcol);
+                free(h);
                 return NULL;
             }
             if (cfg->transform == VFFT_C2R)
@@ -1006,10 +1023,13 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     * sizeof(double));
                 if (!il2d_rscr)
                 {
+                    _vfft_warn("vfft_create: IL 2D %s %dx%d: out of memory (the work plane)", _vfft_tname(cfg->transform), N1, N2);
                     vfft_destroy(il2d_row);
+                    vfft_child_store_free(il2d_rowS);
                     vfft_aligned_free(il2d_orbuf);
                     if (il2d_rcol_own)
                         _il2d_col_free(&il2d_rcol);
+                    free(h);
                     return NULL;
                 }
             }
@@ -1150,6 +1170,8 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                        "construction failed; unsupported for now "
                        "(no split fallback by owner law)",
                        _vfft_tname(cfg->transform), N1, N2);
+            vfft_child_store_free(il2d_rowS); //! not on the plan yet
+            free(h);
             return NULL;
         }
         if (il2d_row && getenv("VFFT_IL2D_LOG"))
@@ -1157,16 +1179,6 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                             "engaged\n",
                     cfg->transform == VFFT_C2R ? "c2r" : "r2c",
                     N1, N2, il2d_nst);
-    }
-    struct vfft_plan_s *h = (struct vfft_plan_s *)calloc(1, sizeof *h);
-    if (!h)
-    {
-        if (il2d_row)
-            vfft_destroy(il2d_row);
-        vfft_aligned_free(il2d_rscr);
-        if (il2d_rcol_own)
-            _il2d_col_free(&il2d_rcol);
-        return NULL;
     }
     il2d_rcol_own = 0; //! from here the plan owns the column pass (h->il2d_col)
     h->transform = cfg->transform;
@@ -1229,11 +1241,12 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         const int Rl = il2d_R[il2d_nst - 1];
         const int T = h->nthreads > 0 ? h->nthreads : 1;
         h->il2d_col.natstage = _il2d_stage_alloc(T, Rl, h->il2d_col.rn);
-        /* Its finished rows are stored through the cache where the caches hold the plane
-         * (vfft_policy_il2d_rows_cached in il/planning/policy_il.h). That is not done for a
-         * part of a larger plan. */
-        h->il2d_rows_cached = !_il2d_part_depth && vfft_policy_il2d_rows_cached(N1, (long long)h->il2d_col.rn);
     }
+    /* The finished rows of that stage are stored through the cache where the caches hold the plane
+     * (vfft_policy_il2d_rows_cached in il/planning/policy_il.h). That is not done for a part of a
+     * larger plan. Set for every plan: the chain race on several threads can put a chain of several
+     * stages on a plan that comes to it with one stage. */
+    h->il2d_rows_cached = !_il2d_part_depth && vfft_policy_il2d_rows_cached(N1, (long long)h->il2d_col.rn);
     h->il2d_col.blu = il2d_blu;
     h->il2d_col.bluchf = il2d_bluchf;
     h->il2d_col.bluchb = il2d_bluchb;
@@ -1291,7 +1304,7 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
             /* What the row holds for the threading was raced for the old form: a new form at
              * this thread count races it again, since a stale choice can be slower than one
              * thread. Unless the race above chose the threading with the form (axmt): it is
-             * then on the row, and is read back below. */
+             * then on the plan. */
             il2d_bcmt = axmt ? h->il2d_col.colmt : -1;
             il2d_bcmtt = axmt ? h->nthreads : -1;
         }
@@ -1317,6 +1330,10 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
         }
         else if (ce)
             h->il2d_col.colmt = (atoi(ce) == 0);
+        else if (il2d_axis_raced && il2d_bcmt >= 0)
+        {
+            //! The race of the whole execute chose the threading with the way, and left it on the plan.
+        }
         else if (il2d_bcmt >= 0)      //! the row is at the thread count of the plan
         {
             const int ord = il2d_ord; //! the order of the request

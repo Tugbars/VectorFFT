@@ -396,7 +396,7 @@ static int _lmtx_scr_build(vfft_ilcol_t *c, int N, size_t K, int T)
     }
     if (swcap < 2)
         return 0;
-    c->natsscr = (vfft_real **)calloc((size_t)Tb, sizeof *c->natsscr);
+    c->natsscr = (vfft_real **)vfft_plain_calloc((size_t)Tb, sizeof *c->natsscr);
     if (!c->natsscr)
         return 0;
     for (t = 0; t < Tb; t++)
@@ -522,7 +522,7 @@ static int _lm_sscr_build_team(vfft_ilcol_t *c, int M, size_t K, int T, int team
         swcap = (int)K;                   //! the whole plane as one tile
     if (swcap < 2)
         return 0;
-    c->natsscr = (vfft_real **)calloc((size_t)Tb, sizeof *c->natsscr);
+    c->natsscr = (vfft_real **)vfft_plain_calloc((size_t)Tb, sizeof *c->natsscr);
     if (!c->natsscr)
         return 0;
     for (t = 0; t < Tb; t++)
@@ -702,7 +702,8 @@ static int _lm_race_nat(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vf
         if (W && !W->vw2_off_2d)
         {
             changed |= vw2_ilcol_tok_seti(&W->vw2, key, "sw", c->wc) == VW2_OK;
-            if (workers >= 2)
+            //! Without memory for its scratch a threaded form does not engage: not stored then.
+            if (workers >= 2 && !vfft_alloc_failed())
             {
                 changed |= vw2_ilcol_chain_bank(&W->vw2, key, c->R, c->nst, -1, -1, -1, c->colmt, T, c->blu, 0.0) >= 0;
                 changed |= vw2_ilcol_tok_seti(&W->vw2, key, "mtarm", c->natarm) == VW2_OK;
@@ -839,7 +840,8 @@ static int _lm_race_nat(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vf
     {
         int changed = 0;
         if (need_sw || c->lmsw >= 0) changed |= vw2_ilcol_tok_seti(&W->vw2, key, "sw", c->wc) == VW2_OK;
-        if (need_mt)
+        //! The threads: not stored after a failed allocation, which may have cost a form its scratch.
+        if (need_mt && !vfft_alloc_failed())
         {
             changed |= vw2_ilcol_chain_bank(&W->vw2, key, c->R, c->nst, -1, -1, -1, c->colmt, T, c->blu, 0.0) >= 0;
             changed |= vw2_ilcol_tok_seti(&W->vw2, key, "mtarm", c->natarm) == VW2_OK;
@@ -921,7 +923,9 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
         c->colmt = bcmt > 0;
         c->natarm = c->colmt ? vw2_ilcol_tok_geti(&W->vw2, key, "mtarm", 0) : 0;
         c->msw = c->colmt ? vw2_ilcol_tok_geti(&W->vw2, key, "msw", 0) : 0;
-        if (c->colmt && c->natarm == 1)
+        /* The scratch that the race built: the strips run in it, and so does the serial tile, which
+         * without it would walk the plane itself, a form that the race did not time. */
+        if (c->colmt ? c->natarm == 1 : c->wc > 0)
             (void)_lm_sscr_build(c, N, K, workers);
     }
     if (!need_sw && !need_mt)
@@ -1065,7 +1069,9 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
     {
         int changed = 0;
         if (need_sw || crowned) changed |= vw2_ilcol_tok_seti(&W->vw2, key, "sw", c->wc) == VW2_OK;
-        if (need_mt)
+        /* The threads: not stored after a failed allocation, which may have cost a form its scratch,
+         * or a batch of planes the copies of its row plan. */
+        if (need_mt && !vfft_alloc_failed())
         {
             changed |= vw2_ilcol_chain_bank(&W->vw2, key, c->R, c->nst, -1, -1, -1, c->colmt, T, c->blu, 0.0) >= 0;
             changed |= vw2_ilcol_tok_seti(&W->vw2, key, "mtarm", c->natarm) == VW2_OK;
@@ -1114,9 +1120,10 @@ static vfft_plan _vfft_create_lm_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s 
                        "(the column builder refused); unsupported", N, K);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
     {
+        _vfft_warn("vfft_create: lane-major interleaved C2C batch N=%d x K=%zu: out of memory (the plan)", N, K);
         _il2d_col_free(&col);
         return NULL;
     }
@@ -1138,12 +1145,9 @@ static vfft_plan _vfft_create_lm_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s 
     //! The scratch of the serial dense tiles, which are raced below.
     if (T <= 1 && !h->il2d_col.blu && !h->il2d_col.tpc)
         (void)_lm_sscr_build(&h->il2d_col, N, K, 1);
-    /* Out of memory in the race, which has warned. The plan has not retained the thread pool
-     * yet (vfft_create retains it for the plan that it returns), so the destroy must not
-     * release it: nthreads = 1 skips the release. */
+    //! Out of memory in the race, which has warned.
     if (_lm_race(h, W, cfg, &ck, bcmt))
     {
-        h->nthreads = 1;
         vfft_destroy((vfft_plan)h);
         return NULL;
     }
@@ -2056,7 +2060,7 @@ static int *_lmr_perm_of(const int *R, int nst, int M, int *ok)
     if (nst < 2)
         return NULL;
     np = _il2d_nat_perm(R, nst, M);
-    p = np ? (int *)malloc((size_t)M * sizeof(int)) : NULL;
+    p = np ? (int *)vfft_plain_malloc((size_t)M * sizeof(int)) : NULL;
     if (!p)
     {
         free(np);
@@ -2213,7 +2217,7 @@ static struct vfft_plan_s *_lm_chain_plan(const _il2d_lmform_t *f, int N1, size_
                                           vfft_real *const *tf, vfft_real *const *tb, int nat, const int *perm,
                                           vfft_real *nscr)
 {
-    struct vfft_plan_s *h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    struct vfft_plan_s *h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     //! The scratch: that of the transposed pass (snat) for a natural chain, and sscr otherwise.
     const vfft_ilcol_t *sd = (nat && f->kind != 1) ? &f->snat : &f->sscr;
     vfft_ilcol_t *c;
@@ -2354,9 +2358,11 @@ static vfft_plan _vfft_create_lmr_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s
                        "length M=%d (the column builder refused); unsupported", N, K, M);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
     {
+        _vfft_warn("vfft_create: lane-major interleaved %s batch N=%d x K=%zu: out of memory (the plan)",
+                   _vfft_tname(cfg->transform), N, K);
         _il2d_col_free(&col);
         return NULL;
     }
@@ -2406,12 +2412,9 @@ static vfft_plan _vfft_create_lmr_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s
     //! The scratch of the fused strips, which are raced below.
     if (!h->il2d_col.blu && !h->il2d_col.tpc)
         (void)_lmr_sscr_build(&h->il2d_col, M, K, T);
-    /* Out of memory in the race, which has warned. The plan has not retained the thread pool
-     * yet (vfft_create retains it for the plan that it returns), so the destroy must not
-     * release it: nthreads = 1 skips the release. */
+    //! Out of memory in the race, which has warned.
     if (_lm_race(h, W, cfg, &ck, bcmt))
     {
-        h->nthreads = 1;
         vfft_destroy((vfft_plan)h);
         return NULL;
     }

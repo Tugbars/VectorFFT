@@ -111,7 +111,7 @@ static vfft_zfsr_plan_t *vfft_zfsr_create(int N, int N1, int N2, struct vfft_wis
         _vfft_wisdom_free((vfft_wisdom *)S);
         return NULL;
     }
-    p = (vfft_zfsr_plan_t *)calloc(1, sizeof *p);
+    p = (vfft_zfsr_plan_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p)
     {
         _vfft_wisdom_free((vfft_wisdom *)S);

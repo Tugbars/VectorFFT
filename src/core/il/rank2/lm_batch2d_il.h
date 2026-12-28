@@ -107,7 +107,7 @@ static int _lm2d_clones_build(struct vfft_plan_s *h, const vfft_cfg_t *rc, int T
     int t;
     if (n <= 0 || h->lm_roww || !h->lm_row)
         return 0;
-    h->lm_roww = (struct vfft_plan_s **)calloc((size_t)n, sizeof *h->lm_roww);
+    h->lm_roww = (struct vfft_plan_s **)vfft_plain_calloc((size_t)n, sizeof *h->lm_roww);
     if (!h->lm_roww)
         return 0;
     for (t = 0; t < n; t++)
@@ -172,9 +172,10 @@ static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
                        "(the column builder refused); unsupported", N1, N2, K);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
     {
+        _vfft_warn("vfft_create: lane-major interleaved 2D batch %dx%d x %zu: out of memory (the plan)", N1, N2, K);
         _il2d_col_free(&col);
         return NULL;
     }
@@ -231,12 +232,9 @@ static vfft_plan _vfft_create_lm2d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
     //! The scratch of the serial dense lane tiles of the first axis.
     if (T <= 1 && !h->il2d_col.blu && !h->il2d_col.tpc)
         (void)_lm_sscr_build(&h->il2d_col, N1, lanes, 1);
-    /* Out of memory in the race, which has warned. The plan has not retained the thread pool
-     * yet (vfft_create retains it for the plan that it returns), so the destroy must not
-     * release it: nthreads = 1 skips the release. */
+    //! Out of memory in the race, which has warned.
     if (_lm_race(h, W, cfg, &ck, bcmt))
     {
-        h->nthreads = 1;
         vfft_destroy((vfft_plan)h);
         return NULL;
     }

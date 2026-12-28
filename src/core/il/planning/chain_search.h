@@ -218,8 +218,9 @@ static void vfft_chain_stagewise(const vfft_chain_engine_t *e, vfft_chain_t *f, 
  */
 static int vfft_chain_search(const vfft_chain_engine_t *e, int N, vfft_chain_t *fin, vfft_chain_stats_t *st)
 {
-    vfft_chain_t *sets = (vfft_chain_t *)malloc(sizeof(vfft_chain_t) * VFFT_CHAIN_SETS_MAX), *ent = NULL, rep[3], cand[VFFT_CHAIN_FIN_MAX];
-    int *ord = (int *)malloc(sizeof(int) * (size_t)(e->npool > 0 ? e->npool : 1));
+    vfft_chain_t *sets = (vfft_chain_t *)vfft_plain_malloc(sizeof(vfft_chain_t) * VFFT_CHAIN_SETS_MAX), *ent = NULL;
+    vfft_chain_t rep[3], cand[VFFT_CHAIN_FIN_MAX];
+    int *ord = (int *)vfft_plain_malloc(sizeof(int) * (size_t)(e->npool > 0 ? e->npool : 1));
     int cur[VFFT_CHAIN_MAX_K], ns = 0, over = 0, i, nmax = 2, cap, top[6], best[3], nt, nb = 0, ne = 0, nc = 0,
         heats = 0, nf = 0;
     long chains = 0;
@@ -272,8 +273,9 @@ static int vfft_chain_search(const vfft_chain_engine_t *e, int N, vfft_chain_t *
     if (cap < 2) cap = 2;
     //! Level 1. Every set in two orderings: its lowest radix first, its second-lowest first.
     {
-        int *idx = (int *)malloc(sizeof(int) * 2u * (size_t)ns), *eset = (int *)malloc(sizeof(int) * 2u * (size_t)ns);
-        ent = (vfft_chain_t *)malloc(sizeof(vfft_chain_t) * 2u * (size_t)ns);
+        int *idx = (int *)vfft_plain_malloc(sizeof(int) * 2u * (size_t)ns);
+        int *eset = (int *)vfft_plain_malloc(sizeof(int) * 2u * (size_t)ns);
+        ent = (vfft_chain_t *)vfft_plain_malloc(sizeof(vfft_chain_t) * 2u * (size_t)ns);
         if (!idx || !eset || !ent) { free(idx); free(eset); free(ent); free(sets); return 0; }
         for (i = 0; i < ns; i++)
         {
@@ -307,8 +309,8 @@ static int vfft_chain_search(const vfft_chain_engine_t *e, int N, vfft_chain_t *
         }
         else if (no <= VFFT_CHAIN_ORD_EXH)
         {
-            vfft_chain_t *ords = (vfft_chain_t *)malloc(sizeof(vfft_chain_t) * (size_t)no);
-            int *idx = (int *)malloc(sizeof(int) * (size_t)no), no2 = 0, t2[2], g;
+            vfft_chain_t *ords = (vfft_chain_t *)vfft_plain_malloc(sizeof(vfft_chain_t) * (size_t)no);
+            int *idx = (int *)vfft_plain_malloc(sizeof(int) * (size_t)no), no2 = 0, t2[2], g;
             if (ords && idx)
             {
                 vfft_chain_sortval(&s);

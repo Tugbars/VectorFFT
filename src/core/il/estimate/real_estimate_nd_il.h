@@ -1515,7 +1515,7 @@ static vfft_plan _vfft_create_estimate_real_nd(const est_machine_t *m, const vff
     //! Two recipes, with that of one thread for the copies: allocated, and not on the stack.
     if (cfg->dims == 2)
     {
-        est_plan2dr_t *p = (est_plan2dr_t *)malloc(sizeof *p), *q = (est_plan2dr_t *)malloc(sizeof *q);
+        est_plan2dr_t *p = (est_plan2dr_t *)vfft_plain_malloc(sizeof *p), *q = (est_plan2dr_t *)vfft_plain_malloc(sizeof *q);
         if (!p || !q)
         {
             free(p);
@@ -1538,8 +1538,8 @@ static vfft_plan _vfft_create_estimate_real_nd(const est_machine_t *m, const vff
     }
     else
     {
-        est_plan3dr_t *p = (est_plan3dr_t *)malloc(sizeof *p), *q = (est_plan3dr_t *)malloc(sizeof *q),
-                      *g = (est_plan3dr_t *)malloc(sizeof *g); //! allocated, not on the stack
+        est_plan3dr_t *p = (est_plan3dr_t *)vfft_plain_malloc(sizeof *p), *q = (est_plan3dr_t *)vfft_plain_malloc(sizeof *q),
+                      *g = (est_plan3dr_t *)vfft_plain_malloc(sizeof *g); //! allocated, not on the stack
         const int groups = cfg->howmany > 1 && T > 1 && vfft_policy_pq_groups_ok(cfg, cfg->howmany, T);
         if (!p || !q || !g)
         {

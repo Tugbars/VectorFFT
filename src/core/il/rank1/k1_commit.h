@@ -415,7 +415,7 @@ static int _ilprime_fd_chains(int M, _ilprime_inner_desc_t *out, int max)
     for (i = 0; i < np; i++) ord[i] = e.pool[i];
     for (i = 1; i < np; i++)
         for (j = i; j > 0 && ord[j] < ord[j - 1]; j--) { const int t = ord[j]; ord[j] = ord[j - 1]; ord[j - 1] = t; }
-    sets = (vfft_chain_t *)malloc(sizeof(vfft_chain_t) * VFFT_CHAIN_SETS_MAX);
+    sets = (vfft_chain_t *)vfft_plain_malloc(sizeof(vfft_chain_t) * VFFT_CHAIN_SETS_MAX);
     if (!sets) return 0;
     memset(cur, 0, sizeof cur);
     {
@@ -1416,14 +1416,24 @@ static vfft_zcp_plan_t *_k1zcp_replay(const vfft_oop_il_entry_t *ke, int N, int 
 /*! Makes the row at T threads once the one-thread row stands. In natural order the whole choice is
  *  made again at T (_k1_il_t_race). Where that records nothing (no candidate has a threaded
  *  form, or a plan on one thread wins), and for scrambled order, the one-thread row is copied, and
- *  the threaded forms of its engine are measured later, on the copy. Returns 0, or -1 when out of
- *  memory. */
+ *  the threaded forms of its engine are measured later, on the copy. After a failed allocation
+ *  (vfft_alloc_failed) it is not copied: the threaded candidates may be missing for want of
+ *  memory, and the copy would keep the length on one thread. The create then builds from the
+ *  one-thread row (_k1_row_read). Returns 0, or -1 when out of memory. */
 static int _k1_row_choose_at_T(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int scr, int ip, int T)
 {
     const int tr = scr ? 0 : _k1_il_t_race(W, cfg, N, T);
-    if (tr == 0 && vw2_oop_k1_row_at_T(&W->vw2, N, scr, ip, T))
+    if (tr == 0 && !vfft_alloc_failed() && vw2_oop_k1_row_at_T(&W->vw2, N, scr, ip, T))
         _vw2_persist(W, cfg);
     return tr < 0 ? -1 : 0;
+}
+/*! Reads the row of a request: the row at T, and where a create ran out of memory and so left none
+ *  (_k1_row_choose_at_T), the one-thread row. */
+static int _k1_row_read(const struct vfft_wisdom_s *W, int N, int scr, int ip, int T, vfft_oop_il_entry_t *e)
+{
+    if (vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr, ip, T, e))
+        return 1;
+    return T > 1 && vfft_alloc_failed() && vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr, ip, 1, e);
 }
 /*!
  * @brief Finds the row from which a 1D complex plan is built, and measures the length where no row
@@ -1468,7 +1478,7 @@ static int _k1_request_row(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N
     if (T > 1 && !cfg->recalibrate && (!have || old) && _k1_row_at_1(W, N, scr, ip))
     {
         rc = _k1_row_choose_at_T(W, cfg, N, scr, ip, T);
-        have = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr, ip, T, e);
+        have = _k1_row_read(W, N, scr, ip, T, e);
     }
     if (rc == 0 && (cfg->recalibrate || !have || !e->il_kv_raced || _k1_row_superseded(W, cfg, N, scr, e) ||
                     (e->k1_il_route == VFFT_K1_IL_PRIME && !vfft_policy_prime_cell(N)) ||
@@ -1481,9 +1491,9 @@ static int _k1_request_row(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N
         if (rc > 0 && T > 1)
             rc = _k1_row_choose_at_T(W, cfg, N, scr, ip, T);
         //! Nothing was recorded: a one-thread row that was only to be measured again serves at T.
-        else if (rc == 0 && T > 1 && !have && vw2_oop_k1_row_at_T(&W->vw2, N, scr, ip, T))
+        else if (rc == 0 && T > 1 && !have && !vfft_alloc_failed() && vw2_oop_k1_row_at_T(&W->vw2, N, scr, ip, T))
             _vw2_persist(W, cfg);
-        have = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr, ip, T, e);
+        have = _k1_row_read(W, N, scr, ip, T, e);
     }
     return rc < 0 && !old ? -1 : have;
 }
@@ -1934,8 +1944,9 @@ static void _ilfd_mt_replay_or_race(struct vfft_plan_s *h,
         p->mt_tw = mt_tw;
         vfft_aligned_free(zi); vfft_aligned_free(zo);
     }
-    //! The result on the row: the form, and the tile width that was measured with it.
-    if (r && !W->vw2_off_oop)
+    /* The result on the row: the form, and the tile width that was measured with it. Not after a
+     * failed allocation: a form may have been missing for want of memory. */
+    if (r && !W->vw2_off_oop && !vfft_alloc_failed())
     {
         char b[16];
         int ok = 1;
@@ -2028,8 +2039,8 @@ static void _ztt_mt_replay_or_race(struct vfft_plan_s *h,
         else vfft_ztt_mt_race(p, T, zi, zo, NULL, cands, nc, &tw);
         vfft_aligned_free(zi); vfft_aligned_free(zo);
     }
-    //! The result on the row.
-    if (r && !W->vw2_off_oop)
+    //! The result on the row, but not after a failed allocation (a form may have been missing).
+    if (r && !W->vw2_off_oop && !vfft_alloc_failed())
     {
         const vw2_key_t key = r->key; //! copied: an update may move the row
         char b[24];
@@ -2078,10 +2089,12 @@ static void _ilpr_mt_replay_or_race(struct vfft_plan_s *h,
     /* The choice was measured at T by this create (_ilprime_create_banked), and the plan runs
      * in its form already. The inner transform, the form and the child plan of a four-step
      * inner go on the row at T. A form that the row held before belonged to the inner transform
-     * of one thread, and is replaced. The key is copied, because an update may move the row. */
+     * of one thread, and is replaced. The key is copied, because an update may move the row.
+     * After a failed allocation nothing goes on the row: a candidate whose race of the threaded
+     * forms had no memory ran on one thread. */
     if (_ilpr_tv.p == p && _ilpr_tv.N == N && _ilpr_tv.T == T)
     {
-        if (r && !W->vw2_off_oop)
+        if (r && !W->vw2_off_oop && !vfft_alloc_failed())
         {
             const vw2_key_t key = r->key;
             char kind[8], shape[64], b[16];
@@ -2123,7 +2136,7 @@ static void _ilpr_mt_replay_or_race(struct vfft_plan_s *h,
     //! The race: serial, blocks and tiles, on the whole convolution.
     _vfft_pool_arm(T);
     vfft_ilprime_mt_race(p, T, NULL);
-    if (r && !W->vw2_off_oop)
+    if (r && !W->vw2_off_oop && !vfft_alloc_failed())
     {
         char b[16];
         snprintf(b, sizeof b, "%d", p->mt);
@@ -2723,14 +2736,16 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
     if (ctx->ref_N != N && _il_dp_ref_build(ctx, N) != 0)
         return 0;
     scale = ctx->ref_scale;
-    list = (vfft_il_cand_t *)calloc((size_t)nl2, sizeof *list);
-    cand = (_k1t_arm_t *)calloc((size_t)nl2, sizeof *cand);
+    list = (vfft_il_cand_t *)vfft_plain_calloc((size_t)nl2, sizeof *list);
+    cand = (_k1t_arm_t *)vfft_plain_calloc((size_t)nl2, sizeof *cand);
     zorig = (vfft_real *)vfft_aligned_alloc(nb);
     zref = (vfft_real *)vfft_aligned_alloc(nb);
     zi = (vfft_real *)vfft_aligned_alloc(nb);
     zo = (vfft_real *)vfft_aligned_alloc(nb);
     if (!list || !cand || !zorig || !zref || !zi || !zo)
     {
+        _vfft_warn("vfft_create: interleaved C2C N=%d: out of memory (measuring on %d threads needs %.1f MB)", N, T,
+                   4.0 * (double)nb / 1048576.0);
         rc = -1;
         goto out;
     }
@@ -3040,8 +3055,8 @@ static void _k1fs_mt_replay_or_race(struct vfft_plan_s *h,
             return;
         h->k1fs = p = w;
     }
-    //! The result on the row.
-    if (r && W && !W->vw2_off_oop)
+    //! The result on the row, but not after a failed allocation (a split may have been missing).
+    if (r && W && !W->vw2_off_oop && !vfft_alloc_failed())
     {
         char b[48];
         int ok = 1;
@@ -3085,7 +3100,7 @@ static int _k1_il_mono_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
     const int scr_req = (vfft_policy_ord_k1(cfg, N, 1) == VW2_ORD_SCR);
     *ilf = *ilb = 0;
     if (!W || W->vw2_off_oop) return 0;
-    ke = vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, 1, _vfft_plan_threads(cfg), &keb) ? &keb : NULL;
+    ke = _k1_row_read(W, N, scr_req, 1, _vfft_plan_threads(cfg), &keb) ? &keb : NULL;
     if (!ke || ke->k1_il_route != VFFT_K1_IL_MONO) return 0;
     *ilf = vfft_k1_mono_il_ip_fn(N, ke->il_kv, 0);
     *ilb = vfft_k1_mono_il_ip_fn(N, ke->il_kv, 1);

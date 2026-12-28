@@ -410,8 +410,8 @@ static vfft_plan _vfft_create_dst_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s
         _vfft_warn("vfft_create: %s N=%d invalid (the length must be 1 or more)", tn, N);
         return NULL;
     }
-    d = (vfft_dst_t *)calloc(1, sizeof *d);
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    d = (vfft_dst_t *)vfft_plain_calloc(1, sizeof *d);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!d || !h)
     {
         free(d);

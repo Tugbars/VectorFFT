@@ -1209,7 +1209,7 @@ static inline vfft_il2p_plan_t *vfft_il2p_create(int N, int R1, int R2)
     vfft_il2p_fn tt = vfft_il2p_t2t_bwd_fn(R1);
     vfft_il2p_fn nb2 = vfft_il2p_n1_bwd_fn(R2); //! stage 2 of the backward pair is of radix R2
 
-    vfft_il2p_plan_t *p = (vfft_il2p_plan_t *)calloc(1, sizeof(*p));
+    vfft_il2p_plan_t *p = (vfft_il2p_plan_t *)vfft_plain_calloc(1, sizeof(*p));
     if (!p) return 0;
     p->N = N; p->R1 = R1; p->R2 = R2;
     p->leaf_f = lf; p->leaf_b = lb; p->mid_f = mf; p->mid_b = mb;
@@ -1599,7 +1599,7 @@ static inline vfft_il3p_plan_t *vfft_il3p_create(int N, int R2, int A, int B)
     vfft_il2p_fn btg = vfft_il2p_t2tg_bwd_fn(B);
     if (!lf || !nb || !af || !ab || !bf || !btg) return 0;
 
-    vfft_il3p_plan_t *p = (vfft_il3p_plan_t *)calloc(1, sizeof(*p));
+    vfft_il3p_plan_t *p = (vfft_il3p_plan_t *)vfft_plain_calloc(1, sizeof(*p));
     if (!p) return 0;
     p->N = N; p->R2 = R2; p->A = A; p->B = B;
     p->leaf_f = lf; p->n1_b = nb;

@@ -388,7 +388,7 @@ static inline int est__plan_lm_n(const est_machine_t *m, int rank, const int *n,
     }
     if (rank >= 2)
     {
-        if (!(out->child = (est_planlm_t *)calloc(1, sizeof *out->child)))
+        if (!(out->child = (est_planlm_t *)vfft_plain_calloc(1, sizeof *out->child)))
             return est_refuse(why, whylen, "out of memory");
         if (est_plan_lm_n(m, rank - 1, n + 1, K, 1, 1, out->child, why, whylen))
         {

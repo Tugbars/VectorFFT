@@ -80,9 +80,10 @@ static int (*_il2d_rd0_prime_hook)(int L);    //!< the prime that a chain of L t
 static void (*_il2d_rd0_free_hook)(void *rd); //!< frees an engine
 /*! Returns a direction tag for a set of tables whose stage 0 is the prime p at N1: a small
  *  block (vfft_aligned_alloc) that names the engine which the column builder attached for
- *  this (p, N1). It is freed with the tables of the set, as any table is. NULL = no engine
- *  is attached, and the set is not built. */
-static void *(*_il2d_rd0_tag_hook)(int N1, int p, int bwd);
+ *  this (p, N1). It is freed with the tables of the set, as any table is. NULL with *oom
+ *  unchanged: no engine is attached, and the stage runs with NULL slots. NULL with *oom = 1:
+ *  there was no memory, and the set is not built. */
+static void *(*_il2d_rd0_tag_hook)(int N1, int p, int bwd, int *oom);
 
 //! Returns the product of the m radices of a chain.
 static long _il2d_chain_prod(const int *Rs, int m)
@@ -721,7 +722,7 @@ static int *_il2d_nat_perm(const int *Rs, int nst, int N1)
      * The last stage (D = 1) gives (j mod R_last) (N1 / R_last): within a block of the last
      * stage, the natural rows are one stride apart. The redirection needs that, and it is
      * checked below, together with perm being one-to-one. */
-    int *perm = (int *)malloc((size_t)N1 * sizeof(int));
+    int *perm = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
     int D[8], W[8];
     int s2, j, L = N1, w = 1;
     if (!perm || nst < 2 || nst > 8)
@@ -752,7 +753,7 @@ static int *_il2d_nat_perm(const int *Rs, int nst, int N1)
     //! The two checks: the rows of a block one stride apart, and a one-to-one map.
     {
         const int Rl = Rs[nst - 1], stride = N1 / Rl;
-        char *seen = (char *)calloc((size_t)N1, 1);
+        char *seen = (char *)vfft_plain_calloc((size_t)N1, 1);
         int ok = (seen != NULL);
         for (j = 0; j < N1 && ok; j++)
         {
@@ -1153,6 +1154,10 @@ static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
     char forms[64] = "";
     *chf = *chb = *kf = *kb = *scr = NULL;
     if (oom) *oom = 0;
+    /* The products of this method are written for double vectors alone (_il2d_row_cmul). The float
+     * library serves powers of two, and every one has a chain. */
+    if (VFFT_CX_BYTES == 8)
+        return 0;
     while (Mll < 2LL * N1 - 1)
         Mll <<= 1;
     if (Mll > INT_MAX)
@@ -1295,48 +1300,47 @@ static int _il2d_build_tables(int N1, int nst, const int *Rs, int *Ls,
 {
     int s, L = N1;
     for (s = 0; s < nst; s++)
+        tf[s] = tb[s] = NULL;
+    for (s = 0; s < nst; s++)
     {
         const int R = Rs[s], D = L / R;
         Ls[s] = L;
-        tf[s] = NULL;
-        tb[s] = NULL;
         /* A Rader stage carries its own twiddles. Where a column pass is being built, its slots
          * take the direction tags of the engine, which are blocks of this set of tables.
          * Elsewhere, as for the nested inner chain of the 1D engine or the inner chain of a
          * column engine itself, the stage runs through its nested engine, with NULL slots. */
         if (s == 0 && VFFT_IL2D_RADER_RADIX(R))
         {
-            tf[s] = _il2d_rd0_tag_hook ? (vfft_real *)_il2d_rd0_tag_hook(N1, R, 0) : NULL;
-            tb[s] = _il2d_rd0_tag_hook ? (vfft_real *)_il2d_rd0_tag_hook(N1, R, 1) : NULL;
-            if ((tf[s] != NULL) != (tb[s] != NULL))
-            {
-                vfft_aligned_free(tf[s]);
-                vfft_aligned_free(tb[s]);
-                tf[s] = tb[s] = NULL;
-                return -1;
-            }
+            int none = 0;
+            tf[s] = _il2d_rd0_tag_hook ? (vfft_real *)_il2d_rd0_tag_hook(N1, R, 0, &none) : NULL;
+            tb[s] = _il2d_rd0_tag_hook ? (vfft_real *)_il2d_rd0_tag_hook(N1, R, 1, &none) : NULL;
+            if (none)
+                goto oom;
             L /= R;
             continue;
         }
         if (D > 1) //! the last stage has no table
         {
             //! One record for each digit d and leg r (il/isa/il_isa.h), over the span L.
-            vfft_real *f = (vfft_real *)vfft_aligned_alloc(vfft_il_t2c_doubles((size_t)D, R) * sizeof(vfft_real));
-            vfft_real *bt = (vfft_real *)vfft_aligned_alloc(vfft_il_t2c_doubles((size_t)D, R) * sizeof(vfft_real));
-            if (!f || !bt)
-            {
-                vfft_aligned_free(f);
-                vfft_aligned_free(bt);
-                return -1;
-            }
-            vfft_il_t2c_fill(f, (size_t)D, R, (size_t)L, NULL, NULL, 0);
-            vfft_il_t2c_fill(bt, (size_t)D, R, (size_t)L, NULL, NULL, 1); //! the conjugate
-            tf[s] = f;
-            tb[s] = bt;
+            tf[s] = (vfft_real *)vfft_aligned_alloc(vfft_il_t2c_doubles((size_t)D, R) * sizeof(vfft_real));
+            tb[s] = (vfft_real *)vfft_aligned_alloc(vfft_il_t2c_doubles((size_t)D, R) * sizeof(vfft_real));
+            if (!tf[s] || !tb[s])
+                goto oom;
+            vfft_il_t2c_fill(tf[s], (size_t)D, R, (size_t)L, NULL, NULL, 0);
+            vfft_il_t2c_fill(tb[s], (size_t)D, R, (size_t)L, NULL, NULL, 1); //! the conjugate
         }
         L /= R;
     }
     return 0;
+oom:
+    //! No caller holds the tables of half a chain.
+    for (s = 0; s < nst; s++)
+    {
+        vfft_aligned_free(tf[s]);
+        vfft_aligned_free(tb[s]);
+        tf[s] = tb[s] = NULL;
+    }
+    return -1;
 }
 
 #endif // VFFT_TRANSFORMS_FFT2D_IL2D_COLS_H

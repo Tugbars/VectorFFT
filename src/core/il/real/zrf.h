@@ -238,7 +238,7 @@ static inline vfft_zrf_plan_t *vfft_zrf_create(int N, const int *R, int K, int n
     if (N < 9 || !(N & 1) || K < 2 || K > VFFT_ILFD_MAX_K) return 0;
     for (s = 0; s < K; s++) { if (R[s] < 3 || !(R[s] & 1)) return 0; prod *= R[s]; }
     if (prod != (long)N) return 0;
-    p = (vfft_zrf_plan_t *)calloc(1, sizeof *p);
+    p = (vfft_zrf_plan_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p) return 0;
     p->N = N; p->K = K; p->nomsz = nomsz != 0; p->tile = tile > 0 ? tile : 0;
     for (s = 0; s < K; s++) p->R[s] = R[s];
@@ -326,7 +326,7 @@ static inline vfft_zrf_plan_t *vfft_zrf_create(int N, const int *R, int K, int n
             cf->fn = vfft_zrf_last_fn((int)Rl, 0);
             ct->fn = vfft_zrf_last_fn((int)Rl, 1);
             if (!cf->fn || !ct->fn) { vfft_zrf_destroy(p); return 0; }
-            lv->hb = (size_t *)malloc(nb * sizeof(size_t));
+            lv->hb = (size_t *)vfft_plain_malloc(nb * sizeof(size_t));
             if (!lv->hb) { vfft_zrf_destroy(p); return 0; }
             for (b = 0; b < nb; b++) lv->hb[b] = M * fd->natbase[b];
             //! At stage 1 the range of columns starts at block 1.
@@ -352,9 +352,9 @@ static inline vfft_zrf_plan_t *vfft_zrf_create(int N, const int *R, int K, int n
         if (lv->tw)
         {
             const size_t P = Nj / lv->tw, nt = lv->t1 - lv->t0;
-            uint32_t *at = (uint32_t *)malloc((P + 1) * sizeof(uint32_t));
+            uint32_t *at = (uint32_t *)vfft_plain_malloc((P + 1) * sizeof(uint32_t));
             size_t k = 0, q2, t;
-            lv->tord = (uint32_t *)malloc(nt * sizeof(uint32_t));
+            lv->tord = (uint32_t *)vfft_plain_malloc(nt * sizeof(uint32_t));
             if (!at || !lv->tord) { free(at); vfft_zrf_destroy(p); return 0; }
             memset(at, 0xff, (P + 1) * sizeof(uint32_t));
             for (t = lv->t0; t < lv->t1; t++)

@@ -1234,8 +1234,8 @@ static inline int est_fs_split(long long N, int T, int *N1, int *N2)
 }
 /*! fs_wl, the band width: the widest span w < N1 of a column stage with 16 w N2 <= L2 whose
  *  N1 / w bands share out evenly over T threads (est__bands_even). It is
- *  the L2 condition of a 2D plan (il/rank2/il2d_tier.h; vfft_policy_fits_l2 in
- *  common/policy/policy_cache.h) on the spans of the chain, which are the products of its
+ *  the L2 condition of a 2D plan (il/rank2/il2d_tier.h; vfft_policy_fits_l2_lanes in
+ *  il/planning/policy_il.h) on the spans of the chain, which are the products of its
  *  last stages from stage 1 on (il/rank2/il2d_cols.h), with w >= 8
  *  (vfft_policy_il2d_band_ok in il/planning/policy_il.h). Returns 0
  *  when no span qualifies. */

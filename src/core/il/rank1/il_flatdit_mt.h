@@ -221,7 +221,7 @@ static inline int vfft_ilfd_mt_bind(vfft_ilfd_plan_t *p, int T)
     if (T < 2) return 0;
     if (p->mtb && ((_ilfd_mt_bind_t *)p->mtb)->T == T) return 1;
     free(p->mtb); p->mtb = NULL;
-    b = (_ilfd_mt_bind_t *)malloc(sizeof *b + 3 * nrec * sizeof(_ilfd_mt_rec_t));
+    b = (_ilfd_mt_bind_t *)vfft_plain_malloc(sizeof *b + 3 * nrec * sizeof(_ilfd_mt_rec_t));
     if (!b) return 0;
     b->T = T; b->K = p->K;
     //! A Rader stage: the work buffers of the workers.

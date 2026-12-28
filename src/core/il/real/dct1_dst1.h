@@ -295,8 +295,8 @@ static vfft_plan _vfft_create_type1_il(const vfft_cfg_t *cfg, struct vfft_wisdom
                    N > VFFT_TYPE1_NMAX ? " and at most 2^30 - 16" : "");
         return NULL;
     }
-    d = (vfft_type1_t *)calloc(1, sizeof *d);
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    d = (vfft_type1_t *)vfft_plain_calloc(1, sizeof *d);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!d || !h)
     {
         free(d);

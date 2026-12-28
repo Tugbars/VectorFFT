@@ -368,7 +368,7 @@ static struct vfft_zr2c_kid_s *_zr2c_kid_build(const vfft_cfg_t *cfg, int n, int
                                                struct vfft_wisdom_s *fsS, const _zr2c_fst_t *ft)
 {
     vfft_cfg_t c2;
-    struct vfft_zr2c_kid_s *k = (struct vfft_zr2c_kid_s *)calloc(1, sizeof *k);
+    struct vfft_zr2c_kid_s *k = (struct vfft_zr2c_kid_s *)vfft_plain_calloc(1, sizeof *k);
     int rc;
     if (!k)
     {
@@ -703,7 +703,7 @@ static struct vfft_plan_s *_zr2c_build_route_ft(const vfft_cfg_t *cfg, int N, in
 static struct vfft_plan_s *_zr2c_compose(const vfft_cfg_t *cfg, int N, int route, struct vfft_zr2c_kid_s *kid)
 {
     const int top = N / 4;
-    struct vfft_plan_s *h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    struct vfft_plan_s *h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     /* The tables and the scratch are aligned to 64 bytes. The kernels read and write them in
      * streams (the fold reads the tables and writes the scratch, and the child then reads the
      * scratch from end to end), and with the 16 bytes of malloc every 32-byte access that
@@ -1053,7 +1053,7 @@ static struct vfft_plan_s *_zr2c_build_fs_t(const vfft_cfg_t *cfg, int N, int ro
     w = _k1fs_mt_split_race(NULL, mS, W, &c2, n, 0, route, T); //! takes mS over
     if (!w)
         return NULL;
-    if (!(k = (struct vfft_zr2c_kid_s *)calloc(1, sizeof *k)))
+    if (!(k = (struct vfft_zr2c_kid_s *)vfft_plain_calloc(1, sizeof *k)))
     {
         vfft_k1fs_destroy(w);
         return NULL;

@@ -73,7 +73,7 @@
  *  when memory runs out. */
 static struct vfft_plan_s *_real_il_plan_new(const vfft_cfg_t *cfg, int N)
 {
-    struct vfft_plan_s *h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    struct vfft_plan_s *h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
         return NULL;
     h->transform = cfg->transform;
@@ -1030,8 +1030,9 @@ static struct vfft_plan_s *_real_il_race(const vfft_cfg_t *cfg, int N, struct vf
         fprintf(stderr, "\n");
     }
     vfft_aligned_free(a); vfft_aligned_free(b); vfft_aligned_free(ref);
-    //! The winner goes on the real row, with what the plan of its engine was given.
-    if (bank && W && !W->vw2_off_oop)
+    /* The winner goes on the real row, with what the plan of its engine was given. At several
+     * threads not after a failed allocation: a threaded candidate may have been missing. */
+    if (bank && W && !W->vw2_off_oop && (Tk <= 1 || !vfft_alloc_failed()))
     {
         struct vfft_plan_s *hw = hall[best];
         int rc;

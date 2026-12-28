@@ -1069,8 +1069,9 @@ static void _tc_mt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg,
         if (!ip)
             vfft_aligned_free(dst);
         vfft_aligned_free(s0);
-        if (W && vw2_tcmt_bank(&W->vw2, t, N, K, ord, pl, lay,
-                                      h->tc_mt, T, h->tc_mt ? mt : st) == VW2_OK)
+        //! After a failed allocation the slabs may have had too few clones: not stored.
+        if (W && !vfft_alloc_failed() &&
+            vw2_tcmt_bank(&W->vw2, t, N, K, ord, pl, lay, h->tc_mt, T, h->tc_mt ? mt : st) == VW2_OK)
             _vw2_persist(W, cfg);
     }
 }
@@ -1320,6 +1321,27 @@ static int _vfft_nthreads_refused(const vfft_cfg_t *cfg)
     }
     return 0;
 }
+/*! The thread count that the outermost threaded create holds ready; 0 for none. A nested create may
+ *  build a threaded plan and destroy it again: the count of the live plans is then zero, and the
+ *  workers would sleep after every hand-out for the rest of the create. Its threaded races would
+ *  time the wake of the workers with every candidate, some 15 us. The create lock guards it. */
+static int _vfft_create_held;
+//! Holds the workers of a request, unless a create around this one holds some.
+static void _vfft_create_hold(int T)
+{
+    if (T > 1 && !_vfft_create_held)
+    {
+        thread_pool_plan_retain(T);
+        _vfft_create_held = T;
+    }
+}
+//! Lets the held workers go. Those that no live plan needs go to sleep.
+static void _vfft_create_unhold(void)
+{
+    const int T = _vfft_create_held;
+    _vfft_create_held = 0;
+    thread_pool_plan_release(T);
+}
 /*!
  * @brief Checks a request and builds its plan.
  *
@@ -1476,6 +1498,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
     }
     if (_vfft_nthreads_refused(cfg)) //! the bound on the thread count; it grows the pool
         return NULL;
+    _vfft_create_hold(cfg->nthreads); //! its workers are ready to the end of the create (_vfft_create_cfg)
     /* A lane-major batch of 1D real transforms is served where the policy admits it
      * (vfft_policy_batch_lane_major): at every N of at least 2. Below that it is refused, and
      * the message gives the bound. */
@@ -1517,9 +1540,10 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
             /* A clone replays what the first plan stored; with the flag, each clone would
              * measure and save again. */
             c1.recalibrate = 0;
-            struct vfft_plan_s *h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+            struct vfft_plan_s *h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
             if (!h)
             {
+                _vfft_warn("vfft_create: out of memory for the plan of %zu transforms of %d points", K, N);
                 vfft_destroy(inner);
                 return NULL;
             }
@@ -1583,7 +1607,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                         vfft_destroy(c0);
                 }
                 if (nw > 0 && (thr ? h->tcb0 != NULL : _tc_inner_mt_safe(inner)))
-                    h->tcbw = (struct vfft_plan_s **)calloc((size_t)nw,
+                    h->tcbw = (struct vfft_plan_s **)vfft_plain_calloc((size_t)nw,
                                                             sizeof *h->tcbw);
                 if (h->tcbw)
                     for (int t = 0; t < nw; t++)
@@ -1627,7 +1651,6 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
             if (!_tc_batch_forms(h)) //! before the race, which times what the batch will run
             {
                 _vfft_warn("vfft_create: out of memory for the contiguous batch of %zu transforms of %d points", K, N);
-                h->nthreads = 1; //! the plan has not retained the thread pool yet, and must not release it
                 vfft_destroy(h);
                 return NULL;
             }
@@ -1905,7 +1928,10 @@ static void _vfft_create_unlock(void) {}
  *     the measurement scope that the first clock read of a measuring create entered
  *     (common/support/race_scope.h);
  *   - on success, keeps the worker threads of the plan alive until vfft_destroy, and gives
- *     an out-of-place interleaved real plan its copy buffer.
+ *     an out-of-place interleaved real plan its copy buffer;
+ *   - names the memory as the reason of a refusal that came after an allocation had failed
+ *     (the outermost create);
+ *   - lets go of the workers that it held ready for its races (_vfft_create_hold).
  * @endverbatim
  *
  * @param cfg  the request
@@ -1915,6 +1941,7 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
 {
     vfft_cfg_t c;
     vfft_plan h;
+    int held;
     if (!cfg)
     {
         _vfft_warn("vfft_create: NULL config");
@@ -1928,15 +1955,23 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
     _vfft_create_lock();
     //! The outermost create decides whether winners are saved.
     if (_vfft_create_depth == 0)
+    {
         c.wisdom_write = _vfft_save_enabled();
+        vfft_alloc_failure_clear();
+    }
     _vfft_create_depth++;
+    held = _vfft_create_held; //! the hold of a create around this one, which is that one's to end
     h = _vfft_create_outer(&c);
     if (--_vfft_create_depth == 0)
         _vfft_scope_create_done();
     if (h)
     {
         struct vfft_plan_s *hp = (struct vfft_plan_s *)h;
-        thread_pool_plan_retain(hp->nthreads); //! its workers stay alive until vfft_destroy
+        if (!hp->pool_ref) //! else a create inside this one counted it
+        {
+            hp->pool_ref = hp->nthreads;
+            thread_pool_plan_retain(hp->pool_ref); //! its workers stay alive until vfft_destroy
+        }
         /* The copy buffer of an out-of-place interleaved real plan, for a call with one buffer
          * (vfft_execute.h). It has the size of the input: the real data for R2C, the half
          * spectrum for C2R, times the batch count. The size is taken over every extent of the
@@ -1964,6 +1999,13 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
             }
         }
     }
+    /* Where an engine could not be built for want of memory, the create tries the next one, and the
+     * refusal at the end may say that nothing serves the shape. The reason is the memory. */
+    if (!h && _vfft_create_depth == 0 && vfft_alloc_failed() && !strstr(_vfft_err_buf, "out of memory"))
+        _vfft_warn("vfft_create: out of memory: %zu bytes could not be allocated at %s:%d", _vfft_alloc_failure.bytes,
+                   vfft_replay_place(_vfft_alloc_failure.file), _vfft_alloc_failure.line);
+    if (!held && _vfft_create_held)
+        _vfft_create_unhold(); //! after the plan has its own hold: its workers never sleep in between
     _vfft_create_unlock();
     return h;
 }
@@ -1976,7 +2018,7 @@ static vfft_plan _vfft_create_cfg(const vfft_cfg_t *cfg)
 //! Loads the wisdom bundle of a directory. Returns NULL when memory runs out.
 static vfft_wisdom *_vfft_wisdom_load(const char *dir)
 {
-    struct vfft_wisdom_s *W = (struct vfft_wisdom_s *)calloc(1, sizeof *W);
+    struct vfft_wisdom_s *W = (struct vfft_wisdom_s *)vfft_plain_calloc(1, sizeof *W);
     if (!W)
         return NULL;
     _bundle_paths(W, dir);
@@ -2042,7 +2084,7 @@ static void _vfft_rep(_vfft_rep_t *r, const char *fmt, ...)
         char *nt;
         while (nc < r->len + (size_t)need + 1)
             nc *= 2;
-        nt = (char *)realloc(r->t, nc);
+        nt = (char *)vfft_plain_realloc(r->t, nc);
         if (!nt)
             return;
         r->t = nt;
@@ -2088,12 +2130,12 @@ size_t vfft_wisdom_report(const char *list_build, char *buf, size_t n)
             if (nid == cap)
             {
                 const int nc = cap ? cap * 2 : 16;
-                const char **ni = (const char **)realloc((void *)id, (size_t)nc * sizeof *ni);
+                const char **ni = (const char **)vfft_plain_realloc((void *)id, (size_t)nc * sizeof *ni);
                 int *nn;
                 if (!ni)
                     continue;
                 id = ni;
-                nn = (int *)realloc(cnt, (size_t)nc * sizeof *nn);
+                nn = (int *)vfft_plain_realloc(cnt, (size_t)nc * sizeof *nn);
                 if (!nn)
                     continue;
                 cnt = nn;

@@ -95,9 +95,11 @@ static vfft_plan _vfft_create_lm3dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
                        "(the column builder refused); unsupported", rank, _vfft_tname(cfg->transform), shp, K);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
     {
+        _vfft_warn("vfft_create: lane-major interleaved %dD %s batch %s x %zu: out of memory (the plan)", rank,
+                   _vfft_tname(cfg->transform), shp, K);
         _il2d_col_free(&col);
         return NULL;
     }
@@ -184,12 +186,9 @@ static vfft_plan _vfft_create_lm3dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     //! The scratch of the serial dense lane tiles of the first axis.
     if (T <= 1 && !h->il2d_col.blu && !h->il2d_col.tpc)
         (void)_lm_sscr_build(&h->il2d_col, N1, lanes, 1);
-    /* Out of memory in the race, which has warned. The plan has not retained the thread pool
-     * yet (vfft_create retains it for the plan that it returns), so the destroy must not
-     * release it: nthreads = 1 skips the release. */
+    //! Out of memory in the race, which has warned.
     if (_lm_race(h, W, cfg, &ck, bcmt))
     {
-        h->nthreads = 1;
         vfft_destroy((vfft_plan)h);
         return NULL;
     }

@@ -452,8 +452,9 @@ static void _vfft_exec6(vfft_plan h, vfft_dir_t dir,
  * rest. A child plan or a clone is itself a plan, and is freed by a recursive call. Every
  * destroy function accepts NULL, this one included, so each is called without a test.
  *
- * Every create retains the thread pool once (vfft_create), and every destroy releases it once
- * (thread_pool_plan_release); a child plan or a clone releases its own reference.
+ * The create that hands a plan out retains the thread pool for it (pool_ref), and its destroy
+ * gives that back (thread_pool_plan_release); a plan that was never handed out gives nothing
+ * back. A child plan or a clone has its own reference.
  *
  * @param h  the plan, or NULL
  */
@@ -461,7 +462,7 @@ void vfft_destroy(vfft_plan h)
 {
     if (!h)
         return;
-    thread_pool_plan_release(h->nthreads); //! the reference that vfft_create took
+    thread_pool_plan_release(h->pool_ref); //! the reference that vfft_create took, if it did
     //! The copy buffer of an out-of-place real plan called with one buffer.
     vfft_aligned_free(h->alias_scr);
     //! A lane-major batch: its column pass and, for a real batch, its packed plane and tables.

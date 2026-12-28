@@ -413,8 +413,9 @@ out:
  * chain race, on the plan's OWN planes (sized for the ladder's top first).
  * The blocked form pays off where the lane-major plane set exceeds L2 (the
  * TLB law of the column pass); below it the race keeps blk = 1. Sets the
- * plan's blk to the winner, returns it (1 when nothing could run); *win_ns
- * = the winner's aggregate. */
+ * plan's blk to the winner, returns it (1 when nothing could run, 0 when the
+ * plan's planes could not be allocated: it has none then, and cannot run);
+ * *win_ns = the winner's aggregate. */
 static const int VFFT_ZTS_BLK_LADDER[] = { 1, 2, 4, 8, 16 };
 #define VFFT_ZTS_BLK_LADDER_N 5
 typedef struct
@@ -449,7 +450,7 @@ static int vfft_zts_race_blk(vfft_zts_plan_t *p, int inplace, double *win_ns)
             top = VFFT_ZTS_BLK_LADDER[i];
         }
     if (nl <= 1) { p->blk = 1; return 1; }
-    if (!vfft_zts_set_blk(p, top)) { p->blk = 1; return 1; }   /* the planes hold the ladder's top */
+    if (!vfft_zts_set_blk(p, top)) return 0;   /* the planes hold the ladder's top */
     ire = (double *)vfft_aligned_alloc(n * sizeof(double));
     iim = (double *)vfft_aligned_alloc(n * sizeof(double));
     if (!inplace)

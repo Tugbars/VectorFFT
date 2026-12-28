@@ -804,7 +804,7 @@ static int _il2d_rowx_clones(const vfft_cfg_t *cfg, struct vfft_wisdom_s *S, int
     if (n <= 0 || !tok || !tok[0] || !strcmp(tok, "lm") || !strcmp(tok, "door"))
         return 1;
     c.recalibrate = 0;
-    arr = (struct vfft_plan_s **)calloc((size_t)n, sizeof *arr);
+    arr = (struct vfft_plan_s **)vfft_plain_calloc((size_t)n, sizeof *arr);
     if (!arr)
         return 0;
     for (t = 0; t < n; t++)
@@ -1466,12 +1466,16 @@ static void _il2d_real_rowplan_dir(struct vfft_plan_s *h, struct vfft_wisdom_s *
             _il2d_rowx_zrb_bank(cfg, h->il2d_rxS, N2, h->il2d_rx_eng, c2r);
         if (log && h->il2d_rx_stk < 0)
             fprintf(stderr, "[il2d-real] %srows %dx%d: %s is stack-insensitive -> any\n", dn, N1, N2, names[best / 4]);
+        /* On several threads the row pass is chosen by its threaded time. After a failed allocation
+         * a candidate may have run with too few clones, and the choice is not stored. */
+        const int store = h->nthreads <= 1 || !vfft_alloc_failed();
+        if (store)
         {
             char sb[8];
             _il2d_plan_stk_str(h->il2d_rx_stk, sb, sizeof sb);
             _il2d_real_plan_bank(h, W, cfg, N1, N2, ord, T, tk_rx, names[best / 4], tk_rxs, sb, c2r);
         }
-        if (h->nthreads > 1 && (h->il2d_rx_eng || h->il2d_rx_lm) && W && !W->vw2_off_2d &&
+        if (store && h->nthreads > 1 && (h->il2d_rx_eng || h->il2d_rx_lm) && W && !W->vw2_off_2d &&
             vw2_2d_rl_tok_sets(&W->vw2, N1, N2, ord, T, c2r ? "rxw_c2r" : "rxw", twin_of[best / 4] >= 0 ? "1" : "0",
                                h->il2d_ip) == 0)
             _vw2_persist(W, cfg); //! rxw=, beside rx=: the rows on one thread, or threaded

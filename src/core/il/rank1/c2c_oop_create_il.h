@@ -340,7 +340,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
             /* fs     */ fs != NULL,   /* prime */ ilpr != NULL))
     {
         struct vfft_plan_s *hk =
-            (struct vfft_plan_s *)calloc(1, sizeof *hk);
+            (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *hk);
         if (hk)
         {
             hk->transform = VFFT_C2C;

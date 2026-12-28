@@ -577,7 +577,7 @@ static vfft_ilrd_t *_ilrd_create(int pr, size_t D, size_t L, size_t nb, int dept
     size_t W;
     int q;
     if (pr <= VFFT_ILRD_POOL_MAX || !vfft_is_prime(pr)) return 0;
-    rd = (vfft_ilrd_t *)calloc(1, sizeof *rd);
+    rd = (vfft_ilrd_t *)vfft_plain_calloc(1, sizeof *rd);
     if (!rd) return 0;
     rd->p = pr; rd->D = D; rd->L = L; rd->nb = nb; rd->ncol = nb * D;
     W = _ilrd_default_W(pr, rd->ncol);
@@ -587,8 +587,8 @@ static vfft_ilrd_t *_ilrd_create(int pr, size_t D, size_t L, size_t nb, int dept
         if (W < VFFT_ILRD_W_MIN) W = VFFT_ILRD_W_MIN;
     }
     rd->W = W;
-    rd->gpow = (int *)malloc((size_t)M * sizeof(int));
-    rd->ginvpow = (int *)malloc((size_t)M * sizeof(int));
+    rd->gpow = (int *)vfft_plain_malloc((size_t)M * sizeof(int));
+    rd->ginvpow = (int *)vfft_plain_malloc((size_t)M * sizeof(int));
     rd->omf = (vfft_real *)vfft_aligned_alloc(2 * (size_t)M * sizeof(vfft_real));
     rd->omb = (vfft_real *)vfft_aligned_alloc(2 * (size_t)M * sizeof(vfft_real));
     if (!rd->gpow || !rd->ginvpow || !rd->omf || !rd->omb) { _ilrd_free(rd); return 0; }
@@ -625,7 +625,7 @@ static vfft_ilrd_t *_ilrd_create(int pr, size_t D, size_t L, size_t nb, int dept
          * transforms the sequences in working precision. */
         int exact = 0;
         if (M <= (1 << 22)) {
-            int *pos = (int *)malloc((size_t)M * sizeof(int));
+            int *pos = (int *)vfft_plain_malloc((size_t)M * sizeof(int));
             vfft_rader_label(M, za);
             _ilrd_inner_run(rd, za, 1, 1, 0, 0);
             if (pos && vfft_rader_positions(M, za, pos))
@@ -826,13 +826,14 @@ static int _ilrd_col0_desc(const void *v, char *rd, size_t rsz, int *W)
     return 1;
 }
 /*! Makes the record of one direction for a set of tables of a column chain. Returns NULL
- *  when the chain is not the one that is being built. */
-static void *_ilrd_col0_tag_fn(int N1, int p, int bwd)
+ *  when the chain is not the one that is being built, and when memory runs out, which sets
+ *  *oom to 1. */
+static void *_ilrd_col0_tag_fn(int N1, int p, int bwd, int *oom)
 {
     _ilrd_ctab_t *t;
     if (!_ilrd_col0_ctx.rd || _ilrd_col0_ctx.N1 != N1 || _ilrd_col0_ctx.rd->p != p) return 0;
     t = (_ilrd_ctab_t *)vfft_aligned_alloc(sizeof *t);
-    if (!t) return 0;
+    if (!t) { *oom = 1; return 0; }
     t->rd = _ilrd_col0_ctx.rd;
     t->bwd = bwd ? 1 : 0;
     return t;
@@ -1120,7 +1121,7 @@ static void (*_il2d_rd0_hook)(const void *, const vfft_real *, size_t, vfft_real
 static int (*_il2d_rd0_ok_hook)(int) = _ilrd_col0_ok;
 static int (*_il2d_rd0_prime_hook)(int) = _ilrd_chain_prime;
 static void (*_il2d_rd0_free_hook)(void *) = _ilrd_free_hook_fn;
-static void *(*_il2d_rd0_tag_hook)(int, int, int) = _ilrd_col0_tag_fn;
+static void *(*_il2d_rd0_tag_hook)(int, int, int, int *) = _ilrd_col0_tag_fn;
 
 /* Functions for the test tools, with external linkage: a flat chain built from its radices,
  * with a Rader stage wherever a radix is a prime above the kernels. They let a tool build,

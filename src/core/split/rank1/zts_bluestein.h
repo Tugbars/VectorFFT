@@ -155,7 +155,7 @@ static inline vfft_zts_blu_t *vfft_zts_blu_create(int N, int lanes, vfft_zts_pla
     int n;
     if (!M || !inner || inner->N != M || (inner->lanes != lanes && !turned) || !ks || ks->N != M || ks->lanes != 1)
         return NULL;
-    b = (vfft_zts_blu_t *)calloc(1, sizeof *b);
+    b = (vfft_zts_blu_t *)vfft_plain_calloc(1, sizeof *b);
     if (!b) return NULL;
     b->N = N; b->M = M; b->lanes = lanes; b->inner = inner; b->turned = turned;
     b->c_re = (double *)vfft_aligned_alloc((size_t)N * sizeof(double));

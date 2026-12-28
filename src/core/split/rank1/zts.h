@@ -458,7 +458,7 @@ static inline vfft_zts_plan_t *_vfft_zts_create_ex(int N, const int *chain, int 
             fprintf(stderr, "[zts] N=%d lanes=%d: refused: %s\n", N, lanes, why);
         return NULL;
     }
-    p = (vfft_zts_plan_t *)calloc(1, sizeof *p);
+    p = (vfft_zts_plan_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p) return NULL;
     p->N = N;
     p->nf = nf;

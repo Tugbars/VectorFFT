@@ -302,7 +302,8 @@ static void _pq_mt_replay_or_race(struct vfft_plan_s *h,
         }
     }
     ns = _pq_mt_race(h);
-    if (W && !pin && ns > 0.0)
+    //! After a failed allocation the groups may be missing for want of memory: not stored.
+    if (W && !pin && ns > 0.0 && !vfft_alloc_failed())
     {
         if (vw2_pq_bank(&W->vw2, &k, h->pq_mt, ns) == VW2_OK)
             _vw2_persist(W, cfg);

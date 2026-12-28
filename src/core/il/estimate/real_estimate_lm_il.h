@@ -244,7 +244,7 @@ static inline int est__plan_lmrn_n(const est_machine_t *m, int rank, const int *
          * column at one thread and the C2C threaded test after the turned pass is cleared */
         if (est__lmr_first_axis(m, N1, lanes, out->T, 2, top, p, why, whylen))
             return -1;
-        if (!(out->child = (est_planlmr_t *)calloc(1, sizeof *out->child)))
+        if (!(out->child = (est_planlmr_t *)vfft_plain_calloc(1, sizeof *out->child)))
             return est_refuse(why, whylen, "out of memory");
         if (est__plan_lmrn_n(m, rank - 1, n + 1, K, 1, ip, 0, out->child, why, whylen))
         {

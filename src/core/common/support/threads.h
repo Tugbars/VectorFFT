@@ -14,9 +14,9 @@
  * @verbatim
  *   the workers     Persistent threads in fixed slots; the struct of a worker never moves.
  *                   thread_pool_ensure(n) starts them, so that n - 1 are alive. They stay
- *                   alive while any plan that was created for that count lives
- *                   (thread_pool_plan_retain, thread_pool_plan_release), and sleep when
- *                   nothing needs them.
+ *                   alive while a plan that was created for that count lives, or a create on
+ *                   that count runs (thread_pool_plan_retain, thread_pool_plan_release), and
+ *                   sleep when nothing needs them.
  *   spin, then      Each worker spins on its `done` flag for the block time and then sleeps
  *   sleep           on an event of its own. Handing it work is clearing `done`, and waking
  *                   it if it sleeps; finishing is setting `done`.
@@ -254,7 +254,7 @@ typedef struct {
 static _thread_pool_worker_t _thread_pool_slots[THREAD_POOL_MAX_DISPATCH];
 static _thread_pool_worker_t *_thread_pool_workers = _thread_pool_slots;
 static volatile int _thread_pool_in_run = 0;                //!< 1 while thread_pool_run has work handed out
-static int _thread_pool_live[THREAD_POOL_MAX_DISPATCH + 1]; //!< the plans that live, by thread count
+static int _thread_pool_live[THREAD_POOL_MAX_DISPATCH + 1]; //!< the live plans and the running create, by thread count
 /*! needed: how many workers are needed; the rest sleep. Every idle worker reads it at each turn
  *  of its spin, so it has cache lines of its own. A write to anything else on the same line
  *  would have to take the line back from all of them, at every hand-out. */
@@ -676,7 +676,7 @@ static inline void _thread_pool_fork_child(void) {
 }
 #endif
 
-//! Sets how many workers are needed: those of the largest count with a live plan.
+//! Sets how many workers are needed: those of the largest count with a live plan or a running create.
 static void _thread_pool_recount(void) {
     int need = 0;
     for (int T = THREAD_POOL_MAX_DISPATCH; T >= 2; T--)
@@ -733,9 +733,10 @@ static void thread_pool_ensure(int n) {
     _thread_pool_scope_hold(&_thread_pool_pin);
 }
 
-/*! Records that a plan created for T threads lives: its workers stay alive and ready until
- *  thread_pool_plan_release(T), which the destroy of the plan calls. T of 1 or less holds
- *  nothing. */
+/*! Records that a plan created for T threads lives, or that a create on T threads runs
+ *  (_vfft_create_hold in vfft.c): the workers stay alive and ready until
+ *  thread_pool_plan_release(T), which the destroy of the plan or the end of the create calls.
+ *  T of 1 or less holds nothing. */
 static void thread_pool_plan_retain(int T) {
     if (T <= 1) return;
     if (T > THREAD_POOL_MAX_DISPATCH) T = THREAD_POOL_MAX_DISPATCH;
@@ -745,7 +746,7 @@ static void thread_pool_plan_retain(int T) {
     _thread_pool_recount();
     _thread_pool_unlock();
 }
-//! Records that such a plan has ended. The workers that nothing needs any more go to sleep.
+//! Records that such a plan or create has ended. The workers that nothing needs any more go to sleep.
 static void thread_pool_plan_release(int T) {
     if (T <= 1) return;
     if (T > THREAD_POOL_MAX_DISPATCH) T = THREAD_POOL_MAX_DISPATCH;

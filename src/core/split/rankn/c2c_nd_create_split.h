@@ -160,8 +160,10 @@ static void _zts_pmt_decide(struct vfft_plan_s *h, const vfft_cfg_t *cfg, struct
             fprintf(stderr, "[tcmt] zts 3D %dx%dx%d T=%d %s: race per-plane=%.0f planes=%.0f -> %s\n",
                     n[0], n[1], n[2], T, ip ? "ip" : "oop", st, mt, h->zts_pmt ? "PLANES" : "per-plane");
         vfft_aligned_free(re); vfft_aligned_free(im); vfft_aligned_free(re0); vfft_aligned_free(im0);
-        if (W && vw2_tcmt_bank_nd(&W->vw2, VW2_T_C2C, 3, n, 1, VW2_ORD_NAT, ip ? VW2_PL_IP : VW2_PL_OOP, VW2_LAY_SPLIT,
-                                  h->zts_pmt, T, h->zts_pmt ? mt : st) == VW2_OK)
+        /* after a failed allocation the worker planes may be too few: not stored */
+        if (W && !vfft_alloc_failed() &&
+            vw2_tcmt_bank_nd(&W->vw2, VW2_T_C2C, 3, n, 1, VW2_ORD_NAT, ip ? VW2_PL_IP : VW2_PL_OOP, VW2_LAY_SPLIT,
+                             h->zts_pmt, T, h->zts_pmt ? mt : st) == VW2_OK)
             _vw2_persist(W, cfg);
     }
 }
@@ -224,9 +226,12 @@ static vfft_plan _vfft_create_c2c_nd_split(const vfft_cfg_t *cfg,
             return NULL;
         }
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
+    {
+        _vfft_warn("vfft_create: %s %dD C2C on the SPLIT layout: out of memory (the plan)", pname, rank);
         return NULL;
+    }
     /* the axes, last to first: the rows in the caller's placement, the rest in place */
     if (rank == 3)
     {

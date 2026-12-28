@@ -516,9 +516,13 @@ static vfft_plan _vfft_create_lms_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s
     struct vfft_plan_s *h;
     memset(&ck, 0, sizeof ck);
     ck.rank = 1; ck.n0 = N; ck.n1 = K; ck.ord = VW2_ORD_NAT; ck.real = 1; ck.nthreads = T; ck.lm = 1;
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
+    {
+        _vfft_warn("vfft_create: lane-major interleaved %s batch N=%d x K=%zu: out of memory (the plan)",
+                   _vfft_tname(cfg->transform), N, K);
         return NULL;
+    }
     h->transform = c2r ? VFFT_C2R : VFFT_R2C;
     h->placement = cfg->placement;
     h->layout = (int)VFI_LAYOUT_IL;
@@ -546,11 +550,9 @@ static vfft_plan _vfft_create_lms_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s
             return NULL;
         }
     }
-    /* Out of memory in the race, which has warned, or a replay refused. The plan has not
-     * retained the thread pool yet, so the destroy must not release it: nthreads = 1. */
+    //! Out of memory in the race, which has warned, or a replay refused.
     if (_lms_settle(h, W, cfg, &ck))
     {
-        h->nthreads = 1;
         vfft_destroy((vfft_plan)h);
         return NULL;
     }
@@ -592,9 +594,11 @@ static vfft_plan _vfft_create_lmp_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s
                        "%zu lanes in pairs (the column builder refused); unsupported", _vfft_tname(cfg->transform), N, K, Kc);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
     {
+        _vfft_warn("vfft_create: lane-major interleaved %s batch N=%d x K=%zu: out of memory (the plan)",
+                   _vfft_tname(cfg->transform), N, K);
         _il2d_col_free(&col);
         return NULL;
     }
@@ -644,12 +648,9 @@ static vfft_plan _vfft_create_lmp_il(const vfft_cfg_t *cfg, struct vfft_wisdom_s
     //! The scratch of the serial dense tiles, which are raced below, as for the complex batch.
     if (T <= 1 && !h->il2d_col.blu && !h->il2d_col.tpc)
         (void)_lm_sscr_build(&h->il2d_col, N, Kc, 1);
-    /* Out of memory in the race, which has warned. The plan has not retained the thread pool
-     * yet (vfft_create retains it for the plan that it returns), so the destroy must not
-     * release it: nthreads = 1 skips the release. */
+    //! Out of memory in the race, which has warned.
     if (_lm_race(h, W, cfg, &ck, bcmt))
     {
-        h->nthreads = 1;
         vfft_destroy((vfft_plan)h);
         return NULL;
     }

@@ -206,7 +206,7 @@ static inline vfft_zttr_plan_t *vfft_zttr_create(int N, const int *chain, int nf
     const int R = chain[nf - 1];
     const long L = zt->L[nf - 1];
     if ((R != 4 && R != 8) || L < 2 * VFFT_ZTTR_VW || (L % (2 * VFFT_ZTTR_VW))) { vfft_ztt_destroy(zt); return NULL; }
-    vfft_zttr_plan_t *p = (vfft_zttr_plan_t *)calloc(1, sizeof *p);
+    vfft_zttr_plan_t *p = (vfft_zttr_plan_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p) { vfft_ztt_destroy(zt); return NULL; }
     p->N = N; p->M = M; p->R = R; p->L = L; p->zt = zt;
     p->stk = 3;                                 //! until the caller sets another
@@ -222,7 +222,7 @@ static inline vfft_zttr_plan_t *vfft_zttr_create(int N, const int *chain, int nf
     p->bC = p->bS + 2 * (size_t)M;
     /* cos and sin of 2 pi f / N, computed once for the two tables
      * below and rounded once (common/math/tw_exact.h). */
-    double *tc = (double *)malloc(2 * (size_t)M * sizeof(double)), *ts = tc ? tc + M : NULL;
+    double *tc = (double *)vfft_plain_malloc(2 * (size_t)M * sizeof(double)), *ts = tc ? tc + M : NULL;
     if (!tc) { vfft_zttr_destroy(p); return NULL; }
     vfft_cs2pi_table(N, M, tc, ts);
     for (long n = 0; n < M; n++)

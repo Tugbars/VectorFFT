@@ -3065,7 +3065,7 @@ static int _il2d_sw_ladder(int N1, size_t N2, int T, int *out, int max)
         const int w = SW[i];
         if ((size_t)w > N2 || (T > 1 ? (size_t)w > N2 / (size_t)T : N2 % (size_t)w != 0))
             continue;
-        if (!vfft_policy_fits_l2((long)N1 * w * VFFT_CX_BYTES))
+        if (!vfft_policy_fits_l2_lanes((size_t)N1, (size_t)w))
             continue;
         out[n++] = w;
     }
@@ -3381,7 +3381,7 @@ static int _il2d_real_wlrace(struct vfft_plan_s *h,
             int dup = 0;
             if (!vfft_policy_il2d_band_ok(N1, h->il2d_col.nst, h->il2d_col.L, w2))
                 continue; //! the rule of the bands, as for the complex plans
-            if (!vfft_policy_fits_l2((long)w2 * (long)hp1 * 16))
+            if (!vfft_policy_fits_l2_lanes((size_t)w2, hp1))
                 continue;
             for (wi = 0; wi < nwl; wi++)
                 if (wlc[wi] == w2)
@@ -3640,6 +3640,9 @@ static void _il2d_real_colmt_race(struct vfft_plan_s *h,
             fprintf(stderr, " %s=%.0f%s", names[i], ns[i], rc[i].ok ? "" : "(no)");
         fprintf(stderr, " -> %s\n", names[best]);
     }
+    //! After a failed allocation the race may have missed a threaded form: its result is not stored.
+    if (vfft_alloc_failed())
+        return;
     vw2_2d_rl_bank(&W->vw2, N1, N2, c2r,
                    h->il2d_col.R, h->il2d_col.nst,
                    h->il2d_col.wl, h->il2d_col.colmt, h->nthreads,
@@ -4325,8 +4328,8 @@ static int _il2d_race_chains(int N1, size_t N2, int ncand, int (*cand)[8],
     vfft_real *zseed = (banded && !lmip) ? NULL : (vfft_real *)vfft_aligned_alloc(zn * sizeof(vfft_real));
     vfft_real *nscr = nat ? (vfft_real *)vfft_aligned_alloc(2 * (size_t)N1 * VFFT_IL2D_NAT_CAP(N2) * sizeof(vfft_real)) : NULL;
     vfft_real *nstage = (nat && !lm) ? _il2d_stage_alloc((int)nslot, 64, N2) : NULL;
-    int *surv = (int *)malloc((size_t)(ncand > 0 ? ncand : 1) * sizeof(int));
-    int *next = (int *)malloc((size_t)(ncand > 0 ? ncand : 1) * sizeof(int));
+    int *surv = (int *)vfft_plain_malloc((size_t)(ncand > 0 ? ncand : 1) * sizeof(int));
+    int *next = (int *)vfft_plain_malloc((size_t)(ncand > 0 ? ncand : 1) * sizeof(int));
     /* The chains in one heat: VFFT_IL2D_HEAT, or as many as the limit of candidates holds when
      * every chain brings its widths: the walk without bands and at most 14 widths. A
      * lane-major chain brings its serial forms: the walk or the whole plane, and at most the
@@ -4565,7 +4568,7 @@ static int _il2d_nat_sscr_build(vfft_ilcol_t *c, int N1, size_t N2, int T)
     }
     if (swcap < 2)
         return 0;
-    c->natsscr = (vfft_real **)calloc((size_t)T, sizeof *c->natsscr);
+    c->natsscr = (vfft_real **)vfft_plain_calloc((size_t)T, sizeof *c->natsscr);
     if (!c->natsscr)
         return 0;
     for (t = 0; t < T; t++)
@@ -4598,7 +4601,7 @@ static int _il2d_rfw_scr_build(vfft_ilcol_t *c, int N1, int w)
     if (c->natsscr && c->nnatsscr >= 1 && c->natswcap >= w)
         return 1;
     _il2d_nat_sscr_free(c);
-    c->natsscr = (vfft_real **)calloc(1, sizeof *c->natsscr);
+    c->natsscr = (vfft_real **)vfft_plain_calloc(1, sizeof *c->natsscr);
     if (!c->natsscr)
         return 0;
     c->natsscr[0] = (vfft_real *)vfft_aligned_alloc(2 * (size_t)N1 * _il2d_scr_cap((size_t)w) * sizeof(vfft_real));
@@ -4622,7 +4625,7 @@ static int _il2d_real_sw_ladder(int N1, size_t rn, int T, int *out, int max)
     const size_t per = rn / (size_t)(T > 1 ? T : 1);
     int i, n = 0;
     for (i = 0; i < 6 && n < max; i++)
-        if ((size_t)SW[i] < per && vfft_policy_fits_l2((long)N1 * SW[i] * VFFT_CX_BYTES))
+        if ((size_t)SW[i] < per && vfft_policy_fits_l2_lanes((size_t)N1, (size_t)SW[i]))
             out[n++] = SW[i];
     return n;
 }
@@ -4640,11 +4643,11 @@ static int _il2d_real_sscr_build(vfft_ilcol_t *c, int N1, size_t rn, int T)
     for (k = 0; k < nl; k++)
         if (lad[k] > swcap)
             swcap = lad[k];
-    if (per >= 2 && vfft_policy_fits_l2((long)N1 * (long)per * VFFT_CX_BYTES) && (int)per > swcap)
+    if (per >= 2 && vfft_policy_fits_l2_lanes((size_t)N1, per) && (int)per > swcap)
         swcap = (int)per;
     if (swcap < 2)
         return 0;
-    c->natsscr = (vfft_real **)calloc((size_t)T, sizeof *c->natsscr);
+    c->natsscr = (vfft_real **)vfft_plain_calloc((size_t)T, sizeof *c->natsscr);
     if (!c->natsscr)
         return 0;
     for (t = 0; t < T; t++)
@@ -5664,6 +5667,8 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         {
             row_why = 1;
             row_nst = c->nst;
+            if (VFFT_CX_BYTES == 8)
+                il2d_bblu = 0; //! the float library has no Bluestein (_il2d_blu_build): the chain has to be one of N
         }
         if (row_why == 1 &&
             _il2d_chain_prod(c->R, c->nst) ==
@@ -5845,6 +5850,16 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         _il2d_forms_serve_key(W, cfg, key, "forms", N, rn, c->R, c->nst,
                               c->f, c->b, forms, fsz,
                               (key->rank == 2 && key->real) ? key->nthreads : 1, nat_req);
+    }
+    /* The float library serves powers of two, and every one has a chain: a race without a winner had
+     * no memory for any. The Bluestein pass is written for double alone. */
+    if (!chain_ok && VFFT_CX_BYTES == 8)
+    {
+        _vfft_warn("vfft_create: IL column pass %dx%zu: out of memory (no chain of the column could be built)", N, rn);
+        if (oom)
+            *oom = 1;
+        _il2d_col_free(c);
+        return 0;
     }
     if (!chain_ok)
     {
@@ -6478,7 +6493,7 @@ static void _il2d_pairs_build(struct vfft_plan_s *h, const vfft_cfg_t *cfg)
     int R1;
     if (!h->il2d_row->k1zcp || h->il2d_rowb_f || vfft_replaying())
         return;
-    P = (struct il2d_pairs_s *)calloc(1, sizeof *P);
+    P = (struct il2d_pairs_s *)vfft_plain_calloc(1, sizeof *P);
     for (R1 = 4; P && R1 <= 16; R1 *= 2)
     {
         const int R2 = N2 / R1;
@@ -6732,11 +6747,15 @@ static void _il2d_axis_set_cfg(struct vfft_plan_s *h, int N2, int bwl, int bro, 
 }
 /*! Records the choice on the row of the plan, at the thread count of the plan: the row of a
  *  threaded plan is its own. With mt, the choice of the threading is recorded with it, in
- *  the tokens of the threading race (_il2d_c2c_mt_race: cmt, cmtt, mtarm, msw, nls, mtns). */
+ *  the tokens of the threading race (_il2d_c2c_mt_race: cmt, cmtt, mtarm, msw, nls, mtns). On
+ *  several threads nothing is recorded after a failed allocation (vfft_alloc_failed): the way
+ *  and the threading are one choice, and the next create makes it again. */
 static void _il2d_axis_bank(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N1, int N2,
                             int mt, int bwc, int bkb, double best)
 {
     const int ord = vfft_policy_ord_rankn(cfg);
+    if (h->nthreads > 1 && vfft_alloc_failed())
+        return;
     vw2_2d_il_chain_bank(&W->vw2, N1, N2, h->il2d_col.R, h->il2d_col.nst,
                          h->il2d_col.wl, h->il2d_col.tfuse, _il2d_ro_of(h),
                          mt ? h->il2d_col.colmt : -1, mt ? h->nthreads : -1,
@@ -6861,7 +6880,7 @@ static int _il2d_axis_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W,
          * whole plane in every execute. The sub-lengths L[s] are the natural band widths:
          * wl == L[s] takes every stage from s on into the bands, which stay in the L2, and
          * leaves s wide stages. A width is a candidate when its band fits the L2 of this
-         * machine (vfft_policy_fits_l2). The race decides: such a width is a candidate, and
+         * machine (vfft_policy_fits_l2_lanes). The race decides: such a width is a candidate, and
          * never a default of the plan. */
         for (s2 = 1; s2 < h->il2d_col.nst && nwl < 14; s2++)
         {
@@ -6869,7 +6888,7 @@ static int _il2d_axis_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W,
             int dup = 0, p2;
             if (!vfft_policy_il2d_band_ok(N1, h->il2d_col.nst, h->il2d_col.L, w))
                 continue;
-            if (!vfft_policy_fits_l2((long)w * N2 * VFFT_CX_BYTES))
+            if (!vfft_policy_fits_l2_lanes((size_t)w, (size_t)N2))
                 continue;
             for (p2 = 0; p2 < nwl; p2++)
                 if (wlc[p2] == w)
@@ -6908,9 +6927,9 @@ static int _il2d_axis_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W,
     {
         //! On the heap: on several threads, a configuration runs in every threaded form it has.
         const int amax = 2048;
-        _il2d_axis_arm_t *ac = (_il2d_axis_arm_t *)calloc((size_t)amax, sizeof *ac);
-        int *idx = (int *)malloc((size_t)amax * sizeof(int));
-        double *ans = (double *)malloc((size_t)amax * sizeof(double));
+        _il2d_axis_arm_t *ac = (_il2d_axis_arm_t *)vfft_plain_calloc((size_t)amax, sizeof *ac);
+        int *idx = (int *)vfft_plain_malloc((size_t)amax * sizeof(int));
+        double *ans = (double *)vfft_plain_malloc((size_t)amax * sizeof(double));
         int na = 0, a, win = -1, lad[6], nl = 0;
         /* 1: the row kernel is the way of the rows, with no call for each row and no two passes
          * beside it, because it holds its row in the registers. */
@@ -7408,9 +7427,9 @@ static void _il2d_chain_race_t(struct vfft_plan_s *h, struct vfft_wisdom_s *W, c
     _il2d_enum_rec(N1, 0, cur, cand, lens, &ncand, &dropped);
     if (ncand < 2)
         return;
-    st = (_il2d_chainst_t *)calloc((size_t)ncand + 1, sizeof *st);
-    ca = (_il2d_chain_arm_t *)calloc((size_t)ncand + 1, sizeof *ca);
-    arms = (vfft_race_arm_t *)calloc((size_t)ncand + 1, sizeof *arms);
+    st = (_il2d_chainst_t *)vfft_plain_calloc((size_t)ncand + 1, sizeof *st);
+    ca = (_il2d_chain_arm_t *)vfft_plain_calloc((size_t)ncand + 1, sizeof *ca);
+    arms = (vfft_race_arm_t *)vfft_plain_calloc((size_t)ncand + 1, sizeof *arms);
     if (!st || !ca || !arms)
         goto done;
     memset(&prim_st, 0, sizeof prim_st);
@@ -7505,11 +7524,12 @@ static void _il2d_chain_race_t(struct vfft_plan_s *h, struct vfft_wisdom_s *W, c
         _il2d_chainst_put(&h->il2d_col, &prim_st);
     /* A new chain goes on the plan. The tables, the map and the staging of the first chain are
      * freed; its plane stays where the new chain shares it. The forms go back to the create,
-     * which records forms= on the row again. */
+     * which records forms= on the row again. They stay here after a failed allocation: the new
+     * chain is not recorded then (_il2d_axis_bank), and the row keeps the forms of its own chain. */
     if (win > 0)
     {
         _il2d_chainst_t old = prim_st;
-        if (fm && fmsz)
+        if (fm && fmsz && !vfft_alloc_failed())
             snprintf(fm, fmsz, "%s", st[win].forms);
         _il2d_chainst_put(&h->il2d_col, &st[win]);
         if (st[win].natscr == old.natscr)
@@ -7669,7 +7689,7 @@ static int _il2d_clone_set(const struct vfft_plan_s *prim, struct vfft_wisdom_s 
     rc.nthreads = 1;
     rc.wisdom = (vfft_wisdom *)S; //! the private store of the child plan
     rc.wisdom_write = 0;
-    arr = (struct vfft_plan_s **)calloc((size_t)n, sizeof *arr);
+    arr = (struct vfft_plan_s **)vfft_plain_calloc((size_t)n, sizeof *arr);
     if (!arr)
         return 0;
     for (t = 0; t < n; t++)
@@ -8232,7 +8252,8 @@ static int _il2d_c2c_mt(struct vfft_plan_s *h, const vfft_real *sre,
  * cmtt= (the thread count of the race) on the row of the chain, with the threaded form
  * beside it (mtarm=, msw=, nls=) and the time as mtns=. A "no" is recorded just as a "yes"
  * is. Where no threaded form can run at all, for want of clones or of enough bands or
- * columns, that is the choice: cmt=0.
+ * columns, that is the choice: cmt=0. After a failed allocation nothing is recorded
+ * (vfft_alloc_failed): the memory for the clones or the scratch of a form may be what was missing.
  *
  * @param h    the plan
  * @param W    the wisdom bundle
@@ -8272,6 +8293,8 @@ static void _il2d_c2c_mt_race(struct vfft_plan_s *h,
         if (zo != z)
             vfft_aligned_free(zo);
         vfft_aligned_free(zseed);
+        if (vfft_alloc_failed())
+            return;
         vw2_2d_il_chain_bank(&W->vw2, N1, N2, h->il2d_col.R, h->il2d_col.nst,
                              h->il2d_col.wl, h->il2d_col.tfuse, _il2d_ro_of(h),
                              0, h->nthreads,
@@ -8418,6 +8441,8 @@ static void _il2d_c2c_mt_race(struct vfft_plan_s *h,
                 N1, N2, h->nthreads, st, mt,
                 h->il2d_col.colmt ? "THREADED" : "serial",
                 (h->il2d_col.colmt && h->il2d_col.natarm) ? " (strips)" : "");
+    if (vfft_alloc_failed())
+        return;
     /* The choice goes on the row that the plan has, by a time of 0, which updates fields: a
      * record with a time makes the row again, and would drop the tokens of the race of the
      * whole execute (sw, rbk, turn, csk). The measured time is recorded as mtns=. */

@@ -310,7 +310,7 @@ static inline vfft_ilprime_plan_t *_ilprime_create_bluestein_m(int N, int M)
     if (M < 2 * N - 1 || (M & 1))
         return 0;
 
-    vfft_ilprime_plan_t *p = (vfft_ilprime_plan_t *)calloc(1, sizeof(*p));
+    vfft_ilprime_plan_t *p = (vfft_ilprime_plan_t *)vfft_plain_calloc(1, sizeof(*p));
     if (!p) return 0;
     p->N = N; p->method = 0; p->M = M;
     if (!_ilprime_inner_make(M, &p->inner)) { vfft_ilprime_destroy(p); return 0; }
@@ -372,12 +372,12 @@ static inline vfft_ilprime_plan_t *_ilprime_create_rader(int N)
     if (!vfft_is_prime(N)) return 0;
     //! No limit on N here: either the inner plan builds, or this candidate leaves the race.
 
-    vfft_ilprime_plan_t *p = (vfft_ilprime_plan_t *)calloc(1, sizeof(*p));
+    vfft_ilprime_plan_t *p = (vfft_ilprime_plan_t *)vfft_plain_calloc(1, sizeof(*p));
     if (!p) return 0;
     p->N = N; p->method = 1; p->M = nm1;
     if (!_ilprime_inner_make(nm1, &p->inner)) { vfft_ilprime_destroy(p); return 0; }
-    p->gpow    = (int *)malloc((size_t)nm1 * sizeof(int));
-    p->ginvpow = (int *)malloc((size_t)nm1 * sizeof(int));
+    p->gpow    = (int *)vfft_plain_malloc((size_t)nm1 * sizeof(int));
+    p->ginvpow = (int *)vfft_plain_malloc((size_t)nm1 * sizeof(int));
     p->omf = _ilprime_alloc((size_t)2 * nm1);
     p->omb = _ilprime_alloc((size_t)2 * nm1);
     p->za  = _ilprime_work_alloc((size_t)2 * nm1);
@@ -408,7 +408,7 @@ static inline vfft_ilprime_plan_t *_ilprime_create_rader(int N)
     int exact = 0;
     if (nm1 <= (1 << 22))
     {
-        int *pos = (int *)malloc((size_t)nm1 * sizeof(int));
+        int *pos = (int *)vfft_plain_malloc((size_t)nm1 * sizeof(int));
         vfft_rader_label(nm1, p->za);
         _ilprime_inner_fwd(&p->inner, p->za, p->zb);
         if (pos && vfft_rader_positions(nm1, p->zb, pos))

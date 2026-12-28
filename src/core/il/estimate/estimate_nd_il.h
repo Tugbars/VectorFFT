@@ -2846,7 +2846,7 @@ static inline int est_plan_rn(const est_machine_t *m, int rank, const int *n, es
     block = est__rn_block(out);
     if (rank == 4)
     {
-        if (!(out->c3 = (est_plan3d_t *)calloc(1, sizeof *out->c3)))
+        if (!(out->c3 = (est_plan3d_t *)vfft_plain_calloc(1, sizeof *out->c3)))
             return est_refuse(why, whylen, "out of memory");
         if (est_plan_3d(m, n[1], n[2], n[3], out->c3, why, whylen))
         {
@@ -2857,7 +2857,7 @@ static inline int est_plan_rn(const est_machine_t *m, int rank, const int *n, es
     }
     else
     {
-        if (!(out->cn = (est_planrn_t *)calloc(1, sizeof *out->cn)))
+        if (!(out->cn = (est_planrn_t *)vfft_plain_calloc(1, sizeof *out->cn)))
             return est_refuse(why, whylen, "out of memory");
         if (est_plan_rn(m, rank - 1, n + 1, out->cn, why, whylen))
         {
@@ -2941,13 +2941,13 @@ static inline void est_mt_rn(const est_machine_t *m, int T, est_planrn_t *p)
             return;
         if (p->rank == 4)
         {
-            if (p->c3 && (p->c3t = (est_plan3d_t *)malloc(sizeof *p->c3t)))
+            if (p->c3 && (p->c3t = (est_plan3d_t *)vfft_plain_malloc(sizeof *p->c3t)))
             {
                 *p->c3t = *p->c3;
                 est_mt_3d(m, T, p->c3t);
             }
         }
-        else if ((p->cnt = (est_planrn_t *)calloc(1, sizeof *p->cnt)))
+        else if ((p->cnt = (est_planrn_t *)vfft_plain_calloc(1, sizeof *p->cnt)))
         {
             //! On a failure est_plan_rn has freed what it made.
             if (est_plan_rn(m, p->rank - 1, p->n + 1, p->cnt, w2, sizeof w2))
@@ -2959,7 +2959,7 @@ static inline void est_mt_rn(const est_machine_t *m, int T, est_planrn_t *p)
                 est_mt_rn(m, T, p->cnt);
         }
         //! The copies of the queue for groups: the plan one rank down, at T / n[0] threads.
-        if (p->cnt && est__rn_block_groups(p, T) && (p->cng = (est_planrn_t *)calloc(1, sizeof *p->cng)))
+        if (p->cnt && est__rn_block_groups(p, T) && (p->cng = (est_planrn_t *)vfft_plain_calloc(1, sizeof *p->cng)))
         {
             if (est_plan_rn(m, p->rank - 1, p->n + 1, p->cng, w2, sizeof w2))
             {

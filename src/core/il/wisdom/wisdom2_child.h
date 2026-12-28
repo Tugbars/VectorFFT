@@ -55,7 +55,7 @@
 //! Makes an empty private store: rows are recorded in memory, with no directory and no save.
 static struct vfft_wisdom_s *vfft_child_store_new(void)
 {
-    struct vfft_wisdom_s *S = (struct vfft_wisdom_s *)calloc(1, sizeof *S);
+    struct vfft_wisdom_s *S = (struct vfft_wisdom_s *)vfft_plain_calloc(1, sizeof *S);
     if (S)
         S->vw2.writable = 1; //! accepted in memory only
     return S;

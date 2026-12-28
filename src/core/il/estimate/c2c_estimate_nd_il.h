@@ -847,7 +847,7 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
     const int batch = cfg->howmany > 1 && cfg->nthreads > 1;
     if (cfg->dims == 2)
     {
-        est_plan2d_t *p = (est_plan2d_t *)malloc(sizeof *p), *q = batch ? (est_plan2d_t *)malloc(sizeof *q) : NULL;
+        est_plan2d_t *p = (est_plan2d_t *)vfft_plain_malloc(sizeof *p), *q = batch ? (est_plan2d_t *)vfft_plain_malloc(sizeof *q) : NULL;
         if (!p || (batch && !q))
             snprintf(why, sizeof why, "out of memory");
         else if (!est_plan_2d_rt(m, cfg->n[0], cfg->n[1], cfg->nthreads > 1 ? 0u : EST_ND_2D_RULES,
@@ -881,7 +881,7 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
     else if (cfg->dims == 3)
     {
         //! The rule ODDCT is passed for one volume on one thread.
-        est_plan3d_t *p = (est_plan3d_t *)malloc(sizeof *p), *q = batch ? (est_plan3d_t *)malloc(sizeof *q) : NULL;
+        est_plan3d_t *p = (est_plan3d_t *)vfft_plain_malloc(sizeof *p), *q = batch ? (est_plan3d_t *)vfft_plain_malloc(sizeof *q) : NULL;
         if (!p || (batch && !q))
             snprintf(why, sizeof why, "out of memory");
         else if (!est_plan_3d_r(m, cfg->n[0], cfg->n[1], cfg->n[2],
@@ -912,8 +912,8 @@ static vfft_plan _vfft_create_estimate_nd(const est_machine_t *m, const vfft_cfg
         //! groups: the create builds the copies of the way by groups.
         const int groups = batch && vfft_policy_pq_groups_ok(cfg, cfg->howmany, Tn);
         const int Gn = groups ? Tn / (int)cfg->howmany : 0;
-        est_planrn_t *p = (est_planrn_t *)malloc(sizeof *p), *q = batch ? (est_planrn_t *)malloc(sizeof *q) : NULL;
-        est_planrn_t *g = groups ? (est_planrn_t *)malloc(sizeof *g) : NULL;
+        est_planrn_t *p = (est_planrn_t *)vfft_plain_malloc(sizeof *p), *q = batch ? (est_planrn_t *)vfft_plain_malloc(sizeof *q) : NULL;
+        est_planrn_t *g = groups ? (est_planrn_t *)vfft_plain_malloc(sizeof *g) : NULL;
         if (!p || (batch && !q) || (groups && !g))
             snprintf(why, sizeof why, "out of memory");
         else if (!est_plan_rn(m, cfg->dims, cfg->n, p, why, sizeof why))

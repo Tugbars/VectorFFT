@@ -110,7 +110,7 @@ static inline int est__realn_block_phase(const est_machine_t *m, est_planrr_t *p
     if (p->rank == 4)
     {
         vfft_cfg_t bc;   /* the block batch's request, as the door spells it: the groups policy's question */
-        if (!(p->c3t = (est_plan3dr_t *)calloc(1, sizeof *p->c3t)))
+        if (!(p->c3t = (est_plan3dr_t *)vfft_plain_calloc(1, sizeof *p->c3t)))
             return est_refuse(why, whylen, "out of memory");
         if (est_plan_3d_real(m, p->n[1], p->n[2], p->n[3], p->c2r, p->ip, p->T, p->c3t, why, whylen))
             return -1;
@@ -128,14 +128,14 @@ static inline int est__realn_block_phase(const est_machine_t *m, est_planrr_t *p
         bc.nthreads = p->T;
         if (vfft_policy_pq_groups_ok(&bc, bc.howmany, p->T))
         {
-            if (!(p->c3g = (est_plan3dr_t *)calloc(1, sizeof *p->c3g)))
+            if (!(p->c3g = (est_plan3dr_t *)vfft_plain_calloc(1, sizeof *p->c3g)))
                 return est_refuse(why, whylen, "out of memory");
             if (est_plan_3d_real(m, p->n[1], p->n[2], p->n[3], p->c2r, p->ip, p->T / p->n[0], p->c3g, why, whylen))
                 return -1;
         }
         return 0;
     }
-    if (!(p->cnt = (est_planrr_t *)calloc(1, sizeof *p->cnt)))
+    if (!(p->cnt = (est_planrr_t *)vfft_plain_calloc(1, sizeof *p->cnt)))
         return est_refuse(why, whylen, "out of memory");
     return est_plan_realn(m, p->rank - 1, p->n + 1, p->c2r, p->ip, p->T, 1, p->cnt, why, whylen);
 }
@@ -165,7 +165,7 @@ static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n,
         return -1;
     if (rank == 4)
     {
-        if (!(out->c3 = (est_plan3dr_t *)calloc(1, sizeof *out->c3)))
+        if (!(out->c3 = (est_plan3dr_t *)vfft_plain_calloc(1, sizeof *out->c3)))
             return est_refuse(why, whylen, "out of memory");
         if (est_plan_3d_real(m, n[1], n[2], n[3], out->c2r, out->ip, 1, out->c3, why, whylen))
         {
@@ -176,7 +176,7 @@ static inline int est_plan_realn(const est_machine_t *m, int rank, const int *n,
     }
     else
     {
-        if (!(out->cn = (est_planrr_t *)calloc(1, sizeof *out->cn)))
+        if (!(out->cn = (est_planrr_t *)vfft_plain_calloc(1, sizeof *out->cn)))
             return est_refuse(why, whylen, "out of memory");
         if (est_plan_realn(m, rank - 1, n + 1, c2r, ip, 1, 0, out->cn, why, whylen))
         {
@@ -470,8 +470,8 @@ static vfft_plan _vfft_create_estimate_realn(const est_machine_t *m, const vfft_
     struct vfft_plan_s *h = NULL;
     const int T = cfg->nthreads > 1 ? cfg->nthreads : 1, batch = cfg->howmany > 1 && T > 1, c2r = cfg->transform == VFFT_C2R;
     const int ip = cfg->placement == VFFT_INPLACE;
-    est_planrr_t *p = (est_planrr_t *)calloc(1, sizeof *p);   /* off the stack */
-    est_planrr_t *q = batch ? (est_planrr_t *)calloc(1, sizeof *q) : NULL;   /* the queue's copies: the plan on one thread */
+    est_planrr_t *p = (est_planrr_t *)vfft_plain_calloc(1, sizeof *p);   /* off the stack */
+    est_planrr_t *q = batch ? (est_planrr_t *)vfft_plain_calloc(1, sizeof *q) : NULL;   /* the queue's copies: the plan on one thread */
     if (!p || (batch && !q))
         snprintf(why, sizeof why, "out of memory");
     else if (cfg->order == VFI_ORDER_SCRAMBLED || (cfg->howmany > 1 && cfg->batch_geom == VFFT_BATCH_LANE_MAJOR))

@@ -47,9 +47,10 @@
 static struct vfft_plan_s *_zts_handle(const vfft_cfg_t *cfg, int placement, int N, size_t K,
                                        vfft_zts_plan_t *z)
 {
-    struct vfft_plan_s *h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    struct vfft_plan_s *h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
     {
+        _vfft_warn("vfft_create: C2C N=%d K=%zu on the SPLIT layout: out of memory (the plan)", N, K);
         vfft_zts_destroy(z);
         return NULL;
     }
@@ -139,7 +140,13 @@ static vfft_zts_plan_t *_zts_plan_cell(struct vfft_wisdom_s *W, const vfft_cfg_t
     if (z && lanes > 1)
     {   /* the lane-major cell's block: raced on the winner (zts_race.h) */
         double bns = 0.0;
-        if (vfft_zts_race_blk(z, place_ip, &bns) > 1 && bns > 0.0)
+        const int blk = vfft_zts_race_blk(z, place_ip, &bns);
+        if (blk == 0)
+        {
+            vfft_zts_destroy(z);
+            z = NULL;
+        }
+        else if (blk > 1 && bns > 0.0)
             wns = bns;
     }
     if (z && W)
@@ -324,8 +331,10 @@ static void _zts_tcmt_race(struct vfft_plan_s *h, const vfft_cfg_t *cfg, struct 
         if (!ip) { vfft_aligned_free(ore); vfft_aligned_free(oim); }
         vfft_aligned_free(re0);
         vfft_aligned_free(im0);
-        if (W && vw2_tcmt_bank(&W->vw2, VW2_T_C2C, N, K, VW2_ORD_NAT, pl, lay,
-                               _zts_tcmt_value(&forms[best]), T, ns[best]) == VW2_OK)
+        /* after a failed allocation a form may be missing for want of its planes: not stored */
+        if (W && !vfft_alloc_failed() &&
+            vw2_tcmt_bank(&W->vw2, VW2_T_C2C, N, K, VW2_ORD_NAT, pl, lay,
+                          _zts_tcmt_value(&forms[best]), T, ns[best]) == VW2_OK)
             _vw2_persist(W, cfg);
     }
 }
@@ -595,7 +604,7 @@ static vfft_plan _vfft_create_c2c_blu_split(const vfft_cfg_t *cfg, struct vfft_w
                    cfg->placement == VFFT_INPLACE ? "in-place" : "out-of-place", N, K);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
     {
         vfft_zts_blu_destroy(b);

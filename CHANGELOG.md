@@ -22,6 +22,32 @@ version can change how a function behaves, so compile your program again with ea
   4,096 points on. The measuring planner tries both ways. One transform of 8,192 points in place
   on four or more threads goes back to the kernels from before 0.98.0 on Intel's CPUs.
 
+### Fixed
+
+With the measuring planner, a transform whose result an earlier version stored keeps that result;
+`VFFT_FLAG_RECALIBRATE` measures it again.
+
+- Transforms of rank 4 to 7, complex and real, on several threads with the measuring planner: while
+  the planner timed the ways to use the threads, these could fall asleep between two runs. The
+  threaded ways then read slower than they are, and a slower plan could be stored.
+- 2D complex transforms (C2C) with a short first extent on several threads with the measuring
+  planner: the planner timed such a plan, and the first create returned it, with stores that go
+  past the cache, which is slower for a small plane. A slower plan could be stored.
+- Lane-major batches, and real transforms of rank 4 to 7, on several threads with the measuring
+  planner, where one thread turned out faster: a plan created from the stored result took another way
+  through the data than the one that the planner had timed.
+- On Windows, transforms of rank 2 to 7 and lane-major batches of 1D transforms with 2 GB of data
+  and more: some sizes were computed in 32 bits, so a create could ask for far more memory than it
+  needs, and refuse the transform.
+- A `vfft_create` that runs out of memory: it could crash, keep the memory that it had taken, or
+  return NULL without the reason in `vfft_error()`. It now returns a plan that works, or NULL with
+  the reason, and gives the memory back. On several threads the measuring planner could also store
+  that a transform is faster on one thread, without having timed it. Now it stores no choice of the
+  threads after such a shortage, and the next create measures it.
+- The single-precision library now removes the temporary files that an interrupted save of its
+  results left in the wisdom folder, `wisdom2f_*.txt.tmp.*`. It removed those of the
+  double-precision library instead.
+
 ## 0.98.0 beta (2026-12-28)
 
 In short: complex transforms of a power of two run on new kernels, in double and in single

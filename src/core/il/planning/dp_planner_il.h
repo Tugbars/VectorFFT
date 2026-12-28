@@ -611,7 +611,7 @@ static int _il_dp_build(int N, const vfft_il_cand_t *c, _il_dp_built_t *b, int i
         //! The row order is copied for the check, which runs after this plan is freed.
         if (_il_dp_fs_map_cap < b->fs->N1)
         {
-            int *m = (int *)realloc(_il_dp_fs_map, (size_t)b->fs->N1 * sizeof(int));
+            int *m = (int *)vfft_plain_realloc(_il_dp_fs_map, (size_t)b->fs->N1 * sizeof(int));
             if (!m) { vfft_k1fs_destroy(b->fs); b->fs = NULL; return -1; }
             _il_dp_fs_map = m; _il_dp_fs_map_cap = b->fs->N1;
         }
@@ -817,7 +817,7 @@ static void _il_dp_ref_mixed_rec(const long double *ir, const long double *ii,
                              scr_r + r * q, scr_i + r * q, outr, outi);
     {
         //! The n-th roots of unity: one table for this level.
-        long double *wr = (long double *)malloc((size_t)n * 2u * sizeof(long double));
+        long double *wr = (long double *)vfft_plain_malloc((size_t)n * 2u * sizeof(long double));
         long double *wi = wr ? wr + n : NULL;
         long j;
         //! Out of memory: the results are NaN, which the check of the reference refuses.
@@ -850,7 +850,7 @@ static void _il_dp_ref_mixed_rec(const long double *ir, const long double *ii,
 //! The reference for a length that is not a power of two, in place on z.
 static void _il_dp_ref_dft_mixed(vfft_real *z, long N)
 {
-    long double *buf = (long double *)malloc((size_t)N * 6u * sizeof(long double));
+    long double *buf = (long double *)vfft_plain_malloc((size_t)N * 6u * sizeof(long double));
     long double *ir, *ii, *outr, *outi, *sr, *si;
     long j;
     if (!buf) { _il_dp_ref_dft_direct(z, N); return; } //! out of memory: the direct sum
@@ -875,7 +875,7 @@ static void _il_dp_ref_dft_mixed(vfft_real *z, long N)
 static void _il_dp_ref_dft_d(double *z, long N);
 static void _il_dp_ref_dft(vfft_real *z, long N)
 {
-    double *d = (double *)malloc((size_t)N * 2u * sizeof(double));
+    double *d = (double *)vfft_plain_malloc((size_t)N * 2u * sizeof(double));
     long i;
     if (!d) return; //! the caller's check of the reference catches it
     for (i = 0; i < 2 * N; i++) d[i] = z[i];
@@ -2304,9 +2304,9 @@ static void _il_dp_heat(void *hv, const int *idx, int n, double *ns)
 static int _il_dp_screen(vfft_il_dp_context_t *ctx, int N, int ord, vfft_il_cand_t *cand, int ncand, int verbose)
 {
     _il_dp_heat_ctx_t hc;
-    int *idx = (int *)malloc(sizeof(int) * (size_t)ncand), top[VFFT_IL_DP_HEAT], nl = 0, nt, heats = 0, cap, i, k;
+    int *idx = (int *)vfft_plain_malloc(sizeof(int) * (size_t)ncand), top[VFFT_IL_DP_HEAT], nl = 0, nt, heats = 0, cap, i, k;
     double tns[VFFT_IL_DP_HEAT];
-    vfft_il_cand_t *tmp = (vfft_il_cand_t *)malloc(sizeof(vfft_il_cand_t) * (size_t)ncand);
+    vfft_il_cand_t *tmp = (vfft_il_cand_t *)vfft_plain_malloc(sizeof(vfft_il_cand_t) * (size_t)ncand);
     size_t per = (size_t)N * VFFT_IL_DP_HEAT_PLAN_B;
     /* Out of memory for the heats: the configuration is refused. It is never ranked by the
      * times that were taken one after another. */

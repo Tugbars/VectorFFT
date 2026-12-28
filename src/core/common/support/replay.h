@@ -34,7 +34,8 @@
  *   vfft_replay_oom      the allocator (zalloc.h) calls it when an allocation fails. In a
  *                        replay it keeps the first refusal as one of memory, with the size
  *                        and the place of the allocation. Whatever the place then builds or
- *                        races is refused with it.
+ *                        races is refused with it. Outside a replay it notes the failure for
+ *                        the create that runs (vfft_alloc_failed).
  *   vfft_dev_switch      every developer switch is read through it: the environment in a
  *                        measuring create, nothing in a replay.
  *   the race and the     they stand behind those places. In a replay vfft_race_run
@@ -98,14 +99,48 @@ static inline const char *vfft_replay_place(const char *file)
     return p;
 }
 
+/*! The last allocation that failed in this create, outside a replay: its size, 0 where none
+ *  failed, and its place. */
+static _Thread_local struct
+{
+    size_t bytes;
+    const char *file;
+    int line;
+} _vfft_alloc_failure;
+
+//! Forgets the failure of the create before. The outermost create starts with it.
+static inline void vfft_alloc_failure_clear(void)
+{
+    _vfft_alloc_failure.bytes = 0;
+}
+
+/*! Tells whether an allocation has failed in this create. A measuring create goes on without that
+ *  memory where it can: with fewer copies of a plan, or without a candidate of a race. Its choice
+ *  of the threads then says "one thread" where the threaded form was never timed, and a stored
+ *  choice is not measured again. So the places that record a choice of the threads ask here first,
+ *  and record none after a failure: the plan runs with the choice, and the next create makes it
+ *  again. The other choices are recorded as always: a computer that has too little memory for some
+ *  candidate would otherwise measure the whole plan again in every process. In a replay a failed
+ *  allocation is a refusal, and this stays 0. */
+static inline int vfft_alloc_failed(void)
+{
+    return _vfft_alloc_failure.bytes != 0;
+}
+
 /*! An allocation of `bytes` at file:line failed. In a replay it keeps the first refusal as one
- *  of memory and returns 1; outside a replay it keeps nothing and returns 0. A replay does not
- *  build a smaller plan than its rows name, so the allocation that failed is the reason of the
- *  refusal, also where the place goes on to try something else. */
+ *  of memory and returns 1. A replay does not build a smaller plan than its rows name, so the
+ *  allocation that failed is the reason of the refusal, also where the place goes on to try
+ *  something else. Outside a replay it notes the failure for the create (vfft_alloc_failed) and
+ *  returns 0. */
 static inline int vfft_replay_oom(size_t bytes, const char *file, int line)
 {
     if (_vfft_replay.depth <= 0)
+    {
+        _vfft_alloc_failure.bytes = bytes ? bytes : 1;
+        _vfft_alloc_failure.file = file;
+        _vfft_alloc_failure.line = line;
         return 0;
+    }
     if (!_vfft_replay.refused)
     {
         _vfft_replay.oom = 1;
@@ -142,11 +177,12 @@ static inline const char *vfft_dev_switch(const char *name)
     return _vfft_replay.depth > 0 ? NULL : getenv(name);
 }
 
-//! Starts a replay on this thread. The outermost start clears the refusal.
+//! Starts a replay on this thread. The outermost start clears the refusal and the failure.
 static inline void vfft_replay_begin(void)
 {
     if (_vfft_replay.depth++ == 0)
     {
+        vfft_alloc_failure_clear();
         _vfft_replay.refused = 0;
         _vfft_replay.oom = 0;
         _vfft_replay.why[0] = 0;

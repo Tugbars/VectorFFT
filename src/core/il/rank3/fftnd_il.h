@@ -1091,26 +1091,27 @@ static void _ilnd_free_strips(vfft_ilnd_t *d)
 }
 /*! Makes sure that the strip form has T scratches: one dense block of N[0] rows for each
  *  worker (by its slot), sized for the widest width that the race may try, at its pitch
- *  (_il2d_scr_cap). Returns 1 when they exist. */
+ *  (_il2d_scr_cap). Returns 1 when they exist. Without memory it returns 0, and the plan keeps the
+ *  scratches that it had: the strip form of one thread, which has them, stays a candidate. */
 static int _ilnd_strips_ensure(vfft_ilnd_t *d, int T, int maxw)
 {
+    double **scr;
     int t;
     if (d->nsscr >= T)
         return 1;
-    _ilnd_free_strips(d);
-    d->sscr = (double **)calloc((size_t)T, sizeof *d->sscr);
-    if (!d->sscr)
+    scr = (double **)vfft_plain_calloc((size_t)T, sizeof *scr);
+    if (!scr)
         return 0;
     for (t = 0; t < T; t++)
-    {
-        d->sscr[t] = (double *)vfft_aligned_alloc(2 * (size_t)d->N[0] * _il2d_scr_cap((size_t)maxw) * sizeof(double));
-        if (!d->sscr[t])
+        if (!(scr[t] = (double *)vfft_aligned_alloc(2 * (size_t)d->N[0] * _il2d_scr_cap((size_t)maxw) * sizeof(double))))
         {
-            d->nsscr = t;
-            _ilnd_free_strips(d);
+            while (t-- > 0)
+                vfft_aligned_free(scr[t]);
+            free(scr);
             return 0;
         }
-    }
+    _ilnd_free_strips(d);
+    d->sscr = scr;
     d->nsscr = T;
     return 1;
 }
@@ -1141,7 +1142,7 @@ static int _ilnd_sw_pool(const vfft_ilnd_t *d, int *out, int max)
     if (d->ax0.blu || d->ax0.nst < 2)
         return 0;
     for (i = 0; i < 8 && n < max; i++)
-        if (vfft_policy_fits_l2((long)d->N[0] * SW[i] * 16) && (size_t)SW[i] <= d->plane)
+        if (vfft_policy_fits_l2_lanes((size_t)d->N[0], (size_t)SW[i]) && (size_t)SW[i] <= d->plane)
             out[n++] = SW[i];
     return n;
 }
@@ -1187,7 +1188,7 @@ static int _ilnd_build_clones(vfft_ilnd_t *d, const vfft_cfg_t *cfg, int T, int 
         cc.wisdom_write = 0;
         if (!d->childS)
             return 0;
-        d->childw = (struct vfft_plan_s **)calloc((size_t)n, sizeof *d->childw);
+        d->childw = (struct vfft_plan_s **)vfft_plain_calloc((size_t)n, sizeof *d->childw);
         if (!d->childw)
             return 0;
         for (t = 0; t < n; t++)
@@ -1231,8 +1232,8 @@ static int _ilnd_build_clones(vfft_ilnd_t *d, const vfft_cfg_t *cfg, int T, int 
         rc.wisdom_write = 0;
         if (!d->rowS)
             return 0;
-        d->roww = (struct vfft_plan_s **)calloc((size_t)n, sizeof *d->roww);
-        d->ax1w = (vfft_ilcol_t *)calloc((size_t)n, sizeof *d->ax1w);
+        d->roww = (struct vfft_plan_s **)vfft_plain_calloc((size_t)n, sizeof *d->roww);
+        d->ax1w = (vfft_ilcol_t *)vfft_plain_calloc((size_t)n, sizeof *d->ax1w);
         if (!d->roww || !d->ax1w)
         {
             free(d->roww); free(d->ax1w); d->roww = NULL; d->ax1w = NULL;
@@ -1275,12 +1276,12 @@ static int _ilnd_nat_build(vfft_ilnd_t *d)
     const int N0 = d->N[0];
     int q, c, n = 0;
     int *visited;
-    d->natp = (int *)malloc((size_t)N0 * sizeof(int));
-    d->natinv = (int *)malloc((size_t)N0 * sizeof(int));
-    d->walk_f = (int *)malloc((size_t)N0 * sizeof(int));
-    d->walk_b = (int *)malloc((size_t)N0 * sizeof(int));
-    d->coff = (int *)malloc(((size_t)N0 + 1) * sizeof(int));
-    visited = (int *)calloc((size_t)N0, sizeof(int));
+    d->natp = (int *)vfft_plain_malloc((size_t)N0 * sizeof(int));
+    d->natinv = (int *)vfft_plain_malloc((size_t)N0 * sizeof(int));
+    d->walk_f = (int *)vfft_plain_malloc((size_t)N0 * sizeof(int));
+    d->walk_b = (int *)vfft_plain_malloc((size_t)N0 * sizeof(int));
+    d->coff = (int *)vfft_plain_malloc(((size_t)N0 + 1) * sizeof(int));
+    visited = (int *)vfft_plain_calloc((size_t)N0, sizeof(int));
     d->buf = (double *)vfft_aligned_alloc(2 * d->plane * sizeof(double));
     if (!d->natp || !d->natinv || !d->walk_f || !d->walk_b || !d->coff || !visited || !d->buf)
     {
@@ -1349,8 +1350,8 @@ static int _ilnd_nat_build(vfft_ilnd_t *d)
 static int _ilnd_cyc_bind(const vfft_ilnd_t *d, int W, int *cw)
 {
     int *order, *load, i, j, t;
-    order = (int *)malloc((size_t)d->ncyc * sizeof(int));
-    load = (int *)calloc((size_t)W, sizeof(int));
+    order = (int *)vfft_plain_malloc((size_t)d->ncyc * sizeof(int));
+    load = (int *)vfft_plain_calloc((size_t)W, sizeof(int));
     if (!order || !load)
     {
         free(order); free(load);
@@ -1385,7 +1386,7 @@ static int _ilnd_nat_bind_team(vfft_ilnd_t *d, int W)
     if (W < 2 || !d->coff)
         return 0;
     if (!d->cycwp)
-        d->cycwp = (int *)malloc((size_t)d->ncyc * sizeof(int));
+        d->cycwp = (int *)vfft_plain_malloc((size_t)d->ncyc * sizeof(int));
     if (!d->cycwp || !_ilnd_cyc_bind(d, W, d->cycwp))
     {
         free(d->cycwp);
@@ -1403,7 +1404,7 @@ static int _ilnd_nat_bind(vfft_ilnd_t *d, int T)
     if (d->cycw && d->nbufw >= T - 1)
         return 1;
     free(d->cycw);
-    d->cycw = (int *)malloc((size_t)d->ncyc * sizeof(int));
+    d->cycw = (int *)vfft_plain_malloc((size_t)d->ncyc * sizeof(int));
     if (!d->cycw || !_ilnd_cyc_bind(d, T, d->cycw))
     {
         free(d->cycw); d->cycw = NULL;
@@ -1411,7 +1412,7 @@ static int _ilnd_nat_bind(vfft_ilnd_t *d, int T)
     }
     if (d->nbufw < T - 1)
     {
-        double **nb = (double **)realloc(d->bufw, (size_t)(T - 1) * sizeof *nb);
+        double **nb = (double **)vfft_plain_realloc(d->bufw, (size_t)(T - 1) * sizeof *nb);
         if (!nb)
             return 0;
         d->bufw = nb;
@@ -1463,7 +1464,7 @@ static int _ilnd_wl_pool(const vfft_ilcol_t *c, int *out, int max)
         int dup = 0, q;
         if (!vfft_policy_il2d_band_ok(c->N, c->nst, c->L, w))
             continue;
-        if (!vfft_policy_fits_l2((long)w * (long)c->rn * 16))
+        if (!vfft_policy_fits_l2_lanes((size_t)w, c->rn))
             continue;
         for (q = 0; q < n; q++)
             if (out[q] == w)
@@ -1830,7 +1831,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                    "default); VFFT_ORDER_SCRAMBLED is served up to rank 3", rank, shp);
         return NULL;
     }
-    d = (vfft_ilnd_t *)calloc(1, sizeof *d);
+    d = (vfft_ilnd_t *)vfft_plain_calloc(1, sizeof *d);
     if (!d)
         return _ilnd_oom(NULL, cfg, "the tier descriptor");
     d->rank = rank;
@@ -2232,7 +2233,9 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
             mts = (mt_v > 0) ? arm_v : arm;
             mtf = (mt_v > 0) ? nf_v : nf;
             mt_src = (c1 || c2) ? 3 : 4;
-            if (usable_w && !pin && !wpin)
+            /* After a failed allocation a structure or its clones may be missing for want of memory
+             * only: the choice serves this plan and is not stored. */
+            if (usable_w && !pin && !wpin && !vfft_alloc_failed())
             {
                 int banked = 0;
                 if (vw2_ilcol_chain_bank(&W->vw2, &key0, d->ax0.R, d->ax0.nst, -1, -1, -1,
@@ -2257,7 +2260,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
                     _vw2_persist(W, cfg);
             }
         }
-        if (d->mt == 1 && (d->ax0.wl <= 0 || d->ax0.blu))
+        if (d->mt == 1 && (d->ax0.wl <= 0 || d->ax0.wl >= N1 || d->ax0.blu))
         {
             _vfft_warn("ilnd: the band MT arm needs a banded axis 0 at %s — serial", shp);
             d->mt = 0;
@@ -2321,7 +2324,7 @@ static vfft_plan _vfft_create_fftnd_il(const vfft_cfg_t *cfg,
         if (nat)
             fprintf(stderr, "%d, src=%s)\n", d->nf == 2 ? d->nsw : d->ncyc, SRC[nf_src]);
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
         return _ilnd_oom(d, cfg, "the plan handle");
     h->transform = VFFT_C2C;

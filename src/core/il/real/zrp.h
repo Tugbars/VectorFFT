@@ -189,7 +189,7 @@ static inline void vfft_zrp_fill_tw(double *tw, int R1, int R2, int form, int bw
 static inline vfft_zrp_plan_t *vfft_zrp_create(int N, int R1, int R2, int form, int inplace)
 {
     if (!vfft_zrp_pair_ok(N, R1, R2, form)) return 0;
-    vfft_zrp_plan_t *p = (vfft_zrp_plan_t *)calloc(1, sizeof *p);
+    vfft_zrp_plan_t *p = (vfft_zrp_plan_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p) return 0;
     p->N = N; p->R1 = R1; p->R2 = R2; p->form = form;
     p->leaf_f = vfft_zrp_leaf_fn(R2, form, 0);

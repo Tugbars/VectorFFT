@@ -3,7 +3,7 @@
 /*!
  * @file zalloc.h
  * @brief The allocator of the library: memory aligned to 64 bytes for every buffer, table
- *        and work area.
+ *        and work area, and plain blocks for the rest.
  * @verbatim
  *   vfft_aligned_alloc(bytes)   aligned to 64 bytes (VFFT_ALIGNMENT, the only alignment that
  *                               the library asks for). bytes is rounded up to a multiple of
@@ -15,6 +15,12 @@
  *   vfft_aligned_calloc(n, s)   the same block for n x s bytes, zeroed; NULL when n x s
  *                               overflows or memory runs out
  *   vfft_aligned_free(p)        releases it; NULL does nothing
+ *   vfft_plain_malloc(bytes)    malloc, calloc and realloc for what needs no alignment: the
+ *   vfft_plain_calloc(n, s)     structs and lists of a plan, of a race and of a store. Released
+ *   vfft_plain_realloc(p, b)    with free. They stand in for the functions of C because a create
+ *                               has to know of every allocation that failed: a failure here
+ *                               counts as one of vfft_aligned_alloc, a refusal in a replay and
+ *                               a note for the create outside one (vfft_alloc_failed, replay.h).
  * @endverbatim
  * Why the process heap on Windows. The block comes from GetProcessHeap(), with
  * VFFT_ALIGNMENT bytes more than asked, and the pointer of the heap is kept in the 8 bytes
@@ -101,6 +107,40 @@ static inline void *vfft_aligned_calloc_at(size_t n, size_t size, const char *fi
 }
 //! Allocates n x size zeroed bytes (vfft_aligned_calloc_at), with the place of the call.
 #define vfft_aligned_calloc(n, size) vfft_aligned_calloc_at((n), (size), __FILE__, __LINE__)
+
+//! malloc; a failure counts as one of vfft_aligned_alloc. file and line: the place of the call.
+static inline void *vfft_plain_malloc_at(size_t bytes, const char *file, int line)
+{
+    void *p = malloc(bytes);
+    if (!p)
+        vfft_replay_oom(bytes, file, line);
+    return p;
+}
+//! Allocates a plain block (vfft_plain_malloc_at); released with free.
+#define vfft_plain_malloc(bytes) vfft_plain_malloc_at((bytes), __FILE__, __LINE__)
+
+//! calloc; a failure counts as one of vfft_aligned_alloc. file and line: the place of the call.
+static inline void *vfft_plain_calloc_at(size_t n, size_t size, const char *file, int line)
+{
+    void *p = calloc(n, size);
+    if (!p)
+        vfft_replay_oom(size && n > SIZE_MAX / size ? SIZE_MAX : n * size, file, line);
+    return p;
+}
+//! Allocates a zeroed plain block (vfft_plain_calloc_at); released with free.
+#define vfft_plain_calloc(n, size) vfft_plain_calloc_at((n), (size), __FILE__, __LINE__)
+
+/*! realloc; a failure counts as one of vfft_aligned_alloc, and it leaves the old block as it is.
+ *  file and line: the place of the call. */
+static inline void *vfft_plain_realloc_at(void *old, size_t bytes, const char *file, int line)
+{
+    void *p = realloc(old, bytes);
+    if (!p)
+        vfft_replay_oom(bytes, file, line);
+    return p;
+}
+//! Resizes a plain block (vfft_plain_realloc_at); released with free.
+#define vfft_plain_realloc(old, bytes) vfft_plain_realloc_at((old), (bytes), __FILE__, __LINE__)
 
 //! Releases memory of vfft_aligned_alloc; NULL does nothing.
 static inline void vfft_aligned_free(void *p)

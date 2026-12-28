@@ -69,9 +69,12 @@ static vfft_plan _c2c_ip_create_il(const vfft_cfg_t *cfg,
                    N, K);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
+    {
+        _vfft_warn("vfft_create: in-place interleaved C2C N=%d: out of memory (the plan)", N);
         return NULL;
+    }
     h->transform = VFFT_C2C;
     h->placement = VFFT_INPLACE;
     h->layout = (int)cfg->layout;

@@ -242,9 +242,11 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
                        "(the column builder refused); unsupported", _vfft_tname(cfg->transform), N1, N2, K);
         return NULL;
     }
-    h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+    h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
     if (!h)
     {
+        _vfft_warn("vfft_create: lane-major interleaved 2D %s batch %dx%d x %zu: out of memory (the plan)",
+                   _vfft_tname(cfg->transform), N1, N2, K);
         _il2d_col_free(&col);
         return NULL;
     }
@@ -326,15 +328,12 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
             const size_t sz = ((size_t)N2 * (size_t)G * K + 8 + 7) & ~(size_t)7;
             const int ns = T > 1 ? T : 1;
             h->lm_gscr = (vfft_real *)vfft_aligned_alloc((size_t)ns * sz * sizeof(vfft_real));
-            /* Out of memory for the scratch of the row pass: refused with that cause. The plan
-             * has not retained the thread pool yet, so the destroy must not release it:
-             * nthreads = 1 skips the release, as after the race below. */
+            //! Out of memory for the scratch of the row pass: refused with that cause.
             if (!h->lm_gscr)
             {
                 _vfft_warn("vfft_create: lane-major interleaved 2D %s batch %dx%d x %zu: out of memory (its row "
                            "scratch needs %.1f MB)", _vfft_tname(cfg->transform), N1, N2, K,
                            (double)ns * (double)sz * sizeof(vfft_real) / 1048576.0);
-                h->nthreads = 1;
                 vfft_destroy((vfft_plan)h);
                 return NULL;
             }
@@ -350,12 +349,9 @@ static vfft_plan _vfft_create_lm2dr_il(const vfft_cfg_t *cfg, struct vfft_wisdom
     }
     if (T <= 1 && !h->il2d_col.blu && !h->il2d_col.tpc)
         (void)_lm_sscr_build(&h->il2d_col, N1, lanes, 1);
-    /* Out of memory in the race, which has warned. The plan has not retained the thread pool
-     * yet (vfft_create retains it for the plan that it returns), so the destroy must not
-     * release it: nthreads = 1 skips the release. */
+    //! Out of memory in the race, which has warned.
     if (_lm_race(h, W, cfg, &ck, bcmt))
     {
-        h->nthreads = 1;
         vfft_destroy((vfft_plan)h);
         return NULL;
     }

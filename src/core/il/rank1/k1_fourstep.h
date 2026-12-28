@@ -303,7 +303,7 @@ static struct { struct vfft_wisdom_s *W; const vfft_cfg_t *cfg; } _k1fs_ctx;
  *  transform of N1 x N2, or of a 1D transform of N2. */
 static struct vfft_wisdom_s *_k1fs_store_new(void)
 {
-    struct vfft_wisdom_s *S = (struct vfft_wisdom_s *)calloc(1, sizeof *S);
+    struct vfft_wisdom_s *S = (struct vfft_wisdom_s *)vfft_plain_calloc(1, sizeof *S);
     if (S)
         S->vw2.writable = 1; //! rows are kept in memory: no folder, nothing saved
     return S;
@@ -508,7 +508,7 @@ static vfft_k1fs_plan_t *vfft_k1fs_create(int N, int N1, int N2, int scr,
     if (N != N1 * N2 || N1 < 4 || N2 < 4) return NULL;
     if (!vfft_k1fs_band_t(N, nthreads > 0 ? nthreads : 1) && !vfft_k1fs_inner_band(N)) return NULL;
     if (!scr && form == 1 && (N2 % 16)) return NULL; //! the runs of form 1 go 16 columns at a time
-    p = (vfft_k1fs_plan_t *)calloc(1, sizeof *p);
+    p = (vfft_k1fs_plan_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p) return NULL;
     p->N = N; p->N1 = N1; p->N2 = N2; p->scr = scr; p->inplace = inplace;
     p->nthreads = nthreads > 0 ? nthreads : 1;
@@ -546,8 +546,8 @@ static vfft_k1fs_plan_t *vfft_k1fs_create(int N, int N1, int N2, int scr,
     }
     /* The order of the rows: row p of the plane holds frequency k1(p). For a column chain of
      * one stage that is p itself; otherwise it is the digit reversal of the chain. */
-    p->k1_of_p = (int *)malloc((size_t)N1 * sizeof(int));
-    p->p_of_k1 = (int *)malloc((size_t)N1 * sizeof(int));
+    p->k1_of_p = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
+    p->p_of_k1 = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
     if (!p->k1_of_p || !p->p_of_k1) { vfft_k1fs_destroy(p); return NULL; }
     nst = p->c2d->il2d_col.nst;
     if (nst >= 2)
@@ -583,7 +583,7 @@ static vfft_k1fs_plan_t *vfft_k1fs_create(int N, int N1, int N2, int scr,
             memcpy(p->k1_of_p, perm, (size_t)N1 * sizeof(int));
             free(perm);
         }
-        p->sbK = (int *)malloc((size_t)p->nsb * (size_t)p->sbwl * sizeof(int));
+        p->sbK = (int *)vfft_plain_malloc((size_t)p->nsb * (size_t)p->sbwl * sizeof(int));
         if (!p->sbK) { vfft_k1fs_destroy(p); return NULL; }
         for (j = 0; j < p->nsb; j++)
             for (i = 0; i < p->sbwl; i++)

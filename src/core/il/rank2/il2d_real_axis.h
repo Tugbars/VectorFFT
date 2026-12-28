@@ -318,7 +318,7 @@ static int _il2d_rax_build(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const
                 fprintf(stderr, "[il2d-real] raxis %dx%d: the chain's permutation at M=%d does not derive -- the form does not build\n", N1, N2, M);
             return 0;
         }
-        h->il2d_rax_perm = (int *)malloc((size_t)M * sizeof(int));
+        h->il2d_rax_perm = (int *)vfft_plain_malloc((size_t)M * sizeof(int));
         if (!h->il2d_rax_perm)
         {
             free(np);

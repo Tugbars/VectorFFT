@@ -161,7 +161,7 @@ static int _lmz_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vw2_i
 {
     const int N = h->N, T = h->nthreads, ip = h->placement == VFFT_INPLACE;
     const size_t K = h->K, n = 2 * (size_t)N * K;
-    vfft_zcv_cut_t *cuts = (vfft_zcv_cut_t *)malloc(VFFT_ZCV_CUTS_MAX * sizeof *cuts);
+    vfft_zcv_cut_t *cuts = (vfft_zcv_cut_t *)vfft_plain_malloc(VFFT_ZCV_CUTS_MAX * sizeof *cuts);
     int idx[VFFT_ZCV_CUTS_MAX], top[VFFT_LMZ_FINAL], ncuts = 0, ntop, i, na = 1, best = 0, heats = 0, rc = -1;
     double ns[1 + VFFT_LMZ_FINAL];
     _lmz_arm_t a[1 + VFFT_LMZ_FINAL];
@@ -280,7 +280,7 @@ static vfft_plan _vfft_create_lm1d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
         _lmz_of_row(&cut, &row);
         if (cut.threads <= T && vfft_zcv_cut_legal(N, K, &cut))
         {
-            h = (struct vfft_plan_s *)calloc(1, sizeof *h);
+            h = (struct vfft_plan_s *)vfft_plain_calloc(1, sizeof *h);
             if (h)
                 h->lmz = vfft_zcv_plan_create(N, K, &cut);
             if (!h || !h->lmz)
@@ -320,7 +320,6 @@ static vfft_plan _vfft_create_lm1d_il(const vfft_cfg_t *cfg, struct vfft_wisdom_
     //! The chain race ran in this create: the batch had no row, so ZCP is measured too.
     if (h && (again || h->il2d_col.lmsw >= 0) && !vfft_replaying() && _lmz_race(h, W, &ck))
     {
-        h->nthreads = 1; //! the plan has not retained the thread pool yet, and must not release it
         vfft_destroy((vfft_plan)h);
         h = NULL;
     }

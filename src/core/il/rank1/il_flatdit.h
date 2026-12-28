@@ -237,7 +237,7 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
     if (N < 4 || K < 2 || K > VFFT_ILFD_MAX_K) return 0;
     for (s = 0; s < K; s++) { if (R[s] < 2) return 0; prod *= R[s]; }
     if (prod != (long)N) return 0;
-    p = (vfft_ilfd_plan_t *)calloc(1, sizeof(*p));
+    p = (vfft_ilfd_plan_t *)vfft_plain_calloc(1, sizeof(*p));
     if (!p) return 0;
     p->N = N; p->K = K;
     for (s = 0; s < K; s++) p->R[s] = R[s];
@@ -337,7 +337,7 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
                      * for the last stage of scrambled order, which writes its blocks in their
                      * own sequence. */
                     size_t gg;
-                    p->ipb[s] = (size_t *)malloc(nb * sizeof(size_t));
+                    p->ipb[s] = (size_t *)vfft_plain_malloc(nb * sizeof(size_t));
                     if (!p->ipb[s]) { vfft_ilfd_destroy(p); return 0; }
                     //! The span of a block is R x D; L above is the modulus of the twiddles.
                     for (gg = 0; gg < ngrp; gg++) p->ipb[s][gg * G] = gg * G * (size_t)R[s] * D;
@@ -465,16 +465,16 @@ static inline vfft_ilfd_plan_t *vfft_ilfd_create_chain(int N, const int *R, int 
     {
         const int s = K - 1;
         size_t bi;
-        p->natbase = (size_t *)malloc(p->nblk[s] * sizeof(size_t));
+        p->natbase = (size_t *)vfft_plain_malloc(p->nblk[s] * sizeof(size_t));
         if (!p->natbase) { vfft_ilfd_destroy(p); return 0; }
         for (bi = 0; bi < p->nblk[s]; bi++) p->natbase[bi] = _ilfd_block_Q(p, s, bi);
         /* The groups of t2csgn in the sequence of their natural positions: a counting sort,
          * since the positions are distinct and below N. */
         if (s == K - 1 && s >= 1 && p->fgl[s]) {
             const size_t G = (size_t)p->R[s - 1], ngrp = p->nblk[s] / G;
-            size_t *pos = (size_t *)calloc((size_t)N + 1, sizeof(size_t));
+            size_t *pos = (size_t *)vfft_plain_calloc((size_t)N + 1, sizeof(size_t));
             size_t g, n;
-            p->gorder = (size_t *)malloc(ngrp * sizeof(size_t));
+            p->gorder = (size_t *)vfft_plain_malloc(ngrp * sizeof(size_t));
             if (!pos || !p->gorder) { free(pos); vfft_ilfd_destroy(p); return 0; }
             for (g = 0; g < ngrp; g++) pos[p->natbase[g * G] + 1] = 1;
             for (n = 1; n <= (size_t)N; n++) pos[n] += pos[n - 1];

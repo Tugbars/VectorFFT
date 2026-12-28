@@ -988,7 +988,8 @@ static inline int vfft_policy_il2d_wl_cut(int N, int nst, const int *L, int wl)
 
 /*! Tells whether the span of a stage may be measured as a band width: at least 8 rows, and
  *  legal for the chain. One test for the 2D complex, the 2D real and the 3D plans. The test
- *  against L2 (vfft_policy_fits_l2) stays beside it at each caller: it is about the hardware. */
+ *  against L2 (vfft_policy_fits_l2_lanes) stays beside it at each caller: it is about the
+ *  hardware. */
 static inline int vfft_policy_il2d_band_ok(int N, int nst, const int *L, int w)
 {
     return w >= 8 && vfft_policy_il2d_wl_cut(N, nst, L, w) >= 0;
@@ -1544,9 +1545,9 @@ static inline int vfft_policy_ilndr_strip_w(int N1, size_t plane)
  *  of them costs a tenth at 4 and 8 threads on a plane larger than the L1.
  *
  *  @param plane_bytes  the bytes of one spectrum plane */
-static inline int vfft_policy_ilndr_owns(long plane_bytes)
+static inline int vfft_policy_ilndr_owns(size_t plane_bytes)
 {
-    return plane_bytes <= vfft_cpu_l1d_bytes();
+    return plane_bytes <= (size_t)vfft_cpu_l1d_bytes();
 }
 
 //! The largest volume, in bytes, whose threaded 3D race includes the serial form.
