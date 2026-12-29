@@ -112,7 +112,7 @@ static void _vfft_create_unlock(void);
 #include "il_flatdit_mt.h"        // the flat chain on several threads
 #include "il/rank1/ztt_mt.h"      // ZTURN-T on several threads
 #include "il/rank1/zcp_plan.h"    // engine: ZCP, ZTURN-T with conjugate-pair twiddles, at a power of two
-#include "il/rank1/il_flatcp_plan.h" // engine: FCP, the flat chain of the float library, at 2^a 3^b 5^c 7^d
+#include "il/rank1/il_flatcp_plan.h" // engine: FCP, the flat chain of the float library
 #include "il/real/zttr_mt.h"      // the real ZTURN-T on several threads
 #include "il/real/zrf_mt.h"       // the real flat chain on several threads
 #include "il/rank1/il_prime_mt.h" // the prime engine on several threads

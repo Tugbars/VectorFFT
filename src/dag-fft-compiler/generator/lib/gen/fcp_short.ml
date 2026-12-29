@@ -14,11 +14,12 @@
  * multiple of 4, a group takes along what stands beside its columns, and the results of those
  * lanes go nowhere.
  *
- * 3, 5 AND 7 POINTS. Here a lane is a result: every element of the input stands in all lanes, and
+ * THE ODD PRIMES. Here a lane is a result: every element of the input stands in all lanes, and
  * the constants of a lane are the cosines and sines of its result. The elements j and N - j are
  * added and subtracted first, and a lane adds up two sums from them, one of cosines and one of
  * sines. The two make the result m of the lane, and with the other sign of the second they make the
- * result N - m: result 4 of 5 points and the results 4 to 6 of 7 points come out that way.
+ * result N - m: result 4 of 5 points and the results 4 to 6 of 7 points come out that way. From
+ * 11 points on the results up to N / 2 take 2 or 3 vectors.
  *
  * ONE BUFFER OR TWO. Every result depends on all elements, so all of them are read before the
  * first one is written, and the output may be the input. *)
@@ -135,7 +136,10 @@ let two_steps d direction a b =
   done
 ;;
 
-(* --- 3, 5 and 7 points -------------------------------------------------------------------------- *)
+(* --- the odd primes ----------------------------------------------------------------------------- *)
+
+(* the vectors that hold the results 0 to N / 2 *)
+let result_vectors n = (n / 2 / columns) + 1
 
 let lane_for_result d direction n =
   let half = n / 2 in
@@ -147,52 +151,70 @@ let lane_for_result d direction n =
       let b = everywhere (n - i - 1) in
       plain_pair d a b)
   in
-  let factors name j f =
-    const d (Printf.sprintf "%s%d" name j) (Array.init (lanes ()) (fun i -> f (i land 1) (j * (i / 2))))
+  (* a sum over the pairs has other constants in each vector of results: [first] is the first one *)
+  let factors name j first f =
+    let name = Printf.sprintf "%s%d" name j in
+    let name = if first = 0 then name else Printf.sprintf "%s_%d" name first in
+    const d name (Array.init (lanes ()) (fun i -> f (i land 1) (j * (first + (i / 2)))))
   in
-  let cosines j = factors "K_cos" j (fun _ jm -> cosine jm n) in
-  let sines j =
-    factors "K_sin" j (fun part jm ->
+  let cosines first j = factors "K_cos" j first (fun _ jm -> cosine jm n) in
+  let sines first j =
+    factors "K_sin" j first (fun part jm ->
       let s = sine (jm mod n) n in
       (if part = 0 then -.s else s) +. 0.)
   in
-  let e =
+  let sum_of_cosines first =
     List.fold_left
-      (fun (j, e) (s, _) -> j + 1, fma d (cosines j) s e)
+      (fun (j, e) (s, _) -> j + 1, fma d (cosines first j) s e)
       (1, x0)
       pairs
     |> snd
   in
   if n = 3
   then (
-    let y, _ = turned_results d direction (sines 1) (snd (List.hd pairs)) e in
+    let e = sum_of_cosines 0 in
+    let y, _ = turned_results d direction (sines 0 1) (snd (List.hd pairs)) e in
     store_first d (output 0) "3" y)
   else (
-    let t =
-      List.fold_left
-        (fun (j, t) (_, z) ->
-           ( j + 1
-           , Some
-               (match t with
-                | None -> mul d (sines j) z
-                | Some t -> fma d (sines j) z t) ))
-        (1, None)
-        pairs
-      |> snd
-      |> Option.get
+    (* the results from [first] on, and N - m in the lane of result m *)
+    let results first =
+      let e = sum_of_cosines first in
+      let t =
+        List.fold_left
+          (fun (j, t) (_, z) ->
+             ( j + 1
+             , Some
+                 (match t with
+                  | None -> mul d (sines first j) z
+                  | Some t -> fma d (sines first j) z t) ))
+          (1, None)
+          pairs
+        |> snd
+        |> Option.get
+      in
+      let less = sub d e t in
+      let more = add d e t in
+      if direction = Forward then less, more else more, less
     in
-    let less = sub d e t in
-    let more = add d e t in
-    let y, y' = if direction = Forward then less, more else more, less in
-    (* the results 0 to 3, and N - m in lane m *)
+    let vectors = result_vectors n in
+    let y = Array.init vectors (fun v -> results (columns * v)) in
     if n = 5
     then (
-      store d (output 0) y;
-      store_second d (output 4) y')
+      store d (output 0) (fst y.(0));
+      store_second d (output 4) (snd y.(0)))
     else (
-      let back = named d "THREE_BACK" [ y' ] in
-      store d (output 3) back;
-      store d (output 0) y))
+      (* The results that are missing at the end come first. The first of these stores writes one
+         value too many, in front of its three, and the others may write results that a vector
+         has too: what comes after them is right in every place. *)
+      Array.iteri
+        (fun v (_, y') ->
+           let first = columns * v in
+           if v = 0
+           then store d (output (n - columns)) (named d "THREE_BACK" [ y' ])
+           else if n - first >= columns * vectors
+           then store d (output (n - first - columns + 1)) (named d "FOUR_BACK" [ y' ]))
+        y;
+      Array.iteri (fun v (y, _) -> store d (output (columns * v)) y) y))
 ;;
 
 (* --- the kernels -------------------------------------------------------------------------------- *)
@@ -226,6 +248,7 @@ let spelled (text : string) : string =
     ; "store_first(", "_mm256_storeu_ps("
     ; "_mm_storeh_pi(", "_mm256_storeu_ps("
     ; "THREE_BACK(", "_mm256_permute4x64_pd("
+    ; "FOUR_BACK(", "_mm256_permute4x64_pd("
     ]
 ;;
 
@@ -280,7 +303,17 @@ let whole n way direction : Zcp_file.t =
               | 7 ->
                 ". The results 4 to 6 are made of the two sums of the lanes 3 to 1, with the other sign \
                  of the second."
-              | _ -> ".")
+              | 3 -> "."
+              | _ ->
+                let direct = columns * result_vectors n in
+                Printf.sprintf
+                  ". The results 0 to %d take %d vectors, and the results %d to %d are made of the \
+                   two sums of the results %d to 1, with the other sign of the second."
+                  (direct - 1)
+                  (result_vectors n)
+                  direct
+                  (n - 1)
+                  (n - direct))
          | Two_steps (a, b) ->
            Printf.sprintf
              "The transform is one of %d x %d points: transforms of %d points over the %d columns, \
@@ -309,10 +342,14 @@ let ways : (int * way) list =
   ; 7, One_step
   ; 9, Two_steps (3, 3)
   ; 10, Two_steps (2, 5)
+  ; 11, One_step
   ; 12, Two_steps (4, 3)
+  ; 13, One_step
   ; 14, Two_steps (2, 7)
   ; 15, Two_steps (3, 5)
+  ; 17, One_step
   ; 18, Two_steps (6, 3)
+  ; 19, One_step
   ; 20, Two_steps (4, 5)
   ; 21, Two_steps (3, 7)
   ; 24, Two_steps (6, 4)

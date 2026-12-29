@@ -480,7 +480,7 @@ struct vfft_plan_s
      *  declared restrict. NULL: the ordinary executor takes the call as it is. A caller that
      *  may pass one buffer tests this first (vfft_api.h, il/il_execute.h). */
     int (*k1_alias)(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
-    //! The flat chain of the float library, at 2^a 3^b 5^c 7^d (il/rank1/il_flatcp.h).
+    //! The flat chain of the float library, at the lengths of vfft_fcp_band (il/rank1/il_flatcp.h).
     vfft_fcp_plan_t *k1fcp;
 };
 

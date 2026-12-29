@@ -410,6 +410,9 @@ let float_shuffles : (string * string * string) list =
   ; ( "THREE_BACK"
     , "a"
     , "_mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(a), 0x6C))" )
+  ; ( "FOUR_BACK"
+    , "a"
+    , "_mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(a), 0x1B))" )
   ]
 ;;
 
@@ -595,6 +598,19 @@ let keep_order : string =
   \ * scheduling after the register allocation would change it. */\n\
    #if defined(__GNUC__) && !defined(__clang__)\n\
    #pragma GCC optimize(\"no-schedule-insns2\")\n\
+   #endif\n"
+;;
+
+(* And when it leaves the SSA form it moves the statement of a value that is used once to that
+   use. *)
+let keep_order_strictly : string =
+  "/* The order of the statements decides which operations the core finds ready at one \
+   time. GCC's\n\
+  \ * scheduling after the register allocation would change it, and so would computing a \
+   value that is\n\
+  \ * used once at the place of that use. */\n\
+   #if defined(__GNUC__) && !defined(__clang__)\n\
+   #pragma GCC optimize(\"no-schedule-insns2\", \"no-tree-ter\")\n\
    #endif\n"
 ;;
 

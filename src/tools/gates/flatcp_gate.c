@@ -1,4 +1,4 @@
-/* flatcp_gate.c -- FCP, the engine of the float library for the lengths 2^a 3^b 5^c 7^d
+/* flatcp_gate.c -- FCP, the engine of the float library for the lengths without a prime factor above 19
  * (src/core/il/rank1/il_flatcp_plan.h), without the planner: every kernel of its registry and every form
  * of a plan, against the definition.
  *
@@ -80,7 +80,7 @@ typedef struct
     float *x;
     double *y[2], *cs, big;
 } ref_t;
-/* a transform in double, recursive, by the smallest factor; step = N / n */
+/* a transform in double, recursive, by the smallest factor, 19 at most; step = N / n */
 static void dft(const double *cs, const double *in, size_t s, double *out, int n, int step, int bwd)
 {
     int p = 2, m, q, k, r;
@@ -90,7 +90,7 @@ static void dft(const double *cs, const double *in, size_t s, double *out, int n
     for (q = 0; q < p; q++) dft(cs, in + 2 * s * q, s * p, out + 2 * (size_t)m * q, m, step * p, bwd);
     for (k = 0; k < m; k++)
     {
-        double t[14];
+        double t[2 * 19];
         for (q = 0; q < p; q++) { t[2 * q] = out[2 * ((size_t)m * q + k)]; t[2 * q + 1] = out[2 * ((size_t)m * q + k) + 1]; }
         for (r = 0; r < p; r++)
         {
@@ -348,6 +348,10 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     thread_pool_resize(THREADS);
 
+    /* the planner has a list of its own for the first stage: a radix that is missing there is never planned */
+    for (i = j = 0; i < VFFT_FCP_COUNT(VFFT_FCP_FIRST); i++) j += _fcp_first_of(VFFT_FCP_FIRST[i]) != NULL;
+    if (j != i || j != VFFT_FCP_COUNT(_fcp_first_kernels)) { printf("  FAIL the planner and the engine list other first radices\n"); missing++; }
+
     plans = g_plans; runs = g_runs;
     for (i = 0; i < VFFT_FCP_COUNT(_fcp_whole_kernels); i++)
     {
@@ -475,7 +479,7 @@ int main(void)
 
     {   /* length, chain, tile, group, row, turned (left out: 0), threads: each has one fault */
         static const struct { int N; vfft_fcp_shape_t z; int T; const char *why; } no[] = {
-            { 11,   { 1, { 11 }, 0, 0, 0 }, 1, "a length with the factor 11" },
+            { 23,   { 1, { 23 }, 0, 0, 0 }, 1, "a length with the factor 23" },
             { 1000, { 1, { 1000 }, 0, 0, 0 }, 1, "a whole transform without a kernel" },
             { 60,   { 1, { 60 }, 0, 0, 0 }, 2, "a whole transform on two threads" },
             { 1000, { 4, { 8, 5, 5, 4 }, 0, 0, 0 }, 1, "a chain of another length" },

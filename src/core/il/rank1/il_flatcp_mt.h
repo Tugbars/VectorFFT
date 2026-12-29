@@ -31,8 +31,9 @@
  * The twiddles of the strips come in two forms, and the shape says which:
  * @verbatim
  *   plain   the records of the plain chain in another sequence: for one strip those of all the later
- *           stages, so that a thread reads them front to back. They take 12 to 32 bytes for each point
- *           of the transform, up to 57 where a row is not made of whole strips; its values take 8
+ *           stages, so that a thread reads them front to back. They take 8 to 32 bytes for each point
+ *           of the transform, up to 57 where a row is not made of whole strips, and up to 85 on one
+ *           thread, where a row may be shorter than a strip; its values take 8
  *   turned  a row is multiplied by powers of its own when it is written: the value at place p in the row
  *           of column q by W^(q p). What is left of the twiddles is the same at every place of a row, so
  *           one small table serves all strips. The powers are products of two short lists

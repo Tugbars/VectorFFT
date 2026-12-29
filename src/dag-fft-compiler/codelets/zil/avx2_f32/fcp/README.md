@@ -1,8 +1,8 @@
 # fcp/: the kernels of FCP
 
-177 files: every kernel of FCP, the engine of the float library for 1D complex transforms of
-2^a 3^b 5^c 7^d points in natural order, and for their contiguous batches. Powers of two have engines
-of their own.
+209 files: every kernel of FCP, the engine of the float library for 1D complex transforms in natural
+order, and for their contiguous batches, at the lengths without a prime factor above 19. Powers of two
+have engines of their own.
 A wisdom row names it: `il_route=fcp`. The engine is in `src/core/il/rank1/`, and `il_flatcp.h` there
 says how it works.
 
@@ -13,10 +13,10 @@ one constant, has neither figures nor a command.
 
 | kernels | files | what they do | run by |
 | --- | ---: | --- | --- |
-| `fcp_whole_<N>` | 116 | a whole transform of N points, 58 lengths from 3 to 224, in one function without a loop | `il_flatcp_plan.h` |
-| `radix<R>_fcp_first` | 36 | the first stage, without twiddles, on four neighbouring columns of the input at a time; it writes the results of a column side by side. R is 2 to 10, 12, 14, 15, 16, 20, 21, 24, 25 or 28; 6, 9, 10 and those above 10 in two steps | `il_flatcp.h`, `il_flatcp_mt.h` |
-| `radix<R>_fcp_middle` | 12 | a middle stage, in place on the work plane. R is 3, 4, 5, 7, 8 or 9 | the same |
-| `radix<R>_fcp_last` | 12 | the last stage, from the work plane to the output, for the same radices | the same |
+| `fcp_whole_<N>` | 124 | a whole transform of N points, 62 lengths from 3 to 224, in one function without a loop | `il_flatcp_plan.h` |
+| `radix<R>_fcp_first` | 44 | the first stage, without twiddles, on four neighbouring columns of the input at a time; it writes the results of a column side by side. R is 2 to 17, 19, 20, 21, 24, 25 or 28; 6, 9, 10 and those above 10 in two steps, the primes in one | `il_flatcp.h`, `il_flatcp_mt.h` |
+| `radix<R>_fcp_middle` | 20 | a middle stage, in place on the work plane. R is 3, 4, 5, 7, 8, 9, 11, 13, 17 or 19 | the same |
+| `radix<R>_fcp_last` | 20 | the last stage, from the work plane to the output, for the same radices | the same |
 | `fcp_one` | 1 | the number 1, eight times: the factor of a fused operation that only adds. It is an object of its own, so that the compiler cannot see the value and make an addition of it | the other kernels |
 
 A file whose name ends in `_bwd` is the backward transform. It reads the table of the forward one.
@@ -32,12 +32,19 @@ legs are added and subtracted first, two fused operations apply the quotient of 
 cosine, and the cosine goes into the constants of the butterfly that follows. The head of
 `generator/lib/gen/fcp_stage.ml` has the formulas.
 
+The radices 11, 13, 17 and 19 have too many constants for that, so there the sum and the difference of
+two legs are multiplied by the cosine and the sine. Each result is then a sum over all pairs. The later
+stages of radix 13, 17 and 19 split these sums into smaller ones over sums and differences of the pairs.
+That puts additions in the place of products, and they run on the one arithmetic port that takes no
+products. The first stages have their shuffles there and keep the plain sums, and so does radix 11.
+
 ## The sequence of the instructions
 
-The first stages of radix 3 to 10 and 12 and the later stages of radix 9 hold their operations in a
-sequence that a search found by timing them on the P-core of an i9-14900KF:
+The first stages of radix 3 to 10 and 12 and the later stages of radix 9, 13, 17 and 19 hold their
+operations in a sequence that a search found by timing them on the P-core of an i9-14900KF:
 `generator/lib/gen/fcp_orders.ml`. These files turn off GCC's second scheduling pass, which would undo
-the sequence. The same module names the additions that a kernel writes as fused operations, because
+the sequence, and those of radix 13, 17 and 19 one more setting that moves a value to the place of its
+only use. The same module names the additions that a kernel writes as fused operations, because
 those run on other ports. After a change of such a kernel its entries must be taken out of the tables by
 hand; the kernel is then written in the sequence in which the generator built its operations, until
 there is a new search.

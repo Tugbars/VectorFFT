@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın *)
 (* emit_fcp.ml - writes the kernels of FCP, the flat chain of floats with conjugate pairs of
- * twiddles, for lengths that are products of 2, 3, 5 and 7: the stages (Fcp_stage) and the
+ * twiddles, for lengths whose prime factors are 19 or smaller: the stages (Fcp_stage) and the
  * whole transforms of the shortest lengths (Fcp_short). One file for each kernel, and a header
  * with their prototypes for the engine, src/core/il/rank1/il_flatcp.h.
  *

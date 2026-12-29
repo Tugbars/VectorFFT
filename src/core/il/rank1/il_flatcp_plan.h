@@ -2,14 +2,15 @@
  * Copyright (c) 2026 Tuğbars Heptaşkın */
 /*!
  * @file il_flatcp_plan.h
- * @brief FCP as a plan of the library holds it: one transform of 2^a 3^b 5^c 7^d points in single
- *        precision, in the form that its shape names.
+ * @brief FCP as a plan of the library holds it: one transform in single precision of a length without a
+ *        prime factor above 19, in the form that its shape names.
  *
  * @verbatim
  *   shape                    what runs
- *   one stage, { N }         a kernel for the whole transform: most lengths up to a few hundred points have
- *                            one. It has its two steps in one function and needs no plane and no table
- *                            (Fcp_short in the generator, src/dag-fft-compiler)
+ *   one stage, { N }         a kernel for the whole transform: 11, 13, 17 and 19 points have one, and most
+ *                            lengths up to 224 points without a prime factor above 7. It has its one or two
+ *                            steps in one function and needs no plane and no table (Fcp_short in the
+ *                            generator, src/dag-fft-compiler)
  *   a chain                  the stages on the calling thread, il/rank1/il_flatcp.h
  *   a chain with a row       the stages in two parts, on several threads or on one, il/rank1/il_flatcp_mt.h
  * @endverbatim

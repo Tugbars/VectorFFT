@@ -23,10 +23,11 @@
 #define VFFT_FCP_MAX_NF 10        //!< the most stages of a chain: what a row holds (il_flat, wisdom2_oop_il.h)
 
 //! The radices of the stages after the first one.
-static const int VFFT_FCP_LATER[] = { 3, 4, 5, 7, 8, 9 };
+static const int VFFT_FCP_LATER[] = { 3, 4, 5, 7, 8, 9, 11, 13, 17, 19 };
 /*! The radices of the first stage. It has no twiddles, and it writes to other places than it reads
  *  from, so there a radix of two steps in the registers saves a pass over the plane. */
-static const int VFFT_FCP_FIRST[] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 16, 20, 21, 24, 25, 28 };
+static const int VFFT_FCP_FIRST[] = { 2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
+                                       13, 14, 15, 16, 17, 19, 20, 21, 24, 25, 28 };
 
 #define VFFT_FCP_COUNT(list) ((int)(sizeof(list) / sizeof(list)[0]))
 
@@ -37,15 +38,15 @@ static inline long long vfft_fcp_padded(long long points, int R0)
     return points / R0 * ((R0 + 3) / 4 * 4);
 }
 
-/*! Tells whether FCP has the length N in this build: 2^a 3^b 5^c 7^d from 3 to 16777216, powers of two
- *  apart, which have engines of their own. Each has a chain of at most VFFT_FCP_MAX_NF stages or, the
- *  shortest ones, a kernel for the whole transform. */
+/*! Tells whether FCP has the length N in this build: from 3 to 16777216, with no prime factor above 19,
+ *  powers of two apart, which have engines of their own. Each has a chain of at most VFFT_FCP_MAX_NF
+ *  stages or, the shortest ones, a kernel for the whole transform. */
 static inline int vfft_fcp_band(long long N)
 {
-    static const int prime[] = { 2, 3, 5, 7 };
+    static const int prime[] = { 2, 3, 5, 7, 11, 13, 17, 19 };
     int i;
     if (!VFFT_FCP_ON || N < 3 || N > VFFT_FCP_MAX_N || (N & (N - 1)) == 0) return 0;
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < VFFT_FCP_COUNT(prime); i++)
         while (N % prime[i] == 0) N /= prime[i];
     return N == 1;
 }

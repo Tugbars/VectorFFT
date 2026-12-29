@@ -767,7 +767,7 @@ typedef enum
     VFFT_FAM_ZCP,      //!< ZCP: ZTURN-T with conjugate-pair twiddles, at a power of two
     VFFT_FAM_FS,       //!< the four-step
     VFFT_FAM_PRIME,    //!< the prime engine: Rader's or Bluestein's method on the whole length
-    VFFT_FAM_FCP,      //!< the flat chain of the float library, at 2^a 3^b 5^c 7^d
+    VFFT_FAM_FCP,      //!< the flat chain of the float library, at the lengths of vfft_fcp_band
     VFFT_FAM_NFAM
 } vfft_fam_t;
 
@@ -791,8 +791,9 @@ static inline const char *vfft_policy_fam_name(vfft_fam_t f)
  *     a power of two that ZCP has    ZCP alone, with every chain and block that it lists. The
  *                                    child of R2C and C2R (for_real) has the two lines below
  *                                    instead
- *     2^a 3^b 5^c 7^d in the float   FCP alone, with the chains that its search finds
- *     library
+ *     in the float library a length  FCP alone, with the chains that its search finds
+ *     with a prime factor above 2
+ *     and none above 19
  *     another power of two from      ZTURN-T up to its limit, 262144; the four-step from its
  *     2048                           lowest length
  *     not a power of two, and the    the four-step and the flat chain; the prime engine too

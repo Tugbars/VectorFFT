@@ -3,8 +3,8 @@
 /*!
  * @file il_flatcp.h
  * @brief FCP: the flat chain of the float library, the 1D interleaved complex transform of the lengths
- *        2^a 3^b 5^c 7^d. This file has the chain on one thread; il_flatcp_plan.h has the plan that the
- *        library holds. Powers of two have engines of their own.
+ *        without a prime factor above 19. This file has the chain on one thread; il_flatcp_plan.h has the
+ *        plan that the library holds. Powers of two have engines of their own.
  *
  * The chain. N = R0 x R1 x .. x Rk, a stage for each radix, and every stage works on one plane:
  * @verbatim
@@ -23,8 +23,9 @@
  * not in 0 .. R - 1. The legs k and R - k of a stage then stand for the digits k and -k, and their twiddles
  * are conjugates. The two legs are added and subtracted first, one fused operation for each of the two
  * results applies the quotient of the sine and the cosine, and the cosine, which is left as a common
- * factor, goes into the constants of the butterfly that follows. The kernels say the rest (Fcp_stage
- * in the generator, src/dag-fft-compiler).
+ * factor, goes into the constants of the butterfly that follows. The primes from 11 on have too many
+ * constants for that: there the sum and the difference are multiplied by the cosine and the sine. The
+ * kernels say the rest (Fcp_stage in the generator, src/dag-fft-compiler).
  *
  * The columns of the first stage are then numbers from a negative one to a positive one. Column -c of the
  * array is column N / R0 - c with its elements one row higher up: element 0 of it is at N - c, and the
@@ -81,7 +82,7 @@ static inline int vfft_fcp_shape_same(const vfft_fcp_shape_t *a, const vfft_fcp_
            !memcmp(a->chain, b->chain, sizeof(int) * (size_t)a->nf);
 }
 
-/*! Writes a shape as text, like "16.5.4 t320 g1280" or "8.5.5.8 r200 turned": the chain, then its pieces.
+/*! Writes a shape as text, like "16.5.4.4.5 t320 g1280" or "8.5.5.8.4 r200 turned": the chain, then its pieces.
  *  Returns b. A buffer of 80 characters holds every shape. */
 static inline const char *vfft_fcp_shape_text(const vfft_fcp_shape_t *z, char *b, size_t cap)
 {
@@ -128,12 +129,14 @@ typedef struct
     { R, { VFFT_IL_SYM(radix##R##_fcp_middle_fwd), VFFT_IL_SYM(radix##R##_fcp_middle_bwd) }, \
       { VFFT_IL_SYM(radix##R##_fcp_last_fwd), VFFT_IL_SYM(radix##R##_fcp_last_bwd) } }
 static const _fcp_first_t _fcp_first_kernels[] = {
-    _FCP_FIRST(2), _FCP_FIRST(3), _FCP_FIRST(4), _FCP_FIRST(5), _FCP_FIRST(6), _FCP_FIRST(7),
-    _FCP_FIRST(8), _FCP_FIRST(9), _FCP_FIRST(10), _FCP_FIRST(12), _FCP_FIRST(14), _FCP_FIRST(15),
-    _FCP_FIRST(16), _FCP_FIRST(20), _FCP_FIRST(21), _FCP_FIRST(24), _FCP_FIRST(25), _FCP_FIRST(28),
+    _FCP_FIRST(2),  _FCP_FIRST(3),  _FCP_FIRST(4),  _FCP_FIRST(5),  _FCP_FIRST(6),  _FCP_FIRST(7),
+    _FCP_FIRST(8),  _FCP_FIRST(9),  _FCP_FIRST(10), _FCP_FIRST(11), _FCP_FIRST(12), _FCP_FIRST(13),
+    _FCP_FIRST(14), _FCP_FIRST(15), _FCP_FIRST(16), _FCP_FIRST(17), _FCP_FIRST(19), _FCP_FIRST(20),
+    _FCP_FIRST(21), _FCP_FIRST(24), _FCP_FIRST(25), _FCP_FIRST(28),
 };
 static const _fcp_later_t _fcp_later_kernels[] = {
-    _FCP_LATER(3), _FCP_LATER(4), _FCP_LATER(5), _FCP_LATER(7), _FCP_LATER(8), _FCP_LATER(9),
+    _FCP_LATER(3), _FCP_LATER(4),  _FCP_LATER(5),  _FCP_LATER(7),  _FCP_LATER(8),
+    _FCP_LATER(9), _FCP_LATER(11), _FCP_LATER(13), _FCP_LATER(17), _FCP_LATER(19),
 };
 #undef _FCP_FIRST
 #undef _FCP_LATER
@@ -341,7 +344,9 @@ static inline vfft_real *_fcp_value(vfft_real *lane, long double v, int turned)
  *
  * With the twiddles W^j = cj (1 + i rj) of the legs j, a record holds the quotients rj and the constants
  * of the butterfly with the cosines multiplied in. The products are formed in long double, before the one
- * rounding. The generator has the same list (Fcp_stage.record), which its whole transforms use.
+ * rounding. For a prime from 11 on it holds the cosine and the sine of W^j for each pair of legs. The
+ * generator has the same list (Fcp_stage.record). Its whole transforms use the records of the radices up
+ * to 9.
  *
  * @param lane  the column's place in the first vector of the record
  * @param R     the radix
@@ -372,6 +377,19 @@ static inline vfft_real *_fcp_record(vfft_real *lane, int R, const _fcp_circle_t
         lane = _fcp_record(lane, 3, t, k);
         lane = _fcp_record(lane, 3, t, k + t->N / 9);
         return _fcp_record(lane, 3, t, k - t->N / 9);
+    }
+    if (R > 9)
+    {
+        //! The pairs in the sequence of the kernel (Fcp_stage.pair_digit): the digits are the powers of g.
+        const int g = R == 13 ? 2 : R == 17 ? 3 : 4;
+        int digit = 1;
+        for (j = 0; j < R / 2; j++, digit = digit * g % R)
+        {
+            const vfft_cld_t w = _fcp_power(t, (2 * digit > R ? digit - R : digit) * k);
+            lane = _fcp_value(lane, w.re, 0);
+            lane = _fcp_value(lane, -w.im, 1);
+        }
+        return lane;
     }
     for (j = 1; j <= R / 2; j++) _fcp_turn(t, j * k, &c[j], &r[j]);
     switch (R)
@@ -431,7 +449,7 @@ static inline vfft_real *_fcp_record(vfft_real *lane, int R, const _fcp_circle_t
 //! The vectors of a record.
 static inline size_t _fcp_record_vectors(int R)
 {
-    return R == 3 ? 4 : R == 4 ? 5 : R == 5 ? 10 : R == 7 ? 24 : R == 8 ? 11 : 16;
+    return R == 3 ? 4 : R == 4 ? 5 : R == 5 ? 10 : R == 7 ? 24 : R == 8 ? 11 : R == 9 ? 16 : (size_t)R - 1;
 }
 //! @}
 

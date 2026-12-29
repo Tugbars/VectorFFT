@@ -8,11 +8,12 @@
 
 /* the lengths that have a kernel for the whole transform */
 #define VFFT_FCP_WHOLE_LENGTHS(X) \
-    X(3) X(5) X(6) X(7) X(9) X(10) X(12) X(14) X(15) X(18) X(20) X(21) \
-    X(24) X(25) X(27) X(28) X(30) X(35) X(36) X(40) X(42) X(45) X(48) X(49) \
-    X(50) X(54) X(56) X(60) X(63) X(70) X(72) X(75) X(80) X(81) X(84) X(90) \
-    X(96) X(98) X(100) X(105) X(108) X(112) X(120) X(125) X(126) X(135) X(140) X(147) \
-    X(160) X(168) X(175) X(180) X(189) X(192) X(196) X(200) X(216) X(224)
+    X(3) X(5) X(6) X(7) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(17) \
+    X(18) X(19) X(20) X(21) X(24) X(25) X(27) X(28) X(30) X(35) X(36) X(40) \
+    X(42) X(45) X(48) X(49) X(50) X(54) X(56) X(60) X(63) X(70) X(72) X(75) \
+    X(80) X(81) X(84) X(90) X(96) X(98) X(100) X(105) X(108) X(112) X(120) X(125) \
+    X(126) X(135) X(140) X(147) X(160) X(168) X(175) X(180) X(189) X(192) X(196) X(200) \
+    X(216) X(224)
 
 void radix2_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix2_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
@@ -32,14 +33,22 @@ void radix9_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, co
 void radix9_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix10_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix10_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
+void radix11_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
+void radix11_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix12_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix12_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
+void radix13_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
+void radix13_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix14_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix14_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix15_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix15_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix16_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix16_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
+void radix17_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
+void radix17_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
+void radix19_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
+void radix19_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix20_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix20_fcp_first_bwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
 void radix21_fcp_first_fwd_avx2_f32(const char *in0, const char *in, size_t S, const unsigned *place, size_t n, char *W);
@@ -62,6 +71,14 @@ void radix8_fcp_middle_fwd_avx2_f32(char *z, const char *tw, size_t L, size_t G)
 void radix8_fcp_middle_bwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
 void radix9_fcp_middle_fwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
 void radix9_fcp_middle_bwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
+void radix11_fcp_middle_fwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
+void radix11_fcp_middle_bwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
+void radix13_fcp_middle_fwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
+void radix13_fcp_middle_bwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
+void radix17_fcp_middle_fwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
+void radix17_fcp_middle_bwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
+void radix19_fcp_middle_fwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
+void radix19_fcp_middle_bwd_avx2_f32(char *z, const char *tw, size_t L, size_t G);
 void radix3_fcp_last_fwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
 void radix3_fcp_last_bwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
 void radix4_fcp_last_fwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
@@ -74,6 +91,14 @@ void radix8_fcp_last_fwd_avx2_f32(const char *z, char *out, const char *tw, size
 void radix8_fcp_last_bwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
 void radix9_fcp_last_fwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
 void radix9_fcp_last_bwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
+void radix11_fcp_last_fwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
+void radix11_fcp_last_bwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
+void radix13_fcp_last_fwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
+void radix13_fcp_last_bwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
+void radix17_fcp_last_fwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
+void radix17_fcp_last_bwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
+void radix19_fcp_last_fwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
+void radix19_fcp_last_bwd_avx2_f32(const char *z, char *out, const char *tw, size_t L, size_t S, size_t pieces, size_t vectors, ptrdiff_t skip, int tail);
 int fcp_whole_3_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_3_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_5_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
@@ -86,14 +111,22 @@ int fcp_whole_9_fwd_avx2_f32(const void *plan, int dir, const float *in, float *
 int fcp_whole_9_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_10_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_10_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
+int fcp_whole_11_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
+int fcp_whole_11_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_12_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_12_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
+int fcp_whole_13_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
+int fcp_whole_13_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_14_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_14_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_15_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_15_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
+int fcp_whole_17_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
+int fcp_whole_17_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_18_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_18_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
+int fcp_whole_19_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
+int fcp_whole_19_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_20_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_20_bwd_avx2_f32(const void *plan, int dir, const float *in, float *out);
 int fcp_whole_21_fwd_avx2_f32(const void *plan, int dir, const float *in, float *out);

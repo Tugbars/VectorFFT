@@ -1,0 +1,403 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Tuğbars Heptaşkın */
+/* radix13_fcp_middle_fwd_avx2_f32 - a middle stage of FCP, of radix 13, in place.
+ * Generated file: change the generator, not this file.
+ *
+ * What it computes
+ *   z is a block of the plane: 13 runs of L bytes side by side become one run. G blocks follow
+ *   one another, all under the same twiddles.
+ *   The values are interleaved, 4 in a vector. All distances are in bytes.
+ *   tw holds a record of 12 vectors for every 4 columns, the cosine and the sine of the twiddle
+ *   of each pair of legs: _fcp_record in src/core/il/rank1/il_flatcp.h writes it.
+ *   The digits are signed: leg 13 - k stands for the digit -k, and its twiddle is the conjugate
+ *   of leg k's. The two are added and subtracted first, and then the sum and the difference are
+ *   each multiplied by the cosine and by the sine of the twiddle. Every result is a sum over the
+ *   pairs. The sums are split into smaller ones over sums and differences of the pairs, so that
+ *   additions stand in the place of products.
+ *   Where a run has at most 4 vectors, the blocks are the inner loop, and the constants stay the
+ *   same from turn to turn.
+ *
+ * Figures, one turn of the loop: 4 columns
+ *   register width         256 bits (ymm): 8 floats in a register, 16 registers
+ *   arithmetic             108: 30 add/sub, 15 mul, 63 fused multiply-add, 0 sign flips
+ *   shuffles               6
+ *   loads / stores         25 / 13
+ *   values alive at once   21 at most, in the order written
+ *   stack, compiler        not measured for this code
+ *
+ * Made by
+ *   emit_fcp.exe --isa avx2_f32 --kernel radix13_fcp_middle_fwd_avx2_f32
+ */
+#include <immintrin.h>
+#include <stddef.h>
+/* The order of the statements decides which operations the core finds ready at one time. GCC's
+ * scheduling after the register allocation would change it, and so would computing a value that is
+ * used once at the place of that use. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("no-schedule-insns2", "no-tree-ter")
+#endif
+/* shuffles, those within the 16-byte lanes in the forms that run on two ports */
+#define SWAP(a) _mm256_castsi256_ps(_mm256_shuffle_epi32(_mm256_castps_si256(a), 0xB1))
+/* one, by reference: a multiply-add by it stays one */
+extern const float fcp_one_avx2_f32[8];
+#define K_one (*(const __m256 *)fcp_one_avx2_f32)
+static const __m256 J_12 = { -0.46472317f, 0.46472317f, -0.46472317f, 0.46472317f, -0.46472317f, 0.46472317f, -0.46472317f, 0.46472317f };
+static const __m256 J_13 = { -0.82298387f, 0.82298387f, -0.82298387f, 0.82298387f, -0.82298387f, 0.82298387f, -0.82298387f, 0.82298387f };
+static const __m256 J_14 = { -0.9350162f, 0.9350162f, -0.9350162f, 0.9350162f, -0.9350162f, 0.9350162f, -0.9350162f, 0.9350162f };
+static const __m256 J_15 = { 0.23931566f, -0.23931566f, 0.23931566f, -0.23931566f, 0.23931566f, -0.23931566f, 0.23931566f, -0.23931566f };
+static const __m256 J_16 = { 0.99270887f, -0.99270887f, 0.99270887f, -0.99270887f, 0.99270887f, -0.99270887f, 0.99270887f, -0.99270887f };
+static const __m256 J_17 = { -0.23931566f, 0.23931566f, -0.23931566f, 0.23931566f, -0.23931566f, 0.23931566f, -0.23931566f, 0.23931566f };
+static const __m256 J_18 = { -1.12784583f, 1.12784583f, -1.12784583f, 1.12784583f, -1.12784583f, 1.12784583f, -1.12784583f, 1.12784583f };
+static const __m256 J_19 = { -0.169725f, 0.169725f, -0.169725f, 0.169725f, -0.169725f, 0.169725f, -0.169725f, 0.169725f };
+static const __m256 J_20 = { -0.6957006f, 0.6957006f, -0.6957006f, 0.6957006f, -0.6957006f, 0.6957006f, -0.6957006f, 0.6957006f };
+static const __m256 J_21 = { -0.19839949f, 0.19839949f, -0.19839949f, 0.19839949f, -0.19839949f, 0.19839949f, -0.19839949f, 0.19839949f };
+static const __m256 J_22 = { -1.81569274f, 1.81569274f, -1.81569274f, 1.81569274f, -1.81569274f, 1.81569274f, -1.81569274f, 1.81569274f };
+static const __m256 J_23 = { -1.1743319f, 1.1743319f, -1.1743319f, 1.1743319f, -1.1743319f, 1.1743319f, -1.1743319f, 1.1743319f };
+static const __m256 K_0 = { 0.06847264f, 0.06847264f, 0.06847264f, 0.06847264f, 0.06847264f, 0.06847264f, 0.06847264f, 0.06847264f };
+static const __m256 K_1 = { 0.34430071f, 0.34430071f, 0.34430071f, 0.34430071f, 0.34430071f, 0.34430071f, 0.34430071f, 0.34430071f };
+static const __m256 K_10 = { 3.6510934f, 3.6510934f, 3.6510934f, 3.6510934f, 3.6510934f, 3.6510934f, 3.6510934f, 3.6510934f };
+static const __m256 K_11 = { -0.22376403f, -0.22376403f, -0.22376403f, -0.22376403f, -0.22376403f, -0.22376403f, -0.22376403f, -0.22376403f };
+static const __m256 K_2 = { 0.6627734f, 0.6627734f, 0.6627734f, 0.6627734f, 0.6627734f, 0.6627734f, 0.6627734f, 0.6627734f };
+static const __m256 K_3 = { 0.27389055f, 0.27389055f, 0.27389055f, 0.27389055f, 0.27389055f, 0.27389055f, 0.27389055f, 0.27389055f };
+static const __m256 K_4 = { 0.377202854f, 0.377202854f, 0.377202854f, 0.377202854f, 0.377202854f, 0.377202854f, 0.377202854f, 0.377202854f };
+static const __m256 K_5 = { 0.8169834f, 0.8169834f, 0.8169834f, 0.8169834f, 0.8169834f, 0.8169834f, 0.8169834f, 0.8169834f };
+static const __m256 K_6 = { 2.6510934f, 2.6510934f, 2.6510934f, 2.6510934f, 2.6510934f, 2.6510934f, 2.6510934f, 2.6510934f };
+static const __m256 K_7 = { 0.72610945f, 0.72610945f, 0.72610945f, 0.72610945f, 0.72610945f, 0.72610945f, 0.72610945f, 0.72610945f };
+static const __m256 K_8 = { -0.30816847f, -0.30816847f, -0.30816847f, -0.30816847f, -0.30816847f, -0.30816847f, -0.30816847f, -0.30816847f };
+static const __m256 K_9 = { 1.3772029f, 1.3772029f, 1.3772029f, 1.3772029f, 1.3772029f, 1.3772029f, 1.3772029f, 1.3772029f };
+
+void radix13_fcp_middle_fwd_avx2_f32(char *z, const char *tw, size_t L, size_t G)
+{
+    const size_t L3 = 3 * L;
+    if (L <= 128) {
+        const size_t block = 13 * L, back = G * block - 32;
+#pragma GCC unroll 1
+        for (size_t i = L / 32; i; i--) {
+#pragma GCC unroll 1
+            for (size_t g = G; g; g--) {
+                char *z4 = z + 4 * L;
+                char *z8 = z + 8 * L;
+                char *z12 = z + 12 * L;
+                const __m256 v12 = _mm256_loadu_ps((const float *)(z + 2 * L));
+                const __m256 v13 = _mm256_loadu_ps((const float *)(z8 + L3));
+                const __m256 v16 = _mm256_fmadd_ps(v12, K_one, v13);
+                const __m256 v17 = _mm256_sub_ps(v12, v13);
+                const __m256 v34 = _mm256_loadu_ps((const float *)z8);
+                const __m256 v35 = _mm256_loadu_ps((const float *)(z4 + L));
+                const __m256 v39 = _mm256_sub_ps(v34, v35);
+                const __m256 v18 = SWAP(v17);
+                const __m256 v38 = _mm256_add_ps(v34, v35);
+                const __m256 v40 = SWAP(v39);
+                const __m256 v14 = _mm256_loadu_ps((const float *)(tw + 64));
+                const __m256 v19 = _mm256_mul_ps(v14, v16);
+                const __m256 v1 = _mm256_loadu_ps((const float *)(z + L));
+                const __m256 v2 = _mm256_loadu_ps((const float *)z12);
+                const __m256 v5 = _mm256_add_ps(v1, v2);
+                const __m256 v45 = _mm256_loadu_ps((const float *)(z + L3));
+                const __m256 v46 = _mm256_loadu_ps((const float *)(z8 + 2 * L));
+                const __m256 v50 = _mm256_sub_ps(v45, v46);
+                const __m256 v36 = _mm256_loadu_ps((const float *)(tw + 192));
+                const __m256 v41 = _mm256_mul_ps(v36, v38);
+                const __m256 v6 = _mm256_sub_ps(v1, v2);
+                const __m256 v49 = _mm256_add_ps(v45, v46);
+                const __m256 v3 = _mm256_loadu_ps((const float *)tw);
+                const __m256 v8 = _mm256_mul_ps(v3, v5);
+                const __m256 v7 = SWAP(v6);
+                const __m256 v43 = _mm256_mul_ps(v36, v40);
+                const __m256 v4 = _mm256_loadu_ps((const float *)(tw + 32));
+                const __m256 v9 = _mm256_fmadd_ps(v4, v7, v8);
+                const __m256 v10 = _mm256_mul_ps(v3, v7);
+                const __m256 v11 = _mm256_fnmadd_ps(v4, v5, v10);
+                const __m256 v51 = SWAP(v50);
+                const __m256 v37 = _mm256_loadu_ps((const float *)(tw + 224));
+                const __m256 v42 = _mm256_fmadd_ps(v37, v40, v41);
+                const __m256 v47 = _mm256_loadu_ps((const float *)(tw + 256));
+                const __m256 v54 = _mm256_mul_ps(v47, v51);
+                const __m256 v23 = _mm256_loadu_ps((const float *)z4);
+                const __m256 v24 = _mm256_loadu_ps((const float *)(z8 + L));
+                const __m256 v28 = _mm256_sub_ps(v23, v24);
+                const __m256 v52 = _mm256_mul_ps(v47, v49);
+                const __m256 v48 = _mm256_loadu_ps((const float *)(tw + 288));
+                const __m256 v55 = _mm256_fnmadd_ps(v48, v49, v54);
+                const __m256 v21 = _mm256_mul_ps(v14, v18);
+                const __m256 v15 = _mm256_loadu_ps((const float *)(tw + 96));
+                const __m256 v22 = _mm256_fnmadd_ps(v15, v16, v21);
+                const __m256 v44 = _mm256_fnmadd_ps(v37, v38, v43);
+                const __m256 v97 = _mm256_add_ps(v11, v44);
+                const __m256 v53 = _mm256_fmadd_ps(v48, v51, v52);
+                const __m256 v67 = _mm256_add_ps(v9, v42);
+                const __m256 v20 = _mm256_fmadd_ps(v15, v18, v19);
+                const __m256 v29 = SWAP(v28);
+                const __m256 v25 = _mm256_loadu_ps((const float *)(tw + 128));
+                const __m256 v32 = _mm256_mul_ps(v25, v29);
+                const __m256 v56 = _mm256_loadu_ps((const float *)(z4 + 2 * L));
+                const __m256 v57 = _mm256_loadu_ps((const float *)(z4 + L3));
+                const __m256 v61 = _mm256_sub_ps(v56, v57);
+                const __m256 v27 = _mm256_add_ps(v23, v24);
+                const __m256 v60 = _mm256_add_ps(v56, v57);
+                const __m256 v98 = _mm256_add_ps(v22, v55);
+                const __m256 v62 = SWAP(v61);
+                const __m256 v58 = _mm256_loadu_ps((const float *)(tw + 320));
+                const __m256 v65 = _mm256_mul_ps(v58, v62);
+                const __m256 v68 = _mm256_add_ps(v20, v53);
+                const __m256 v71 = _mm256_sub_ps(v20, v53);
+                const __m256 v30 = _mm256_mul_ps(v25, v27);
+                const __m256 v59 = _mm256_loadu_ps((const float *)(tw + 352));
+                const __m256 v66 = _mm256_fnmadd_ps(v59, v60, v65);
+                const __m256 v26 = _mm256_loadu_ps((const float *)(tw + 160));
+                const __m256 v31 = _mm256_fmadd_ps(v26, v29, v30);
+                const __m256 v106 = _mm256_mul_ps(J_16, v97);
+                const __m256 v63 = _mm256_mul_ps(v58, v60);
+                const __m256 v64 = _mm256_fmadd_ps(v59, v62, v63);
+                const __m256 v72 = _mm256_sub_ps(v31, v64);
+                const __m256 v103 = _mm256_mul_ps(J_15, v97);
+                const __m256 v107 = _mm256_fnmadd_ps(J_17, v98, v106);
+                const __m256 v100 = _mm256_mul_ps(J_12, v97);
+                const __m256 v33 = _mm256_fnmadd_ps(v26, v27, v32);
+                const __m256 v69 = _mm256_fmadd_ps(v31, K_one, v64);
+                const __m256 v101 = _mm256_fmadd_ps(J_13, v98, v100);
+                const __m256 v99 = _mm256_add_ps(v33, v66);
+                const __m256 v104 = _mm256_fmadd_ps(J_12, v98, v103);
+                const __m256 v70 = _mm256_fmsub_ps(v9, K_one, v42);
+                const __m256 v108 = _mm256_fmadd_ps(J_12, v99, v107);
+                const __m256 v102 = _mm256_fmadd_ps(J_14, v99, v101);
+                const __m256 v0 = _mm256_loadu_ps((const float *)z);
+                const __m256 v73 = _mm256_add_ps(v0, v67);
+                const __m256 v76 = _mm256_fmadd_ps(K_0, v67, v0);
+                const __m256 v90 = _mm256_fmadd_ps(K_1, v67, v0);
+                const __m256 v83 = _mm256_fnmadd_ps(K_2, v67, v0);
+                const __m256 v105 = _mm256_fmadd_ps(J_13, v99, v104);
+                const __m256 v77 = _mm256_fmadd_ps(K_1, v68, v76);
+                const __m256 v79 = _mm256_fmadd_ps(K_3, v71, v70);
+                const __m256 v80 = _mm256_fmadd_ps(K_4, v72, v79);
+                const __m256 v93 = _mm256_fmadd_ps(K_9, v71, v70);
+                const __m256 v86 = _mm256_fnmadd_ps(K_6, v71, v70);
+                const __m256 v94 = _mm256_fnmadd_ps(K_10, v72, v93);
+                const __m256 v91 = _mm256_fnmadd_ps(K_2, v68, v90);
+                const __m256 v84 = _mm256_fmadd_ps(K_0, v68, v83);
+                const __m256 v85 = _mm256_fmadd_ps(K_1, v69, v84);
+                const __m256 v92 = _mm256_fmadd_ps(K_0, v69, v91);
+                const __m256 v74 = _mm256_add_ps(v73, v68);
+                const __m256 v75 = _mm256_add_ps(v74, v69);
+                const __m256 v78 = _mm256_fnmadd_ps(K_2, v69, v77);
+                const __m256 v87 = _mm256_fnmadd_ps(K_7, v72, v86);
+                const __m256 v96 = _mm256_fmadd_ps(K_11, v94, v92);
+                const __m256 v112 = _mm256_fmadd_ps(J_21, v11, v102);
+                const __m256 v118 = _mm256_fnmadd_ps(J_20, v11, v105);
+                _mm256_storeu_ps((float *)z, v75);
+                const __m256 v124 = _mm256_fmadd_ps(J_19, v11, v108);
+                const __m256 v95 = _mm256_fnmadd_ps(K_11, v94, v92);
+                const __m256 v125 = _mm256_fnmadd_ps(J_20, v22, v124);
+                const __m256 v126 = _mm256_fmadd_ps(J_21, v33, v125);
+                const __m256 v119 = _mm256_fmadd_ps(J_21, v22, v118);
+                const __m256 v120 = _mm256_fnmadd_ps(J_22, v33, v119);
+                const __m256 v137 = _mm256_sub_ps(v95, v126);
+                const __m256 v113 = _mm256_fnmadd_ps(J_22, v22, v112);
+                const __m256 v121 = _mm256_fmadd_ps(J_22, v44, v108);
+                const __m256 v122 = _mm256_fmadd_ps(J_23, v55, v121);
+                const __m256 v114 = _mm256_fnmadd_ps(J_23, v33, v113);
+                const __m256 v82 = _mm256_fmadd_ps(K_5, v80, v78);
+                const __m256 v115 = _mm256_fmadd_ps(J_23, v44, v105);
+                const __m256 v123 = _mm256_fnmadd_ps(J_18, v66, v122);
+                const __m256 v81 = _mm256_fnmadd_ps(K_5, v80, v78);
+                const __m256 v89 = _mm256_fmadd_ps(K_8, v87, v85);
+                const __m256 v88 = _mm256_fnmadd_ps(K_8, v87, v85);
+                const __m256 v109 = _mm256_fnmadd_ps(J_18, v44, v102);
+                const __m256 v116 = _mm256_fnmadd_ps(J_18, v55, v115);
+                const __m256 v138 = _mm256_add_ps(v95, v126);
+                const __m256 v132 = _mm256_add_ps(v96, v123);
+                const __m256 v135 = _mm256_sub_ps(v88, v120);
+                const __m256 v110 = _mm256_fmadd_ps(J_19, v55, v109);
+                const __m256 v117 = _mm256_fmadd_ps(J_19, v66, v116);
+                const __m256 v133 = _mm256_sub_ps(v81, v114);
+                _mm256_storeu_ps((float *)(z + L3), v132);
+                const __m256 v111 = _mm256_fnmadd_ps(J_20, v66, v110);
+                const __m256 v128 = _mm256_add_ps(v82, v111);
+                const __m256 v134 = _mm256_add_ps(v81, v114);
+                const __m256 v127 = _mm256_fmsub_ps(v82, K_one, v111);
+                const __m256 v129 = _mm256_fmsub_ps(v89, K_one, v117);
+                _mm256_storeu_ps((float *)(z + L), v127);
+                _mm256_storeu_ps((float *)(z + 2 * L), v138);
+                const __m256 v136 = _mm256_add_ps(v88, v120);
+                _mm256_storeu_ps((float *)z8, v134);
+                _mm256_storeu_ps((float *)(z4 + L), v133);
+                _mm256_storeu_ps((float *)z4, v136);
+                _mm256_storeu_ps((float *)(z8 + L), v135);
+                const __m256 v131 = _mm256_sub_ps(v96, v123);
+                _mm256_storeu_ps((float *)(z4 + L3), v129);
+                _mm256_storeu_ps((float *)z12, v128);
+                _mm256_storeu_ps((float *)(z8 + L3), v137);
+                _mm256_storeu_ps((float *)(z8 + 2 * L), v131);
+                const __m256 v130 = _mm256_fmadd_ps(v89, K_one, v117);
+                _mm256_storeu_ps((float *)(z4 + 2 * L), v130);
+                z += block;
+            }
+            z -= back; tw += 384;
+        }
+        return;
+    }
+    char *z4 = z + 4 * L;
+    char *z8 = z + 8 * L;
+    char *z12 = z + 12 * L;
+    for (;;) {
+        const char *const table = tw;
+#pragma GCC unroll 1
+        for (size_t i = L / 32; i; i--) {
+            const __m256 v12 = _mm256_loadu_ps((const float *)(z + 2 * L));
+            const __m256 v13 = _mm256_loadu_ps((const float *)(z8 + L3));
+            const __m256 v16 = _mm256_fmadd_ps(v12, K_one, v13);
+            const __m256 v17 = _mm256_sub_ps(v12, v13);
+            const __m256 v34 = _mm256_loadu_ps((const float *)z8);
+            const __m256 v35 = _mm256_loadu_ps((const float *)(z4 + L));
+            const __m256 v39 = _mm256_sub_ps(v34, v35);
+            const __m256 v18 = SWAP(v17);
+            const __m256 v38 = _mm256_add_ps(v34, v35);
+            const __m256 v40 = SWAP(v39);
+            const __m256 v14 = _mm256_loadu_ps((const float *)(tw + 64));
+            const __m256 v19 = _mm256_mul_ps(v14, v16);
+            const __m256 v1 = _mm256_loadu_ps((const float *)(z + L));
+            const __m256 v2 = _mm256_loadu_ps((const float *)z12);
+            const __m256 v5 = _mm256_add_ps(v1, v2);
+            const __m256 v45 = _mm256_loadu_ps((const float *)(z + L3));
+            const __m256 v46 = _mm256_loadu_ps((const float *)(z8 + 2 * L));
+            const __m256 v50 = _mm256_sub_ps(v45, v46);
+            const __m256 v36 = _mm256_loadu_ps((const float *)(tw + 192));
+            const __m256 v41 = _mm256_mul_ps(v36, v38);
+            const __m256 v6 = _mm256_sub_ps(v1, v2);
+            const __m256 v49 = _mm256_add_ps(v45, v46);
+            const __m256 v3 = _mm256_loadu_ps((const float *)tw);
+            const __m256 v8 = _mm256_mul_ps(v3, v5);
+            const __m256 v7 = SWAP(v6);
+            const __m256 v43 = _mm256_mul_ps(v36, v40);
+            const __m256 v4 = _mm256_loadu_ps((const float *)(tw + 32));
+            const __m256 v9 = _mm256_fmadd_ps(v4, v7, v8);
+            const __m256 v10 = _mm256_mul_ps(v3, v7);
+            const __m256 v11 = _mm256_fnmadd_ps(v4, v5, v10);
+            const __m256 v51 = SWAP(v50);
+            const __m256 v37 = _mm256_loadu_ps((const float *)(tw + 224));
+            const __m256 v42 = _mm256_fmadd_ps(v37, v40, v41);
+            const __m256 v47 = _mm256_loadu_ps((const float *)(tw + 256));
+            const __m256 v54 = _mm256_mul_ps(v47, v51);
+            const __m256 v23 = _mm256_loadu_ps((const float *)z4);
+            const __m256 v24 = _mm256_loadu_ps((const float *)(z8 + L));
+            const __m256 v28 = _mm256_sub_ps(v23, v24);
+            const __m256 v52 = _mm256_mul_ps(v47, v49);
+            const __m256 v48 = _mm256_loadu_ps((const float *)(tw + 288));
+            const __m256 v55 = _mm256_fnmadd_ps(v48, v49, v54);
+            const __m256 v21 = _mm256_mul_ps(v14, v18);
+            const __m256 v15 = _mm256_loadu_ps((const float *)(tw + 96));
+            const __m256 v22 = _mm256_fnmadd_ps(v15, v16, v21);
+            const __m256 v44 = _mm256_fnmadd_ps(v37, v38, v43);
+            const __m256 v97 = _mm256_add_ps(v11, v44);
+            const __m256 v53 = _mm256_fmadd_ps(v48, v51, v52);
+            const __m256 v67 = _mm256_add_ps(v9, v42);
+            const __m256 v20 = _mm256_fmadd_ps(v15, v18, v19);
+            const __m256 v29 = SWAP(v28);
+            const __m256 v25 = _mm256_loadu_ps((const float *)(tw + 128));
+            const __m256 v32 = _mm256_mul_ps(v25, v29);
+            const __m256 v56 = _mm256_loadu_ps((const float *)(z4 + 2 * L));
+            const __m256 v57 = _mm256_loadu_ps((const float *)(z4 + L3));
+            const __m256 v61 = _mm256_sub_ps(v56, v57);
+            const __m256 v27 = _mm256_add_ps(v23, v24);
+            const __m256 v60 = _mm256_add_ps(v56, v57);
+            const __m256 v98 = _mm256_add_ps(v22, v55);
+            const __m256 v62 = SWAP(v61);
+            const __m256 v58 = _mm256_loadu_ps((const float *)(tw + 320));
+            const __m256 v65 = _mm256_mul_ps(v58, v62);
+            const __m256 v68 = _mm256_add_ps(v20, v53);
+            const __m256 v71 = _mm256_sub_ps(v20, v53);
+            const __m256 v30 = _mm256_mul_ps(v25, v27);
+            const __m256 v59 = _mm256_loadu_ps((const float *)(tw + 352));
+            const __m256 v66 = _mm256_fnmadd_ps(v59, v60, v65);
+            const __m256 v26 = _mm256_loadu_ps((const float *)(tw + 160));
+            const __m256 v31 = _mm256_fmadd_ps(v26, v29, v30);
+            const __m256 v106 = _mm256_mul_ps(J_16, v97);
+            const __m256 v63 = _mm256_mul_ps(v58, v60);
+            const __m256 v64 = _mm256_fmadd_ps(v59, v62, v63);
+            const __m256 v72 = _mm256_sub_ps(v31, v64);
+            const __m256 v103 = _mm256_mul_ps(J_15, v97);
+            const __m256 v107 = _mm256_fnmadd_ps(J_17, v98, v106);
+            const __m256 v100 = _mm256_mul_ps(J_12, v97);
+            const __m256 v33 = _mm256_fnmadd_ps(v26, v27, v32);
+            const __m256 v69 = _mm256_fmadd_ps(v31, K_one, v64);
+            const __m256 v101 = _mm256_fmadd_ps(J_13, v98, v100);
+            const __m256 v99 = _mm256_add_ps(v33, v66);
+            const __m256 v104 = _mm256_fmadd_ps(J_12, v98, v103);
+            const __m256 v70 = _mm256_fmsub_ps(v9, K_one, v42);
+            const __m256 v108 = _mm256_fmadd_ps(J_12, v99, v107);
+            const __m256 v102 = _mm256_fmadd_ps(J_14, v99, v101);
+            const __m256 v0 = _mm256_loadu_ps((const float *)z);
+            const __m256 v73 = _mm256_add_ps(v0, v67);
+            const __m256 v76 = _mm256_fmadd_ps(K_0, v67, v0);
+            const __m256 v90 = _mm256_fmadd_ps(K_1, v67, v0);
+            const __m256 v83 = _mm256_fnmadd_ps(K_2, v67, v0);
+            const __m256 v105 = _mm256_fmadd_ps(J_13, v99, v104);
+            const __m256 v77 = _mm256_fmadd_ps(K_1, v68, v76);
+            const __m256 v79 = _mm256_fmadd_ps(K_3, v71, v70);
+            const __m256 v80 = _mm256_fmadd_ps(K_4, v72, v79);
+            const __m256 v93 = _mm256_fmadd_ps(K_9, v71, v70);
+            const __m256 v86 = _mm256_fnmadd_ps(K_6, v71, v70);
+            const __m256 v94 = _mm256_fnmadd_ps(K_10, v72, v93);
+            const __m256 v91 = _mm256_fnmadd_ps(K_2, v68, v90);
+            const __m256 v84 = _mm256_fmadd_ps(K_0, v68, v83);
+            const __m256 v85 = _mm256_fmadd_ps(K_1, v69, v84);
+            const __m256 v92 = _mm256_fmadd_ps(K_0, v69, v91);
+            const __m256 v74 = _mm256_add_ps(v73, v68);
+            const __m256 v75 = _mm256_add_ps(v74, v69);
+            const __m256 v78 = _mm256_fnmadd_ps(K_2, v69, v77);
+            const __m256 v87 = _mm256_fnmadd_ps(K_7, v72, v86);
+            const __m256 v96 = _mm256_fmadd_ps(K_11, v94, v92);
+            const __m256 v112 = _mm256_fmadd_ps(J_21, v11, v102);
+            const __m256 v118 = _mm256_fnmadd_ps(J_20, v11, v105);
+            _mm256_storeu_ps((float *)z, v75);
+            const __m256 v124 = _mm256_fmadd_ps(J_19, v11, v108);
+            const __m256 v95 = _mm256_fnmadd_ps(K_11, v94, v92);
+            const __m256 v125 = _mm256_fnmadd_ps(J_20, v22, v124);
+            const __m256 v126 = _mm256_fmadd_ps(J_21, v33, v125);
+            const __m256 v119 = _mm256_fmadd_ps(J_21, v22, v118);
+            const __m256 v120 = _mm256_fnmadd_ps(J_22, v33, v119);
+            const __m256 v137 = _mm256_sub_ps(v95, v126);
+            const __m256 v113 = _mm256_fnmadd_ps(J_22, v22, v112);
+            const __m256 v121 = _mm256_fmadd_ps(J_22, v44, v108);
+            const __m256 v122 = _mm256_fmadd_ps(J_23, v55, v121);
+            const __m256 v114 = _mm256_fnmadd_ps(J_23, v33, v113);
+            const __m256 v82 = _mm256_fmadd_ps(K_5, v80, v78);
+            const __m256 v115 = _mm256_fmadd_ps(J_23, v44, v105);
+            const __m256 v123 = _mm256_fnmadd_ps(J_18, v66, v122);
+            const __m256 v81 = _mm256_fnmadd_ps(K_5, v80, v78);
+            const __m256 v89 = _mm256_fmadd_ps(K_8, v87, v85);
+            const __m256 v88 = _mm256_fnmadd_ps(K_8, v87, v85);
+            const __m256 v109 = _mm256_fnmadd_ps(J_18, v44, v102);
+            const __m256 v116 = _mm256_fnmadd_ps(J_18, v55, v115);
+            const __m256 v138 = _mm256_add_ps(v95, v126);
+            const __m256 v132 = _mm256_add_ps(v96, v123);
+            const __m256 v135 = _mm256_sub_ps(v88, v120);
+            const __m256 v110 = _mm256_fmadd_ps(J_19, v55, v109);
+            const __m256 v117 = _mm256_fmadd_ps(J_19, v66, v116);
+            const __m256 v133 = _mm256_sub_ps(v81, v114);
+            _mm256_storeu_ps((float *)(z + L3), v132);
+            const __m256 v111 = _mm256_fnmadd_ps(J_20, v66, v110);
+            const __m256 v128 = _mm256_add_ps(v82, v111);
+            const __m256 v134 = _mm256_add_ps(v81, v114);
+            const __m256 v127 = _mm256_fmsub_ps(v82, K_one, v111);
+            const __m256 v129 = _mm256_fmsub_ps(v89, K_one, v117);
+            _mm256_storeu_ps((float *)(z + L), v127);
+            _mm256_storeu_ps((float *)(z + 2 * L), v138);
+            const __m256 v136 = _mm256_add_ps(v88, v120);
+            _mm256_storeu_ps((float *)z8, v134);
+            _mm256_storeu_ps((float *)(z4 + L), v133);
+            _mm256_storeu_ps((float *)z4, v136);
+            _mm256_storeu_ps((float *)(z8 + L), v135);
+            const __m256 v131 = _mm256_sub_ps(v96, v123);
+            _mm256_storeu_ps((float *)(z4 + L3), v129);
+            _mm256_storeu_ps((float *)z12, v128);
+            _mm256_storeu_ps((float *)(z8 + L3), v137);
+            _mm256_storeu_ps((float *)(z8 + 2 * L), v131);
+            const __m256 v130 = _mm256_fmadd_ps(v89, K_one, v117);
+            _mm256_storeu_ps((float *)(z4 + 2 * L), v130);
+            z += 32; z4 += 32; z8 += 32; z12 += 32; tw += 384;
+        }
+        if (!--G) return;
+        z += 12 * L; z4 += 12 * L; z8 += 12 * L; z12 += 12 * L; tw = table;
+    }
+}

@@ -2824,7 +2824,8 @@ let zil_retarget ~(isa : string) (cells : (string * string list) list)
 ;;
 
 (* ── THE FP32 cil CORPUS (2026-11-10) ──
-   The FP32 scope is complex-to-complex of rank 1 to 7, interleaved, every extent a power of two. Its kernels are the
+   The scope of this corpus is complex-to-complex of rank 1 to 7, interleaved, every extent a power of two. The FP32
+   library's 1D lengths with odd prime factors have kernels of their own (fcp_*.ml). The kernels here are the
    FP64 pure-IL cells of the power-of-two c2c cil kinds -- n1 (shared), n1c / t2c (shared/col)
    and their blocked forms (shared/col/blocked), n1t / t2 / t2t (pair2p) and the blocked pair
    forms (pair2p/blocked), t2tg (chain3) -- DERIVED from the avx2 list above by kind, so the
@@ -2835,7 +2836,7 @@ let zil_retarget ~(isa : string) (cells : (string * string list) list)
    natural column pass's forward stage, 2026-11-28, and the stage of the walks that run the rows or the planes
    first; the flat DIT that also takes t2cp serves no power of two). The row kernels are fused bodies of FP32's own
    (zil_f32_row_cells, below).
-   Not FP32: odd radixes, the flat t2cs family, FP64's row kernels, real, the half stores, the tangent bodies, the
+   Not in it: odd radixes, the flat t2cs family, FP64's row kernels, real, the half stores, the tangent bodies, the
    split-body mids (msz), the mono. *)
 let zil_f32_extra_cells : (string * string list) list =
   let row r flags = r :: flags @ [ "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] in

@@ -6,12 +6,16 @@
  * changes: see zcp_orders.ml. The names are those of Fcp_stage: first<radix>, middle<radix>
  * for a middle stage whose constants come from the table, held<radix> for one whose constants
  * stay in registers, last<radix>. A kernel without an entry is written in the order in which
- * its list was built, and the compiler schedules it.
+ * its list was built, and the compiler schedules it. The last stage of radix 13, 17 or 19 has the
+ * operations of the middle stage and uses its entry.
  *
  * An order helps while the values of a kernel nearly fit the registers. Above radix 12 the
- * compiler moves many values to memory and back, its own schedule is as fast as a given one,
- * and a kernel at most names the additions that are to be fused operations. The same holds for
- * the later stages apart from radix 9: they are short enough for any order. *)
+ * compiler moves many values of a first stage to memory and back, its own schedule is as fast as
+ * a given one, and a kernel at most names the additions that are to be fused operations. The same
+ * holds for the later stages up to radix 8 and of radix 11: they are short enough for any order,
+ * or wait for the same two ports in every one. The split sums of the radices 13, 17 and 19 take
+ * all three ports, and there an order helps in spite of the values in memory. The first stage of
+ * radix 11 has no entry because no order was searched for it. *)
 
 [@@@ocamlformat "disable"] (* it would write one number a line *)
 
@@ -57,6 +61,35 @@ let table : (string * int array) list =
       19; 10; 18; 20; 9; 21; 22; 24; 11; 25; 12; 15; 13; 14; 23; 16; 26; 40; 1; 28; 27; 29; 17; 0;
       2; 39; 51; 3; 4; 6; 30; 7; 8; 41; 42; 52; 5; 32; 34; 53; 54; 46; 43; 33; 31; 44; 45; 48; 35;
       58; 37; 50; 56; 57; 55; 60; 59; 62; 47; 61; 49; 36; 38; |]
+  ; "middle13", [|
+      7; 8; 22; 9; 21; 23; 10; 0; 29; 24; 1; 28; 3; 2; 26; 4; 5; 6; 30; 25; 33; 15; 31; 34; 12; 13;
+      27; 73; 32; 42; 11; 16; 19; 36; 14; 35; 74; 37; 40; 43; 46; 17; 41; 18; 82; 38; 39; 47; 79;
+      83; 76; 20; 44; 77; 75; 80; 45; 84; 78; 48; 52; 66; 59; 81; 53; 55; 56; 69; 62; 70; 67; 60;
+      61; 68; 49; 50; 54; 63; 72; 88; 94; 51; 100; 71; 101; 102; 95; 96; 123; 89; 97; 98; 90; 58;
+      91; 99; 57; 65; 64; 85; 92; 124; 112; 119; 86; 93; 115; 114; 87; 104; 116; 103; 107; 105;
+      126; 120; 118; 117; 122; 121; 111; 109; 106; 125; 113; 108; 110; |]
+  ; "middle17", [|
+      36; 14; 43; 1; 7; 8; 35; 17; 9; 12; 13; 2; 0; 29; 28; 37; 42; 38; 30; 10; 15; 3; 11; 40; 16;
+      44; 41; 31; 33; 32; 39; 18; 19; 4; 20; 47; 5; 45; 46; 34; 6; 101; 60; 56; 48; 50; 51; 22;
+      103; 49; 21; 24; 23; 52; 53; 26; 54; 55; 25; 57; 58; 27; 63; 61; 59; 104; 62; 65; 64; 105;
+      69; 81; 68; 66; 67; 72; 96; 70; 75; 74; 73; 77; 91; 92; 86; 87; 82; 109; 78; 97; 102; 76;
+      107; 98; 106; 88; 80; 110; 108; 83; 79; 115; 116; 89; 111; 93; 94; 113; 112; 114; 119; 117;
+      118; 143; 71; 135; 136; 127; 128; 144; 120; 145; 129; 121; 137; 90; 85; 130; 155; 131; 95;
+      139; 157; 147; 138; 122; 148; 123; 146; 140; 141; 124; 152; 156; 149; 125; 151; 84; 160; 153;
+      132; 154; 100; 133; 159; 134; 162; 126; 172; 158; 167; 142; 163; 169; 99; 150; 176; 178; 179;
+      164; 180; 168; 175; 170; 182; 177; 174; 165; 166; 171; 161; 173; 181; |]
+  ; "middle19", [|
+      43; 28; 31; 42; 50; 15; 29; 30; 16; 49; 44; 1; 51; 32; 45; 14; 7; 2; 33; 54; 8; 52; 55; 47;
+      21; 0; 53; 34; 3; 22; 9; 5; 4; 10; 12; 13; 6; 23; 48; 11; 26; 67; 57; 83; 56; 46; 27; 24;
+      124; 125; 36; 37; 35; 139; 80; 86; 59; 81; 142; 25; 58; 63; 145; 64; 40; 38; 39; 41; 78; 17;
+      19; 61; 18; 60; 82; 72; 65; 20; 84; 66; 62; 69; 75; 76; 73; 120; 79; 68; 126; 143; 70; 127;
+      71; 121; 77; 109; 122; 87; 140; 74; 85; 88; 133; 146; 98; 144; 110; 134; 128; 123; 136; 130;
+      129; 131; 137; 99; 138; 132; 89; 100; 111; 170; 104; 105; 135; 101; 93; 94; 115; 148; 112;
+      149; 159; 116; 141; 90; 160; 147; 95; 171; 113; 150; 161; 106; 102; 172; 91; 114; 103; 92;
+      165; 117; 166; 154; 118; 155; 162; 176; 177; 156; 167; 151; 178; 152; 173; 174; 182; 163;
+      175; 184; 96; 164; 189; 210; 181; 183; 209; 191; 201; 107; 153; 211; 119; 179; 198; 180; 202;
+      168; 169; 108; 197; 199; 97; 194; 190; 157; 196; 186; 188; 212; 214; 213; 185; 193; 195; 192;
+      200; 158; 204; 203; 205; 187; 206; 215; 207; 208; 216; |]
   ]
 ;;
 
@@ -77,5 +110,13 @@ let fused_additions : (string * int array) list =
   ; "first25", [| 0; 3; 6; 7; 8; 18; 19; 21; 24; 36; 39; 42; 43; 44; 54; 61; 75; 79; 80; 93; 94; 108; 135; 152; 153; 180 |]
   ; "middle9", [| 27; 51 |]
   ; "last9", [| 27; 51 |]
+  ; "middle13", [| 7; 44; 45; 103; 107; 108 |]
+  ; "middle17", [| 7; 56; 57; 62; 64; 69; 104; 105; 175; 180 |]
+  ; "middle19", [| 28; 68; 79; 84; 86; 121; 128; 129; 185; 193; 197; 205; 206; 213 |]
   ]
 ;;
+
+(* The orders that GCC has to keep to line by line. Its scheduling is off for every kernel with an
+ * order. But it also computes a value that is used once at the place of that use, which is
+ * another order too, and these kernels are slower with it. *)
+let strict : string list = [ "middle13"; "middle17"; "middle19" ]

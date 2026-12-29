@@ -297,9 +297,9 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
 #ifdef VFFT_FLOAT
     /* The float library (include/vfftf.h) serves interleaved complex transforms of rank 1 to 7 in
      * natural order, one or a batch, planned by measuring. An extent is a power of two up to 2^24;
-     * a 1D length may have the factors 3, 5 and 7 too (vfft_fcp_band). Everything else is refused
-     * here. An extent of 1 is allowed beside others: it is dropped below, as in the double library,
-     * so a shape with one other extent is a 1D transform. */
+     * a 1D length may have the odd prime factors up to 19 too (vfft_fcp_band). Everything else is
+     * refused here. An extent of 1 is allowed beside others: it is dropped below, as in the double
+     * library, so a shape with one other extent is a 1D transform. */
     {
         const char *why = NULL;
         int at = 0, a, axes = 0; //!< the extent that the message names; the extents other than 1
@@ -324,7 +324,7 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
                 else if ((na & (na - 1)) != 0 && axes > 1)
                     why = "extents that are powers of two only, at rank 2 to 7";
                 else if ((na & (na - 1)) != 0 && !vfft_fcp_band(na))
-                    why = "1D lengths whose prime factors are 2, 3, 5 and 7 only";
+                    why = "1D lengths without a prime factor above 19 only";
                 else if ((na & (na - 1)) != 0 && p->howmany > 1 && p->batch == VFFT_BATCH_LANE_MAJOR)
                     why = "lane-major batches of powers of two only";
             }

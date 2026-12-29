@@ -16,7 +16,7 @@ version can change how a function behaves, so compile your program again with ea
   keeps the results in the wisdom folder in two new files, `wisdom2f_2d.txt` for rank 2 and
   `wisdom2f_3d.txt` for rank 3 to 7.
 - Single precision: 1D complex transforms (C2C) of every length up to 16,777,216 whose prime factors
-  are 2, 3, 5 and 7, such as 1000, 1536 or 44,100. Until now single precision served powers of two
+  are 19 or smaller, such as 1000, 2002 or 44,100. Until now single precision served powers of two
   only. One transform or a contiguous batch, out of place and in place, forward and backward, on one
   thread or several. Lane-major batches, and ranks 2 to 7, still take powers of two only.
 

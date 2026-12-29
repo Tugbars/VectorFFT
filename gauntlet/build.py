@@ -104,7 +104,7 @@ def dag_codelet_srcs() -> list[str]:
     if DAG_FLOAT:   # the FP32 tree: C2C only (include/vfftf.h)
         dirs += [DAG / 'codelets' / 'zil' / DAG_ISA_F32 / f for f in
                  ('shared', 'shared/col', 'shared/col/blocked', 'pair2p', 'pair2p/blocked', 'chain3', 'ztt',
-                  'fcp', 'flat', 'mono', 'rows/row')]   # fcp: the stages of 2^a 3^b 5^c 7^d (il/rank1/il_flatcp.h); flat: t2cp (the lane-major natural column pass's forward stage); mono: the FP32 fused K=1 kernels (radixN_z_mono<A>x<M>); rows/row: the same bodies in a loop over the rows of a plane
+                  'fcp', 'flat', 'mono', 'rows/row')]   # fcp: the flat chain of the lengths with odd factors (il/rank1/il_flatcp.h); flat: t2cp (the lane-major natural column pass's forward stage); mono: the FP32 fused K=1 kernels (radixN_z_mono<A>x<M>); rows/row: the same bodies in a loop over the rows of a plane
         if DAG_ISA == 'avx2':
             dirs.append(DAG / 'codelets' / 'zil' / DAG_ISA_F32 / 'zcp')   # ZCP (il/rank1/zcp.h): in float for AVX2 alone
         dirs.append(DAG / 'generator' / 'generated' / 'fused_codelets' / DAG_ISA_F32)

@@ -15,8 +15,8 @@
  * What is served at FP32: VFFT_C2C, INTERLEAVED, in place or out of place,
  * natural order, any nthreads, with these sizes:
  *
- *   rank 1       every N from 2 to 2^24 without a prime factor above 7, such
- *                as 1000 or 44100: one transform or a contiguous batch. A
+ *   rank 1       every N from 2 to 2^24 without a prime factor above 19, such
+ *                as 1000, 2002 or 44100: one transform or a contiguous batch. A
  *                lane-major batch where N is a power of two.
  *   rank 2 to 7  every extent a power of two up to 2^24: one transform or a
  *                batch of either geometry.

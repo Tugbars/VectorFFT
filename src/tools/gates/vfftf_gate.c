@@ -2,10 +2,10 @@
  * of include/vfftf.h through its public door, against a double-precision
  * reference, and its refusals.
  *
- * SERVED (vfftf.h): C2C of rank 1 at the lengths 2^a 3^b 5^c 7^d, and of rank 2
- * to 7 with every extent a power of two; interleaved, natural order, in place or
- * out of place, one transform or a batch, any nthreads. A lane-major batch is
- * served at powers of two only. At rank 1, per
+ * SERVED (vfftf.h): C2C of rank 1 at the lengths without a prime factor above 19,
+ * and of rank 2 to 7 with every extent a power of two; interleaved, natural order,
+ * in place or out of place, one transform or a batch, any nthreads. A lane-major
+ * batch is served at powers of two only. At rank 1, per
  * N = 2, 4, ..., --max (default 2^20, at most 2^24), K = 1, a contiguous
  * batch of K = 3 (transform t at complex offset t N) and, up to 2^20 points, a
  * lane-major batch of K = 8 (element i of transform t at complex offset
@@ -43,7 +43,7 @@
  * At rank 2 to 7, the shapes of SHAPES[] with the same three batches, the same
  * thread counts and the checks 1 to 5; the reference transforms one axis
  * after another.
- * REFUSED (vfftf.h: every other configuration): N = 11, N = 22, 16 x 12, a
+ * REFUSED (vfftf.h: every other configuration): N = 23, N = 46, 16 x 12, a
  * lane-major batch at N = 12, a real transform (R2C), the split layout --
  * vfftf_create returns NULL and vfft_error() names the reason.
  * Each plan's route (vfftf_info) is printed, never asserted.
@@ -93,7 +93,7 @@ static void tw_init(int nt)
     }
 }
 
-/* the reference at a length that is no power of two: recursive, by the smallest factor (7 at
+/* the reference at a length that is no power of two: recursive, by the smallest factor (19 at
  * most), with a table of all N values, cos and -sin of 2 pi j / N; step = N / n */
 static double *g_mwr, *g_mwi;
 static void ref_mix(const double *in, size_t s, double *out, int n, int step, int backward)
@@ -105,7 +105,7 @@ static void ref_mix(const double *in, size_t s, double *out, int n, int step, in
     for (int q = 0; q < p; q++) ref_mix(in + 2 * s * q, s * p, out + 2 * (size_t)m * q, m, step * p, backward);
     for (int k = 0; k < m; k++)
     {
-        double t[14];
+        double t[2 * 19];
         for (int q = 0; q < p; q++) { t[2 * q] = out[2 * ((size_t)m * q + k)]; t[2 * q + 1] = out[2 * ((size_t)m * q + k) + 1]; }
         for (int r = 0; r < p; r++)
         {
@@ -230,7 +230,8 @@ static const int SHAPES[][7] = {
 /* the lengths of rank 1 that are no powers of two: kernels for the whole transform, chains of two stages and
  * more, with and without tiles, and with their threads */
 static const int ODD[] = {3, 5, 6, 7, 9, 10, 12, 14, 15, 20, 21, 25, 35, 48, 60, 100, 125, 189, 243, 315, 343, 500, 720,
-    1000, 1536, 2187, 2401, 5040, 10000, 15625, 44100, 100000, 177147, 300000, 823543, 1000000};
+    1000, 1536, 2187, 2401, 5040, 10000, 15625, 44100, 100000, 177147, 300000, 823543, 1000000,
+    11, 13, 17, 19, 22, 26, 34, 57, 121, 143, 169, 289, 361, 1001, 2310, 4199, 30030, 46189, 510510};
 
 /* the reference of one transform of rank d, row-major: the FFT of every axis in turn */
 static void ref_nd(double *z, int d, const int *n, int backward)
@@ -404,10 +405,10 @@ int main(int argc, char **argv)
     {
         vfft_config_t c;
         printf("refusals:\n");
-        c = cfg_of(W, 11, 0, 1, 1);
-        if (!refused("N = 11", &c, "prime factors")) fails++;
-        c = cfg_of(W, 22, 0, 1, 1);
-        if (!refused("N = 22", &c, "prime factors")) fails++;
+        c = cfg_of(W, 23, 0, 1, 1);
+        if (!refused("N = 23", &c, "without a prime factor above 19")) fails++;
+        c = cfg_of(W, 46, 0, 1, 1);
+        if (!refused("N = 46", &c, "without a prime factor above 19")) fails++;
         c = cfg_of(W, 12, 0, KL, 1);
         if (!refused("N = 12, lane-major batch", &c, "lane-major batches of powers of two only")) fails++;
         c = cfg_of(W, 16, 0, 1, 1);

@@ -75,8 +75,8 @@ enum
  *                  from 8 to 16777216 points; natural order. The form, a function of its own,
  *                  a chain or two passes, comes from the row, and there is no default.
  *   FCP       12   the flat chain of the float library (il/rank1/il_flatcp.h): the lengths
- *                  2^a 3^b 5^c 7^d from 3 to 16777216 points, powers of two apart; natural
- *                  order. The chain comes from the row, and there is no default.
+ *                  from 3 to 16777216 points without a prime factor above 19, powers of two
+ *                  apart; natural order. The chain comes from the row, and there is no default.
  * @endverbatim
  */
 enum

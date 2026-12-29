@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Tuğbars Heptaşkın *)
 (* fcp_stage.ml - the stage kernels of FCP: the flat chain of floats, with conjugate pairs
- * of twiddles, for lengths that are products of 2, 3, 5 and 7. AVX2.
+ * of twiddles, for lengths whose prime factors are 19 or smaller. AVX2.
  *
  * THE CHAIN. N = R0 R1 .. Rk. The first stage takes the transforms over the R0 legs of each
  * column of the caller's array, without twiddles, and writes the results of a column side by
@@ -23,11 +23,14 @@
  * so a pair takes 2 additions, 1 shuffle and 2 fused operations. The factor c goes into the
  * constants of the butterfly that follows, and so does i J: every multiplication by i ends as
  * the sign of a constant. A leg with a twiddle of its own (the digit R / 2 of radix 4 and 8)
- * takes 1 shuffle and 1 fused operation.
+ * takes 1 shuffle and 1 fused operation. The primes from 11 on have too many constants for
+ * that, and there a pair takes 2 multiplications more: see their section.
  *
  * THE DIRECTIONS. The tables hold the forward twiddles. The backward kernels are the forward
  * ones with the signs of the imaginary parts turned, that is with fmadd and fnmadd exchanged
- * where a factor J stands: the same operations in the same order, on the same table.
+ * where a factor J stands. In the sums of the primes from 11 on the additions and subtractions
+ * that end the results are exchanged instead. Both directions have the same operations in the
+ * same order, on the same table.
  *
  * All distances are in bytes. *)
 
@@ -70,9 +73,8 @@ let once_each (f : int -> value) : int -> value =
 (* x in all lanes, and x times J *)
 let constant d name x = const d name (all_lanes x)
 
-let turned_constant d name x =
-  const d name (Array.init (lanes ()) (fun i -> if i land 1 = 0 then -.x else x))
-;;
+let turned_lanes x = Array.init (lanes ()) (fun i -> if i land 1 = 0 then -.x else x)
+let turned_constant d name x = const d name (turned_lanes x)
 
 (* e + J k q and e - J k q, for the forward direction; the constant k holds the factor J *)
 let plus_turned d direction k q e =
@@ -98,20 +100,30 @@ let both ?(split = false) d k z e =
     less, more)
 ;;
 
-(* The results m and R - m from their common part e and the turned part k z. The result m comes
-   first in both directions, so their lists have one shape and an order of Fcp_orders serves both. *)
-let turned_results ?(split = false) d direction k z e =
-  let less, more =
-    if split
-    then (
-      let w = mul d k z in
-      (fun () -> sub d e w), fun () -> add d e w)
-    else (fun () -> fnma d k z e), fun () -> fma d k z e
-  in
+(* The results m and R - m: [less] of the two for the forward direction is [more] for the
+   backward one. The result m comes first in both directions, so their lists have one shape and an
+   order of Fcp_orders serves both. *)
+let two_results direction ~less ~more =
   let one, other = if direction = Forward then less, more else more, less in
   let y = one () in
   let y' = other () in
   y, y'
+;;
+
+(* the same from their common part e and the turned part w *)
+let results_of d direction w e =
+  two_results direction ~less:(fun () -> sub d e w) ~more:(fun () -> add d e w)
+;;
+
+(* the same from e and the turned part k z *)
+let turned_results ?(split = false) d direction k z e =
+  if split
+  then results_of d direction (mul d k z) e
+  else
+    two_results
+      direction
+      ~less:(fun () -> fnma d k z e)
+      ~more:(fun () -> fma d k z e)
 ;;
 
 (* a W + b conj W over c, and the turned a W - b conj W over c *)
@@ -290,6 +302,244 @@ let plain8 d direction ~leg ~put =
   put 7 y7
 ;;
 
+(* --- the primes 11, 13, 17 and 19 ----------------------------------------------------------
+ * p = 2 h + 1 legs: leg 0 and h pairs, of the digits e and -e. From the sums s and the turned
+ * differences z of the pairs the results m and -m are, with the angles in turns,
+ *
+ *   x0 + sum of cos (e m / p) s  -+  J sum of sin (e m / p) z
+ *
+ * THE NUMBERS. The pairs and the results are numbered by the powers of a step g: pair a has the
+ * digits e and -e with e = g^a, and result b stands for m and -m with m = g^-b. The factors are
+ * then C (a - b) and N (a - b), with C (k) = cos (g^k / p) and N (k) = sin (g^k / p): two
+ * matrices of h x h factors that depend on a - b alone. C has the period h. For 11 and 19 the
+ * powers of g are the squares, and N has the period h too. For 13 and 17 they are all the numbers
+ * from 1 to p - 1, and N (k + h) = -N (k).
+ *
+ * THE SUMS. Written plainly the two matrices take 2 h^2 products, nearly all of them in fused
+ * operations. Those run on two ports of the core, and the third one that does arithmetic waits:
+ * it takes additions and shuffles, and there are few. A matrix whose factors depend on a - b
+ * alone can be split into smaller ones that act on sums and differences of the values, and then
+ * additions stand in the place of products. The later stages from radix 13 on do that. The first
+ * stage has shuffles enough for the third port, and its sums stay plain.
+ *
+ * THE TWIDDLES. A cosine that is left as a factor would have to go into the constants of the
+ * sums: 2 h^2 vectors for each record, and no matrix could be split any more. So the two values
+ * of a pair are multiplied by it, and a record is the cosine and the sine for each pair. *)
+
+let range n = List.init n Fun.id
+
+let prime_step = function
+  | 11 | 19 -> 4
+  | 13 -> 2
+  | 17 -> 3
+  | p -> invalid_arg (Printf.sprintf "Fcp_stage.prime_step: %d" p)
+;;
+
+(* g^k, for a negative k too *)
+let power p k =
+  let rec go i x = if i = 0 then x else go (i - 1) (x * prime_step p mod p) in
+  go (modulo k (p - 1)) 1
+;;
+
+(* The digit e of pair a. The records have the pairs in this sequence, in the engine's tables too
+   (_fcp_record in il_flatcp.h). *)
+let pair_digit p a = digit p (power p a)
+
+(* The constant x, or x times J. A factor that comes out of two formulas may differ in its last
+   bits, and is one constant all the same. *)
+let number ?(turned = false) d x : value =
+  let v = if turned then turned_lanes x else all_lanes x in
+  let same (_, w) =
+    Array.for_all2 (fun a b -> abs_float (a -. b) <= 1e-13 *. abs_float a) v w
+  in
+  match List.find_opt same d.consts with
+  | Some (name, _) -> Const name
+  | None ->
+    const d (Printf.sprintf "%s%d" (if turned then "J_" else "K_") (List.length d.consts)) v
+;;
+
+(* e and one more term, a factor and a value *)
+let plus ?turned d e (k, x) : value =
+  if k >= 0. then fma d (number ?turned d k) x e else fnma d (number ?turned d (-.k)) x e
+;;
+
+(* the sum of the terms, on top of [on] or beginning with a product *)
+let sum_of ?turned ?on d (terms : (float * value) list) : value =
+  match on, terms with
+  | Some e, _ -> List.fold_left (plus ?turned d) e terms
+  | None, (k, x) :: rest ->
+    let first = mul d (number ?turned d k) x in
+    List.fold_left (plus ?turned d) first rest
+  | None, [] -> invalid_arg "Fcp_stage.sum_of"
+;;
+
+(* The factor of the first term, and the sum over that factor: it begins with a value and saves
+   the product. *)
+let scaled_sum d = function
+  | (k, x) :: rest -> k, sum_of ~on:x d (List.map (fun (c, y) -> c /. k, y) rest)
+  | [] -> invalid_arg "Fcp_stage.scaled_sum"
+;;
+
+(* The plain sums of all results. Each grows by a term in turn, so no operation waits for the one
+   that was written just before it. *)
+let plain_sums d ~x0 ~(s : value array) ~(z : value array) c n =
+  let h = Array.length s in
+  let more ?turned k (x : value array) sums a =
+    Array.mapi (fun b e -> plus ?turned d e (k (a - b), x.(a))) sums
+  in
+  let e = List.fold_left (more c s) (Array.make h x0) (range h) in
+  let first = Array.init h (fun b -> mul d (number ~turned:true d (n (-b))) z.(0)) in
+  let q = List.fold_left (more ~turned:true n z) first (List.tl (range h)) in
+  e, q
+;;
+
+(* The sums of k (a - b) x (a) over a < 2 n on top of x0, for every b < 2 n, where k has the
+ * period 2 n. The mean of k (i) and k (i + n) acts on the sums x (a) + x (a + n), and half their
+ * difference on the differences: the results b and b + n are the sum and the difference of the two
+ * parts. The first part is a problem of the same kind with the period n, and is split again while
+ * n is even. [total] takes its last sums, which with x0 add up to the result 0. *)
+let rec even_sums d n k (x : int -> value) ~x0 ~total : value array =
+  let u = Array.init n (fun a -> add d (x a) (x (a + n))) in
+  let v = Array.init n (fun a -> sub d (x a) (x (a + n))) in
+  let mean i = (k i +. k (i + n)) /. 2. in
+  let half i = (k i -. k (i + n)) /. 2. in
+  let first_part =
+    if n land 1 = 0
+    then Array.get (even_sums d (n / 2) mean (Array.get u) ~x0 ~total)
+    else (
+      total u;
+      fun b -> sum_of ~on:x0 d (List.map (fun a -> mean (a - b), u.(a)) (range n)))
+  in
+  let y = Array.make (2 * n) x0 in
+  for b = 0 to n - 1 do
+    let first = first_part b in
+    let factor, second =
+      scaled_sum d (List.map (fun a -> half (a - b), v.(a)) (range n))
+    in
+    let less, more = both d (number d factor) second first in
+    y.(b) <- more;
+    y.(b + n) <- less
+  done;
+  y
+;;
+
+(* The sums of k (a - b) x (a) over a < 2 n, times J, for every b < 2 n and any k: three matrices
+ * of n x n factors in the place of four. The results b and b + n have the sum of
+ * k (a - b) (x (a) + x (a + n)) over a < n in common, and each adds what is still missing.
+ * [deep]: the common part is split the same way. *)
+let rec odd_sums ?(deep = false) d n k (x : int -> value) : value array =
+  let w = Array.init n (fun a -> add d (x a) (x (a + n))) in
+  let common =
+    if deep
+    then odd_sums d (n / 2) k (Array.get w)
+    else
+      Array.init n (fun b ->
+        sum_of ~turned:true d (List.map (fun a -> k (a - b), w.(a)) (range n)))
+  in
+  let missing b shift x =
+    let term a = k (a + shift - b) -. k (a - b), x a in
+    sum_of ~turned:true ~on:common.(b) d (List.map term (range n))
+  in
+  let y = Array.make (2 * n) (Temp (-1)) in
+  for b = 0 to n - 1 do
+    y.(b) <- missing b n (fun a -> x (a + n));
+    y.(b + n) <- missing b (-n) x
+  done;
+  y
+;;
+
+(* The sums of k (a - b) x (a) over a < 9, for every b < 9, where k has the period 9; and the sums
+ * of three values that they begin with. With a = i + 3 j and b = r + 3 l the factors of one i and
+ * one r are a cycle of three. Its mean acts on the sum over j. What is left of the three factors
+ * adds up to 0: it acts on two differences, d1 and d2, and the three results l add up to three
+ * times the first part. So for each i two of them take three products together, and the last one
+ * follows without any.
+ *
+ * The numbers a and b can be taken in another sequence, unit (a + 3 from) and unit (b + 3 to_).
+ * The operations stay as many, but the constants change, and with them the size of what is
+ * rounded: the caller names a sequence that loses little. *)
+let nine_sums ?turned ?on d ~sequence:(unit, from, to_) k (x : int -> value)
+  : value array * value array
+  =
+  let k i = k (unit * (i + (3 * (from - to_)))) in
+  let x a = x (modulo (unit * (a + (3 * from))) 9) in
+  let sums =
+    Array.init 3 (fun i ->
+      let two = add d (x i) (x (i + 3)) in
+      add d two (x (i + 6)))
+  in
+  let over_i ?on (factor : int -> float) (v : value array) =
+    sum_of ?turned ?on d (List.map (fun i -> factor i, v.(i)) (range 3))
+  in
+  let mean i = (k i +. k (i + 3) +. k (i + 6)) /. 3. in
+  let first = Array.init 3 (fun r -> over_i ?on (fun i -> mean (i - r)) sums) in
+  let d1 = Array.init 3 (fun i -> sub d (x i) (x (i + 6))) in
+  let d2 = Array.init 3 (fun i -> sub d (x (i + 3)) (x (i + 6))) in
+  let d12 = Array.init 3 (fun i -> add d d1.(i) d2.(i)) in
+  let y = Array.make 9 (Temp (-1)) in
+  for r = 0 to 2 do
+    let left j i = k (i - r + (3 * j)) -. mean (i - r) in
+    let common = over_i ~on:first.(r) (left 0) d12 in
+    let y0 = over_i ~on:common (fun i -> left 1 i -. left 0 i) d2 in
+    let y1 = over_i ~on:common (fun i -> left 2 i -. left 0 i) d1 in
+    let both = add d y0 y1 in
+    let y2 = fms d (number d 3.) first.(r) both in
+    List.iteri (fun l v -> y.(modulo (unit * (r + (3 * (l + to_)))) 9) <- v) [ y0; y1; y2 ]
+  done;
+  y, sums
+;;
+
+(* the results from x0 and from the sums and the turned differences of the pairs *)
+let prime_results ~split p d direction ~x0 ~(s : value array) ~(z : value array) ~put =
+  let c k = cosine (power p k) p in
+  let n k = sine (power p k) p in
+  let total sums = put 0 (Array.fold_left (add d) x0 sums) in
+  let e, q =
+    if not split
+    then (
+      total s;
+      plain_sums d ~x0 ~s ~z c n)
+    else if p = 19
+    then (
+      let e, sums = nine_sums ~on:x0 d ~sequence:(5, 2, 0) c (Array.get s) in
+      total sums;
+      let q, _ = nine_sums ~turned:true d ~sequence:(2, 2, 2) n (Array.get z) in
+      e, q)
+    else (
+      let quarter = (p - 1) / 4 in
+      let e = even_sums d quarter c (Array.get s) ~x0 ~total in
+      let q = odd_sums ~deep:(quarter = 4) d quarter n (Array.get z) in
+      e, q)
+  in
+  List.iter
+    (fun b ->
+       let m = power p (-b) in
+       let y, y' = results_of d direction q.(b) e.(b) in
+       put m y;
+       put (p - m) y')
+    (range (p / 2))
+;;
+
+(* the pairs of the primes: [f] makes the sum and the turned difference of pair a from its two legs *)
+let prime_pairs p ~leg f : value array * value array =
+  let pairs =
+    List.map
+      (fun a ->
+         let e = pair_digit p a in
+         let one = leg e in
+         let other = leg (-e) in
+         f a one other)
+      (range (p / 2))
+  in
+  Array.of_list (List.map fst pairs), Array.of_list (List.map snd pairs)
+;;
+
+let plain_prime p d direction ~leg ~put =
+  let x0 = leg 0 in
+  let s, z = prime_pairs p ~leg (fun _ one other -> plain_pair d one other) in
+  prime_results ~split:false p d direction ~x0 ~s ~z ~put
+;;
+
 let short radix =
   match radix with
   | 2 -> plain2
@@ -298,6 +548,7 @@ let short radix =
   | 5 -> plain5
   | 7 -> plain7
   | 8 -> plain8
+  | 11 | 13 | 17 | 19 -> plain_prime radix
   | _ -> invalid_arg "Fcp_stage.short"
 ;;
 
@@ -374,6 +625,12 @@ let rec record radix num den : factor list =
     @ record 3 num den
     @ record 3 ((9 * num) + den) (9 * den)
     @ record 3 ((9 * num) - den) (9 * den)
+  | 11 | 13 | 17 | 19 ->
+    List.concat_map
+      (fun a ->
+         let e = pair_digit radix a in
+         [ plain (cosine (e * num) den); turned (-.sine (e * num) den) ])
+      (range (radix / 2))
   | _ -> invalid_arg "Fcp_stage.record"
 ;;
 
@@ -530,6 +787,24 @@ let twiddled9 d direction ~leg ~factor ~put =
     [ 0; 1; 2 ]
 ;;
 
+(* a W + b conj W and the turned a W - b conj W with the twiddle W = c + i n: the record has c, and n
+   with the factor J *)
+let twiddled_prime p d direction ~leg ~factor ~put =
+  let x0 = leg 0 in
+  let pair a one other =
+    let c = factor (2 * a) in
+    let n = factor ((2 * a) + 1) in
+    let sum, difference = plain_pair d one other in
+    let t = mul d c sum in
+    let s = plus_turned d direction n difference t in
+    let t = mul d c difference in
+    let z = minus_turned d direction n sum t in
+    s, z
+  in
+  let s, z = prime_pairs p ~leg pair in
+  prime_results ~split:(p > 11) p d direction ~x0 ~s ~z ~put
+;;
+
 let twiddled radix =
   match radix with
   | 3 -> twiddled3 ~split:false
@@ -538,10 +813,11 @@ let twiddled radix =
   | 7 -> twiddled7
   | 8 -> twiddled8
   | 9 -> twiddled9
+  | 11 | 13 | 17 | 19 -> twiddled_prime radix
   | _ -> invalid_arg "Fcp_stage.twiddled"
 ;;
 
-let later_radices = [ 3; 4; 5; 7; 8; 9 ]
+let later_radices = [ 3; 4; 5; 7; 8; 9; 11; 13; 17; 19 ]
 
 (* --- the transforms of the first stage ------------------------------------------------------ *)
 
@@ -553,7 +829,7 @@ type shape =
   | Twiddled of int * int
 
 let shape = function
-  | 2 | 3 | 4 | 5 | 7 | 8 -> Short
+  | 2 | 3 | 4 | 5 | 7 | 8 | 11 | 13 | 17 | 19 -> Short
   | 6 -> Coprime (2, 3)
   | 9 -> Twiddled (3, 3)
   | 10 -> Coprime (2, 5)
@@ -569,7 +845,9 @@ let shape = function
   | radix -> invalid_arg (Printf.sprintf "Fcp_stage.shape: %d" radix)
 ;;
 
-let first_radices = [ 2; 3; 4; 5; 6; 7; 8; 9; 10; 12; 14; 15; 16; 20; 21; 24; 25; 28 ]
+let first_radices =
+  [ 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14; 15; 16; 17; 19; 20; 21; 24; 25; 28 ]
+;;
 
 (* the k below a b with the remainders i of a and j of b *)
 let with_remainders a i b j =
@@ -710,6 +988,7 @@ type turn =
   ; consts : (string * float array) list
   ; one : bool
   ; ordered : bool (* the lines stand in an order that a search found *)
+  ; strict : bool (* and GCC has to keep to it line by line (Fcp_orders.strict) *)
   }
 
 let reads (lines : string list) (word : string) : bool =
@@ -752,6 +1031,7 @@ let turn ~(order : string) (d : t) : turn =
   ; consts = List.sort compare (List.filter (fun (name, _) -> read name) d.consts)
   ; one = read one_name
   ; ordered = found <> None
+  ; strict = found <> None && List.mem order Fcp_orders.strict
   }
 ;;
 
@@ -943,10 +1223,13 @@ let middle_stage ~radix ~direction () : func =
   { args = "char *z, const char *tw, size_t L, size_t G"; body; turns = [ long; short ] }
 ;;
 
+(* the last stage of a prime radix has the operations of its middle stage, and their order *)
+let last_order radix = Printf.sprintf (if radix > 9 then "middle%d" else "last%d") radix
+
 let last_stage ~radix ~direction () : func =
   let make tail =
     turn
-      ~order:(if tail then "" else Printf.sprintf "last%d" radix)
+      ~order:(if tail then "" else last_order radix)
       (later_ops ~tail radix direction ~source:Table ~output:"out")
   in
   let full = make false in
@@ -1005,7 +1288,11 @@ let constants (ts : turn list) : string =
 (* what stands above the first function of a file *)
 let preamble (ts : turn list) (code : string) : string =
   includes
-  ^ (if List.exists (fun t -> t.ordered) ts then keep_order else "")
+  ^ (if List.exists (fun t -> t.strict) ts
+     then keep_order_strictly
+     else if List.exists (fun t -> t.ordered) ts
+     then keep_order
+     else "")
   ^ shuffle_macros code
   ^ constants ts
   ^ "\n"
@@ -1043,9 +1330,12 @@ let interleaved_text =
 
 let record_text radix =
   Printf.sprintf
-    "tw holds a record of %d vectors for every 4 columns, the constants of the butterfly with \
-     its twiddles in them: _fcp_record in src/core/il/rank1/il_flatcp.h writes it."
+    "tw holds a record of %d vectors for every 4 columns, %s: _fcp_record in \
+     src/core/il/rank1/il_flatcp.h writes it."
     (record_vectors radix)
+    (if radix > 9
+     then "the cosine and the sine of the twiddle of each pair of legs"
+     else "the constants of the butterfly with its twiddles in them")
 ;;
 
 let pairs_text radix =
@@ -1056,6 +1346,18 @@ let pairs_text radix =
      so the second and the third leg of each have conjugate twiddles. The two are added and \
      subtracted first, and the cosine that this leaves as a factor is in the constants of the \
      next operations."
+  else if radix > 9
+  then
+    Printf.sprintf
+      "The digits are signed: leg %d - k stands for the digit -k, and its twiddle is the \
+       conjugate of leg k's. The two are added and subtracted first, and then the sum and the \
+       difference are each multiplied by the cosine and by the sine of the twiddle.%s"
+      radix
+      (if radix > 11
+       then
+         " Every result is a sum over the pairs. The sums are split into smaller ones over sums \
+          and differences of the pairs, so that additions stand in the place of products."
+       else "")
   else
     Printf.sprintf
       "The digits are signed: leg %d - k stands for the digit -k, and its twiddle is the \
