@@ -290,7 +290,7 @@ typedef struct
     vfft_zcp_long_t *two;       //!< the two passes; they serve calls with one buffer too
     char *plane;                //!< a plane for each thread, or one with all lanes for all (phases)
     size_t plane_bytes;
-    _zcp_flag_t *flag;          //!< phases: the meeting
+    thread_flag_t *flag;        //!< phases: the meeting
     unsigned run_number;
 } vfft_zcv_plan_t;
 
@@ -383,7 +383,7 @@ static inline vfft_zcv_plan_t *vfft_zcv_plan_create(int N, size_t K, const vfft_
     //! 4 KB of slack for the place of a plane within its page (_zcp_plane_for).
     p->plane_bytes = (size_t)N * (c->phases ? K : (size_t)c->lanes) * _ZCP_POINT + 4096;
     p->plane = (char *)vfft_apart_slots_alloc(c->phases ? 1 : (size_t)p->T, p->plane_bytes);
-    if (c->phases) p->flag = (_zcp_flag_t *)vfft_aligned_calloc((size_t)p->T, sizeof(_zcp_flag_t));
+    if (c->phases) p->flag = (thread_flag_t *)vfft_aligned_calloc((size_t)p->T, sizeof(thread_flag_t));
     if (!p->stages || !p->plane || (c->phases && !p->flag)) { vfft_zcv_plan_destroy(p); return NULL; }
     return p;
 }
@@ -437,7 +437,7 @@ static void _zcv_phases_share(void *v)
     for (i = a->lo; i < a->hi; i++)
         _zcv_run_tiles(s, a->bwd, a->in + (size_t)(i % runs) * step, pitch, W + (size_t)(i % runs) * part, i / runs,
                        i / runs + 1);
-    _zcp_meet(p->flag, a->T, a->w, p->run_number);
+    thread_pool_meet(p->flag, a->T, a->w, p->run_number);
     //! A few butterflies for all runs, and then the next ones: the output is written from front to back.
     for (i = (int)((long)s->last_n * a->w / a->T); i < end; i = next)
     {

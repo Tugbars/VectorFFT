@@ -16,8 +16,10 @@ Regenerate to a temporary root, never in place:
 
     generator/_build/default/bin/gen_set.exe --root <tmp> all
     generator/_build/default/bin/emit_zcp.exe --isa avx2 --dir <tmp>/zil/avx2/zcp
+    generator/_build/default/bin/emit_fcp.exe --isa avx2_f32 --dir <tmp>/zil/avx2_f32/fcp
 
 (the second writes the kernels of ZCP, which `gen_set` does not, into a folder that exists; it takes
-`--isa avx2_f32` and `--isa avx512` for the other two sets)
+`--isa avx2_f32` and `--isa avx512` for the other two sets. The third does the same for the kernels of
+FCP, whose other set is `--isa avx512_f32`)
 
 and compare with `generator/gates/full_corpus_gate.sh` (LF-canonical bytes).

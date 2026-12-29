@@ -50,7 +50,7 @@ let () =
     if not (Zcp_ir.zmm ())
     then (
       let symbol = Zcp_stage.one_symbol () in
-      write (Filename.concat dir (symbol ^ ".c")) (Zcp_file.one_file ~symbol))
+      write (Filename.concat dir (symbol ^ ".c")) (Zcp_file.one_file ~symbol ()))
   | [ "--isa"; name; "--header" ] ->
     print_string (Zcp_file.header ~isa:(isa name) kernels)
   | [ "--isa"; name; "--kernel"; symbol ] ->

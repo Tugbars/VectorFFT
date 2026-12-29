@@ -8,5 +8,6 @@
   emit_zts_registry
   emit_zts_drivers
   emit_zcp
+  emit_fcp
   gen_set)
  (libraries vfft_gen vfft_kernel vfft_cx unix))

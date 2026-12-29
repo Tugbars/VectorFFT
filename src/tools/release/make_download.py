@@ -98,7 +98,7 @@ def readme(ver, with_float):
     if WINDOWS:
         lines.append("  libvfft.dll.a       what GCC reads when it links your program")
     if with_float:
-        lines.append("  vfftf.h             the FP32 (float) functions: 1D complex, power-of-two lengths")
+        lines.append("  vfftf.h             the FP32 (float) functions: complex transforms; it lists the sizes")
     lines += [
         "  vfft_diagnostics.h  extra facts for logs and tests; not needed to compute a transform",
         "  wisdom              the measured plans, one folder for each CPU",

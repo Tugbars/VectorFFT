@@ -1,0 +1,61 @@
+# fcp/: the kernels of FCP
+
+177 files: every kernel of FCP, the engine of the float library for 1D complex transforms of
+2^a 3^b 5^c 7^d points in natural order, and for their contiguous batches. Powers of two have engines
+of their own.
+A wisdom row names it: `il_route=fcp`. The engine is in `src/core/il/rank1/`, and `il_flatcp.h` there
+says how it works.
+
+`generator/bin/emit_fcp.ml` writes every file. The head of a file says what the kernel computes,
+how its arrays lie in the memory, what one turn of its loop costs, and the command that wrote it.
+`generator/generated/fcp_registry_avx2_f32.h` declares the kernels. `fcp_one_avx2_f32.c`, which holds
+one constant, has neither figures nor a command.
+
+| kernels | files | what they do | run by |
+| --- | ---: | --- | --- |
+| `fcp_whole_<N>` | 116 | a whole transform of N points, 58 lengths from 3 to 224, in one function without a loop | `il_flatcp_plan.h` |
+| `radix<R>_fcp_first` | 36 | the first stage, without twiddles, on four neighbouring columns of the input at a time; it writes the results of a column side by side. R is 2 to 10, 12, 14, 15, 16, 20, 21, 24, 25 or 28; 6, 9, 10 and those above 10 in two steps | `il_flatcp.h`, `il_flatcp_mt.h` |
+| `radix<R>_fcp_middle` | 12 | a middle stage, in place on the work plane. R is 3, 4, 5, 7, 8 or 9 | the same |
+| `radix<R>_fcp_last` | 12 | the last stage, from the work plane to the output, for the same radices | the same |
+| `fcp_one` | 1 | the number 1, eight times: the factor of a fused operation that only adds. It is an object of its own, so that the compiler cannot see the value and make an addition of it | the other kernels |
+
+A file whose name ends in `_bwd` is the backward transform. It reads the table of the forward one.
+
+## The layout and the arithmetic
+
+The values are interleaved everywhere, four in a vector. The first stage does the reordering of the
+whole transform as it stores, so the later stages need one shuffle for each pair of legs, one for the
+leg of radix 4 and 8 that has no partner, and no other. Radix 9 is 3 x 3 and has six pairs.
+
+The digits of a stage are signed, so the legs k and R - k have twiddles that are conjugates. The two
+legs are added and subtracted first, two fused operations apply the quotient of the sine and the
+cosine, and the cosine goes into the constants of the butterfly that follows. The head of
+`generator/lib/gen/fcp_stage.ml` has the formulas.
+
+## The sequence of the instructions
+
+The first stages of radix 3 to 10 and 12 and the later stages of radix 9 hold their operations in a
+sequence that a search found by timing them on the P-core of an i9-14900KF:
+`generator/lib/gen/fcp_orders.ml`. These files turn off GCC's second scheduling pass, which would undo
+the sequence. The same module names the additions that a kernel writes as fused operations, because
+those run on other ports. After a change of such a kernel its entries must be taken out of the tables by
+hand; the kernel is then written in the sequence in which the generator built its operations, until
+there is a new search.
+
+## The generator
+
+| module of `generator/lib/gen/` | what it holds |
+| --- | --- |
+| `zcp_ir.ml`, `zcp_file.ml` | the operations of a kernel and their C text; the frame of a file. They serve ZCP too |
+| `fcp_stage.ml` | the stages |
+| `fcp_orders.ml` | the sequences found by the search |
+| `fcp_short.ml` | the whole transforms, and the list of their lengths |
+
+`emit_fcp.exe --isa avx2_f32 --dir <folder>` writes all files into a folder that exists, `--kernel
+<symbol>` one kernel, and `--header` the declarations. Write to a temporary folder and compare;
+`generator/gates/full_corpus_gate.sh` does that for the whole corpus.
+
+## AVX-512
+
+`zil/avx512_f32/fcp/` has the same kernels under the names of the other instruction set
+(`--isa avx512_f32`). A float library for AVX-512 runs them in registers of 256 bits.

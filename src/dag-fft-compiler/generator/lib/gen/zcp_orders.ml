@@ -99,7 +99,7 @@ let fused_additions : (string * int array) list =
 ;;
 
 (* the order [name] of the list [ops]; None for a list without one *)
-let find (name : string) (ops : Zcp_ir.op list) : int array option =
+let find ?(table = table) (name : string) (ops : Zcp_ir.op list) : int array option =
   match List.assoc_opt name table with
   | None -> None
   | Some order ->
@@ -111,8 +111,10 @@ let find (name : string) (ops : Zcp_ir.op list) : int array option =
 ;;
 
 (* [ops] with those additions as multiply-adds by the constant [one] *)
-let with_fused_additions ~(one : string) ~(order : string) (ops : Zcp_ir.op list) : Zcp_ir.op list =
-  match List.assoc_opt order fused_additions with
+let with_fused_additions ?(fused = fused_additions) ~(one : string) ~(order : string) (ops : Zcp_ir.op list)
+  : Zcp_ir.op list
+  =
+  match List.assoc_opt order fused with
   | None -> ops
   | Some chosen ->
     let position = ref (-1) in

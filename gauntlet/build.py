@@ -101,10 +101,10 @@ def dag_codelet_srcs() -> list[str]:
         (DAG / 'generator' / 'generated' / 'fused_codelets' / 'avx512' if DAG_ISA == 'avx512'
          else DAG / 'generator' / 'generated' / 'fused_codelets'),  # ZTURN-T FUSED CODELETS: one whole-transform function per pow2 cell with the boundary_split stage kernels inlined — the pow2 solution's executable form ONLY (owner's ruling 2026-09-14, README.md there); one file per (family, N), DERIVED from the corpus cells by a promote rule (ztt_drivers.ml)
     ]
-    if DAG_FLOAT:   # the FP32 tree: power-of-two C2C only (include/vfftf.h)
+    if DAG_FLOAT:   # the FP32 tree: C2C only (include/vfftf.h)
         dirs += [DAG / 'codelets' / 'zil' / DAG_ISA_F32 / f for f in
                  ('shared', 'shared/col', 'shared/col/blocked', 'pair2p', 'pair2p/blocked', 'chain3', 'ztt',
-                  'flat', 'mono', 'rows/row')]   # flat: t2cp (the lane-major natural column pass's forward stage); mono: the FP32 fused K=1 kernels (radixN_z_mono<A>x<M>); rows/row: the same bodies in a loop over the rows of a plane
+                  'fcp', 'flat', 'mono', 'rows/row')]   # fcp: the stages of 2^a 3^b 5^c 7^d (il/rank1/il_flatcp.h); flat: t2cp (the lane-major natural column pass's forward stage); mono: the FP32 fused K=1 kernels (radixN_z_mono<A>x<M>); rows/row: the same bodies in a loop over the rows of a plane
         if DAG_ISA == 'avx2':
             dirs.append(DAG / 'codelets' / 'zil' / DAG_ISA_F32 / 'zcp')   # ZCP (il/rank1/zcp.h): in float for AVX2 alone
         dirs.append(DAG / 'generator' / 'generated' / 'fused_codelets' / DAG_ISA_F32)

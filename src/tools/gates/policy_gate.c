@@ -14,6 +14,9 @@
  * sampled at every band boundary AND swept exhaustively over N = 2..2^23.
  * Later steps add their own reference arms here.
  *
+ * The double library only: the references do not know the lengths that only the
+ * float library has an engine for (vfft_fcp_band).
+ *
  * Run:   policy_gate.exe
  * Build: python build.py --compile --vfft --src benches/policy_gate.c */
 #include <stdio.h>
@@ -779,14 +782,14 @@ int main(void)
         (void)bt; (void)rt; (void)bad_t;
 
         /* L6, every one of the 2^7 presence combinations of the engines that these
-         * references know (ZCP, which they do not, is absent), against all THREE
+         * references know (ZCP and FCP, which they do not, are absent), against all THREE
          * doors' spellings -- including the refusal, which is the negation */
         for (m = 0; m < 128; m++)
         {
             const int a = (m >> 0) & 1, b = (m >> 1) & 1, c = (m >> 2) & 1,
                       d = (m >> 3) & 1, e = (m >> 4) & 1, f = (m >> 5) & 1,
                       g = (m >> 6) & 1;
-            const int pol = vfft_policy_k1_engine_present(a, b, c, d, e, 0, f, g);
+            const int pol = vfft_policy_k1_engine_present(a, b, c, d, e, 0, 0, f, g);
             if (pol != _ref_engine_present_oop(a, b, c, g, d, e, f)) bad_e++;
             if (pol != _ref_have_k1_ip(b, c, d, e, f, a, g)) bad_e++;
             if ((pol == 0) != (_ref_ip_refusal(b, c, g, d, e, f, a) != 0)) bad_e++;

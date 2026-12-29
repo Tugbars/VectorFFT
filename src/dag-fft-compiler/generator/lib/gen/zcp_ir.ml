@@ -62,12 +62,17 @@ type address =
 
 type kind =
   | Load of address (* a vector *)
-  | Load_both of address (* 16 bytes, to both lanes *)
+  | Load_both of address (* 16 bytes, to both lanes; of floats one value, to all four *)
+  | Load_first of address * int
+    (* the first values of a vector, 1 to 3, and nothing behind them *)
   | Load_wrapped of address * int
     (* 4 neighbouring values of a cyclic array, where they fill a vector. The address is that
        of the first one, near the end of the array, and so many stand in front of its end *)
   | Store of address
   | Store_half of address * int (* 16 bytes: lane 0 or 1 *)
+  | Store_first of address * string
+    (* the first values of a vector, 1 to 3: how many of them, as C text *)
+  | Store_second of address (* the second value of a vector of floats *)
   | Arith of string (* the name of an intrinsic without prefix and suffix: "fmadd" *)
   | Shuffle of int (* vshufpd with this immediate *)
   | Named of string (* a shuffle by the name of its macro (shuffle_macros) *)
@@ -103,9 +108,19 @@ let store d a v =
   d.rev_ops <- { dst = -1; kind = Store a; args = [ v ]; block = d.block } :: d.rev_ops
 ;;
 
+let store_first d a count v =
+  d.rev_ops
+  <- { dst = -1; kind = Store_first (a, count); args = [ v ]; block = d.block } :: d.rev_ops
+;;
+
 let store_half d a lane v =
   d.rev_ops
   <- { dst = -1; kind = Store_half (a, lane); args = [ v ]; block = d.block } :: d.rev_ops
+;;
+
+let store_second d a v =
+  d.rev_ops
+  <- { dst = -1; kind = Store_second a; args = [ v ]; block = d.block } :: d.rev_ops
 ;;
 
 let add d a b = push d (Arith "add") [ a; b ]
@@ -143,8 +158,9 @@ let ops (d : t) : op list = List.rev d.rev_ops
 
 let is_load (o : op) : bool =
   match o.kind with
-  | Load _ | Load_both _ | Load_wrapped _ -> true
-  | Store _ | Store_half _ | Arith _ | Shuffle _ | Named _ -> false
+  | Load _ | Load_both _ | Load_first _ | Load_wrapped _ -> true
+  | Store _ | Store_half _ | Store_first _ | Store_second _ | Arith _ | Shuffle _ | Named _ ->
+    false
 ;;
 
 (* --- the C text ------------------------------------------------------------- *)
@@ -192,8 +208,10 @@ let expression (y : style) (kind : kind) (args : string list) : string =
   match kind, args with
   | Load a, _ ->
     Printf.sprintf "%s_%s_%s(%s)" (mm ()) (y.load a.base) (sfx ()) (source y a)
+  | Load_both a, _ when single () -> Printf.sprintf "every_lane(%s)" (y.at a)
   | Load_both a, _ ->
     Printf.sprintf "_mm256_broadcast_pd((const __m128d *)%s)" (bracket (y.at a))
+  | Load_first (a, count), _ -> Printf.sprintf "load_first(%s, %d)" (source y a) count
   | Load_wrapped (a, before), _ ->
     Printf.sprintf
       "wrapped_%d(%s, %s)"
@@ -207,7 +225,8 @@ let expression (y : style) (kind : kind) (args : string list) : string =
   | Arith name, _ ->
     Printf.sprintf "%s_%s_%s(%s)" (mm ()) name (sfx ()) (String.concat ", " args)
   | Named name, _ -> Printf.sprintf "%s(%s)" name (String.concat ", " args)
-  | (Store _ | Store_half _ | Shuffle _), _ -> invalid_arg "Zcp_ir.expression"
+  | (Store _ | Store_half _ | Store_first _ | Store_second _ | Shuffle _), _ ->
+    invalid_arg "Zcp_ir.expression"
 ;;
 
 let statement (y : style) (o : op) (args : string list) : string =
@@ -224,6 +243,10 @@ let statement (y : style) (o : op) (args : string list) : string =
     Printf.sprintf "_mm_storeu_ps(%s, _mm256_castps256_ps128(%s));" (destination y a) v
   | Store_half (a, _), [ v ] ->
     Printf.sprintf "_mm_storeu_ps(%s, _mm256_extractf128_ps(%s, 1));" (destination y a) v
+  | Store_first (a, count), [ v ] ->
+    Printf.sprintf "store_first(%s, %s, %s);" (destination y a) v count
+  | Store_second a, [ v ] ->
+    Printf.sprintf "_mm_storeh_pi((__m64 *)%s, _mm256_castps256_ps128(%s));" (bracket (y.at a)) v
   | kind, _ ->
     Printf.sprintf
       "const %s %s = %s;"
@@ -381,13 +404,57 @@ let float_shuffles : (string * string * string) list =
   ; "EVEN", "a, b", "_mm256_shuffle_ps(a, b, 0x88)"
   ; "ODD", "a, b", "_mm256_shuffle_ps(a, b, 0xDD)"
   ; "SWAP", "a", integer "_mm256_shuffle_epi32" "_mm256_castps_si256(a), 0xB1"
+  ; "LANES_LOW", "a, b", "_mm256_permute2f128_ps(a, b, 0x20)"
+  ; "LANES_HIGH", "a, b", "_mm256_permute2f128_ps(a, b, 0x31)"
+  ; "LANES_SWAP", "a", "_mm256_permute2f128_ps(a, a, 0x01)"
+  ; ( "THREE_BACK"
+    , "a"
+    , "_mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(a), 0x6C))" )
   ]
 ;;
 
 (* the loads around the end of a cyclic array: the last values in front of [end], then
-   the first ones at [start] *)
+   the first ones at [start]; and the accesses to less than a vector *)
 let wrapped_loads : (string * string) list =
-  [ ( "wrapped_3("
+  [ ( "load_first("
+    , {|/* the first n values at p, n = 1, 2 or 3; nothing behind them is read, and the others are 0 */
+static inline __attribute__((always_inline)) __m256 load_first(const float *p, int n)
+{
+    if (n == 1) return _mm256_zextps128_ps256(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)p)));
+    const __m256 two = _mm256_zextps128_ps256(_mm_loadu_ps(p));
+    return n == 2 ? two : _mm256_insertf128_ps(two, _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(p + 4))), 1);
+}
+|}
+    )
+  ; ( "store_first("
+    , {|/* the first n values of v to p, n = 1, 2 or 3; nothing behind them is written */
+static inline __attribute__((always_inline)) void store_first(float *p, __m256 v, int n)
+{
+    const __m128 low = _mm256_castps256_ps128(v);
+    if (n == 1) { _mm_storel_pi((__m64 *)p, low); return; }
+    _mm_storeu_ps(p, low);
+    if (n == 3) _mm_storel_pi((__m64 *)(p + 4), _mm256_extractf128_ps(v, 1));
+}
+|}
+    )
+  ; ( "every_lane("
+    , {|/* the value at p in all four places of the vector */
+static inline __attribute__((always_inline)) __m256 every_lane(const char *p)
+{
+    return _mm256_castsi256_ps(_mm256_broadcastq_epi64(_mm_loadl_epi64((const __m128i *)p)));
+}
+|}
+    )
+  ; ( "wrapped_2("
+    , {|/* 4 values of a cyclic array: the 2 at last, which are its last ones, and its first 2 */
+static inline __attribute__((always_inline)) __m256 wrapped_2(const char *last, const char *start)
+{
+    return _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps((const float *)last)),
+                                _mm_loadu_ps((const float *)start), 1);
+}
+|}
+    )
+  ; ( "wrapped_3("
     , {|/* 4 values of a cyclic array: the 3 at last, which are its last ones, and its first one */
 static inline __attribute__((always_inline)) __m256 wrapped_3(const char *last, const char *start)
 {
@@ -508,7 +575,9 @@ let counted (text : string) : string =
   in
   if single ()
   then
+    (* LANES_SWAP before SWAP, which its name ends in *)
     text
+    |> spelled "_mm256_permute2f128_ps" [ "LANES_LOW"; "LANES_HIGH"; "LANES_SWAP" ]
     |> spelled
          "_mm256_shuffle_ps"
          [ "UNLO"; "UNHI"; "PAIRLO"; "PAIRHI"; "EVEN"; "ODD"; "SWAP" ]

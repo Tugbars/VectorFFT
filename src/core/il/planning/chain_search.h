@@ -26,11 +26,13 @@
  * @endverbatim
  * The races run in heats (il/planning/heats.h): at most VFFT_CHAIN_HEAT chains in one heat,
  * and fewer where their plans together would pass the memory budget of the engine. A single
- * factor 2 is a fixed first stage.
+ * factor 2 is a fixed first stage. An engine whose first stage has radices of its own fixes the
+ * first stage of every set: its radix is then a part of the set, and the orderings are those of
+ * the stages after it.
  *
  * The engine supplies the heat: it builds every chain of a list, checks each against its
  * reference, races those that pass in one race, and reports the time of each. This file
- * lists the sets, orders them, and runs the tournaments. The complex flat chain
+ * lists the sets, orders them, and runs the tournaments. The complex flat chains
  * (il/planning/dp_planner_il.h) and the real one (il/real/odd_build.h) use it.
  */
 #ifndef VFFT_IL_CHAIN_SEARCH_H
@@ -44,7 +46,7 @@
 #define VFFT_CHAIN_MAX_K    10             //!< the most stages of a chain: the flat chain's VFFT_ILFD_MAX_K
 #define VFFT_CHAIN_HEAT     VFFT_HEATS_MAX //!< the most chains in one heat
 #define VFFT_CHAIN_ORD_EXH  256            //!< up to this many orderings of a set are all raced
-#define VFFT_CHAIN_SETS_MAX 4096           //!< the room for the sets; a length below 2^20 has 53 at most
+#define VFFT_CHAIN_SETS_MAX 4096           //!< the room for the sets; a length up to 2^24 has 113 at most
 #define VFFT_CHAIN_FIN_MAX  6              //!< the most finalists: two orderings of each of three sets
 
 //! One chain.
@@ -52,7 +54,8 @@ typedef struct
 {
     int R[VFFT_CHAIN_MAX_K]; //!< the radices, the first stage first
     int n;                   //!< how many
-    int lead2;               //!< the number of fixed stages at the head: a single factor 2, a Rader prime, or both
+    int lead2;               //!< the number of fixed stages at the head: a single factor 2, a Rader prime, both, or
+                             //!< a radix of the first stage alone
 } vfft_chain_t;
 
 /*! The engine's heat: it builds, checks and races the n chains f[idx[0..n)], and writes the
@@ -70,6 +73,10 @@ typedef struct
      *  (il/rank1/il_rader_stage.h), after the single 2 where there is one; 0 for none. The sets are
      *  then those of N / leadp. */
     int leadp;
+    /*! The radices of the first stage, where it has other kernels than the later ones: every set
+     *  then starts with one of them, and the pool is for the stages after it. NULL for none. */
+    const int *head;
+    int nhead;
     vfft_chain_heat_fn heat;
     void *hctx;
     size_t budget;          //!< the most memory that the plans of one heat hold together, in bytes
@@ -245,6 +252,15 @@ static int vfft_chain_search(const vfft_chain_engine_t *e, int N, vfft_chain_t *
             cur[0] = e->leadp;
             _vfft_chain_sets_rec(e, M, 0, 1, cur, 1, ord, sets, &ns, &over);
         }
+    }
+    else if (e->nhead > 0)
+    {
+        for (i = 0; i < e->nhead; i++)
+            if (N % e->head[i] == 0)
+            {
+                cur[0] = e->head[i];
+                _vfft_chain_sets_rec(e, N / e->head[i], 0, 1, cur, 1, ord, sets, &ns, &over);
+            }
     }
     else
     {

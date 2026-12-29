@@ -37,10 +37,10 @@ typedef struct {
     int    k1_il_route;  //!< VFFT_K1_IL_*; -1 = not measured
     int    il_R1, il_R2; //!< the pair; for the four-step, N1 x N2
     int    il_c3[3];     //!< the chain of three: il_chain=R2.A.B; zeros = absent
-    int    il_fl[10];    //!< the radices of the flat chain (il_flat=)
+    int    il_fl[10];    //!< the radices of the flat chain, or of FCP (il_flat=)
     int    il_fl_n;
     char   il_flf[24];   //!< the form letter of each stage (il_forms=)
-    int    il_tw;        //!< the measured tile (flat chain, ZTURN-T, ZCP); 0 = none
+    int    il_tw;        //!< the measured tile (flat chain, ZTURN-T, ZCP, FCP); 0 = none
     int    il_rd[8];     //!< the inner chain of its Rader stage (il_rd=)
     int    il_rd_n;
     int    il_rdw;       //!< the width of its window (il_rdw=); 0 = the default
@@ -48,9 +48,10 @@ typedef struct {
     int    il_zt_n;
     int    il_zc[8];     //!< the chain of ZCP (il_zcp=): {N} a function of its own, {N1, N2} two passes
     int    il_zc_n;
-    int    il_line;      //!< its line blocks (il_line=), in points; 0 = none
-    int    il_group;     //!< its groups of tiles (il_group=), in points; 0 = none
-    int    il_mt;        //!< at T threads: the threaded form of ZCP (il_mt=); 0 = it runs on one thread
+    int    il_line;      //!< its line blocks (il_line=), in points; 0 = none. Of FCP: the row of its form in two parts
+    int    il_turn;      //!< FCP in two parts: 1 = its rows are turned (il_turn=)
+    int    il_group;     //!< the groups of tiles of ZCP and FCP (il_group=), in points; 0 = none
+    int    il_mt;        //!< at T threads: the threaded form of ZCP or FCP (il_mt=); 0 = it runs on one thread
     int    place_ip;     //!< 1 = the row with place=ip
     int    nthreads;     //!< the thread count of the plan (1.3)
     int    ord_scr;      //!< 1 = the row with ord=scr
@@ -110,10 +111,10 @@ static inline int vfft_zr2c_kv_set(int kv, int slot, int route)
  * below compares the names with the enum. With a stated size of MAX + 1 the check would
  * compare the macro with itself, and pass with a NULL in the table: the very fault that it
  * is there to catch. */
-#define VW2_OOP_IL_ROUTE_MAX VFFT_K1_IL_ZCP
+#define VW2_OOP_IL_ROUTE_MAX VFFT_K1_IL_FCP
 static const char *vw2_oop_il_name[] = { //!< its length comes from the names: see above
     //! 4 is the number of a retired engine.
-    "none", "legacy3p", "legacy2p", "mono", "-", "2p", "chain3", "prime", "flat", "ztt", "fs", "zcp"
+    "none", "legacy3p", "legacy2p", "mono", "-", "2p", "chain3", "prime", "flat", "ztt", "fs", "zcp", "fcp"
 };
 //! Fails the build when the table of names and the enum differ in length.
 typedef char vw2__il_name_table_is_complete[
@@ -181,12 +182,12 @@ static inline int vw2_oop_lookup_k1_il_cell(const vw2_store_t *s, int N, int wan
                     e->il_c3[0] = c3[0]; e->il_c3[1] = c3[1]; e->il_c3[2] = c3[2];
                 }
             }
-            //! The flat chain: its radices, its forms, its tile.
+            //! The flat chain: its radices, its forms, its tile. FCP: its radices, one alone at the shortest lengths.
             {
                 int fl[10];
                 const int nfl = vw2__oop_split_ints(vw2_rec_get(ri, "il_flat"), fl, 10);
                 const char *ff = vw2_rec_get(ri, "il_forms");
-                if (nfl >= 2) { memcpy(e->il_fl, fl, sizeof(int) * (size_t)nfl); e->il_fl_n = nfl; }
+                if (nfl >= (ilr == VFFT_K1_IL_FCP ? 1 : 2)) { memcpy(e->il_fl, fl, sizeof(int) * (size_t)nfl); e->il_fl_n = nfl; }
                 if (ff) { strncpy(e->il_flf, ff, sizeof e->il_flf - 1); e->il_flf[sizeof e->il_flf - 1] = 0; }
                 e->il_tw = vw2__oop_geti(ri, "il_tw", 0);
                 //! The inner chain of its Rader stage, and the width of the window.
@@ -204,12 +205,13 @@ static inline int vw2_oop_lookup_k1_il_cell(const vw2_store_t *s, int N, int wan
                 if (nzt >= 2) { memcpy(e->il_zt, zt, sizeof(int) * (size_t)nzt); e->il_zt_n = nzt;
                                 e->il_tw = vw2__oop_geti(ri, "il_tw", 0); } //! the measured tile
             }
-            //! ZCP: its chain, its blocks, and whether it runs threaded.
+            //! ZCP: its chain, its blocks, and whether it runs threaded. FCP has the last three too.
             {
                 int zc[8];
                 const int nzc = vw2__oop_split_ints(vw2_rec_get(ri, "il_zcp"), zc, 8);
                 if (nzc >= 1) { memcpy(e->il_zc, zc, sizeof(int) * (size_t)nzc); e->il_zc_n = nzc; }
                 e->il_line = vw2__oop_geti(ri, "il_line", 0);
+                e->il_turn = vw2__oop_geti(ri, "il_turn", 0);
                 e->il_group = vw2__oop_geti(ri, "il_group", 0);
                 e->il_mt = vw2__oop_geti(ri, "il_mt", 0);
             }
@@ -463,8 +465,8 @@ static inline int vw2_oop_rec_k1_il(vw2_rec_t *r,
         snprintf(c3b, sizeof c3b, "%d.%d.%d", e->il_c3[0], e->il_c3[1], e->il_c3[2]);
         VW2__OB_SET(1, "il_chain", c3b);
     }
-    if (e->k1_il_route == VFFT_K1_IL_FLAT && e->il_fl_n >= 2) {
-        char flb[64]; //! the radices and the forms are the result
+    if ((e->k1_il_route == VFFT_K1_IL_FLAT && e->il_fl_n >= 2) || (e->k1_il_route == VFFT_K1_IL_FCP && e->il_fl_n >= 1)) {
+        char flb[64]; //! the radices and the forms are the result; of FCP, the radices and the blocks
         size_t off = 0;
         for (i = 0; i < e->il_fl_n; i++) {
             int rr = snprintf(flb + off, sizeof flb - off, "%s%d", i ? "." : "", e->il_fl[i]);
@@ -474,6 +476,9 @@ static inline int vw2_oop_rec_k1_il(vw2_rec_t *r,
         VW2__OB_SET(1, "il_flat", flb);
         if (e->il_flf[0]) VW2__OB_SET(1, "il_forms", e->il_flf);
         if (e->il_tw > 0) { char twb[16]; snprintf(twb, sizeof twb, "%d", e->il_tw); VW2__OB_SET(1, "il_tw", twb); }
+        if (e->il_line > 0) { char lb[16]; snprintf(lb, sizeof lb, "%d", e->il_line); VW2__OB_SET(1, "il_line", lb); }
+        if (e->il_turn > 0) VW2__OB_SET(1, "il_turn", "1");
+        if (e->il_group > 0) { char gb[16]; snprintf(gb, sizeof gb, "%d", e->il_group); VW2__OB_SET(1, "il_group", gb); }
         //! The measured inner chain of its Rader stage, and the width of the window.
         if (e->il_rd_n > 0) {
             char rdb[48], rwb[16];

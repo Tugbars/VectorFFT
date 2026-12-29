@@ -112,6 +112,7 @@ static void _vfft_create_unlock(void);
 #include "il_flatdit_mt.h"        // the flat chain on several threads
 #include "il/rank1/ztt_mt.h"      // ZTURN-T on several threads
 #include "il/rank1/zcp_plan.h"    // engine: ZCP, ZTURN-T with conjugate-pair twiddles, at a power of two
+#include "il/rank1/il_flatcp_plan.h" // engine: FCP, the flat chain of the float library, at 2^a 3^b 5^c 7^d
 #include "il/real/zttr_mt.h"      // the real ZTURN-T on several threads
 #include "il/real/zrf_mt.h"       // the real flat chain on several threads
 #include "il/rank1/il_prime_mt.h" // the prime engine on several threads
@@ -770,13 +771,13 @@ static int _tc_inner_mt_safe(const struct vfft_plan_s *g)
         return !g->zr2c_fold_mt && !_zr2c_kid_threaded(g->zr2c_kid);
     /* An in-place complex plan: safe when the engine it holds runs without the pool. Those are
      * the pair, the three-stage chain and the one-kernel transform, and the serial forms of
-     * the flat chain, ZTURN-T, ZCP and the prime engine. A threaded form uses the pool. So does a
+     * the flat chain, ZTURN-T, ZCP, FCP and the prime engine. A threaded form uses the pool. So does a
      * four-step at more than one thread, through its 2D child plan, and a prime engine whose
      * inner four-step was built for several threads. */
     if (g->placement == VFFT_INPLACE)
         return (g->k1il2p || g->k1il3p || (g->k1ilfd && g->k1ilfd->mt == 0) ||
                 (g->k1ztt && g->k1ztt->mt == 0) || (g->k1zcp && g->k1zcp->T <= 1) ||
-                (g->k1fs && g->nthreads <= 1) ||
+                (g->k1fcp && g->k1fcp->T <= 1) || (g->k1fs && g->nthreads <= 1) ||
                 (g->k1_mono_ilf && g->k1_mono_ilb) ||
                 (g->k1ilpr && g->k1ilpr->mt == 0 &&
                  !_ilprime_inner_threads(&g->k1ilpr->inner)))
@@ -804,6 +805,9 @@ static int _tc_inner_mt_safe(const struct vfft_plan_s *g)
     case VFFT_K1_IL_ZCP:
         //! Its own plane, both directions; a plan for several threads uses the pool.
         return g->k1zcp != NULL && g->k1zcp->T <= 1;
+    case VFFT_K1_IL_FCP:
+        //! The same.
+        return g->k1fcp != NULL && g->k1fcp->T <= 1;
     case VFFT_K1_IL_FS:
         /* The four-step: its 2D child plan owns its scratch. At more than one thread that
          * child threads on the pool and has no serial form, so such a plan is never a clone
@@ -823,9 +827,11 @@ static int _tc_inner_mt_safe(const struct vfft_plan_s *g)
  * A clone runs one transform on one thread. The plan of one transform may itself use
  * threads: the choice stored for it was measured for a single transform on T threads. In a
  * batch on T threads every thread already has transforms of its own, so a clone runs the
- * serial form of the same plan. The threaded forms are switches on the plan, and the serial
- * run gives the same bits; only ZCP can give the two ways of a batch other stages
- * (_tc_batch_forms). _tc_slab_role sets those switches on a clone.
+ * serial form of the same plan. The threaded forms are switches on the plan, which
+ * _tc_slab_role sets on a clone, and the serial run gives the same bits. Two engines differ:
+ * ZCP can give the two ways of a batch other stages (_tc_batch_forms), and FCP has other
+ * chains for several threads than for one, so its clones are plans of one thread from the
+ * start.
  *
  * The first plan keeps its threaded form, for the batch that runs as a serial loop over the
  * K transforms. The two ways of running the batch are timed against each other
@@ -837,7 +843,8 @@ static int _tc_inner_mt_safe(const struct vfft_plan_s *g)
 static int _tc_threaded_form(const struct vfft_plan_s *g)
 {
     return (g->zrf && g->zrf->mt) || (g->zttr && g->zttr->mt) || (g->zr2c_kid && g->zr2c_fold_mt) ||
-           (g->k1ztt && g->k1ztt->mt) || (g->k1zcp && g->k1zcp->T > 1) || (g->k1ilfd && g->k1ilfd->mt) ||
+           (g->k1ztt && g->k1ztt->mt) || (g->k1zcp && g->k1zcp->T > 1) || (g->k1fcp && g->k1fcp->T > 1) ||
+           (g->k1ilfd && g->k1ilfd->mt) ||
            (g->zrb && g->zrb->mt) || (g->zr2c_kid && _zr2c_kid_arm(g->zr2c_kid)) ||
            (g->k1ilpr && g->k1ilpr->mt);
 }
@@ -883,6 +890,17 @@ static void _tc_slab_role(struct vfft_plan_s *c)
         _vfft_real_bind_exec((vfft_plan)c);         //! the executor of the serial form
 }
 
+/*! Sets a plan of FCP up for its batch: its results go past the caches where the rule says so. The plan runs
+ *  one transform at a time on all threads, or it is one of the plans that run beside each other.
+ *  Returns 0 when memory runs out. */
+static int _tc_fcp_form(const struct vfft_plan_s *h, struct vfft_plan_s *c)
+{
+    vfft_fcp_plan_t *p = c->k1fcp;
+    const int plans = p->T > 1 ? 1 : 1 + h->tcbw_n, threads = p->T > 1 ? p->T : plans;
+    return !vfft_policy_fcp_batch_past(h->N, h->K, plans, threads, h->placement == VFFT_INPLACE, vfft_fcp_plan_padded(p)) ||
+           vfft_fcp_plan_set_past(p);
+}
+
 /*!
  * @brief Sets the plans of a contiguous batch up for the batch, where their engine has forms for it.
  *
@@ -892,6 +910,8 @@ static void _tc_slab_role(struct vfft_plan_s *c)
  * stages with the input asked for ahead, or two passes. So the serial loop and the slabs may differ
  * in the last bits; the create settles which of them runs (_tc_mt_decide).
  *
+ * FCP has one such form, results past the caches (_tc_fcp_form), and it does not change the bits.
+ *
  * @param h  the batch, with its clones
  * @return 1; 0 when memory runs out
  */
@@ -899,6 +919,15 @@ static int _tc_batch_forms(struct vfft_plan_s *h)
 {
     const int ip = h->placement == VFFT_INPLACE, threads = 1 + h->tcbw_n;
     int reach, t;
+    if (h->tcb->k1fcp)
+    {
+        if (!_tc_fcp_form(h, h->tcb) || (h->tcb0 && !_tc_fcp_form(h, h->tcb0)))
+            return 0;
+        for (t = 0; t < h->tcbw_n; t++)
+            if (!_tc_fcp_form(h, h->tcbw[t]))
+                return 0;
+        return 1;
+    }
     if (!h->tcb->k1zcp)
         return 1;
     reach = vfft_policy_batch_reach(h->N, h->K, threads, ip);
@@ -1103,8 +1132,10 @@ static int _vw2_payload_eq(const vw2_rec_t *a, const vw2_rec_t *b)
  * choice that it needs is in the wisdom store. Where a choice is missing, the second create
  * measures again and may pick another factorization, which rounds differently or leaves a
  * scrambled output in another order. One batch must never mix two such plans, and a batch on
- * several threads must equal the serial one bit for bit, the forms that _tc_batch_forms gives to
- * ZCP apart. So a clone is accepted only when
+ * several threads must equal the serial one bit for bit, except for the two engines whose
+ * serial loop may run other stages than a slab: ZCP (_tc_batch_forms) and FCP, whose plan for
+ * several threads has a chain of its own. The clones of such an FCP plan are compared with its
+ * twin for one thread, tcb0. So a clone is accepted only when
  * everything that decides the output bits is the same in both plans: the engine, its chain,
  * its order, and the kernels by address. A choice that is known to leave the bits unchanged
  * is not compared.
@@ -1284,6 +1315,8 @@ static int _tc_clone_equiv(const struct vfft_plan_s *a,
     }
     if (!a->k1zcp != !b->k1zcp || (a->k1zcp && !vfft_zcp_plan_same(a->k1zcp, b->k1zcp)))
         TC_NEQ("ZCP shape");
+    if (!a->k1fcp != !b->k1fcp || (a->k1fcp && !vfft_fcp_plan_same(a->k1fcp, b->k1fcp)))
+        TC_NEQ("FCP shape");
     if (a->k1ilpr &&
         (a->k1ilpr->method != b->k1ilpr->method ||
          a->k1ilpr->M != b->k1ilpr->M))
@@ -1587,19 +1620,24 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
              * then has fewer workers, never two different plans.
              *
              * When the first plan runs a threaded form, the calling thread's share of the
-             * batch needs a serial plan as well: tcb0. */
+             * batch needs a serial plan as well: tcb0. A threaded plan of FCP has a chain that is
+             * slow on one thread. So the clones are then created for one thread, from the row of one
+             * thread, and tcb0 is the plan that they must equal. */
             if (h->nthreads > 1 && !vfft_dev_switch("VFFT_NO_TCMT"))
             {
                 const int thr = _tc_threaded_form(inner);
+                const int own = inner->k1fcp && inner->k1fcp->T > 1;
                 int nw = h->nthreads - 1;
                 if ((size_t)nw > K - 1)
                     nw = (int)(K - 1);
                 if (nw > THREAD_POOL_MAX_DISPATCH - 1)
                     nw = THREAD_POOL_MAX_DISPATCH - 1; //! a clone for each worker of a hand-out
+                if (own)
+                    c1.nthreads = 1;
                 if (thr && nw > 0)
                 {
                     struct vfft_plan_s *c0 = _vfft_create_cfg(&c1);
-                    if (c0 && _tc_clone_equiv(inner, c0))
+                    if (c0 && (own || _tc_clone_equiv(inner, c0)))
                     {
                         _tc_slab_role(c0);
                         if (_tc_inner_mt_safe(c0))
@@ -1619,7 +1657,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                         struct vfft_plan_s *c = _vfft_create_cfg(&c1);
                         if (!c)
                             break;
-                        if (!_tc_clone_equiv(inner, c))
+                        if (!_tc_clone_equiv(own ? h->tcb0 : inner, c))
                         {
                             vfft_destroy(c);
                             break;
@@ -2274,6 +2312,8 @@ static const char *_vfft_plan_route(vfft_plan p)
             return "ztt";
         if (h->k1zcp)
             return "zcp";
+        if (h->k1fcp)
+            return "fcp";
         if (h->k1fs)
             return "fs";
         if (h->k1_mono_ilf)
@@ -2438,6 +2478,13 @@ static size_t vfft__fp_node(const struct vfft_plan_s *h, int depth,
         char zs[96];
         FP__ADD(" lmz=[%s]", vfft_zcv_cut_text(&h->lmz->cut, zs, sizeof zs));
     }
+    //! FCP: one transform with its threads, and whether a batch writes past the caches.
+    if (h->k1fcp)
+    {
+        char zs[96];
+        FP__ADD(" fcp=[%s T%d%s]", vfft_fcp_shape_text(&h->k1fcp->shape, zs, sizeof zs), h->k1fcp->T,
+                h->k1fcp->past ? " past" : "");
+    }
     //! 4. The child plans, each on a line of its own: a child that changed its choices shows here.
     //! The complex transform inside a real one: its recipe, which the real plan's row stores.
     if (h->zr2c_kid)
@@ -2460,6 +2507,7 @@ static size_t vfft__fp_node(const struct vfft_plan_s *h, int depth,
         }
     }
     used = vfft__fp_child(h->tcb, "tcb", depth + 1, out, cap, used);
+    used = vfft__fp_child(h->tcb0, "tcb0", depth + 1, out, cap, used);
     if (h->zr2c_kid && h->zr2c_kid->b.fs)
         used = vfft__fp_child(h->zr2c_kid->b.fs->c2d, "zr2cfsc2d", depth + 1, out, cap, used);
     if (h->zfsr && h->zfsr->fs)

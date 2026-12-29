@@ -32,8 +32,8 @@
  * the flag. The gauntlet's `verify --cmp fftw` passes it.
  *
  * --f32 (2026-11-10, a build with VFFT_HAS_FLOAT: build.py --float): the
- * FP32 plans of the same 1D cells (vfftf.h), the powers of two among the N
- * given (FP32 serves no other length; the others are skipped and counted).
+ * FP32 plans of the same 1D cells (vfftf.h), at the N given without a prime
+ * factor above 7 (FP32 serves no other length; the others are skipped and counted).
  * The input is drawn as above and ROUNDED TO FLOAT; the reference is the
  * long-double DFT of that float-rounded input, so the error is the FP32
  * transform's own. Pass: the forward's and the roundtrip's elementwise max
@@ -287,7 +287,14 @@ static int probe(const char *W, int N)
 #include "vfftf.h"
 #define F32_LIMIT 1e-5   /* the FP32 pass limit: relative, elementwise max */
 static int g_f32 = 0;
-static int g_f32_skipped = 0;                    /* lengths that are not powers of two */
+static int g_f32_skipped = 0;                    /* lengths with a prime factor above 7 */
+/* 1: FP32 serves the length (vfftf.h) */
+static int f32_serves(int N)
+{
+    static const int p[] = { 2, 3, 5, 7 };
+    for (int i = 0; i < 4; i++) while (N % p[i] == 0) N /= p[i];
+    return N == 1;
+}
 static double g_f32_maxf = 0, g_f32_maxr = 0;    /* the run's largest forward / roundtrip error */
 static int g_f32_maxf_n = 0, g_f32_maxr_n = 0;
 /* relerr / l2err / rterr on float data; NaN when the data holds one */
@@ -652,7 +659,7 @@ int main(int argc, char **argv)
     {
         printf("usage: %s [--ip] [--fftw] [--csv FILE] [--2d | --3d] <wisdir> N [N ...] (N or a-b; with --2d: N1xN2, --3d: N1xN2xN3)\n", argv[0]);
 #ifdef VFFT_HAS_FLOAT
-        printf("       %s --f32 [--ip] [--k K] [--csv FILE] <wisdir> N [N ...] (the FP32 plans: the powers of two among the N)\n", argv[0]);
+        printf("       %s --f32 [--ip] [--k K] [--csv FILE] <wisdir> N [N ...] (the FP32 plans: the N without a prime factor above 7)\n", argv[0]);
 #endif
         return 2;
     }
@@ -704,8 +711,8 @@ int main(int argc, char **argv)
             if (N < 2) continue;
 #ifdef VFFT_HAS_FLOAT
             if (g_f32)
-            {   /* FP32 serves the powers of two only: any other length is not its cell */
-                if (N & (N - 1)) { g_f32_skipped++; continue; }
+            {   /* a length that FP32 does not serve is not its cell */
+                if (!f32_serves(N)) { g_f32_skipped++; continue; }
                 cells++;
                 if (!probe_f32(W, N)) fails++;
                 continue;
@@ -719,7 +726,7 @@ int main(int argc, char **argv)
 #ifdef VFFT_HAS_FLOAT
     if (g_f32)
         printf("f32: the largest forward error %.2e (N=%d), the largest roundtrip error %.2e (N=%d), limit %.0e; "
-               "%d lengths skipped (not powers of two)\n",
+               "%d lengths skipped (a prime factor above 7)\n",
                g_f32_maxf, g_f32_maxf_n, g_f32_maxr, g_f32_maxr_n, F32_LIMIT, g_f32_skipped);
 #endif
     printf("=== %d cells, %d failed: %s ===\n", cells, fails, fails ? "*** FAIL ***" : "ALL PASS");

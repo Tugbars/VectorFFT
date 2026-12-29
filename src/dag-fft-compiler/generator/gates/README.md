@@ -1,6 +1,6 @@
 # generator/gates — the acceptance machinery (TRACKED)
 
-**What this folder is for.** The generator emits 2,993 `.c` codelets that ship
+**What this folder is for.** The generator emits 3,347 `.c` codelets that ship
 in `src/dag-fft-compiler/codelets`. Those files are the product. Any change to
 `generator/lib` — a refactor, a module split, a new abstraction — must be
 provably **non-destructive**: the emitter has to keep producing the same bytes
@@ -23,7 +23,7 @@ every re-record is a reviewable diff.
 | file | kind | role |
 |---|---|---|
 | `full_corpus_gate.sh` | the instrument | THE gate. Replays the whole corpus and compares bytes. ~60 s in WSL. |
-| `recipes.tsv` | data | 2,993 rows: how to regenerate each file, and what its bytes must be. |
+| `recipes.tsv` | data | 3,347 rows: how to regenerate each file, and what its bytes must be. |
 | `baseline_manifest.tsv` | data | sha256 of every shipped file — detects hand edits to the corpus. |
 | `baseline_verdicts.tsv` | data | the expected *verdict class* per file — the pass/fail reference. |
 | `cil_matrix.sh` | tool | the 183-case cx emission matrix (~10 s). Exercises off-default `VFFT_CX_*` knobs. |
@@ -43,7 +43,7 @@ both show up as "bytes differ" downstream, and only this phase can tell them
 apart. **Drift here is fatal in every mode**, including `record` — you cannot
 accidentally bless a corpus edit by re-recording.
 
-**2. Scoped build (G3).** Builds all 8 executables — not just `gen_radix` — and
+**2. Scoped build (G3).** Builds all 9 executables — not just `gen_radix` — and
 then *runs* `cx_pipeline_test`. Without this, a break in a chain-tail consumer
 (`dump_ir`) or in the cx stack is invisible and the gate
 reports PASS on a broken tree. Scoped targets only; see the `dune build` hazard
@@ -54,7 +54,7 @@ four *arms* recorded per row in `recipes.tsv`:
 
 | arm | count | how it regenerates |
 |---|---:|---|
-| `genset` | 2,711 | one warm `gen_set.exe --root <tmp> all` process for the whole corpus; for `zil/avx2/zcp/`, `zil/avx2_f32/zcp/` and `zil/avx512/zcp/` one `emit_zcp.exe --dir` each into the same tree |
+| `genset` | 3,065 | one warm `gen_set.exe --root <tmp> all` process for the whole corpus; for `zil/avx2/zcp/`, `zil/avx2_f32/zcp/` and `zil/avx512/zcp/` one `emit_zcp.exe --dir` each, and for `zil/avx2_f32/fcp/` and `zil/avx512_f32/fcp/` one `emit_fcp.exe --dir` each, into the same tree |
 | `derive` | 170 | one fork per file: zil/pure_il filename grammar + the `--cil-split` radix table |
 | `replay` | 84 | one fork per file, using the file's own recorded argv |
 | `ship` | 28 | tangent recipes: env overrides + a post-emit symbol rename |
@@ -69,7 +69,7 @@ shipped file and gets a verdict:
 
 | verdict | meaning | current count |
 |---|---|---:|
-| `IDENTICAL` | byte-for-byte equal | 2,993 |
+| `IDENTICAL` | byte-for-byte equal | 3,347 |
 | `PROLOGUE_ONLY` | only the comment header before `#include` differs — code identical | 0 |
 | `PROLOGUE+EOF_NL` | prologue plus a trailing-newline difference | 0 |
 | `BODY_DIFFERS` | actual code differs (count of differing lines attached) | 0 |
@@ -111,7 +111,7 @@ were landed.
 
 ## The data files
 
-**`recipes.tsv`** — 2,993 rows, 9 columns:
+**`recipes.tsv`** — 3,347 rows, 9 columns:
 
 ```text
 path  arm  argv0  env  args  sed_from  sed_to  sha256_lf  bytes_lf

@@ -11,8 +11,9 @@
  * cosines and sines of every table, which are computed in double or long double and rounded
  * once when they are stored.
  *
- * The float library serves the complex transforms of rank 1 to 7, interleaved, where every
- * extent is a power of two (include/vfftf.h). Its front door refuses the rest.
+ * The float library serves complex transforms, interleaved: of rank 1 at the lengths without a
+ * prime factor above 7, and of rank 2 to 7 where every extent is a power of two
+ * (include/vfftf.h). Its front door refuses the rest.
  */
 #ifndef VFFT_PREC_H
 #define VFFT_PREC_H

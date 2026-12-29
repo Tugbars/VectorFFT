@@ -256,9 +256,10 @@ struct vfft_plan_s
      *  The engines keep scratch in their plans, so two threads cannot share one plan. Each
      *  worker thread therefore runs its share of the transforms on a clone: a plan of its own,
      *  created from the same request. A clone is built only from a plan that may run on a pool
-     *  thread, and kept only when it gives the same bits as the first plan (_tc_inner_mt_safe
-     *  and _tc_clone_equiv, vfft.c). Fewer clones mean fewer threads, never two different
-     *  plans in one batch. The last step of the create sets the forms that ZCP has for a batch
+     *  thread, and kept only when it gives the same bits as the first plan, or as its serial twin
+     *  tcb0 where FCP runs the first one on several threads (_tc_inner_mt_safe and
+     *  _tc_clone_equiv, vfft.c). Fewer clones mean fewer threads, never two different plans in one
+     *  batch. The last step of the create sets the forms that ZCP and FCP have for a batch
      *  (_tc_batch_forms). */
     //! @{
     //! The clones, tcbw_n of them. NULL: the batch runs as a serial loop.
@@ -479,6 +480,8 @@ struct vfft_plan_s
      *  declared restrict. NULL: the ordinary executor takes the call as it is. A caller that
      *  may pass one buffer tests this first (vfft_api.h, il/il_execute.h). */
     int (*k1_alias)(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout);
+    //! The flat chain of the float library, at 2^a 3^b 5^c 7^d (il/rank1/il_flatcp.h).
+    vfft_fcp_plan_t *k1fcp;
 };
 
 

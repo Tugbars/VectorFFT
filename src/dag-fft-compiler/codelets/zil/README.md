@@ -2,7 +2,7 @@
 
 The interleaved-complex (IL) kernels: everything a 1-D or N-D INTERLEAVED
 c2c plan of the library runs on. Since 2026-09-24 the tree is one folder per
-engine (`docs/roadmap/il_codelet_reorg.md`); every file but those of `zcp/` keeps the name
+engine (`docs/roadmap/il_codelet_reorg.md`); every file but those of `zcp/` and `fcp/` keeps the name
 `radixN_z_<kind>_avx2.c`, and the head of a file names the command that wrote it.
 Each folder's README says which route uses it, what each kind is, which wisdom
 token selects it, and what in it is unused.
@@ -34,10 +34,12 @@ token selects it, and what in it is unused.
 `generator/lib/gen/c2c_il.ml`, corpus rows `zil_pure_cells`); the first two are
 **boundary IL / split interior** (`cascade_z.ml`, rows `zil_boundary_cells`), and so are the
 stages of `zcp/` (`zcp_*.ml`, written by `bin/emit_zcp.ml`; its readme says more).
+The folders of the float library, `avx2_f32/` and `avx512_f32/`, also have [`fcp/`](avx2_f32/fcp/), the
+lengths 2^a 3^b 5^c 7^d in one dimension: pure IL, from an emitter of its own (`fcp_*.ml`, `bin/emit_fcp.ml`).
 The fused pow2 drivers of ZTURN-T stay in `generator/generated/fused_codelets/`,
 derived output with their own build rule.
 
-Regeneration is by quadrant through `gen_set` (for `zcp/` through `emit_zcp`) to a temporary root, never in
+Regeneration is by quadrant through `gen_set` (for `zcp/` through `emit_zcp`, for `fcp/` through `emit_fcp`) to a temporary root, never in
 place; the folder a file lands in follows its kind (`Corpus.dir_of_file`), and
 the law is byte identity against the shipped file (the index is LF; a checkout
 may carry CRLF). `generator/gates/full_corpus_gate.sh` is the tracked

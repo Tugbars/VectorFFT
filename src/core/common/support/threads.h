@@ -944,4 +944,29 @@ static inline void _thread_pool_barrier_wait(_thread_pool_barrier_t *b, int my_s
     }
 }
 
+/*!
+ * @name A meeting of the threads of one hand-out
+ * Every thread stores the number of the run in a flag of its own and then waits until all flags
+ * hold it. A flag has two cache lines to itself, so a thread that arrives disturbs nobody but the
+ * readers of its flag; a counter that all threads increment would travel through every core once
+ * for each arrival.
+ * @{
+ */
+typedef struct
+{
+    volatile int run;
+    char pad[128 - sizeof(int)];
+} thread_flag_t;
+
+//! Waits until all T threads are here. `run` differs from the number of the run before.
+static inline void thread_pool_meet(thread_flag_t *flag, int T, int w, unsigned run)
+{
+    int i;
+    _thread_pool_publish(&flag[w].run, (int)run);
+    for (i = 0; i < T; i++)
+        while (flag[i].run != (int)run) _mm_pause();
+    __asm__ __volatile__("" ::: "memory"); //! nothing that follows is read before the wait
+}
+//! @}
+
 #endif // VFFT_COMMON_THREADS_H

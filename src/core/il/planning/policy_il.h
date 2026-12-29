@@ -45,7 +45,8 @@
 #include <limits.h> // LONG_MAX, for vfft_policy_fits_l2_lanes
 #include <stdlib.h>
 #include "cpu_cache.h"
-#include "il/rank1/zcp_band.h" // the lengths of ZCP
+#include "il/rank1/zcp_band.h"       // the lengths of ZCP
+#include "il/rank1/il_flatcp_band.h" // the lengths of FCP
 
 /* Up to which length a race runs. These limits stand here and not beside their engines,
  * because a create combines them into one question, "may this length be measured at all?",
@@ -87,8 +88,8 @@ static inline int vfft_policy_ztt_band(int N)
  * which writes scrambled order, needs that, and so does natural order in the float library:
  * their first or last radix is 8, and what remains must be a multiple of 8. So the lengths
  * with a power-of-two part of 16 or 32 have no such plan there, and the flat chain and the
- * short engines serve them. At 4 lanes nothing is narrowed. The rules of scrambled order and
- * the limits below ask this, never vfft_ztt_odd_band.
+ * short engines serve them, or FCP in the float library. At 4 lanes nothing is narrowed. The
+ * rules of scrambled order and the limits below ask this, never vfft_ztt_odd_band.
  *
  * @param N  the length
  * @return 1 when ZTURN-T serves it
@@ -111,7 +112,8 @@ static inline int vfft_policy_ztt_odd_band_nat(int N)
  *
  * A power of two, and a length that the four-step can split, are measured up to the limit of
  * the four-step. An odd number times a power of two that ZTURN-T serves is measured up to
- * the limit of ZTURN-T. Every other length is measured up to VFFT_K1_IL_PLAN_ODD_MAX_N.
+ * the limit of ZTURN-T, and a length of FCP, in the float library, up to the limit of FCP. Every
+ * other length is measured up to VFFT_K1_IL_PLAN_ODD_MAX_N.
  *
  * @param N  the length
  * @return the limit for lengths of the kind of N
@@ -120,6 +122,8 @@ static inline long vfft_policy_race_max_n(int N)
 {
     const int pow2 = (N & (N - 1)) == 0;
     const int oddband = vfft_policy_ztt_odd_band(N);
+    if (vfft_fcp_band(N))
+        return (long)VFFT_FCP_MAX_N;
     if (pow2 || vfft_k1fs_band_t(N, 1)) //! a length that the four-step splits on one thread counts too
         return (long)VFFT_K1FS_MAX_N;
     if (oddband)
@@ -151,6 +155,9 @@ static inline int vfft_policy_highn_borrow(void)
 //! The largest prime radix of the chain kernels: the largest prime that a chain can hold.
 #define VFFT_POLICY_CHAIN_MAX_PRIME 47
 
+/*! Whether the build has the prime engine (il/rank1/il_prime.h). Its convolution multiplies two
+ *  spectra in double precision, so the float library has none. */
+#define VFFT_POLICY_PRIME_ENGINE (VFFT_CX_BYTES == 16)
 /*! Tells whether N needs the prime engine: N has a prime factor above the radices of the
  *  chains. Every other N factors over those radices, and its chains are measured. */
 static inline int vfft_policy_prime_cell(int N)
@@ -760,13 +767,14 @@ typedef enum
     VFFT_FAM_ZCP,      //!< ZCP: ZTURN-T with conjugate-pair twiddles, at a power of two
     VFFT_FAM_FS,       //!< the four-step
     VFFT_FAM_PRIME,    //!< the prime engine: Rader's or Bluestein's method on the whole length
+    VFFT_FAM_FCP,      //!< the flat chain of the float library, at 2^a 3^b 5^c 7^d
     VFFT_FAM_NFAM
 } vfft_fam_t;
 
 //! The name of an engine, for a message.
 static inline const char *vfft_policy_fam_name(vfft_fam_t f)
 {
-    static const char *N[VFFT_FAM_NFAM] = {"mono", "pair", "chain3", "flat", "ztt", "ztt_odd", "zcp", "fs", "prime"};
+    static const char *N[VFFT_FAM_NFAM] = {"mono", "pair", "chain3", "flat", "ztt", "ztt_odd", "zcp", "fs", "prime", "fcp"};
     return (f >= 0 && f < VFFT_FAM_NFAM) ? N[f] : "?";
 }
 
@@ -783,6 +791,8 @@ static inline const char *vfft_policy_fam_name(vfft_fam_t f)
  *     a power of two that ZCP has    ZCP alone, with every chain and block that it lists. The
  *                                    child of R2C and C2R (for_real) has the two lines below
  *                                    instead
+ *     2^a 3^b 5^c 7^d in the float   FCP alone, with the chains that its search finds
+ *     library
  *     another power of two from      ZTURN-T up to its limit, 262144; the four-step from its
  *     2048                           lowest length
  *     not a power of two, and the    the four-step and the flat chain; the prime engine too
@@ -812,7 +822,8 @@ static inline const char *vfft_policy_fam_name(vfft_fam_t f)
  * measured against it. It has natural order only, and only some builds have it
  * (vfft_zcp_band). The other engines serve the rest: ZTURN-T, to its limit, and the four-step,
  * from there on, exist in every build and in both orders. The child of R2C and C2R has them
- * too: its executors are written for their plans (il/real/zr2c.h). At the other powers of two
+ * too: its executors are written for their plans (il/real/zr2c.h). FCP stands alone because no
+ * other engine has kernels for these lengths in the float library. At the other powers of two
  * from 2048 the pairs lose everywhere, and are left out. The prime engine serves the lengths
  * that no chain can hold: those with a prime factor above the chain radices. Where such a
  * length is composite and the four-step can split it, with the prime on one side, the four-step
@@ -886,6 +897,12 @@ static inline int vfft_policy_pool(const vfft_cell_t *c, vfft_fam_t *out, int ma
     if (vfft_zcp_band(N) && !c->for_real)
     {
         VFFT__POOL_PUSH(VFFT_FAM_ZCP);
+        return n;
+    }
+    //! A length of FCP, in the float library: FCP alone.
+    if (vfft_fcp_band(N) && !c->for_real)
+    {
+        VFFT__POOL_PUSH(VFFT_FAM_FCP);
         return n;
     }
     //! Another power of two from 2048: ZTURN-T to its limit, the four-step above, both at the limit.
@@ -978,6 +995,8 @@ static inline int vfft_policy_races(const vfft_cell_t *c)
     const int oddband = vfft_policy_ztt_odd_band(N);
     if (vfft_policy_prime_cell_unservable(N))
         return 0; //! no engine could win: the create refuses, and names the limit
+    if (vfft_fcp_band(N))
+        return 1;
     if (pow2 || vfft_k1fs_band_t(N, c->T))
         return (long)N <= (long)VFFT_K1FS_MAX_N;
     if (oddband)
@@ -1796,15 +1815,16 @@ static inline int vfft_policy_k1fs_inner_order(void)
  * @param flat    the flat chain
  * @param ztt     ZTURN-T
  * @param zcp     ZCP
+ * @param fcp     FCP
  * @param fs      the four-step
  * @param prime   the prime engine
  * @return 1 when at least one is present
  */
 static inline int vfft_policy_k1_engine_present(int mono, int pair, int chain3,
-                                                int flat, int ztt, int zcp, int fs,
+                                                int flat, int ztt, int zcp, int fcp, int fs,
                                                 int prime)
 {
-    return (mono || pair || chain3 || flat || ztt || zcp || fs || prime) ? 1 : 0;
+    return (mono || pair || chain3 || flat || ztt || zcp || fcp || fs || prime) ? 1 : 0;
 }
 
 #include "common/policy/policy_cache.h" // the two tests against the cache sizes, for both layouts
@@ -1849,6 +1869,35 @@ static inline int vfft_policy_batch_reach(int N, size_t K, int threads, int inpl
     const double caches = (double)vfft_cpu_l3_bytes() + (double)threads * l2;
     if (one * (inplace ? most + 1.0 : 2.0 * most) <= l2) return 0;
     return !inplace && bytes > 1.5 * caches ? 3 : bytes > caches ? 2 : 1;
+}
+
+/*!
+ * @brief Tells whether the transforms of a contiguous batch on FCP write their results past the caches.
+ *
+ * Where the arrays of a batch do not fit the caches, the lines of an output are in the memory when its
+ * transform begins, and an ordinary store reads each of them before it changes it. Past the caches a line
+ * makes one trip and not two. The stages then work in a plane of the plan, and the results are copied from
+ * there. This pays while that plane stays in the caches beside the input that passes through them.
+ *
+ * A chain that pads its runs has such a plane in any case, and for it the copy is extra work. It gains when
+ * enough threads share the memory that the trips take the time, and not the copies.
+ *
+ * With one buffer the input has brought the lines.
+ *
+ * @param N        the length of one transform
+ * @param K        the number of transforms
+ * @param planes   the plans that work at the same time, each in a plane of its own
+ * @param threads  the threads that run them: one for each plan, or all of them on one
+ * @param inplace  1 for one buffer
+ * @param padded   1 when the chain pads its runs (vfft_fcp_plan_padded)
+ * @return 1 for results past the caches
+ */
+static inline int vfft_policy_fcp_batch_past(int N, size_t K, int planes, int threads, int inplace, int padded)
+{
+    const double work = (double)planes * (double)N * (double)VFFT_CX_BYTES;
+    const double caches = (double)vfft_cpu_l3_bytes() + (double)threads * (double)vfft_cpu_l2_bytes();
+    if (inplace || vfft_policy_batch_reach(N, K, threads, 0) < 2) return 0;
+    return 2.0 * work <= caches && (!padded || threads >= 4);
 }
 
 /*!

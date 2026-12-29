@@ -51,31 +51,6 @@ typedef void (*vfft_zcp_push_fn)(const char *in, char *out, const char *tw, size
 #define _ZCP_STRIP_LINES ((int)(_ZCP_STRIP / _ZCP_LINE)) //!< its lines: two, with AVX-512 one
 #define _ZCP_STRIP_COLS (_ZCP_STRIP_LINES * _ZCP_COLS)   //!< and its columns
 
-/*!
- * @name The meeting
- * Every thread stores the number of the run in a flag of its own and then waits until all flags
- * hold it. A flag has two cache lines to itself, so a thread that arrives disturbs nobody but the
- * readers of its flag; a counter that all threads increment would travel through every core once
- * for each arrival.
- * @{
- */
-typedef struct
-{
-    volatile int run;
-    char pad[128 - sizeof(int)];
-} _zcp_flag_t;
-
-//! Waits until all T threads are here. `run` differs from the number of the run before.
-static inline void _zcp_meet(_zcp_flag_t *flag, int T, int w, unsigned run)
-{
-    int i;
-    _thread_pool_publish(&flag[w].run, (int)run);
-    for (i = 0; i < T; i++)
-        while (flag[i].run != (int)run) _mm_pause();
-    __asm__ __volatile__("" ::: "memory"); //! nothing that follows is read before the wait
-}
-//! @}
-
 //! The plan. Sizes and distances are in bytes; an array of two holds forward and backward.
 typedef struct
 {
@@ -100,7 +75,7 @@ typedef struct
     char *scratch;               //!< the buffers of the threads
     size_t scratch_bytes;        //!< the size of one
     int ahead;                   //!< the lines of the input that are asked for at a time (_zcp_mt_blocks); 0: none
-    _zcp_flag_t *flag;
+    thread_flag_t *flag;         //!< the meeting (thread_pool_meet)
     unsigned run;                //!< the number of this run
 } vfft_zcp_mt_t;
 
@@ -188,7 +163,7 @@ static inline vfft_zcp_mt_t *vfft_zcp_mt_create(int N, const vfft_zcp_shape_t *z
     //! A buffer holds a line block (one line for each of `row` rows) or a strip (its lines of every row).
     p->scratch_bytes = (size_t)(p->row > _ZCP_STRIP_LINES * p->rows ? p->row : _ZCP_STRIP_LINES * p->rows) * _ZCP_LINE;
     p->scratch = (char *)vfft_apart_slots_alloc((size_t)p->T, p->scratch_bytes);
-    p->flag = (_zcp_flag_t *)vfft_aligned_calloc((size_t)p->T, sizeof(_zcp_flag_t));
+    p->flag = (thread_flag_t *)vfft_aligned_calloc((size_t)p->T, sizeof(thread_flag_t));
     if (!p->first || !p->start || !p->tw || !p->scratch || !p->flag || !_zcp_circle_init(&circle, N))
     {
         vfft_zcp_mt_destroy(p);
@@ -279,7 +254,7 @@ static void _zcp_mt_share(void *v)
     int b;
     for (b = 0; b < p->rows; b += cut)
         _zcp_mt_blocks(p, a->bwd, a->in, a->W, buffer, (b + c0) / _ZCP_COLS, (b + c1) / _ZCP_COLS);
-    _zcp_meet(p->flag, a->T, a->w, a->run);
+    thread_pool_meet(p->flag, a->T, a->w, a->run);
     for (b = 0; b < p->row; b += cut)
         _zcp_mt_strips(p, a->bwd, a->W, a->out, buffer, (b + c0) / unit, (b + c1) / unit);
 }

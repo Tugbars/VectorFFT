@@ -3,11 +3,11 @@
 This tree is a **compiler**, not a library. It takes a description of one FFT
 kernel — a radix, a direction, a memory layout, a twiddle policy — and emits a
 single straight-line C function with the SIMD intrinsics already scheduled and
-register-allocated. The 2,886 `.c` files under `codelets/` are its output, and
+register-allocated. The 3,347 `.c` files under `codelets/` are its output, and
 the C runtime in `src/core/` is the thing that links and dispatches them.
 
 Everything downstream depends on one property: **the emitter is deterministic
-and its output is byte-reproducible.** All 2,886 shipped files regenerate
+and its output is byte-reproducible.** All 3,347 shipped files regenerate
 byte-for-byte from their recorded recipes, and the gate in `generator/gates/`
 exists to keep it that way. That is what makes it safe to refactor a compiler
 whose output nobody reads line by line.
@@ -195,8 +195,10 @@ installs `Emit_body.family_hooks`:
 
 The modules `zcp_*.ml` stand apart from the families. They write the kernels of ZCP, the powers of
 two in natural order, for doubles and for floats, from an operation list of their own (`zcp_ir.ml`),
-and those of the two long passes from C templates (`zcp_long.ml`), through `bin/emit_zcp.ml`. These
-kernels are no cells of the corpus, and the engine names each one itself.
+and those of the two long passes from C templates (`zcp_long.ml`), through `bin/emit_zcp.ml`. The
+modules `fcp_*.ml` write the kernels of FCP, the lengths 2^a 3^b 5^c 7^d of the float library, from the
+same operation list, through `bin/emit_fcp.ml`. The kernels of both are no cells of the corpus, and the
+engines name each one themselves.
 
 `family_hooks` is 8 positional `(Buffer.t -> unit) option` slots plus
 `no_hooks`. The engine keeps its own dispatch tests and **`failwith`s loudly**

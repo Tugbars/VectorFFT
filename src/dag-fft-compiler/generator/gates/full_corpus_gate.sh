@@ -46,7 +46,7 @@
 #       from gone.  The docs/research copies are historical snapshots.
 #   G2  `record` now writes a TRACKED baseline => every re-record is a
 #       reviewable diff.
-#   G3  the build step compiles ALL 8 executables (bin 5 and bin_test 3)
+#   G3  the build step compiles ALL 9 executables (bin 6 and bin_test 3)
 #       and RUNS cx_pipeline_test: a
 #       chain-tail or cx break can no longer hide behind a 2-exe build.
 #   G4  CORPUS_DRIFT is FATAL, all modes.  A corpus edit must go through
@@ -138,7 +138,7 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   export DUNE_CACHE=disabled
   ( cd "$GEN" && dune build \
       bin/gen_radix.exe bin/gen_set.exe bin/dump_ir.exe \
-      bin/emit_il_registry.exe bin/emit_zcp.exe \
+      bin/emit_il_registry.exe bin/emit_zcp.exe bin/emit_fcp.exe \
       bin_test/cx_pipeline_test.exe bin_test/z11probe.exe \
       bin_test/argv_roundtrip.exe \
       ) \
@@ -163,6 +163,12 @@ for isa in avx2 avx2_f32 avx512; do
   mkdir -p "$WORK/tree/zil/$isa/zcp"
   "$GEN/_build/default/bin/emit_zcp.exe" --isa $isa --dir "$WORK/tree/zil/$isa/zcp" >> "$WORK/genset.log" 2>&1 \
     || { echo "FATAL: emit_zcp --isa $isa failed"; sed -n '1,20p' "$WORK/genset.log"; exit 2; }
+done
+# and so have the kernels of FCP (zil/avx2_f32/fcp, zil/avx512_f32/fcp)
+for isa in avx2_f32 avx512_f32; do
+  mkdir -p "$WORK/tree/zil/$isa/fcp"
+  "$GEN/_build/default/bin/emit_fcp.exe" --isa $isa --dir "$WORK/tree/zil/$isa/fcp" >> "$WORK/genset.log" 2>&1 \
+    || { echo "FATAL: emit_fcp --isa $isa failed"; sed -n '1,20p' "$WORK/genset.log"; exit 2; }
 done
 
 # -------------------------------- 3. arms B-E: one fork per non-gen_set file

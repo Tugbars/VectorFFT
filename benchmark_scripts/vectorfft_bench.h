@@ -65,7 +65,7 @@ static void vs_clock_probe(void) { vs_clock_reads++; }
 
 #define VS_PACE_MS "300"     /* gauntlet.py PACE_MS: the bench's pacing and cool-down between its timing blocks */
 #define VS_MAXCELL 256
-#define VS_F32_MAXN (1 << 24) /* the FP32 front door: 1D C2C powers of two up to 2^24 */
+#define VS_F32_MAXN (1 << 24) /* the FP32 programs take 1D powers of two, up to 2^24 */
 
 /* The logical CPU the bench pins its thread to (gauntlet.py's pin_cpu): 2, the second P-core of a
  * hyperthreaded part, when this process may run there; else the last CPU it may run on (a small
@@ -943,7 +943,7 @@ static int vs_main(int argc, char **argv)
             const vs_cell_t *c = &cells[ncell];
             if (o.f32 && (c->d != 1 || (c->n[0] & (c->n[0] - 1)) || c->n[0] > VS_F32_MAXN))
             {
-                printf("%s: '%s': the single-precision library plans 1D powers of two up to %d\n", o.program, t,
+                printf("%s: '%s': the single-precision program takes 1D powers of two up to %d\n", o.program, t,
                        VS_F32_MAXN);
                 return 2;
             }

@@ -190,7 +190,7 @@ static int vl_usage(const vl_program_t *p, int rc)
            "  --check-only       plan and check the transforms and show the bench's commands, time nothing\n\n"
            "Its transforms: %s\n",
            p->program, p->title, p->program,
-           !strcmp(p->prec, "f32") ? "; single precision plans 1D powers of two up to 16777216" : "", p->cells);
+           !strcmp(p->prec, "f32") ? "; the single-precision program takes 1D powers of two up to 16777216" : "", p->cells);
     return rc;
 }
 

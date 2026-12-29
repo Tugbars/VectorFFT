@@ -140,11 +140,13 @@ as linked `.c` files; they include no core headers.
   `split/engine/executor.h`. MT via the `common/support/threads.h` pool (K-split).
 - **c2c out-of-place, split**: `split/oop/oop_auto.h` champions.
 - **c2c K=1, interleaved**: `il/rank1/` (il2p pair / il3p chain3, the flat DIT,
-  ZTURN-T, ZCP, the four-step, IL primes), raced by `il/planning/dp_planner_il.h`.
+  ZTURN-T, ZCP, FCP, the four-step, IL primes), raced by `il/planning/dp_planner_il.h`.
   ZCP (`zcp_plan.h`, `zcv.h` for lane-major batches) alone runs the powers of two in
   natural order where its kernels exist: with AVX2 in double precision, and in single
   precision from 512 points (lane-major batches from 256); with AVX-512 in double
   precision from 512 to 524288 points (lane-major batches from 256).
+  FCP (`il_flatcp_plan.h`), a flat chain in single precision, alone runs the other
+  lengths of the float library: those without a prime factor above 7, powers of two apart.
 - **r2c/c2r**: `split/real/r2c_dispatch.h` / `c2r_dispatch.h`; interleaved
   K=1: even N in the real door `il/real/zrp_build.h` (zr2c, the pair, ZTT-r,
   the mono, the four-step), odd N in the door's odd race `il/real/odd_build.h`

@@ -2,9 +2,10 @@
  * of include/vfftf.h through its public door, against a double-precision
  * reference, and its refusals.
  *
- * SERVED (vfftf.h): C2C of rank 1 to 7, every extent a power of two,
- * interleaved, natural order, in place or out of place, one transform or a
- * batch, any nthreads. At rank 1, per
+ * SERVED (vfftf.h): C2C of rank 1 at the lengths 2^a 3^b 5^c 7^d, and of rank 2
+ * to 7 with every extent a power of two; interleaved, natural order, in place or
+ * out of place, one transform or a batch, any nthreads. A lane-major batch is
+ * served at powers of two only. At rank 1, per
  * N = 2, 4, ..., --max (default 2^20, at most 2^24), K = 1, a contiguous
  * batch of K = 3 (transform t at complex offset t N) and, up to 2^20 points, a
  * lane-major batch of K = 8 (element i of transform t at complex offset
@@ -14,8 +15,9 @@
  *      and banks into wisdom2f_oop.txt there);
  *   2. FORWARD and BACKWARD out of place, each against the double-precision
  *      reference of the SAME float input converted to double: an O(N log N)
- *      radix-2 FFT in double written here, its twiddles cos/sin per index, so
- *      the reference carries double's rounding only. The error is the
+ *      FFT in double written here (radix 2 at a power of two, by the smallest
+ *      factor at other lengths), its twiddles cos/sin per index, so the
+ *      reference carries double's rounding only. The error is the
  *      elementwise max |y - Y| over the reference's max magnitude across the
  *      whole batch; the FP32 limit is 1e-5 and a NaN fails. The output buffers
  *      are filled with NaN before each execute, so an element the plan never
@@ -24,8 +26,7 @@
  *      input, against the same references and limit (an element the plan never
  *      writes keeps the input's value and fails). Whether they are bitwise the
  *      out-of-place results is printed, never asserted: each placement is raced
- *      and banked as its own row, so the two may run different chains (cold,
- *      1024 raced 2p 32.32 out of place and ZTURN-T 8.8.4.4 in place); where
+ *      and banked as its own row, so the two may run different chains; where
  *      the two rows hold the same plan the results were bitwise at every N.
  *   4. the OUT-OF-PLACE plan called with ONE buffer (out == in), forward and
  *      backward on a fresh copy of the input: served, against the same
@@ -33,13 +34,18 @@
  *      twins, every other route its own in-place form);
  *   5. the IN-PLACE plan called with TWO buffers: refused at the public door
  *      (vfftf.h: in place, out == in) -- vfft_error() names the plan IN-PLACE
- *      and the output buffer keeps its NaN fill.
+ *      and the output buffer keeps its NaN fill;
+ *   6. at K = 1 both plans are created again, now from their stored rows: the
+ *      same route, the same threads and the same bits, forward and backward.
+ * The lengths of ODD[] go through the same checks, without the lane-major
+ * batch. Their engine has a gate of its own for its kernels and forms
+ * (flatcp_gate.c).
  * At rank 2 to 7, the shapes of SHAPES[] with the same three batches, the same
- * thread counts and the same five checks; the reference transforms one axis
+ * thread counts and the checks 1 to 5; the reference transforms one axis
  * after another.
- * REFUSED (vfftf.h: every other configuration): N = 3, N = 12, 16 x 12, a real
- * transform (R2C), the split layout -- vfftf_create returns NULL and
- * vfft_error() is not empty.
+ * REFUSED (vfftf.h: every other configuration): N = 11, N = 22, 16 x 12, a
+ * lane-major batch at N = 12, a real transform (R2C), the split layout --
+ * vfftf_create returns NULL and vfft_error() names the reason.
  * Each plan's route (vfftf_info) is printed, never asserted.
  *
  * Built only with VFFT_HAS_FLOAT (gauntlet/build.py --float, or VFFT_FLOAT=1,
@@ -87,10 +93,53 @@ static void tw_init(int nt)
     }
 }
 
+/* the reference at a length that is no power of two: recursive, by the smallest factor (7 at
+ * most), with a table of all N values, cos and -sin of 2 pi j / N; step = N / n */
+static double *g_mwr, *g_mwi;
+static void ref_mix(const double *in, size_t s, double *out, int n, int step, int backward)
+{
+    int p = 2, m;
+    if (n == 1) { out[0] = in[0]; out[1] = in[1]; return; }
+    while (n % p) p++;
+    m = n / p;
+    for (int q = 0; q < p; q++) ref_mix(in + 2 * s * q, s * p, out + 2 * (size_t)m * q, m, step * p, backward);
+    for (int k = 0; k < m; k++)
+    {
+        double t[14];
+        for (int q = 0; q < p; q++) { t[2 * q] = out[2 * ((size_t)m * q + k)]; t[2 * q + 1] = out[2 * ((size_t)m * q + k) + 1]; }
+        for (int r = 0; r < p; r++)
+        {
+            double a = 0, b = 0;
+            for (int q = 0; q < p; q++)
+            {
+                const int e = (int)((long long)q * (k + r * m) % n) * step;
+                const double wr = g_mwr[e], wi = backward ? -g_mwi[e] : g_mwi[e];
+                a += t[2 * q] * wr - t[2 * q + 1] * wi;
+                b += t[2 * q] * wi + t[2 * q + 1] * wr;
+            }
+            out[2 * ((size_t)m * r + k)] = a;
+            out[2 * ((size_t)m * r + k) + 1] = b;
+        }
+    }
+}
+static void ref_other(double *z, int N, int backward)
+{
+    double *in = (double *)malloc(2 * (size_t)N * sizeof(double));
+    g_mwr = (double *)malloc((size_t)N * sizeof(double));
+    g_mwi = (double *)malloc((size_t)N * sizeof(double));
+    if (!in || !g_mwr || !g_mwi) { printf("out of memory (the reference at N = %d)\n", N); exit(2); }
+    for (int j = 0; j < N; j++) { g_mwr[j] = cos(2.0 * PI * j / N); g_mwi[j] = -sin(2.0 * PI * j / N); }
+    memcpy(in, z, 2 * (size_t)N * sizeof(double));
+    ref_mix(in, 1, z, N, 1, backward);
+    free(in); free(g_mwr); free(g_mwi);
+}
+
 /* the reference: an in-place iterative radix-2 DIT FFT in double over N complex
- * values (N a power of two, N <= g_nt), forward (e^-) or backward (e^+), unnormalized */
+ * values (N <= g_nt), forward (e^-) or backward (e^+), unnormalized; ref_other where N is no
+ * power of two */
 static void ref_fft(double *z, int N, int backward)
 {
+    if (N & (N - 1)) { ref_other(z, N, backward); return; }
     for (int i = 1, j = 0; i < N; i++)
     {   /* the bit-reversal permutation */
         int bit = N >> 1;
@@ -177,6 +226,11 @@ static const int SHAPES[][7] = {
     {1024, 8}, {64, 512}, {512, 64}, {2, 2, 2}, {4, 4, 4}, {8, 8, 8}, {16, 16, 16}, {32, 32, 32}, {64, 64, 64},
     {4, 64, 16}, {128, 2, 32}, {4, 4, 4, 4}, {16, 8, 4, 32}, {64, 2, 2, 64}, {4, 4, 4, 4, 4}, {2, 16, 2, 8, 32},
     {4, 4, 4, 4, 4, 4}, {2, 4, 8, 2, 4, 8}, {4, 4, 4, 4, 4, 4, 4}, {2, 2, 2, 2, 2, 2, 2}, {8, 2, 4, 2, 2, 4, 16}};
+
+/* the lengths of rank 1 that are no powers of two: kernels for the whole transform, chains of two stages and
+ * more, with and without tiles, and with their threads */
+static const int ODD[] = {3, 5, 6, 7, 9, 10, 12, 14, 15, 20, 21, 25, 35, 48, 60, 100, 125, 189, 243, 315, 343, 500, 720,
+    1000, 1536, 2187, 2401, 5040, 10000, 15625, 44100, 100000, 177147, 300000, 823543, 1000000};
 
 /* the reference of one transform of rank d, row-major: the FFT of every axis in turn */
 static void ref_nd(double *z, int d, const int *n, int backward)
@@ -280,8 +334,8 @@ static int shape_cells(const char *W, const int *n, int *cells, double *worst)
     return fails;
 }
 
-/* one refused configuration: NULL and a reason */
-static int refused(const char *name, const vfft_config_t *c)
+/* one refused configuration: NULL, and a message with the reason in it */
+static int refused(const char *name, const vfft_config_t *c, const char *reason)
 {
     vfftf_plan p = vfftf_create(c);
     const char *why = vfft_error();
@@ -291,13 +345,37 @@ static int refused(const char *name, const vfft_config_t *c)
         vfftf_destroy(p);
         return 0;
     }
-    if (!why || !why[0])
+    if (!why || !strstr(why, reason))
     {
-        printf("  *** FAIL *** %-24s refused with an EMPTY vfft_error()\n", name);
+        printf("  *** FAIL *** %-24s refused, but vfft_error() does not say \"%s\": %s\n", name, reason, why ? why : "(null)");
         return 0;
     }
     printf("  ok  %-24s refused: %.100s\n", name, why);
     return 1;
+}
+
+/* a plan made once more, now from its stored row, against the first one: the same route and threads, and the
+ * same bits. x is the input, n its floats; y and z are room for the two results */
+static int again(const vfft_config_t *c, vfftf_plan first, float *x, float *y, float *z, size_t n)
+{
+    const int ip = c->placement == VFFT_PLACEMENT_IN;
+    vfftf_plan p = vfftf_create(c);
+    vfft_info_t i1, i2;
+    int same;
+    if (!p) return 0;
+    memset(&i1, 0, sizeof i1); memset(&i2, 0, sizeof i2);
+    vfftf_info(first, &i1); vfftf_info(p, &i2);
+    same = i1.route && i2.route && !strcmp(i1.route, i2.route) && i1.nthreads == i2.nthreads;
+    for (int b = 0; b < 2; b++)
+    {
+        memcpy(y, x, n * sizeof(float));
+        memcpy(z, x, n * sizeof(float));
+        vfftf_execute(first, b ? VFFT_BACKWARD : VFFT_FORWARD, ip ? y : x, y);
+        vfftf_execute(p, b ? VFFT_BACKWARD : VFFT_FORWARD, ip ? z : x, z);
+        same &= memcmp(y, z, n * sizeof(float)) == 0;
+    }
+    vfftf_destroy(p);
+    return same;
 }
 
 int main(int argc, char **argv)
@@ -317,27 +395,30 @@ int main(int argc, char **argv)
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
-    printf("=== FP32 gate (vfftf.h): C2C pow2 N = 2..%d and %d shapes of rank 2 to 7, K = 1, %d (contiguous) and %d (lane-major), T = 1 and 4, "
-           "oop + ip, fwd + bwd vs a double FFT, limit %.0e, oop and ip each; the oop plan on one buffer; the ip plan "
-           "with two buffers refused; store %s ===\n", nmax, (int)(sizeof SHAPES / sizeof SHAPES[0]), KB, KL, LIMIT, W);
+    printf("=== FP32 gate (vfftf.h): C2C pow2 N = 2..%d, %d other lengths and %d shapes of rank 2 to 7, K = 1, %d (contiguous) and %d "
+           "(lane-major), T = 1 and 4, oop + ip, fwd + bwd vs a double FFT, limit %.0e, oop and ip each; the oop plan on one buffer; "
+           "the ip plan with two buffers refused; store %s ===\n", nmax, (int)(sizeof ODD / sizeof ODD[0]),
+           (int)(sizeof SHAPES / sizeof SHAPES[0]), KB, KL, LIMIT, W);
 
     /* ── the refusals ── */
     {
         vfft_config_t c;
         printf("refusals:\n");
-        c = cfg_of(W, 3, 0, 1, 1);
-        if (!refused("N = 3", &c)) fails++;
-        c = cfg_of(W, 12, 0, 1, 1);
-        if (!refused("N = 12", &c)) fails++;
+        c = cfg_of(W, 11, 0, 1, 1);
+        if (!refused("N = 11", &c, "prime factors")) fails++;
+        c = cfg_of(W, 22, 0, 1, 1);
+        if (!refused("N = 22", &c, "prime factors")) fails++;
+        c = cfg_of(W, 12, 0, KL, 1);
+        if (!refused("N = 12, lane-major batch", &c, "lane-major batches of powers of two only")) fails++;
         c = cfg_of(W, 16, 0, 1, 1);
         c.rank = 2; c.n[1] = 12;
-        if (!refused("16 x 12", &c)) fails++;
+        if (!refused("16 x 12", &c, "at rank 2 to 7")) fails++;
         c = cfg_of(W, 64, 0, 1, 1);
         c.transform = VFFT_R2C;
-        if (!refused("real (R2C), N = 64", &c)) fails++;
+        if (!refused("real (R2C), N = 64", &c, "VFFT_C2C only")) fails++;
         c = cfg_of(W, 64, 0, 1, 1);
         c.layout = VFFT_LAYOUT_SPLIT;
-        if (!refused("split layout, N = 64", &c)) fails++;
+        if (!refused("split layout, N = 64", &c, "VFFT_LAYOUT_INTERLEAVED only")) fails++;
     }
 
     /* ── the served scope ── */
@@ -345,9 +426,11 @@ int main(int argc, char **argv)
     printf("served:\n %-8s %-2s %-2s | %-14s %-14s | %-9s %-9s | %-9s %-9s | %-9s %-9s | %-7s | %s\n",
            "N", "K", "T", "route oop", "route ip", "fwd err", "bwd err", "ip fwd", "ip bwd", "1buf fwd", "1buf bwd",
            "ip 2buf", "ip vs oop");
-    for (int N = 2; N <= nmax; N <<= 1)
+    int at = 0;
+    for (int N = 2; N; N = N < nmax && !at ? 2 * N : at < (int)(sizeof ODD / sizeof ODD[0]) ? ODD[at++] : 0)
     {
-        const int lm = N <= KL_MAX;                     /* 1: this length has its lane-major batch */
+        if (N > nmax) continue;
+        const int lm = N <= KL_MAX && !(N & (N - 1));   /* 1: this length has its lane-major batch */
         const size_t tot = 2 * (size_t)N * (lm ? KL : KB);   /* floats of the largest batch */
         float *x = (float *)xalloc(tot * sizeof(float));
         float *yf = (float *)xalloc(tot * sizeof(float)), *yb = (float *)xalloc(tot * sizeof(float));
@@ -439,16 +522,18 @@ int main(int argc, char **argv)
                     for (size_t j = 0; j < n * sizeof(float); j++)
                         if (((const unsigned char *)yf)[j] != 0xff) { refused2 = 0; break; }
                 }
-                const int ok = ef < LIMIT && eb < LIMIT && eif < LIMIT && eib < LIMIT && eaf < LIMIT && eab < LIMIT && refused2;
+                const int stored = K > 1 || (again(&co, po, x, yf, z, n) && again(&ci, pi, x, yf, z, n)); /* 6 */
+                const int ok = ef < LIMIT && eb < LIMIT && eif < LIMIT && eib < LIMIT && eaf < LIMIT && eab < LIMIT && refused2 && stored;
                 if (maxf == maxf && !(ef <= maxf)) { maxf = ef; maxf_n = N; }   /* a NaN is the largest, and stays */
                 if (maxb == maxb && !(eb <= maxb)) { maxb = eb; maxb_n = N; }
                 if (maxf == maxf && !(eif <= maxf)) { maxf = eif; maxf_n = N; }
                 if (maxb == maxb && !(eib <= maxb)) { maxb = eib; maxb_n = N; }
                 if (maxf == maxf && !(eaf <= maxf)) { maxf = eaf; maxf_n = N; }
                 if (maxb == maxb && !(eab <= maxb)) { maxb = eab; maxb_n = N; }
-                printf(" %-8d %-2d %-2d | %-14s %-14s | %.2e  %.2e | %.2e  %.2e | %.2e  %.2e | %-7s | %s%s\n", N, K, T,
+                printf(" %-8d %-2d %-2d | %-14s %-14s | %.2e  %.2e | %.2e  %.2e | %.2e  %.2e | %-7s | %s%s%s\n", N, K, T,
                        route_of(po), route_of(pi), ef, eb, eif, eib, eaf, eab, refused2 ? "refused" : "SERVED",
                        bit_f && bit_b ? "bitwise" : "own plan",
+                       stored ? "" : "   the plan from the stored row is another one",
                        ok ? "" : "   *** FAIL ***");
                 if (!ok) fails++;
                 vfftf_destroy(po);
@@ -464,9 +549,9 @@ int main(int argc, char **argv)
     free(g_twr); free(g_twi);
     printf("largest error: forward %.2e (N = %d), backward %.2e (N = %d); limit %.0e\n", maxf, maxf_n, maxb, maxb_n, LIMIT);
     if (fails)
-        printf("=== *** FAIL *** (%d failed of %d served cells and 5 refusals) ===\n", fails, cells);
+        printf("=== *** FAIL *** (%d failed of %d served cells and 6 refusals) ===\n", fails, cells);
     else
-        printf("=== ALL PASS === (%d served cells, 5 refusals)\n", cells);
+        printf("=== ALL PASS === (%d served cells, 6 refusals)\n", cells);
     return fails ? 1 : 0;
 }
 #endif /* VFFT_HAS_FLOAT */

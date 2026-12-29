@@ -74,6 +74,9 @@ enum
  *   ZCP       11   ZTURN-T with conjugate-pair twiddles (il/rank1/zcp_plan.h): powers of two
  *                  from 8 to 16777216 points; natural order. The form, a function of its own,
  *                  a chain or two passes, comes from the row, and there is no default.
+ *   FCP       12   the flat chain of the float library (il/rank1/il_flatcp.h): the lengths
+ *                  2^a 3^b 5^c 7^d from 3 to 16777216 points, powers of two apart; natural
+ *                  order. The chain comes from the row, and there is no default.
  * @endverbatim
  */
 enum
@@ -88,7 +91,8 @@ enum
     VFFT_K1_IL_FLAT = 8,
     VFFT_K1_IL_ZTT = 9,
     VFFT_K1_IL_FS = 10,
-    VFFT_K1_IL_ZCP = 11
+    VFFT_K1_IL_ZCP = 11,
+    VFFT_K1_IL_FCP = 12
 };
 
 /*!

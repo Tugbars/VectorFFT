@@ -70,6 +70,7 @@
 #include "common/support/zalloc.h"    // aligned allocation, for the planes of the work area
 #include "ztt.h"                      // ZTURN-T
 #include "il/planning/zcp_shapes.h"   // ZCP: its plan, and the shapes that a length has
+#include "il/rank1/il_flatcp_plan.h"  // FCP: the flat chain of the float library
 #include "il_prime.h"                 // the prime engine; after ztt.h, which it uses as an inner transform
 #include "cpu_cache.h"                // the cache sizes of this CPU
 
@@ -165,12 +166,16 @@ typedef struct
     int    route;                  //!< the engine, a VFFT_K1_IL_* value
     int    R1, R2;                 //!< the pair, the three-stage chain and the four-step: the factors; else 0
     int    c3_A, c3_B;             //!< the three-stage chain: R1 = A x B, its two middle radices
-    int    il_fl[VFFT_ILFD_MAX_K]; //!< the flat chain: its radices, the first stage first
-    int    il_fl_n;                //!< the flat chain: the number of stages; else 0
+    int    il_fl[VFFT_ILFD_MAX_K]; //!< the flat chain and FCP: the radices, the first stage first
+    int    il_fl_n;                //!< the flat chain and FCP: the number of stages; else 0
     int    il_scr;                 //!< the flat chain, ZTURN-T, the four-step: 1 for the candidate of scrambled order
     char   il_flf[24];             //!< the flat chain: the kernel form of each stage, as measured; empty until then
-    //! The flat chain and ZTURN-T: the measured tile width in complex elements; 0 for no tiles.
+    //! The flat chain, ZTURN-T and FCP: the measured tile width in complex elements; 0 for no tiles.
     int    il_tw;
+    int    il_group;               //!< FCP: the group of tiles, in complex elements; 0 for none
+    int    il_row;                 //!< FCP in two parts: its row, in complex elements; 0 for the plain chain
+    int    il_turned;              //!< FCP in two parts: 1 with turned rows
+    int    il_T;                   //!< FCP in two parts: the threads of its plan; 0 for one
     /*! The flat chain with a Rader stage: the inner chain at p - 1 (il_rd_n radices) and the width
      *  of its window (il_rdw); 0 until measured. */
     int    il_rd[8];
@@ -233,6 +238,39 @@ static inline void _zcp_of_row(vfft_zcp_shape_t *z, const vfft_oop_il_entry_t *e
     z->tile = e->il_tw;
     z->group = e->il_group;
 }
+//! Reads the shape of FCP from a row; nf is 0 when the row has none. The create refuses what cannot run.
+static inline void _fcp_of_row(vfft_fcp_shape_t *z, const vfft_oop_il_entry_t *e)
+{
+    memset(z, 0, sizeof *z);
+    if (e->il_fl_n < 1 || e->il_fl_n > VFFT_FCP_MAX_NF) return;
+    z->nf = e->il_fl_n;
+    memcpy(z->chain, e->il_fl, sizeof(int) * (size_t)z->nf);
+    z->tile = e->il_tw;
+    z->group = e->il_group;
+    z->row = e->il_line;
+    z->turned = e->il_turn;
+}
+//! Reads it from a candidate.
+static inline void _fcp_of_cand(vfft_fcp_shape_t *z, const vfft_il_cand_t *c)
+{
+    memset(z, 0, sizeof *z);
+    z->nf = c->il_fl_n;
+    memcpy(z->chain, c->il_fl, sizeof(int) * (size_t)z->nf);
+    z->tile = c->il_tw;
+    z->group = c->il_group;
+    z->row = c->il_row;
+    z->turned = c->il_turned;
+}
+//! Puts a candidate of FCP into the fields of a row.
+static inline void _fcp_to_row(vfft_oop_il_entry_t *e, const vfft_il_cand_t *c)
+{
+    memcpy(e->il_fl, c->il_fl, sizeof e->il_fl);
+    e->il_fl_n = c->il_fl_n;
+    e->il_tw = c->il_tw;
+    e->il_group = c->il_group;
+    e->il_line = c->il_row;
+    e->il_turn = c->il_turned;
+}
 
 struct _il_dp_built_s; //!< a built candidate; defined below
 /*!
@@ -294,8 +332,9 @@ typedef struct
      *  from the last race that measured in full. Kept are every candidate that passed of ZTURN-T
      *  and of the flat chain, and every shape of ZCP that can thread, in the order of the heats;
      *  the best of each engine without threaded forms (the three-stage chain, the pair, the
-     *  one-kernel transform: their time does not change with T); and the best four-step, whose
-     *  race at T goes over all of its splits itself. The one-thread rank must not filter here: a
+     *  one-kernel transform: their time does not change with T); the best four-step, whose
+     *  race at T goes over all of its splits itself; and the best chain of FCP, whose chains for
+     *  several threads are searched at T. The one-thread rank must not filter here: a
      *  candidate that is second on one thread can be first on several. One slot for each
      *  order ([0] natural, [1] scrambled), with the key of the remembered results. A pass
      *  that only measures remembered candidates again does not fill it. */
@@ -484,6 +523,7 @@ typedef struct _il_dp_built_s
     vfft_ilfd_plan_t   *ifd;   //!< the flat chain
     vfft_ztt_plan_t    *ztt;   //!< ZTURN-T
     vfft_zcp_plan_t    *zcp;   //!< ZCP
+    vfft_fcp_plan_t    *fcp;   //!< FCP
     vfft_k1fs_plan_t   *fs;    //!< the four-step
     vfft_ilprime_plan_t *ilp;  //!< the prime engine: lent by _k1pr_ctx, never freed here
 } _il_dp_built_t;
@@ -601,6 +641,15 @@ static int _il_dp_build(int N, const vfft_il_cand_t *c, _il_dp_built_t *b, int i
         b->zcp = vfft_zcp_plan_create(N, &c->il_zc, 1, inplace);
         return b->zcp ? 0 : -1;
     }
+    if (c->route == VFFT_K1_IL_FCP)
+    {
+        /* vfft_fcp_plan_create holds the rules of FCP. One plan serves both placements. A candidate for
+         * several threads names them. */
+        vfft_fcp_shape_t z;
+        _fcp_of_cand(&z, c);
+        b->fcp = vfft_fcp_plan_create(N, &z, c->il_T > 1 ? c->il_T : 1);
+        return b->fcp ? 0 : -1;
+    }
     /* vfft_k1fs_create holds the rules of the four-step and creates its 2D child plan, in the
      * store that the caller of the race prepared (_k1fs_ctx), for one thread. */
     if (c->route == VFFT_K1_IL_FS)
@@ -648,6 +697,7 @@ static void _il_dp_free(_il_dp_built_t *b)
     if (b->ifd) vfft_ilfd_destroy(b->ifd);
     if (b->ztt) vfft_ztt_destroy(b->ztt);
     vfft_zcp_plan_destroy(b->zcp);
+    vfft_fcp_plan_destroy(b->fcp);
     if (b->fs) vfft_k1fs_destroy(b->fs);
     //! The plan of the prime engine is lent (_k1pr_ctx): not freed here.
     memset(b, 0, sizeof(*b));
@@ -693,6 +743,9 @@ static int _il_dp_exec_io(const vfft_il_cand_t *c, const _il_dp_built_t *b,
         return 0;
     case VFFT_K1_IL_ZCP:
         vfft_zcp_plan_execute(b->zcp, bwd, in, out);
+        return 0;
+    case VFFT_K1_IL_FCP:
+        vfft_fcp_plan_execute(b->fcp, bwd, in, out);
         return 0;
     case VFFT_K1_IL_FS:
         if (bwd) vfft_k1fs_execute_bwd(b->fs, in, out);
@@ -991,7 +1044,8 @@ static long _il_dp_bin_of(const vfft_il_cand_t *c, int N, long idx)
     case VFFT_K1_IL_2P_PURE:
     case VFFT_K1_IL_CHAIN3:
     case VFFT_K1_IL_PRIME:          //! the prime engine writes natural order
-    case VFFT_K1_IL_ZCP:            //! and so does ZCP
+    case VFFT_K1_IL_ZCP:            //! and so do ZCP
+    case VFFT_K1_IL_FCP:            //! and FCP
         return idx;                 //! natural order
     case VFFT_K1_IL_ZTT:
         if (!c->il_scr) return idx; //! natural order
@@ -1464,6 +1518,7 @@ typedef struct
     int             dropped;
     int             flat; //!< 1 when the flat chain takes part: its search runs once the reference of the length exists
     int             for_real; //!< set by the caller: 1 for the complex child of R2C and C2R
+    int             fcp;  //!< 1 when FCP takes part: searched like the flat chain
 } vfft_il_cand_sink_t;
 
 //! Adds a candidate, or counts it as dropped when the list is full.
@@ -1495,14 +1550,93 @@ static void _il_dp_flat_cand(vfft_il_cand_t *c, const vfft_chain_t *f, int scr)
     c->il_scr = scr;
 }
 
+//! The bytes of the plane that hold so many points of a chain of FCP with the first radix R0.
+static inline long long _il_dp_fcp_bytes(long long points, int R0)
+{
+    return vfft_fcp_padded(points, R0) * (long long)VFFT_CX_BYTES;
+}
+/*! The product of the first s radices of a chain of FCP whose piece of the plane fills at most `bytes`,
+ *  the largest there is of 2 stages or more and not the whole chain; 0 when there is none. */
+static int _il_dp_fcp_piece(const int *R, int n, long bytes)
+{
+    long long piece = R[0];
+    int s, best = 0;
+    for (s = 1; s < n - 1; s++)
+    {
+        piece *= R[s];
+        if (_il_dp_fcp_bytes(piece, R[0]) <= bytes) best = (int)piece;
+    }
+    return best;
+}
+/*! Lists the rows that a chain of FCP can have in two parts, in rising order: products of its first radices.
+ *  For several threads, those with which each of two threads or more has work. Returns how many. */
+static int _il_dp_fcp_rows(const vfft_il_cand_t *c, int N, int T, int row[VFFT_ILFD_MAX_K])
+{
+    vfft_fcp_shape_t z;
+    int s, n = 0;
+    _fcp_of_cand(&z, c);
+    z.tile = z.group = z.turned = 0;
+    z.row = 1;
+    for (s = 0; s + 2 < z.nf; s++)
+    {
+        z.row *= z.chain[s];
+        if (vfft_fcp_plan_legal(N, &z, T > 1 ? 2 : 1)) row[n++] = z.row;
+    }
+    return n;
+}
+/*! Tells whether chains in two parts are searched with turned rows. Turning a row costs two multiplications,
+ *  and it saves reading a plain table of some 20 bytes for each point. While that table is a small part of
+ *  the largest cache it comes in time, front to back; the search takes a third of the cache as the limit. */
+static int _il_dp_fcp_turned(int N)
+{
+    const long l3 = vfft_cpu_l3_bytes();
+    return 3 * 20LL * N > (l3 > 0 ? l3 : vfft_cpu_l2_bytes());
+}
+/*! Writes a chain of the search as a candidate of FCP. A chain is searched with the blocks that its length
+ *  calls for: where the plane passes half of the L1 cache, the largest tile that fits there beside its
+ *  twiddles, and where it passes half of the L2 cache, the largest group that fits there. Without them a
+ *  long chain would be ranked by sweeps of the plane that the winner does not make.
+ *
+ *  In two parts, which every plan for several threads has, a chain is searched with its first row that is no
+ *  shorter than the columns are high: the rows of a strip then lie in the L1 cache of a thread up to long
+ *  lengths.
+ *
+ *  The blocks and the rows of the finalists are measured (_il_dp_fcp_list). */
+static void _il_dp_fcp_cand(vfft_il_cand_t *c, int N, const int *R, int n, int T, int parts)
+{
+    memset(c, 0, sizeof *c);
+    c->route = VFFT_K1_IL_FCP;
+    memcpy(c->il_fl, R, sizeof(int) * (size_t)n);
+    c->il_fl_n = n;
+    if (parts)
+    {
+        int row[VFFT_ILFD_MAX_K], i = 0;
+        const int nrow = _il_dp_fcp_rows(c, N, T, row);
+        while (i + 1 < nrow && row[i] < N / row[i]) i++;
+        c->il_row = nrow ? row[i] : -1; //! -1: the chain cannot be cut in two parts, and does not build
+        c->il_turned = _il_dp_fcp_turned(N);
+        c->il_T = T > 1 ? T : 0;
+        return;
+    }
+    if (_il_dp_fcp_bytes(N, R[0]) > vfft_cpu_l1d_bytes() / 2)
+        c->il_tw = _il_dp_fcp_piece(R, n, vfft_cpu_l1d_bytes() / 2);
+    if (_il_dp_fcp_bytes(N, R[0]) > vfft_cpu_l2_bytes() / 2)
+        c->il_group = _il_dp_fcp_piece(R, n, vfft_cpu_l2_bytes() / 2);
+    if (c->il_group == c->il_tw) c->il_group = 0;
+}
+
 //! One candidate of a heat of flat chains: its description and its built plan.
-typedef struct { vfft_il_dp_context_t *ctx; vfft_il_cand_t c; _il_dp_built_t b; } _il_dp_flat_arm_t;
-//! What a heat needs from its caller: the work area, the length and the order.
-typedef struct { vfft_il_dp_context_t *ctx; int N, scr; } _il_dp_flat_hctx_t;
+typedef struct { vfft_il_dp_context_t *ctx; vfft_il_cand_t c; _il_dp_built_t b; int N; unsigned calls; } _il_dp_flat_arm_t;
+//! What a heat needs from its caller: the work area, the length, the order, the engine, and of FCP the threads and the form.
+typedef struct { vfft_il_dp_context_t *ctx; int N, scr, route, T, parts; } _il_dp_flat_hctx_t;
 //! Runs the candidate once, forward.
 static void _il_dp_flat_arm_run(void *v)
 {
     _il_dp_flat_arm_t *a = (_il_dp_flat_arm_t *)v;
+    /* In place the input is restored every 32 runs, as in the timing of one candidate. The flat chain
+     * of the double library has short samples instead (_il_dp_flat_heat). */
+    if (a->ctx->inplace && a->c.route == VFFT_K1_IL_FCP && (++a->calls & 31u) == 0)
+        memcpy(a->ctx->z_in, a->ctx->z_orig, (size_t)a->N * 2u * sizeof(vfft_real));
     (void)_il_dp_exec_dir(a->ctx, &a->c, &a->b, 0);
 }
 /*! Restores the input. In place it is called before every sample: the candidate transforms its
@@ -1545,7 +1679,8 @@ static void _il_dp_flat_heat(void *hv, vfft_chain_t *f, const int *idx, int n, i
         ns[k] = 1e18;
         for (;;)
         {
-            _il_dp_flat_cand(&arm[na].c, ch, hc->scr);
+            if (hc->route == VFFT_K1_IL_FCP) _il_dp_fcp_cand(&arm[na].c, N, ch->R, ch->n, hc->T, hc->parts);
+            else _il_dp_flat_cand(&arm[na].c, ch, hc->scr);
             if (_il_dp_build(N, &arm[na].c, &arm[na].b, ctx->inplace) == 0)
             {
                 double g;
@@ -1553,13 +1688,19 @@ static void _il_dp_flat_heat(void *hv, vfft_chain_t *f, const int *idx, int n, i
                 g = _il_dp_exec(ctx, &arm[na].c, &arm[na].b) == 0 ? _il_dp_gate_err(ctx, N, &arm[na].c) : -1.0;
                 if (g >= 0.0 && g <= VFFT_IL_DP_GATE_TOL) { ok = 1; break; }
                 _il_dp_free(&arm[na].b);
+                if (hc->route == VFFT_K1_IL_FCP) //! its chains are all legal: a wrong one is a wrong kernel
+                {
+                    char cs[64];
+                    vfft_chain_str(ch, cs, sizeof cs);
+                    fprintf(stderr, "[il-dp] N=%d: the chain fcp %s computes wrong (error %.1e) and is left out\n", N, cs, g);
+                }
             }
             if (!fix || ++tries >= 16 || !vfft_chain_next(ch)) break;
         }
         if (!ok) continue;
-        arm[na].ctx = ctx;
+        arm[na].ctx = ctx; arm[na].N = N; arm[na].calls = 0;
         map[na] = k;
-        ra[na].name = "flat"; ra[na].run = _il_dp_flat_arm_run; ra[na].ctx = &arm[na];
+        ra[na].name = hc->route == VFFT_K1_IL_FCP ? "fcp" : "flat"; ra[na].run = _il_dp_flat_arm_run; ra[na].ctx = &arm[na];
         na++;
     }
     if (na == 0) return;
@@ -1570,14 +1711,17 @@ static void _il_dp_flat_heat(void *hv, vfft_chain_t *f, const int *idx, int n, i
     _il_dp_flat_arm_run(&arm[0]);
     est = vfft_now_ns() - t0;
     reps = (int)(VFFT_IL_DP_FLAT_SAMPLE_NS / (est > 1.0 ? est : 1.0));
-    if (reps < VFFT_IL_DP_FLAT_MIN_REPS) reps = VFFT_IL_DP_FLAT_MIN_REPS;
+    //! One run of FCP that lasts as long as a sample is a sample.
+    if (hc->route != VFFT_K1_IL_FCP && reps < VFFT_IL_DP_FLAT_MIN_REPS) reps = VFFT_IL_DP_FLAT_MIN_REPS;
+    if (reps < 1) reps = 1;
     if (reps > (1 << 20)) reps = 1 << 20;
-    //! In place the data grows with every run, and is restored once for each sample.
-    if (ctx->inplace && reps > 32) reps = 32;
+    //! In place the data grows with every run, and the flat chain restores it once for each sample.
+    if (ctx->inplace && hc->route != VFFT_K1_IL_FCP && reps > 32) reps = 32;
     _il_dp_flat_reset(hc); //! the input, once: out of place it is not overwritten
     {
-        //! Single-thread candidates: a pause first, and one untimed run before each sample.
-        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 1, ctx->inplace ? _il_dp_flat_reset : NULL, hc, 1, 1 };
+        //! One untimed run before each sample. A pause first, for candidates on one thread.
+        const vfft_race_proto_t proto = { 3, reps, VFFT_RACE_MIN, 1, 1, ctx->inplace ? _il_dp_flat_reset : NULL, hc,
+                                          hc->T <= 1, 1 };
         vfft_race_run(&proto, ra, na, rns);
     }
     for (k = 0; k < na; k++)
@@ -1615,7 +1759,8 @@ static int _il_dp_flat_search(vfft_il_dp_context_t *ctx, int N, int scr, vfft_il
     vfft_chain_t fin[VFFT_CHAIN_FIN_MAX];
     vfft_chain_stats_t st;
     int nf, i, nout = 0;
-    hc.ctx = ctx; hc.N = N; hc.scr = scr;
+    memset(&e, 0, sizeof e);
+    hc.ctx = ctx; hc.N = N; hc.scr = scr; hc.route = VFFT_K1_IL_FLAT; hc.T = 1;
     e.pool = _il_dp_flat_pool;
     e.npool = (int)(sizeof _il_dp_flat_pool / sizeof _il_dp_flat_pool[0]);
     e.lead2 = 1;
@@ -1650,6 +1795,134 @@ static int _il_dp_flat_search(vfft_il_dp_context_t *ctx, int N, int scr, vfft_il
         fprintf(stderr, "\n");
     }
     return nout;
+}
+/*!
+ * @brief Searches the chains of FCP in one form, and lists the finalists with their blocks.
+ *
+ * The chains come from the shared search (il/planning/chain_search.h), where a set of radices starts
+ * with the radix of the first stage: that stage has kernels of its own, and which of them starts a
+ * chain matters more than the sequence of the stages behind it.
+ *
+ * A finalist of the plain form is then listed without blocks and, where the plane passes half of the L1
+ * cache, with every tile from a sixteenth of that cache up to all of it; where the plane passes half of the
+ * L2 cache, each of them again with every group from a sixteenth of that cache up to all of it.
+ *
+ * A finalist in two parts is listed with every row that it can have. Where a plain table of its twiddles does
+ * not fit the L2 cache, each is listed with turned rows too, and where such a table would be four times as
+ * large as the largest cache, with turned rows alone: it would come out of the memory each time.
+ *
+ * @param ctx      the work area
+ * @param N        the length
+ * @param T        1, or the threads of the plans
+ * @param parts    1: in two parts. It must be 1 for several threads
+ * @param out      receives the candidates
+ * @param room     the room in out
+ * @param verbose  1 prints the search
+ * @return how many candidates were written
+ */
+static int _il_dp_fcp_list(vfft_il_dp_context_t *ctx, int N, int T, int parts, vfft_il_cand_t *out, int room, int verbose)
+{
+    const long l1 = vfft_cpu_l1d_bytes(), l2 = vfft_cpu_l2_bytes(), l3 = vfft_cpu_l3_bytes();
+    const long long table = 20LL * N; //! the bytes of the plain twiddles of two parts
+    _il_dp_flat_hctx_t hc;
+    vfft_chain_engine_t e;
+    vfft_chain_t fin[VFFT_CHAIN_FIN_MAX];
+    vfft_chain_stats_t st;
+    vfft_il_cand_t c;
+    int nf, i, s, g, nout = 0;
+    memset(&e, 0, sizeof e);
+    hc.ctx = ctx; hc.N = N; hc.scr = 0; hc.route = VFFT_K1_IL_FCP; hc.T = T; hc.parts = parts;
+    e.pool = VFFT_FCP_LATER;
+    e.npool = VFFT_FCP_COUNT(VFFT_FCP_LATER);
+    e.head = VFFT_FCP_FIRST;
+    e.nhead = VFFT_FCP_COUNT(VFFT_FCP_FIRST);
+    e.heat = _il_dp_flat_heat;
+    e.hctx = &hc;
+    e.budget = VFFT_IL_DP_FLAT_HEAT_BYTES;
+    //! The memory of a plan: its plane and its twiddles together, some 40 bytes for a point.
+    e.per_stage_point = 8;
+    e.tag = "[il-dp]";
+    nf = vfft_chain_search(&e, N, fin, &st);
+    for (i = 0; i < nf; i++)
+    {
+        const int R0 = fin[i].R[0];
+        const long long plane = _il_dp_fcp_bytes(N, R0);
+        long long tile = R0, group;
+        _il_dp_fcp_cand(&c, N, fin[i].R, fin[i].n, T, parts);
+        if (parts)
+        {
+            int row[VFFT_ILFD_MAX_K];
+            const int nrow = _il_dp_fcp_rows(&c, N, T, row);
+            for (s = 0; s < 2 * nrow && nout < room; s++)
+            {
+                c.il_row = row[s / 2];
+                c.il_turned = s & 1;
+                if (c.il_turned ? table > l2 : table <= 4LL * (l3 > 0 ? l3 : l2)) out[nout++] = c;
+            }
+            continue;
+        }
+        c.il_tw = c.il_group = 0;
+        if (nout < room) out[nout++] = c;
+        for (s = 1; s < fin[i].n - 1 && 2 * plane > l1; s++)
+        {
+            tile *= fin[i].R[s];
+            if (_il_dp_fcp_bytes(tile, R0) * 16 < l1 || _il_dp_fcp_bytes(tile, R0) > l1) continue;
+            c.il_tw = (int)tile;
+            c.il_group = 0;
+            if (nout < room) out[nout++] = c;
+            for (g = s + 1, group = tile; g < fin[i].n - 1 && 2 * plane > l2; g++)
+            {
+                group *= fin[i].R[g];
+                if (_il_dp_fcp_bytes(group, R0) * 16 < l2 || _il_dp_fcp_bytes(group, R0) > l2) continue;
+                c.il_group = (int)group;
+                if (nout < room) out[nout++] = c;
+            }
+        }
+    }
+    if (verbose)
+    {
+        fprintf(stderr, "  [il-dp] N=%d T=%d fcp search%s: %d radix set(s) (%d orders), %ld chain(s), heats of %d, "
+                        "%d heat(s), %d candidate(s) ->", N, T, parts ? " in two parts" : "", st.nsets, st.nord,
+                st.chains, st.cap, st.heats, nout);
+        for (i = 0; i < nf; i++)
+        {
+            char cs[64];
+            vfft_chain_str(&fin[i], cs, sizeof cs);
+            fprintf(stderr, " %s", cs);
+        }
+        fprintf(stderr, "\n");
+    }
+    return nout;
+}
+/*!
+ * @brief Lists the candidates of FCP: the best of its chains in every form that a length calls for.
+ *
+ * On one thread a length that has a kernel for the whole transform lists it, and the plain form is searched.
+ * Where a buffer of the caller does not fit the L2 cache, two parts are searched too: they go over the memory
+ * twice, however long the chain is.
+ *
+ * On several threads a plan always has two parts. The chains that are fastest there are others than on one
+ * thread, so the search is made anew. The caller has the threads of the pool ready.
+ *
+ * @param ctx      the work area
+ * @param N        the length
+ * @param T        1, or the threads of the plans
+ * @param out      receives the candidates
+ * @param room     the room in out
+ * @param verbose  1 prints the searches
+ * @return how many candidates were written
+ */
+static int _il_dp_fcp_search(vfft_il_dp_context_t *ctx, int N, int T, vfft_il_cand_t *out, int room, int verbose)
+{
+    int n = 0;
+    if (T > 1)
+        return _il_dp_fcp_list(ctx, N, T, 1, out, room, verbose);
+    if (vfft_fcp_whole(N) && n < room)
+        _il_dp_fcp_cand(&out[n++], N, &N, 1, 1, 0);
+    n += _il_dp_fcp_list(ctx, N, 1, 0, out + n, room - n, verbose);
+    if (N * (long long)VFFT_CX_BYTES > vfft_cpu_l2_bytes())
+        n += _il_dp_fcp_list(ctx, N, 1, 1, out + n, room - n, verbose);
+    return n;
 }
 
 /*! Lists the four-step: one candidate for each split of the length. For natural order, where
@@ -2094,6 +2367,8 @@ static void _il_dp_enumerate(int N, int ord, vfft_il_cand_sink_t *s)
         case VFFT_FAM_FLAT:    s->flat = 1;                          break;
         case VFFT_FAM_ZTT:     _il_dp_enumerate_ztt_ord(N, s, scr);  break;
         case VFFT_FAM_ZCP:     _il_dp_enumerate_zcp(N, s);           break;
+        //! FCP is searched later too: _il_dp_fcp_search.
+        case VFFT_FAM_FCP:     s->fcp = 1;                           break;
         case VFFT_FAM_FS:      _il_dp_enumerate_fs(N, s, scr);       break;
         case VFFT_FAM_PRIME:   _il_dp_enumerate_prime(N, s);        break;
         default:                                                     break;
@@ -2159,7 +2434,7 @@ static void _il_dp_cand_str(const vfft_il_cand_t *c, char *s, size_t sz)
 {
     int off = 0, i;
     const char *r = c->route == VFFT_K1_IL_ZTT ? "ztt" : c->route == VFFT_K1_IL_ZCP ? "zcp"
-                  : c->route == VFFT_K1_IL_FS ? "fs" : c->route == VFFT_K1_IL_FLAT ? "flat"
+                  : c->route == VFFT_K1_IL_FCP ? "fcp" : c->route == VFFT_K1_IL_FS ? "fs" : c->route == VFFT_K1_IL_FLAT ? "flat"
                   : c->route == VFFT_K1_IL_PRIME ? "prime" : c->route == VFFT_K1_IL_CHAIN3 ? "chain3"
                   : c->route == VFFT_K1_IL_2P_PURE ? "pair" : c->route == VFFT_K1_IL_MONO ? "mono" : "?";
     off += snprintf(s + off, sz - (size_t)off, "%s", r);
@@ -2167,6 +2442,14 @@ static void _il_dp_cand_str(const vfft_il_cand_t *c, char *s, size_t sz)
     {
         char zs[80];
         snprintf(s + off, sz - (size_t)off, " %s", vfft_zcp_shape_text(&c->il_zc, zs, sizeof zs));
+        return;
+    }
+    if (c->route == VFFT_K1_IL_FCP)
+    {
+        char zs[80];
+        vfft_fcp_shape_t z;
+        _fcp_of_cand(&z, c);
+        snprintf(s + off, sz - (size_t)off, " %s", vfft_fcp_shape_text(&z, zs, sizeof zs));
         return;
     }
     if (c->route == VFFT_K1_IL_FLAT)
@@ -2369,7 +2652,7 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
     }
 
     vfft_il_cand_t cand[VFFT_IL_DP_MAX_CAND];
-    int ncand, want_flat = 0;
+    int ncand, want_flat = 0, want_fcp = 0;
 
     if (e)
     {
@@ -2381,10 +2664,11 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
     }
     else
     {
-        vfft_il_cand_sink_t sink = { cand, 0, 0, 0, ctx->role_run != NULL };
+        vfft_il_cand_sink_t sink = { cand, 0, 0, 0, ctx->role_run != NULL, 0 };
         _il_dp_enumerate(N, ord, &sink);
         ncand = sink.n;
         want_flat = sink.flat;
+        want_fcp = sink.fcp;
 
         /* A list that was cut refuses the configuration. The winner of a part of the list
          * would look like the result of a full search, and the part is biased: what overflows
@@ -2413,7 +2697,7 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
                 cand[k++] = cand[i];
         ncand = k;
     }
-    if (ncand <= 0 && !want_flat) return 1e18;
+    if (ncand <= 0 && !want_flat && !want_fcp) return 1e18;
 
     /* One reference for the whole configuration, computed before any candidate runs and
      * shared by all of them, and by the other order at this length. If it cannot be trusted,
@@ -2428,6 +2712,8 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
     if (want_flat) //! the flat chain: the finalists of its search, which checks against this reference
         ncand += _il_dp_flat_search(ctx, N, ord != VFFT_IL_ORD_NATURAL, cand + ncand,
                                     VFFT_IL_DP_MAX_CAND - ncand, verbose);
+    if (want_fcp)
+        ncand += _il_dp_fcp_search(ctx, N, 1, cand + ncand, VFFT_IL_DP_MAX_CAND - ncand, verbose);
     if (ncand <= 0) return 1e18;
 
     //! Each candidate: run once, checked, and timed alone.
@@ -2476,6 +2762,12 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
                                s ? "." : "", cand[i].il_zt[s]);
             if (cand[i].route == VFFT_K1_IL_ZCP) //! its text names its blocks too
                 cn = vfft_zcp_shape_text(&cand[i].il_zc, ch, sizeof ch)[0] != 0;
+            if (cand[i].route == VFFT_K1_IL_FCP)
+            {
+                vfft_fcp_shape_t z;
+                _fcp_of_cand(&z, &cand[i]);
+                cn = vfft_fcp_shape_text(&z, ch, sizeof ch)[0] != 0;
+            }
             if (!cn) snprintf(ch, sizeof ch, "-");
             /* The tile width is printed too: two candidates that differ only in it would
              * otherwise print the same, and a log that cannot tell its candidates apart cannot
@@ -2483,14 +2775,14 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
             char wbuf[24];
             const int twc = cand[i].il_tw;
             if (twc > 0)
-                snprintf(wbuf, sizeof wbuf, " w=%dKB", twc * 16 / 1024);
+                snprintf(wbuf, sizeof wbuf, " w=%dKB", (int)(twc * VFFT_CX_BYTES / 1024));
             else
                 snprintf(wbuf, sizeof wbuf, " w=untiled");
             fprintf(stderr, "  [il-dp] N=%d ord=%d route=%d eng=%s %dx%d "
                     "chain=%s%s -> %.1f ns (gate %.1e)\n",
                     N, ord, cand[i].route,
                     cand[i].route == VFFT_K1_IL_ZTT ? "ztt" : cand[i].route == VFFT_K1_IL_ZCP ? "zcp"
-                    : cand[i].route == VFFT_K1_IL_FS ? "fs"
+                    : cand[i].route == VFFT_K1_IL_FCP ? "fcp" : cand[i].route == VFFT_K1_IL_FS ? "fs"
                     : cand[i].route == VFFT_K1_IL_PRIME ? (_k1pr_ctx.plan && _k1pr_ctx.plan->method ? "rader" : "bluestein") : "-",
                     cand[i].R1, cand[i].R2, ch,
                     wbuf, cand[i].cost_ns, gerr);
@@ -2510,7 +2802,8 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
     /* A full race: the candidates for the race at T threads are kept (the fam field), in the
      * order of the heats: every candidate of ZTURN-T and of the flat chain, every shape of ZCP
      * that can thread, and the best of each other engine. A shape of ZCP that cannot thread is
-     * kept when it is the engine's best on one thread. */
+     * kept when it is the engine's best on one thread. FCP runs these chains on one thread: at T it
+     * searches others (_il_dp_fcp_search). */
     if (!e)
     {
         const int o = (ord != VFFT_IL_ORD_NATURAL);
@@ -2686,6 +2979,8 @@ static int vfft_il_dp_emit_wisdom(vw2_store_t *st, int N, int inplace,
             }
             if (nat->route == VFFT_K1_IL_ZCP)
                 _zcp_to_row(&e, &nat->il_zc);
+            if (nat->route == VFFT_K1_IL_FCP)
+                _fcp_to_row(&e, nat);
             e.ns = nat->cost_ns;
             if (vw2_oop_bank_k1_il(st, &e) == VW2_OK)
                 lines++;

@@ -473,6 +473,8 @@ static const vw2_field_t vw2_fields[] = {
     { "il_ztt",  VW2_FC_STRUCTURAL },
     //! ZCP: the chain. Its line blocks and its groups follow the caches, as its tile (il_tw) does.
     { "il_zcp",  VW2_FC_STRUCTURAL }, { "il_line", VW2_FC_LOCAL }, { "il_group", VW2_FC_LOCAL },
+    //! FCP: whether its rows are turned, which depends on the caches too.
+    { "il_turn", VW2_FC_LOCAL },
     //! ZCP on a lane-major batch: the chain, then how the batch is cut into pieces and threads.
     { "zcp",     VW2_FC_STRUCTURAL },
     { "ztile",   VW2_FC_LOCAL }, { "zlanes", VW2_FC_LOCAL }, { "zthr", VW2_FC_LOCAL }, { "zph", VW2_FC_LOCAL },

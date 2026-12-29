@@ -576,6 +576,7 @@ void vfft_destroy(vfft_plan h)
     vfft_ilfd_destroy(h->k1ilfd);
     vfft_ztt_destroy(h->k1ztt);
     vfft_zcp_plan_destroy(h->k1zcp);
+    vfft_fcp_plan_destroy(h->k1fcp);
     vfft_k1fs_destroy(h->k1fs);
     vfft_zts_destroy(h->zts);            //! ZTURN-T of the split library (split/rank1/zts.h)
 #ifdef VFFT_SPLIT_BLUESTEIN

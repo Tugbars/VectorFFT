@@ -59,10 +59,10 @@ option(VFFT_BUILD_EXAMPLES "Build the examples (how-to-use/examples/)" ${VFFT_IS
 option(VFFT_INSTALL        "Install rules, the CMake package and the pkg-config file" ${VFFT_IS_TOP_LEVEL})
 option(VFFT_NATIVE         "Compile for this machine's CPU (-march=native): the binaries may not run on another" ON)
 # THE FP32 LIBRARY (2026-11-10, owner: FP64 by default, full features at FP64): the core compiled a second
-# time for float (src/core/vfftf.c, include/vfftf.h: C2C interleaved of rank 1 to 7, power-of-two extents) with its own
+# time for float (src/core/vfftf.c, include/vfftf.h: C2C interleaved of rank 1 to 7) with its own
 # kernels (codelets/zil/<isa>_f32/...) and ZTURN-T drivers. Off by default: it adds a second core
 # translation unit and the FP32 corpus to the build.
-option(VFFT_ENABLE_FLOAT   "Also build the FP32 library (vfftf_*, include/vfftf.h): C2C of rank 1 to 7, power-of-two extents" OFF)
+option(VFFT_ENABLE_FLOAT   "Also build the FP32 library (vfftf_*, include/vfftf.h): C2C of rank 1 to 7" OFF)
 # THE SHARED LIBRARY (owner 2026-11-14): libvfft.so on Linux, libvfft.dll with its import library libvfft.dll.a
 # on Windows, in place of the static archive: one kind per build. It exports the functions of the public headers
 # alone (VFFT_API, include/vfft.h). Off by default.
@@ -501,12 +501,13 @@ if(VFFT_ISA STREQUAL "avx2")
 elseif(VFFT_ISA STREQUAL "avx512")
     vfft_add_codelet_dir("fused_codelets/avx512" "${DAG_GEN}/fused_codelets/avx512")
 endif()
-# THE FP32 TREE (VFFT_ENABLE_FLOAT): the same folders under zil/<isa>_f32, power-of-two C2C kinds only,
+# THE FP32 TREE (VFFT_ENABLE_FLOAT): the same folders under zil/<isa>_f32, C2C kinds only,
 # and the FP32 ZTURN-T drivers (gauntlet/build.py carries the same list under VFFT_FLOAT=1)
 if(VFFT_ENABLE_FLOAT)
     # flat: t2cp at the powers of two, the lane-major natural column pass's forward stage (2026-11-28)
     # rows/row: the fused one-call bodies in a loop over the rows of a plane (radixN_z_row<A>x<M>)
-    foreach(_zdir shared shared/col shared/col/blocked pair2p pair2p/blocked chain3 ztt zcp flat rows/row)
+    # fcp: the stages of the lengths 2^a 3^b 5^c 7^d (il/rank1/il_flatcp.h)
+    foreach(_zdir shared shared/col shared/col/blocked pair2p pair2p/blocked chain3 ztt zcp fcp flat rows/row)
         vfft_add_codelet_dir("zil_f32/${_zdir}" "${DAG_CODELETS}/zil/${VFFT_ISA}_f32/${_zdir}")
     endforeach()
     vfft_add_codelet_dir("zil_f32/mono" "${DAG_CODELETS}/zil/${VFFT_ISA}_f32/mono")   # the FP32 fused K=1 kernels (radixN_z_mono<A>x<M>)
