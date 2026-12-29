@@ -756,41 +756,15 @@ static int _il_dp_run_once(vfft_il_dp_context_t *ctx, int N,
  * @{
  */
 
-/*! The direct sum, of N x N operations, in long double: the plainest form of the transform. It
- *  serves when the mixed-radix reference cannot allocate. It accumulates in long double,
- *  because what every candidate is judged against must not carry more error than the kernels
- *  that it judges. */
-static void _il_dp_ref_dft_direct(vfft_real *z, long N)
-{
-    vfft_real *out = (vfft_real *)vfft_aligned_alloc((size_t)N * 2u * sizeof(vfft_real));
-    long f, n;
-    if (!out) return; //! the caller's check of the reference catches it
-    for (f = 0; f < N; f++)
-    {
-        long double sr = 0.0L, si = 0.0L;
-        for (n = 0; n < N; n++)
-        {
-            long double a =
-                -2.0L * VFFT_PI_L * (long double)f * (long double)n
-                / (long double)N;
-            long double c = cosl(a), sn = sinl(a);
-            sr += (long double)z[2 * n] * c - (long double)z[2 * n + 1] * sn;
-            si += (long double)z[2 * n] * sn + (long double)z[2 * n + 1] * c;
-        }
-        out[2 * f] = (double)sr;
-        out[2 * f + 1] = (double)si;
-    }
-    memcpy(z, out, (size_t)N * 2u * sizeof(vfft_real));
-    vfft_aligned_free(out);
-}
-
 /*!
  * @brief The reference for a length that is not a power of two: a recursive transform over
  *        the prime factors of n, in long double.
  *
- * The direct sum would take minutes at lengths near 100000; this takes n times the sum of
- * the prime factors. It is scalar code that shares nothing with the candidates, and the
- * check of the reference (_il_dp_ref_build) still compares it with direct sums at a few bins.
+ * A direct sum would take minutes at lengths near 100000; this takes n times the sum of the
+ * prime factors. It computes in long double, because what every candidate is judged against
+ * must not carry more error than the kernels that it judges. It is scalar code that shares
+ * nothing with the candidates, and the check of the reference (_il_dp_ref_build) still compares
+ * it with direct sums at a few bins.
  *
  * @param ir      the real parts of the input, read at the stride
  * @param ii      the imaginary parts of the input
@@ -847,13 +821,15 @@ static void _il_dp_ref_mixed_rec(const long double *ir, const long double *ii,
         free(wr);
     }
 }
-//! The reference for a length that is not a power of two, in place on z.
+/*! The reference for a length that is not a power of two, in place on z. Out of memory it leaves the
+ *  input there, which the check of the reference refuses: a direct sum needs none, but it would hold
+ *  the create for hours at a long length. */
 static void _il_dp_ref_dft_mixed(vfft_real *z, long N)
 {
     long double *buf = (long double *)vfft_plain_malloc((size_t)N * 6u * sizeof(long double));
     long double *ir, *ii, *outr, *outi, *sr, *si;
     long j;
-    if (!buf) { _il_dp_ref_dft_direct(z, N); return; } //! out of memory: the direct sum
+    if (!buf) return; //! the caller's check of the reference catches it
     ir = buf; ii = ir + N; outr = ii + N; outi = outr + N; sr = outi + N; si = sr + N;
     for (j = 0; j < N; j++) { ir[j] = z[2 * j]; ii[j] = z[2 * j + 1]; }
     _il_dp_ref_mixed_rec(ir, ii, 1, N, outr, outi, sr, si);

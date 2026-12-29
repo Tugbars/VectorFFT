@@ -20,6 +20,10 @@
 #define VFFT_MEASURE_H
 #ifndef VFFT_FLOAT // defined by the double library alone, and used by both
 
+//! The float library measures under these settings, and records its scopes here (race_scope.h).
+_vfs_cfg_t *_vfs_cfg_shared(void) { return &_vfs_cfg; }
+_vfs_last_t *_vfs_last_shared(void) { return &_vfs_last; }
+
 //! Sets how the measurement scope pins, guards and sets the priority; NULL restores the defaults.
 void vfft_measure_configure(const vfft_measure_config_t *config)
 {

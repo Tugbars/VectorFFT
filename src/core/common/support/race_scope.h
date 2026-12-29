@@ -98,7 +98,15 @@ typedef struct
     int priority;     //!< 0 raise the measuring thread, 1 leave it, 2 raise the whole process
     int lock_wait_ms; //!< 0 for VFFT_SCOPE_LOCK_WAIT_MS
 } _vfs_cfg_t;
+#ifdef VFFT_FLOAT
+/*! The public measurement calls belong to the double library and serve both. So the float library
+ *  measures under the settings of that library, and it records its scopes there (_vfs_last,
+ *  _vfft_scope_count). vfft_measure.h defines the two accessors. */
+_vfs_cfg_t *_vfs_cfg_shared(void);
+#define _vfs_cfg (*_vfs_cfg_shared())
+#else
 static _vfs_cfg_t _vfs_cfg;
+#endif
 //! The default wait for the measurement lock, in milliseconds.
 #define VFFT_SCOPE_LOCK_WAIT_MS 60000
 
@@ -132,12 +140,18 @@ static _Thread_local struct
 } _vfs;
 
 //! The last scope of this thread, as vfft_measure_describe reports it.
-static _Thread_local struct
+typedef struct
 {
     int valid, core, pcore, guard_kind, guard_cpu, prio, flags, lock_state;
-} _vfs_last;
-
+} _vfs_last_t;
+#ifdef VFFT_FLOAT
+_vfs_last_t *_vfs_last_shared(void);
+#define _vfs_last (*_vfs_last_shared())
+extern long _vfft_scope_count;
+#else
+static _Thread_local _vfs_last_t _vfs_last;
 long _vfft_scope_count = 0; //!< the scopes that this process has entered (vfft_measure_scopes)
+#endif
 /*! The scopes that this thread has entered. A create counts its own scopes with it: a scope
  *  that another thread enters meanwhile (vfft_measure_begin takes no create lock) is not the
  *  create's. */

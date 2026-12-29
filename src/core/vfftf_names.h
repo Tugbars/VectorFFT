@@ -32,7 +32,6 @@
 #define _vfft_ilpr_mt_count _vfftf_ilpr_mt_count
 #define _vfft_pq_grp_count _vfftf_pq_grp_count
 #define _vfft_pq_mt_count _vfftf_pq_mt_count
-#define _vfft_scope_count _vfftf_scope_count
 #define _vfft_tc_mt_dispatch_count _vfftf_tc_mt_dispatch_count
 #define _vfft_zcp_mt_count _vfftf_zcp_mt_count
 #define _vfft_zfsr_mt_count _vfftf_zfsr_mt_count

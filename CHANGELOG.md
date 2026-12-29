@@ -59,7 +59,12 @@ With the measuring planner, a transform whose result an earlier version stored k
   return NULL without the reason in `vfft_error()`. It now returns a plan that works, or NULL with
   the reason, and gives the memory back. On several threads the measuring planner could also store
   that a transform is faster on one thread, without having timed it. Now it stores no choice of the
-  threads after such a shortage, and the next create measures it.
+  threads after such a shortage, and the next create measures it. At a length that is no power of
+  two the measuring planner could also compute for hours after such a shortage; it now returns at
+  once.
+- `vfft_measure_configure()` had no effect on `vfftf_create()`, and `vfft_measure_describe()` and
+  `vfft_measure_scopes()` did not report its measurements. They now serve both precisions, as
+  `vfft_diagnostics.h` says.
 - The single-precision library now removes the temporary files that an interrupted save of its
   results left in the wisdom folder, `wisdom2f_*.txt.tmp.*`. It removed those of the
   double-precision library instead.
