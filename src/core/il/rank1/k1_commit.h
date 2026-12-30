@@ -1642,7 +1642,7 @@ static int _k1_il_candidate(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             if (getenv("VFFT_NAT_LOG") && *ilp_out)
                 fprintf(stderr, "[k1pr] N=%d: %s prime cell (%s, M=%d) src=wisdom\n", N,
                         ip_req ? "in place" : "out of place",
-                        (*ilp_out)->method ? "RADER" : "BLUESTEIN", (*ilp_out)->M);
+                        (*ilp_out)->method == 2 ? "SPLIT" : (*ilp_out)->method ? "RADER" : "BLUESTEIN", (*ilp_out)->M);
         }
         _k1pr_release();
         return (ilp_out && !*ilp_out) ? 1 : 0; //! 1: the row names the prime engine, and it does not build
@@ -2939,7 +2939,7 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
         for (j = 0; j < nfin; j++)
         {
             if (fin[j].fs) snprintf(s, sizeof s, "fs %dx%d%s", fin[j].fs->N1, fin[j].fs->N2, fin[j].fs->form ? "/sb" : "");
-            else if (fin[j].ilp) snprintf(s, sizeof s, "prime %s M=%d", fin[j].ilp->method ? "rader" : "bluestein", fin[j].ilp->M);
+            else if (fin[j].ilp) snprintf(s, sizeof s, "prime %s M=%d", vfft_ilprime_name[fin[j].ilp->method], fin[j].ilp->M);
             else _il_dp_cand_str(&fin[j].c, s, sizeof s);
             fprintf(stderr, " | %s mt%d=%.0f", s, fin[j].fs ? 0 : fin[j].mt, ns[j]);
         }

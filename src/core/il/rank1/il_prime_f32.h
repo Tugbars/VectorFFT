@@ -3,13 +3,16 @@
 /*!
  * @file il_prime_f32.h
  * @brief The prime engine of the float library: one 1D complex transform of a length with a prime factor
- *        above 19, by a convolution.
+ *        above 19, by a convolution or as a split into two passes.
  *
- * The two methods are those of the double library, and il/rank1/il_prime.h derives them:
+ * The first two methods are those of the double library, and il/rank1/il_prime.h derives them:
  * @verbatim
  *   Rader       a convolution of N - 1 points, for a prime N where N - 1 has no large prime factor
  *               (vfft_policy_f32_rader)
  *   Bluestein   a convolution of M points, for any N: M is even and at least 2N - 1
+ *   the split   for an N that no chain has and that is not a prime: two passes, one for its largest prime factor
+ *               and one for the rest, with a convolution only where one of them needs it
+ *               (il/rank1/il_prime_split_f32.h)
  * @endverbatim
  * A convolution is two transforms of M points with a multiplication of two spectra between them, and a pass
  * over the data before and after. Three things differ from the double library.
@@ -44,12 +47,15 @@
 
 static int _k1_exec_never_forks(const struct vfft_plan_s *h); //!< defined in il/il_execute.h
 
+//! The methods; vfft_ilprime_name has their names.
+enum { VFFT_PRIME_F32_BLUESTEIN = 0, VFFT_PRIME_F32_RADER = 1, VFFT_PRIME_F32_SPLIT = 2 };
 //! A plan of the engine.
 typedef struct vfft_prime_f32_s
 {
-    int N, M;                   //!< the transform and its convolution
-    int rader;                  //!< 1 Rader's method, 0 Bluestein's
-    int T;                      //!< the threads that the inner plan uses; the passes are cut into as many parts
+    int N, M;                   //!< the transform and its convolution; the side N1 of a split
+    int method;                 //!< a VFFT_PRIME_F32_ value
+    struct vfft_split_f32_s *split; //!< the split, which then has the whole plan; else NULL
+    int T;                      //!< the threads of the inner plan, and the parts of each pass; of a split, its threads
     struct vfft_plan_s *inner;  //!< one transform of M points, out of place, in natural order
     vfft_real *kernel;          //!< the spectrum of the kernel of the forward transform, divided by M
     vfft_real *chirp;           //!< Bluestein: e^(-i pi n^2 / N) for n below N
@@ -58,9 +64,15 @@ typedef struct vfft_prime_f32_s
     void *planes;               //!< the allocation that holds them
 } vfft_prime_f32_t;
 
+//! Defined in il/rank1/il_prime_split_f32.h.
+static void _split_f32_destroy(struct vfft_split_f32_s *s);
+static void _split_f32_execute(const struct vfft_split_f32_s *s, int bwd, const vfft_real *zin, vfft_real *zout);
+static struct vfft_split_f32_s *_split_f32_build(int N, int N1, int T, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg);
+
 static void vfft_prime_f32_destroy(vfft_prime_f32_t *p)
 {
     if (!p) return;
+    _split_f32_destroy(p->split);
     vfft_destroy(p->inner);
     vfft_aligned_free(p->kernel);
     vfft_aligned_free(p->chirp);
@@ -113,7 +125,7 @@ static inline void _prime_f32_value(vfft_real *d, const vfft_real *s)
 //! From the input to the first plane, M elements. Bluestein: x[n] c[n], and 0 from N on. Rader: x[g^q].
 static inline void _prime_f32_in(const vfft_prime_f32_t *p, int bwd, const vfft_real *zin, size_t lo, size_t hi)
 {
-    if (p->rader)
+    if (p->method == VFFT_PRIME_F32_RADER)
         for (; lo < hi; lo++) _prime_f32_value(p->za + 2 * lo, zin + 2 * (size_t)p->power[lo]);
     else
     {
@@ -135,7 +147,7 @@ static inline void _prime_f32_kernel(const vfft_prime_f32_t *p, int bwd, size_t 
 //! From the first plane to the output. Bluestein, N elements: X[k] = z[k] c[k]. Rader, M elements: X[g^-q] = z[q].
 static inline void _prime_f32_out(const vfft_prime_f32_t *p, int bwd, vfft_real *zout, size_t lo, size_t hi)
 {
-    if (p->rader)
+    if (p->method == VFFT_PRIME_F32_RADER)
     {
         const int *power = p->power + p->M;
         for (; lo < hi; lo++) _prime_f32_value(zout + 2 * (size_t)power[-(ptrdiff_t)lo], p->za + 2 * lo);
@@ -194,9 +206,15 @@ static inline void _prime_f32_pass(const vfft_prime_f32_t *p, int T, int pass, i
 static void vfft_prime_f32_execute(const vfft_prime_f32_t *p, int bwd, const vfft_real *zin, vfft_real *zout)
 {
     struct vfft_plan_s *h = p->inner;
+    const int rader = p->method == VFFT_PRIME_F32_RADER;
     const vfft_real xr = zin[0], xi = zin[1];
     vfft_real sr, si;
     int T = 1;
+    if (p->split)
+    {
+        _split_f32_execute(p->split, bwd, zin, zout);
+        return;
+    }
     if (p->T > 1)
     {
         _vfft_pool_arm(p->T);
@@ -207,14 +225,14 @@ static void vfft_prime_f32_execute(const vfft_prime_f32_t *p, int bwd, const vff
     sr = xr + p->zb[0];
     si = xi + p->zb[1];
     _prime_f32_pass(p, T, 1, bwd, zin, zout, (size_t)p->M);
-    if (p->rader)
+    if (rader)
     {
         p->zb[0] += xr;
         p->zb[1] += xi;
     }
     (void)h->k1_exec(h, bwd ? VFFT_FORWARD : VFFT_BACKWARD, p->zb, p->za);
-    _prime_f32_pass(p, T, 2, bwd, zin, zout, (size_t)(p->rader ? p->M : p->N));
-    if (p->rader)
+    _prime_f32_pass(p, T, 2, bwd, zin, zout, (size_t)(rader ? p->M : p->N));
+    if (rader)
     {
         zout[0] = sr;
         zout[1] = si;
@@ -235,7 +253,7 @@ static int _prime_f32_fill_kernel(vfft_prime_f32_t *p)
     vfft_cld_t *x = (vfft_cld_t *)vfft_plain_calloc(2 * (size_t)M, sizeof(vfft_cld_t)), *X = x ? x + M : NULL;
     int n, ok;
     if (!x) return 0;
-    if (p->rader)
+    if (p->method == VFFT_PRIME_F32_RADER)
         for (n = 0; n < M; n++)
         {
             vfft_cs2pi_ld(p->power[M - n], N, &x[n].re, &x[n].im);
@@ -261,27 +279,37 @@ static int _prime_f32_fill_kernel(vfft_prime_f32_t *p)
 /*!
  * @brief Builds the plan of one method and one length of the convolution.
  *
- * @param N      the length
- * @param rader  1 Rader's method, for a prime N and M = N - 1; 0 Bluestein's
- * @param M      the length of the convolution
- * @param T      the threads of the plan
- * @param W      the store: the inner plan reads its row there, or is measured and recorded
- * @param cfg    the request
+ * @param N       the length
+ * @param method  VFFT_PRIME_F32_RADER, for a prime N and M = N - 1; VFFT_PRIME_F32_BLUESTEIN; or VFFT_PRIME_F32_SPLIT
+ * @param M       the length of the convolution; the side N1 of a split
+ * @param T       the threads of the plan
+ * @param W       the store: the inner plan reads its row there, or is measured and recorded
+ * @param cfg     the request
  * @return the plan, or NULL
  */
-static vfft_prime_f32_t *_prime_f32_build(int N, int rader, int M, int T, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg)
+static vfft_prime_f32_t *_prime_f32_build(int N, int method, int M, int T, struct vfft_wisdom_s *W, const vfft_cfg_t *cfg)
 {
     const size_t bytes = (size_t)M * sizeof(vfft_real[2]), apart = ((bytes + 4095) & ~(size_t)4095) + 2048;
+    const int rader = method == VFFT_PRIME_F32_RADER;
     vfft_prime_f32_t *p;
     vfft_cfg_t c;
     int n;
     //! Only a prime N has the generator that Rader's method is built on.
-    if (!vfft_policy_prime_inner(M) || (rader ? M != N - 1 || !vfft_is_prime(N) : M < 2LL * N - 1)) return NULL;
+    if (method != VFFT_PRIME_F32_SPLIT &&
+        (!vfft_policy_prime_inner(M) || (rader ? M != N - 1 || !vfft_is_prime(N) : M < 2LL * N - 1))) return NULL;
     p = (vfft_prime_f32_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p) return NULL;
     p->N = N;
     p->M = M;
-    p->rader = rader;
+    p->method = method;
+    if (method == VFFT_PRIME_F32_SPLIT)
+    {
+        p->T = T;
+        p->split = _split_f32_build(N, M, T, W, cfg);
+        if (p->split) return p;
+        vfft_prime_f32_destroy(p);
+        return NULL;
+    }
     memset(&c, 0, sizeof c);
     c.transform = VFFT_C2C; c.placement = VFFT_OUTOFPLACE; c.rigor = VFFT_PATIENT;
     c.dims = 1; c.n[0] = M; c.howmany = 1; c.order = VFI_ORDER_NATURAL; c.layout = VFI_LAYOUT_IL;
@@ -323,29 +351,35 @@ static vfft_prime_f32_t *_prime_f32_build(int N, int rader, int M, int T, struct
     return p;
 }
 
-//! The key of the row that holds the method and M for a length and a thread count.
+/*! The key of the row that holds the method and M for a length and a thread count:
+ *  eng=bluestein|rader|split in=1d in_sh=M. The row of a split on several threads also has mt=1, or mt=0 where the
+ *  split on one thread was faster. */
 static void _prime_f32_key(int N, int T, vw2_key_t *k)
 {
     vw2__prime_method_key(N, k);
     if (T > 1) k->nthreads = (uint8_t)T;
 }
-//! Reads that row. Returns M, or 0 when there is none that says it.
-static int _prime_f32_row(const struct vfft_wisdom_s *W, int N, int T, int *rader)
+//! Reads that row: the method, and the threads to build it for. Returns M, or 0 when there is none that says it.
+static int _prime_f32_row(const struct vfft_wisdom_s *W, int N, int T, int *method, int *threads)
 {
     vw2_key_t k;
     const vw2_rec_t *r;
-    const char *eng, *in, *m;
+    const char *eng, *in, *m, *mt;
     _prime_f32_key(N, T, &k);
     r = vw2_lookup(&W->vw2, &k);
     if (!r) return 0;
     eng = vw2_rec_get(r, "eng");
     in = vw2_rec_get(r, "in");
     m = vw2_rec_get(r, "in_sh");
+    mt = vw2_rec_get(r, "mt");
     if (!eng || !in || !m || strcmp(in, "1d")) return 0;
-    *rader = !strcmp(eng, "rader");
-    return *rader || !strcmp(eng, "bluestein") ? atoi(m) : 0;
+    *threads = mt && !strcmp(mt, "0") ? 1 : T;
+    for (*method = VFFT_PRIME_F32_SPLIT; *method >= 0; --*method)
+        if (!strcmp(eng, vfft_ilprime_name[*method])) return atoi(m);
+    return 0;
 }
-//! Writes it. The inner plan has a row of its own, that of a transform of M points.
+/*! Writes it. The inner plan has a row of its own, that of a transform of M points; so have the plans of the two
+ *  passes of a split. */
 static void _prime_f32_record(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, const vfft_prime_f32_t *p, int T)
 {
     vw2_rec_t r;
@@ -353,8 +387,10 @@ static void _prime_f32_record(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, co
     memset(&r, 0, sizeof r);
     _prime_f32_key(p->N, T, &r.key);
     snprintf(m, sizeof m, "%d", p->M);
-    if (vw2_rec_set(&r, 1, "eng", p->rader ? "rader" : "bluestein") != VW2_OK || vw2_rec_set(&r, 1, "in", "1d") != VW2_OK ||
-        vw2_rec_set(&r, 1, "in_sh", m) != VW2_OK || vw2_rec_set(&r, 2, "ran", "1") != VW2_OK ||
+    if (vw2_rec_set(&r, 1, "eng", vfft_ilprime_name[p->method]) != VW2_OK || vw2_rec_set(&r, 1, "in", "1d") != VW2_OK ||
+        vw2_rec_set(&r, 1, "in_sh", m) != VW2_OK ||
+        (p->split && T > 1 && vw2_rec_set(&r, 1, "mt", p->T > 1 ? "1" : "0") != VW2_OK) ||
+        vw2_rec_set(&r, 2, "ran", "1") != VW2_OK ||
         vw2_rec_set(&r, 2, "src", "race") != VW2_OK)
     {
         vw2_rec_free(&r);
@@ -365,49 +401,59 @@ static void _prime_f32_record(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, co
     else vw2_rec_free(&r);
 }
 
-//! One candidate of the race.
-typedef struct { const vfft_prime_f32_t *p; const vfft_real *zi; vfft_real *zo; } _prime_f32_arm_t;
+/*! One candidate of the race. With turn set, a run reads what the run before it wrote. The workers then fetch their
+ *  input from other cores, as they do after a program has written it, and that decides whether a short transform
+ *  gains from threads. An input that nobody rewrites stays in the cache of every worker. */
+typedef struct { const vfft_prime_f32_t *p; vfft_real *zi, *zo; int turn; } _prime_f32_arm_t;
 static void _prime_f32_arm(void *v)
 {
-    const _prime_f32_arm_t *a = (const _prime_f32_arm_t *)v;
-    vfft_prime_f32_execute(a->p, 0, a->zi, a->zo);
+    _prime_f32_arm_t *a = (_prime_f32_arm_t *)v;
+    vfft_real *in = a->zi;
+    vfft_prime_f32_execute(a->p, 0, in, a->zo);
+    if (!a->turn) return;
+    a->zi = a->zo;
+    a->zo = in;
 }
 
 /*!
  * @brief Chooses the method and the length of the convolution, by measuring the whole transform.
  *
- * The candidates are Rader's method, where vfft_policy_f32_rader allows it, and Bluestein's with each
- * length of vfft_policy_f32_blue_m.
+ * The candidates are Rader's method, where vfft_policy_f32_rader allows it, the split of vfft_policy_f32_split,
+ * and Bluestein's method with each length of vfft_policy_f32_blue_m, unless vfft_policy_f32_split_alone rules it out.
+ * A convolution leaves it to its inner plan whether to use the threads. Pass 1 of a split always uses them, so on
+ * several threads the split on one is a candidate too.
  *
  * @return the plan of the fastest, or NULL when none can be built
  */
 static vfft_prime_f32_t *_prime_f32_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, int T)
 {
-    enum { MOST = 1 + VFFT_POLICY_F32_BLUE_M };
+    enum { MOST = 3 + VFFT_POLICY_F32_BLUE_M };
     vfft_prime_f32_t *plan[MOST], *best;
     _prime_f32_arm_t arm[MOST];
     vfft_race_arm_t arms[MOST];
     double ns[MOST], once;
-    const int rader = vfft_policy_f32_rader(N);
-    int M[MOST], count, n = 0, i, w = 0;
+    const int side = vfft_policy_f32_split(N);
+    int M[VFFT_POLICY_F32_BLUE_M], count = vfft_policy_f32_split_alone(N, T) ? 0 : vfft_policy_f32_blue_m(N, M), n = 0, i, w = 0;
     vfft_real *zi, *zo;
-    M[0] = N - 1;
-    count = 1 + vfft_policy_f32_blue_m(N, M + 1);
-    for (i = !rader; i < count; i++)
-        if ((plan[n] = _prime_f32_build(N, i == 0, M[i], T, W, cfg)) != NULL) n++;
+    if (vfft_policy_f32_rader(N) && (plan[n] = _prime_f32_build(N, VFFT_PRIME_F32_RADER, N - 1, T, W, cfg)) != NULL) n++;
+    if (side && (plan[n] = _prime_f32_build(N, VFFT_PRIME_F32_SPLIT, side, T, W, cfg)) != NULL) n++;
+    if (side && T > 1 && (plan[n] = _prime_f32_build(N, VFFT_PRIME_F32_SPLIT, side, 1, W, cfg)) != NULL) n++;
+    for (i = 0; i < count; i++)
+        if ((plan[n] = _prime_f32_build(N, VFFT_PRIME_F32_BLUESTEIN, M[i], T, W, cfg)) != NULL) n++;
     if (n == 0) return NULL;
     zi = (vfft_real *)vfft_aligned_alloc((size_t)N * sizeof(vfft_real[2]));
     zo = (vfft_real *)vfft_aligned_alloc((size_t)N * sizeof(vfft_real[2]));
     if (n > 1 && zi && zo)
     {
-        vfft_race_proto_t proto = { 7, 1, VFFT_RACE_MIN, 1, 1, NULL, NULL, T <= 1, 1 };
+        //! Threads wait for each other in every run, so there the middle sample stands for a candidate, not the least.
+        vfft_race_proto_t proto = { 7, 1, T > 1 ? VFFT_RACE_MEDIAN : VFFT_RACE_MIN, 1, 1, NULL, NULL, T <= 1, 1 };
         for (i = 0; i < 2 * N; i++) zi[i] = 1.0f + 1e-3f * (float)(i & 255);
         if (T > 1) _vfft_pool_arm(T);
         for (i = 0; i < n; i++)
         {
-            const _prime_f32_arm_t a = { plan[i], zi, zo };
+            const _prime_f32_arm_t a = { plan[i], zi, zo, T > 1 };
             arm[i] = a;
-            arms[i].name = plan[i]->rader ? "rader" : "bluestein";
+            arms[i].name = vfft_ilprime_name[plan[i]->method];
             arms[i].run = _prime_f32_arm;
             arms[i].ctx = &arm[i];
         }
@@ -449,10 +495,10 @@ static vfft_ilprime_plan_t *_prime_f32_create(struct vfft_wisdom_s *W, const vff
     const int store = W && !W->vw2_off_oop;
     vfft_ilprime_plan_t *h;
     vfft_prime_f32_t *p = NULL;
-    int rader = 0, M = 0;
+    int method = 0, M = 0, threads = 1;
     if (T < 1) T = 1;
-    if (store && !cfg->recalibrate && (M = _prime_f32_row(W, N, T, &rader)) != 0)
-        p = _prime_f32_build(N, rader, M, T, W, cfg);
+    if (store && !cfg->recalibrate && (M = _prime_f32_row(W, N, T, &method, &threads)) != 0)
+        p = _prime_f32_build(N, method, M, threads, W, cfg);
     if (!p)
     {
         if (vfft_replay_refuse("the prime engine at N = %d (T = %d): no row of its method builds (_prime_f32_create)", N, T))
@@ -468,13 +514,15 @@ static vfft_ilprime_plan_t *_prime_f32_create(struct vfft_wisdom_s *W, const vff
     }
     h->N = N;
     h->M = p->M;
-    h->method = p->rader;
+    h->method = p->method;
     h->mt = p->T > 1;
     h->mt_t = h->mt ? T : 0;
     h->own = p;
     return h;
 }
 //! @}
+
+#include "il_prime_split_f32.h"
 
 #endif // VFFT_FLOAT
 #endif // VFFT_IL_PRIME_F32_H

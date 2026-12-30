@@ -2811,7 +2811,7 @@ static double vfft_il_dp_plan(vfft_il_dp_context_t *ctx, int N, int ord,
                     N, ord, cand[i].route,
                     cand[i].route == VFFT_K1_IL_ZTT ? "ztt" : cand[i].route == VFFT_K1_IL_ZCP ? "zcp"
                     : cand[i].route == VFFT_K1_IL_FCP ? "fcp" : cand[i].route == VFFT_K1_IL_FS ? "fs"
-                    : cand[i].route == VFFT_K1_IL_PRIME ? (_k1pr_ctx.plan && _k1pr_ctx.plan->method ? "rader" : "bluestein") : "-",
+                    : cand[i].route == VFFT_K1_IL_PRIME ? vfft_ilprime_name[_k1pr_ctx.plan ? _k1pr_ctx.plan->method : 0] : "-",
                     cand[i].R1, cand[i].R2, ch,
                     wbuf, cand[i].cost_ns, gerr);
         }

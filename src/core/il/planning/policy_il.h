@@ -819,6 +819,27 @@ static inline int vfft_policy_f32_rader(int N)
 {
     return vfft_policy_is_prime(N) && (vfft_policy_rough47(N - 1) == 1 || 2LL * N - 1 > VFFT_FCP_MAX_N);
 }
+/*! Gives the side N1 of the split of N (il/rank1/il_prime_split_f32.h): the largest prime factor of a length that no
+ *  chain has. 0 for a prime, and for a length of FCP. */
+static inline int vfft_policy_f32_split(int N)
+{
+    int rest = N, p;
+    if (vfft_fcp_serves(N)) return 0;
+    for (p = 2; (long long)p * p <= rest; p++)
+        while (rest % p == 0 && rest > p) rest /= p;
+    return rest < N ? rest : 0;
+}
+/*! Tells whether the split of N on T threads is planned without Bluestein's method over all of N beside it, whose
+ *  long transforms take minutes to plan. That method runs two transforms of 2N points or more, which is 4 log2(2N)
+ *  levels of butterflies for each of the N points. The split runs two of about 2 N1 points in each column, or shorter
+ *  ones, and then those of N2 = N / N1 points: 4 log2(2 N1) + log2(N2) levels. So it has 3 log2(N2) levels fewer: 15
+ *  and more here, where its copy and its twiddles cost as much as a few. N2 has a chain here, and enough columns to
+ *  keep the threads evenly busy. */
+static inline int vfft_policy_f32_split_alone(int N, int T)
+{
+    const int N1 = vfft_policy_f32_split(N), N2 = N1 ? N / N1 : 0;
+    return N2 >= 32 && N2 >= 2 * T && _fcp_rough(N2) == 1;
+}
 /*! Tells whether an axis of N rows has no chain of column kernels: a prime factor of N is above 19. Its columns
  *  go through the 1D plan of N (il/rank2/il2d_turned_f32.h). */
 static inline int vfft_policy_il2d_turned(long long N)
@@ -885,7 +906,7 @@ typedef enum
     VFFT_FAM_ZTT_ODD,  //!< ZTURN-T at an odd number times a power of two
     VFFT_FAM_ZCP,      //!< ZCP: ZTURN-T with conjugate-pair twiddles, at a power of two
     VFFT_FAM_FS,       //!< the four-step
-    VFFT_FAM_PRIME,    //!< the prime engine: Rader's or Bluestein's method on the whole length
+    VFFT_FAM_PRIME,    //!< the prime engine: Rader's or Bluestein's method, in the float library also a split
     VFFT_FAM_FCP,      //!< the flat chain of the float library, at the lengths of vfft_fcp_serves
     VFFT_FAM_NFAM
 } vfft_fam_t;

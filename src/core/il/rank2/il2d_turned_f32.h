@@ -44,6 +44,28 @@ static inline __attribute__((always_inline)) void _il2d_turned_4x4(const float *
     _mm256_storeu_pd((double *)(b + 4 * bs), _mm256_unpacklo_pd(x2, x3));
     _mm256_storeu_pd((double *)(b + 6 * bs), _mm256_unpackhi_pd(x2, x3));
 }
+/*! Turns two columns of four rows: from the rows of the plane z to two rows of the scratch S, or back (out). The
+ *  distances between the rows are rn and P. */
+static inline __attribute__((always_inline)) void _il2d_turned_4x2(float *z, size_t rn, float *S, size_t P, const int out)
+{
+    double *d = (double *)z, *s = (double *)S;
+    if (out)
+    {
+        const __m256d a = _mm256_loadu_pd(s), b = _mm256_loadu_pd(s + P);
+        const __m256d lo = _mm256_unpacklo_pd(a, b), hi = _mm256_unpackhi_pd(a, b); //! rows 0 and 2, rows 1 and 3
+        _mm_storeu_pd(d, _mm256_castpd256_pd128(lo));
+        _mm_storeu_pd(d + rn, _mm256_castpd256_pd128(hi));
+        _mm_storeu_pd(d + 2 * rn, _mm256_extractf128_pd(lo, 1));
+        _mm_storeu_pd(d + 3 * rn, _mm256_extractf128_pd(hi, 1));
+    }
+    else
+    {
+        const __m256d a = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(d)), _mm_loadu_pd(d + 2 * rn), 1);
+        const __m256d b = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(d + rn)), _mm_loadu_pd(d + 3 * rn), 1);
+        _mm256_storeu_pd(s, _mm256_unpacklo_pd(a, b));
+        _mm256_storeu_pd(s + P, _mm256_unpackhi_pd(a, b));
+    }
+}
 /*! Copies w columns of n values between the plane z, whose rows lie rn apart, and the rows of the scratch S:
  *  to the scratch, or back (out). It goes down the rows of the plane, so it needs each of its lines once. */
 static inline __attribute__((always_inline)) void _il2d_turned_copy(float *z, size_t rn, float *S, size_t P, size_t n, size_t w,
@@ -57,6 +79,8 @@ static inline __attribute__((always_inline)) void _il2d_turned_copy(float *z, si
                 _il2d_turned_4x4(S + 2 * (c * P + r), P, z + 2 * (r * rn + c), rn);
             else
                 _il2d_turned_4x4(z + 2 * (r * rn + c), rn, S + 2 * (c * P + r), P);
+        for (; c + 2 <= w; c += 2)
+            _il2d_turned_4x2(z + 2 * (r * rn + c), rn, S + 2 * (c * P + r), P, out);
         for (; c < w; c++)
             for (i = r; i < r + 4; i++)
                 if (out)

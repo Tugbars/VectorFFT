@@ -869,8 +869,8 @@ static void _tc_slab_role(struct vfft_plan_s *c)
         if (c->zr2c_kid->b.ifd && c->zr2c_kid->b.ifd->mt)
             c->zr2c_kid->b.ifd->mt = 0;                           //! the flat chain's serial run
     }
-    /* The prime engine of the float library has its threads in the inner plan and no serial form. Its clone
-     * keeps the mark of a threaded plan, and _tc_inner_mt_safe turns it down. */
+    /* The prime engine of the float library has its threads in the inner plan, or in the two passes of a split,
+     * and no serial form. Its clone keeps the mark of a threaded plan, and _tc_inner_mt_safe turns it down. */
     if (VFFT_CX_BYTES == 16 && c->k1ilpr && c->k1ilpr->mt)
         vfft_ilprime_mt_bind(c->k1ilpr, c->nthreads, 0);
     if (c->k1ztt && c->k1ztt->mt)
@@ -1624,9 +1624,9 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
              *
              * When the first plan runs a threaded form, the calling thread's share of the
              * batch needs a serial plan as well: tcb0. A threaded plan of FCP has a chain that is
-             * slow on one thread, and the prime engine of the float library has such a plan inside. So
-             * the clones are then created for one thread, from the row of one thread, and tcb0 is the
-             * plan that they must equal. */
+             * slow on one thread. The prime engine of the float library has such a plan inside, or
+             * is a split for several threads. So the clones are then created for one thread, from the
+             * row of one thread, and tcb0 is the plan that they must equal. */
             if (h->nthreads > 1 && !vfft_dev_switch("VFFT_NO_TCMT"))
             {
                 const int thr = _tc_threaded_form(inner);
@@ -2470,7 +2470,7 @@ static size_t vfft__fp_node(const struct vfft_plan_s *h, int depth,
             FP__ADD(" zrb=[%s/m%d]", cs, h->zrb->mt);
     }
     if (h->k1ilpr)
-        FP__ADD(" ilpr=[%s/M%d/m%d]", h->k1ilpr->method ? "rader" : "bluestein", h->k1ilpr->M, h->k1ilpr->mt);
+        FP__ADD(" ilpr=[%s/M%d/m%d]", vfft_ilprime_name[h->k1ilpr->method], h->k1ilpr->M, h->k1ilpr->mt);
     if (h->zttr)
     {
         char cs[40];

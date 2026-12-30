@@ -314,7 +314,9 @@ static int vfft_child_store_raced_q1(const struct vfft_wisdom_s *S)
     return 0;
 }
 /*! Returns the rows of the store with q = 1 as a store of their own, not counted as recorded
- *  here; NULL when there are none, or when memory runs out. */
+ *  here; NULL when there are none, or when memory runs out. In the float library a lane-major
+ *  row goes with them: it is the second pass of a split, a part of the one transform
+ *  (il/rank1/il_prime_split_f32.h). */
 static struct vfft_wisdom_s *vfft_child_store_q1(const struct vfft_wisdom_s *S)
 {
     struct vfft_wisdom_s *C;
@@ -326,7 +328,7 @@ static struct vfft_wisdom_s *vfft_child_store_q1(const struct vfft_wisdom_s *S)
         const vw2_rec_t *r = &S->vw2.rec[i];
         vw2_rec_t nr;
         int ok = 1;
-        if (r->key.q != 1)
+        if (r->key.q != 1 && !(VFFT_CX_BYTES == 8 && r->key.lay == VW2_LAY_LM))
             continue;
         memset(&nr, 0, sizeof nr);
         nr.key = r->key;

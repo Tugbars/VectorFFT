@@ -312,7 +312,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
         ilr = ilpr ? VFFT_K1_IL_PRIME : VFFT_K1_IL_NONE; //! the route names only a plan that was built
         if (ilpr && getenv("VFFT_NAT_LOG"))
             fprintf(stderr, "[k1pr] N=%d: out of place prime cell (%s, M=%d) src=%s\n", N,
-                    ilpr->method ? "RADER" : "BLUESTEIN", ilpr->M,
+                    ilpr->method == 2 ? "SPLIT" : ilpr->method ? "RADER" : "BLUESTEIN", ilpr->M,
                     (ki && ki->k1_il_route == VFFT_K1_IL_PRIME) ? "wisdom" : "door");
     }
     /* The one-kernel transform: check the kernel form that the plan will use, in both

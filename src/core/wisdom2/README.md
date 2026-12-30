@@ -210,7 +210,11 @@ The prime cell's method verdict (`eng=rader|bluestein` + the raced inner
 `in= in_sh= in_tw=`) is its own row, keyed `ord=scr place=ip role=method
 lay=il` (2026-10-22): the in-place scrambled cell's K=1 route row
 (`role=comp`, `eng=k1 il_route=...`) shares every other key component, and
-the two rows are banked and read side by side.
+the two rows are banked and read side by side. In the float library the inner
+is always `in=1d`, a 1D plan of the library with `in_sh=` points, and there is
+a third method: `eng=split`, whose `in_sh=` is the side N1. On several threads
+the row of a split also has `mt=1`, or `mt=0` where the split built for one
+thread was faster (`il/rank1/il_prime_f32.h`).
 
 ### 3.4 MEASURE + PROVENANCE (after the second pipe)
 

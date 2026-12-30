@@ -5383,7 +5383,7 @@ static int _il2d_tpc_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, const
     tc.wisdom_write = 0;
     tc.recalibrate = cfg->recalibrate;
     if (key->rank == 2 && !key->real && !key->lm)
-        //! A 2D complex plane: one race of the prime N for every plane with that column length.
+        //! A 2D complex plane: one race of N for every plane with that column length.
         c->tpcplan = _il2d_child_create(W, cfg, &tc, &c->tpcS, NULL);
     else
         c->tpcplan = (struct vfft_plan_s *)_vfft_create_cfg(&tc);
@@ -5666,6 +5666,9 @@ static int _il2d_col_turned(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, cons
     c->rn = rn;
     c->nst = 1;
     c->R[0] = c->L[0] = c->blu = N;
+    /* A volume lends its first axis a race for the chains. This axis has none, and a batch inside its
+     * 1D plan is raced as any batch is. */
+    _il2d_vol_chain_hook = NULL;
     if (!_il2d_tpc_build(W, cfg, key, c, N, rn))
     {
         _vfft_warn("vfft_create: IL column pass %dx%zu: the 1D plan of its columns could not be built", N, rn);

@@ -38,8 +38,8 @@
  *      same route, the same threads and the same bits, forward and backward.
  * The lengths of ODD[] up to --max go through the same checks. FCP, the engine of
  * their chains, has a gate of its own for its kernels and forms (flatcp_gate.c). The
- * convolutions (il/rank1/il_prime_f32.h) are checked here alone, with the method and
- * the size that the create chose.
+ * convolutions (il/rank1/il_prime_f32.h) and the splits (il/rank1/il_prime_split_f32.h)
+ * are checked here alone, with the method and the size that the create chose.
  * At rank 2 to 7, the shapes of SHAPES[] with the same three batches, the same
  * thread counts and the checks 1 to 5; the reference transforms one axis
  * after another. All of these fit the L3 cache, so the walks of a larger plane,
@@ -291,16 +291,19 @@ static const int SHAPES[][7] = {
     {625, 9}, {120, 720}, {1001, 32}, {3, 5, 7}, {12, 10, 6}, {17, 8, 19}, {20, 30, 28}, {48, 64, 50}, {6, 5, 4, 3},
     {10, 12, 9, 14}, {3, 4, 5, 3, 2}, {5, 3, 2, 3, 4, 3}, {3, 2, 3, 2, 5, 2, 3},
     {23, 29}, {46, 46}, {8, 101}, {101, 8}, {211, 60}, {100, 1009}, {1009, 100}, {529, 7}, {23, 23, 23}, {16, 31, 12},
-    {37, 6, 47}, {62, 5, 64}, {4, 29, 3, 46}, {23, 2, 3, 31}, {2, 3, 5, 2, 37}, {2, 23, 2, 3, 2, 5}, {2, 3, 2, 2, 23, 2, 3}};
+    {37, 6, 47}, {62, 5, 64}, {4, 29, 3, 46}, {23, 2, 3, 31}, {2, 3, 5, 2, 37}, {2, 23, 2, 3, 2, 5}, {2, 3, 2, 2, 23, 2, 3},
+    {8336, 5}, {5, 8336}};
 
 /* the lengths of rank 1 that are no powers of two: kernels for the whole transform, chains of two stages and
  * more, with and without tiles, and with their threads; then those with a prime factor above 19: primes with a
- * kernel, chains with a stage of a large prime radix, and the convolutions of Rader and Bluestein */
+ * kernel, chains with a stage of a large prime radix, the convolutions of Rader and Bluestein, and splits, with
+ * fewer columns than threads and with more, and with a prime above 509 on either side */
 static const int ODD[] = {3, 5, 6, 7, 9, 10, 12, 14, 15, 20, 21, 25, 35, 48, 60, 100, 125, 189, 243, 315, 343, 500, 720,
     1000, 1536, 2187, 2401, 5040, 10000, 15625, 44100, 100000, 177147, 300000, 823543, 1000000,
     11, 13, 17, 19, 22, 26, 34, 57, 121, 143, 169, 289, 361, 1001, 2310, 4199, 30030, 46189, 510510,
     23, 29, 47, 61, 101, 127, 131, 251, 509, 521, 1009, 2027, 4001, 46, 92, 230, 667, 529, 1018, 1058, 1681, 2300, 3127,
-    3721, 10007, 10100, 10403, 23552, 65537, 101000, 131071, 188416, 524287, 1000003, 1009000};
+    3721, 10007, 10100, 10403, 23552, 65537, 101000, 131071, 188416, 524287, 1000003,
+    1042, 1563, 2084, 8336, 9081, 10090, 64576, 100070, 272483, 1009000};
 /* 1 when the gate runs the length: they go up to --max */
 static int runs_at(int N, int nmax) { return N <= nmax; }
 

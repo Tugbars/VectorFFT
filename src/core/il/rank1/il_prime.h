@@ -40,7 +40,8 @@
  * normalized: forward and then backward gives N times the input.
  *
  * The products here are written for double vectors alone. The float library runs the same two
- * methods in il/rank1/il_prime_f32.h, and the plan of this file only points to that one.
+ * methods, and a third that splits the length, in il/rank1/il_prime_f32.h. The plan of this file
+ * then only points to that one.
  */
 #ifndef VFFT_IL_PRIME_H
 #define VFFT_IL_PRIME_H
@@ -246,11 +247,14 @@ static inline void _ilprime_cmul_vec(vfft_real *a, const vfft_real *b, size_t cn
 #endif
 }
 
+/*! The methods of the prime engine, as the logs name them and as the rows of the float library do (eng=). The
+ *  third is one of the float library alone. */
+static const char *const vfft_ilprime_name[] = { "bluestein", "rader", "split" };
 //! The plan of the prime engine.
 typedef struct {
     int N;
-    int method;           //!< 0 Bluestein, 1 Rader
-    int M;                //!< the length of the convolution; Rader: N - 1
+    int method;           //!< 0 Bluestein, 1 Rader; in the float library also 2, a split (il/rank1/il_prime_f32.h)
+    int M;                //!< the length of the convolution, for Rader N - 1; of a split, its side N1
     _ilprime_inner_t inner;
     /*! Bluestein: the chirp of each direction, N complex values, which multiplies both the
      *  input and the output; and the kernel of each direction, M complex values, with the

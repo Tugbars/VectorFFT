@@ -149,8 +149,9 @@ typedef enum { VW2_DIR_NONE = 0, VW2_DIR_FWD = 1, VW2_DIR_BWD = 2 } vw2_dir_t;
  *               meet, at the same (t, n, q, ord, place), the row that says which family
  *               serves natural order out of place.
  *   method      the method of the interleaved prime engine, Rader or Bluestein, with its
- *               measured inner plan (vw2__prime_method_key). It is kept apart from the comp
- *               row at the same key: that of the request in place, in scrambled order.
+ *               measured inner plan; in the float library also a split, with its side N1
+ *               (vw2__prime_method_key). It is kept apart from the comp row at the same
+ *               key: that of the request in place, in scrambled order.
  *   shortlist   the candidates of the 1D plan that a 2D plan runs as one of its passes:
  *               the first plans of the race at one thread for that length and placement,
  *               each written out whole (il/wisdom/wisdom2_child.h). It has the key of the
