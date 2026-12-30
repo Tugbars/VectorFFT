@@ -122,7 +122,7 @@ static inline long vfft_policy_race_max_n(int N)
 {
     const int pow2 = (N & (N - 1)) == 0;
     const int oddband = vfft_policy_ztt_odd_band(N);
-    if (vfft_fcp_band(N))
+    if (vfft_fcp_serves(N))
         return (long)VFFT_FCP_MAX_N;
     if (pow2 || vfft_k1fs_band_t(N, 1)) //! a length that the four-step splits on one thread counts too
         return (long)VFFT_K1FS_MAX_N;
@@ -152,19 +152,38 @@ static inline int vfft_policy_highn_borrow(void)
     return !(e && (e[0] == 's' || e[0] == 'S'));
 }
 
-//! The largest prime radix of the chain kernels: the largest prime that a chain can hold.
+//! The largest prime radix of the chain kernels of the double library: the largest prime that a chain holds there.
 #define VFFT_POLICY_CHAIN_MAX_PRIME 47
 
-/*! Whether the build has the prime engine (il/rank1/il_prime.h). Its convolution multiplies two
- *  spectra in double precision, so the float library has none. */
-#define VFFT_POLICY_PRIME_ENGINE (VFFT_CX_BYTES == 16)
+/*! Tells whether FCP has the length N to itself in the float library: the prime engine is then neither built nor
+ *  measured there. That saves the planning of its convolutions.
+ *
+ *  - Every length without a prime factor above 19.
+ *  - A length with such factors P, none above VFFT_FCP_MAX_WHOLE, whose other factors multiply to 16 or more. The
+ *    stage of P then has four full vectors of columns at least, with P^2 / 2 additions for each, and the two
+ *    transforms of a convolution, of at least twice the length, take much longer. With fewer columns or a larger
+ *    P the two come close, and both are measured.
+ *  - A prime whose own kernel has a table of at most half the L1 data cache: (P - 1)^2 / 2 factors, each twice. */
+static inline int vfft_policy_f32_chains_only(long long N)
+{
+    int prime[VFFT_FCP_MAX_PRIMES], n;
+    if (vfft_fcp_band(N)) return 1;
+    if (vfft_fcp_short_prime(N)) return 8 * (N - 1) * (N - 1) <= vfft_cpu_l1d_bytes();
+    n = vfft_fcp_primes(N, prime);
+    return n > 0 && prime[n - 1] <= VFFT_FCP_MAX_WHOLE && N / _fcp_rough(N) >= 16;
+}
+
 /*! Tells whether N needs the prime engine: N has a prime factor above the radices of the
- *  chains. Every other N factors over those radices, and its chains are measured. */
+ *  chains. Every other N factors over those radices, and its chains are measured. In the float
+ *  library: whether the prime engine takes part, alone or beside the chains of FCP. */
 static inline int vfft_policy_prime_cell(int N)
 {
     int m = N, p;
     if (N < 2)
         return 0;
+#ifdef VFFT_FLOAT
+    return (N & (N - 1)) != 0 && !vfft_policy_f32_chains_only(N);
+#endif
     for (p = 2; p <= VFFT_POLICY_CHAIN_MAX_PRIME; p++)
         while (m % p == 0)
             m /= p;
@@ -348,7 +367,7 @@ static inline int vfft_policy_il2d_blu_races(int rader_stage)
  *  the prime engine). */
 static inline int vfft_policy_il2d_colclass(int N1)
 {
-    if (N1 < 2 || (N1 & (N1 - 1)) == 0 || vfft_policy_prime_cell(N1))
+    if (N1 < 2 || (N1 & (N1 - 1)) == 0 || (VFFT_CX_BYTES == 8 ? _fcp_rough(N1) > 1 : vfft_policy_prime_cell(N1)))
         return 0;
     return (N1 & 1) ? 2 : 1;
 }
@@ -365,6 +384,9 @@ static inline int vfft_policy_il2d_level(int N1, long long lanes)
 }
 //! Defined below, with the limits of the prime engine.
 static inline int vfft_policy_c2c_1d_served(long long N);
+#ifdef VFFT_FLOAT
+static inline int vfft_policy_f32_served(long long N); //!< likewise
+#endif
 /*! The turn: not on an odd column, nor on a composite one on one thread above the L1 data
  *  cache. Its child is the in-place 1D plan of N1, so there is no turn where no 1D engine
  *  serves N1 (vfft_policy_c2c_1d_served): the create would only try a child that cannot be
@@ -695,6 +717,9 @@ static int _ilprime_rader_fs_fd_ok(int N);
  */
 static inline int vfft_policy_c2c_1d_served(long long N)
 {
+#ifdef VFFT_FLOAT
+    return vfft_policy_f32_served(N);
+#endif
     if (vfft_policy_c2c_1d_served_nonrader(N))
         return 1;
     return N > 2 && N <= INT_MAX && vfft_policy_is_prime((int)N) && _ilprime_rader_fs_fd_ok((int)N);
@@ -713,8 +738,102 @@ static inline int vfft_policy_c2c_1d_served(long long N)
  */
 static inline int vfft_policy_prime_cell_unservable(int N)
 {
+#ifdef VFFT_FLOAT
+    return !vfft_policy_f32_served(N);
+#endif
     return vfft_policy_prime_cell(N) && !vfft_policy_is_prime(N) && !vfft_policy_c2c_1d_served_nonrader(N);
 }
+
+/*! Tells whether the create may turn to the prime engine where no other engine was built. In the float
+ *  library it may not where FCP has the length to itself: there the create of FCP ran out of memory. */
+static inline int vfft_policy_prime_engine(int N)
+{
+    return VFFT_CX_BYTES == 16 || vfft_policy_prime_cell(N);
+}
+
+/*! The threads of the prime engine in the race for the one-thread row. In the float library it meets chains on
+ *  one thread there, and those for T threads in the race at T; where it is alone it is built for the request. */
+static inline int vfft_policy_prime_threads(int N, int T)
+{
+    return VFFT_CX_BYTES == 8 && vfft_fcp_serves(N) ? 1 : T;
+}
+/*! Tells whether the prime engine takes part in the race at T threads: at one class of lengths
+ *  (vfft_k1fs_prime_t_only), and in the float library where FCP has chains for a length that needs it. */
+static inline int vfft_policy_prime_at_T(int N, int T)
+{
+    return VFFT_CX_BYTES == 8 ? T > 1 && vfft_policy_prime_cell(N) && vfft_fcp_serves(N) : vfft_k1fs_prime_t_only(N, T);
+}
+
+#ifdef VFFT_FLOAT
+//! Tells whether the float library has a plan for a convolution of M points: a power of two, or a length of FCP.
+static inline int vfft_policy_prime_inner(long long M)
+{
+    return M >= 4 && M <= VFFT_FCP_MAX_N && ((M & (M - 1)) == 0 || vfft_fcp_serves(M));
+}
+/*! Tells whether the float library serves a 1D transform of N: a power of two or a length of FCP; any other
+ *  length while Bluestein's method finds a convolution of 2N - 1 points or more, up to half of the longest
+ *  transform; and above that a prime whose N - 1 has a plan, by Rader's method. */
+static inline int vfft_policy_f32_served(long long N)
+{
+    if (N < 2 || N > VFFT_FCP_MAX_N) return 0;
+    if ((N & (N - 1)) == 0 || vfft_fcp_serves(N) || 2 * N - 1 <= VFFT_FCP_MAX_N) return 1;
+    return vfft_policy_prime_inner(N - 1) && vfft_policy_is_prime((int)N);
+}
+#define VFFT_POLICY_F32_BLUE_M 2 //!< how many lengths of its convolution Bluestein's method is measured with
+/*! Lists them: of the even lengths from 2N - 1 on with no prime factor above 7, those whose transforms should be
+ *  the shortest. A length counts for 2 % more points with each factor of two that it has less than eight, because
+ *  its chain needs more odd radices, and shorter runs. A power of two counts for an eighth less: it has the kernels
+ *  of ZCP. Both lengths are then timed on the whole convolution. Returns how many there are. */
+static inline int vfft_policy_f32_blue_m(int N, int out[VFFT_POLICY_F32_BLUE_M])
+{
+    double cost[VFFT_POLICY_F32_BLUE_M];
+    long long m;
+    int n = 0, i;
+    for (m = 2LL * N; m <= VFFT_FCP_MAX_N; m += 2)
+    {
+        long long rest = m;
+        int twos = 0;
+        double c;
+        if (n == VFFT_POLICY_F32_BLUE_M && 0.875 * (double)m > cost[n - 1]) break; //! no later one can be shorter
+        while (rest % 2 == 0) { rest /= 2; twos++; }
+        while (rest % 3 == 0) rest /= 3;
+        while (rest % 5 == 0) rest /= 5;
+        while (rest % 7 == 0) rest /= 7;
+        if (rest != 1) continue;
+        c = (double)m * ((m & (m - 1)) == 0 ? 0.875 : twos < 8 ? 1.16 - 0.02 * twos : 1.0);
+        if (n == VFFT_POLICY_F32_BLUE_M && c >= cost[n - 1]) continue;
+        for (i = n < VFFT_POLICY_F32_BLUE_M ? n++ : n - 1; i > 0 && cost[i - 1] > c; i--)
+        {
+            cost[i] = cost[i - 1];
+            out[i] = out[i - 1];
+        }
+        cost[i] = c;
+        out[i] = (int)m;
+    }
+    return n;
+}
+/*! Tells whether Rader's method takes part for N: at a prime N. A stage of a prime radix above 47 in both inner
+ *  transforms takes longer than the longer ones of Bluestein's method, so there it is only for the lengths that
+ *  that method does not reach. */
+static inline int vfft_policy_f32_rader(int N)
+{
+    return vfft_policy_is_prime(N) && (vfft_policy_rough47(N - 1) == 1 || 2LL * N - 1 > VFFT_FCP_MAX_N);
+}
+/*! Tells whether an axis of N rows has no chain of column kernels: a prime factor of N is above 19. Its columns
+ *  go through the 1D plan of N (il/rank2/il2d_turned_f32.h). */
+static inline int vfft_policy_il2d_turned(long long N)
+{
+    return _fcp_rough(N) > 1;
+}
+/*! Gives the columns of a block of that pass: 32, which are four lines of the cache in each row of the plane.
+ *  Four neighbouring lines arrive sooner than single lines a row apart, and need one address translation. Where
+ *  half of the L2 cache does not hold such a block, it has fewer columns, in whole lines. */
+static inline size_t vfft_policy_il2d_turned_lanes(size_t N)
+{
+    const size_t fit = (size_t)vfft_cpu_l2_bytes() / 2 / (N * VFFT_CX_BYTES) & ~(size_t)7;
+    return fit < 8 ? 8 : fit > 32 ? 32 : fit;
+}
+#endif
 
 //! How many lengths of small factors Bluestein's method is measured with, beside the power of two.
 #define VFFT_POLICY_ILPRIME_SMOOTH_M 3
@@ -767,7 +886,7 @@ typedef enum
     VFFT_FAM_ZCP,      //!< ZCP: ZTURN-T with conjugate-pair twiddles, at a power of two
     VFFT_FAM_FS,       //!< the four-step
     VFFT_FAM_PRIME,    //!< the prime engine: Rader's or Bluestein's method on the whole length
-    VFFT_FAM_FCP,      //!< the flat chain of the float library, at the lengths of vfft_fcp_band
+    VFFT_FAM_FCP,      //!< the flat chain of the float library, at the lengths of vfft_fcp_serves
     VFFT_FAM_NFAM
 } vfft_fam_t;
 
@@ -791,9 +910,9 @@ static inline const char *vfft_policy_fam_name(vfft_fam_t f)
  *     a power of two that ZCP has    ZCP alone, with every chain and block that it lists. The
  *                                    child of R2C and C2R (for_real) has the two lines below
  *                                    instead
- *     in the float library a length  FCP alone, with the chains that its search finds
- *     with a prime factor above 2
- *     and none above 19
+ *     in the float library a length  FCP where it serves N, with the chains that its search
+ *     with a prime factor above 2    finds; the prime engine where N has a prime factor above
+ *                                    19, unless vfft_policy_f32_chains_only leaves N to FCP
  *     another power of two from      ZTURN-T up to its limit, 262144; the four-step from its
  *     2048                           lowest length
  *     not a power of two, and the    the four-step and the flat chain; the prime engine too
@@ -824,7 +943,9 @@ static inline const char *vfft_policy_fam_name(vfft_fam_t f)
  * (vfft_zcp_band). The other engines serve the rest: ZTURN-T, to its limit, and the four-step,
  * from there on, exist in every build and in both orders. The child of R2C and C2R has them
  * too: its executors are written for their plans (il/real/zr2c.h). FCP stands alone because no
- * other engine has kernels for these lengths in the float library. At the other powers of two
+ * other engine has kernels for these lengths in the float library. There the prime engine serves
+ * the lengths with a prime factor above 19 that FCP does not have, and the two are measured where
+ * either may win (vfft_policy_f32_chains_only). At the other powers of two
  * from 2048 the pairs lose everywhere, and are left out. The prime engine serves the lengths
  * that no chain can hold: those with a prime factor above the chain radices. Where such a
  * length is composite and the four-step can split it, with the prime on one side, the four-step
@@ -900,10 +1021,13 @@ static inline int vfft_policy_pool(const vfft_cell_t *c, vfft_fam_t *out, int ma
         VFFT__POOL_PUSH(VFFT_FAM_ZCP);
         return n;
     }
-    //! A length of FCP, in the float library: FCP alone.
-    if (vfft_fcp_band(N) && !c->for_real)
+    //! The float library, not a power of two: FCP where it serves the length, and the prime engine.
+    if (VFFT_CX_BYTES == 8 && !pow2 && !c->for_real)
     {
-        VFFT__POOL_PUSH(VFFT_FAM_FCP);
+        if (vfft_fcp_serves(N))
+            VFFT__POOL_PUSH(VFFT_FAM_FCP);
+        if (vfft_policy_prime_cell(N))
+            VFFT__POOL_PUSH(VFFT_FAM_PRIME);
         return n;
     }
     //! Another power of two from 2048: ZTURN-T to its limit, the four-step above, both at the limit.
@@ -996,7 +1120,7 @@ static inline int vfft_policy_races(const vfft_cell_t *c)
     const int oddband = vfft_policy_ztt_odd_band(N);
     if (vfft_policy_prime_cell_unservable(N))
         return 0; //! no engine could win: the create refuses, and names the limit
-    if (vfft_fcp_band(N))
+    if (vfft_fcp_serves(N))
         return 1;
     if (pow2 || vfft_k1fs_band_t(N, c->T))
         return (long)N <= (long)VFFT_K1FS_MAX_N;
@@ -1029,9 +1153,7 @@ static inline int vfft_policy_races(const vfft_cell_t *c)
 static inline const char *vfft_policy_c2c_row_refused(int N, int measured)
 {
 #ifdef VFFT_FLOAT
-    return vfft_fcp_band(N) || (N > 1 && (N & (N - 1)) == 0 && N <= VFFT_K1FS_MAX_N)
-               ? NULL
-               : "a length that the FP32 library does not serve (include/vfftf.h)";
+    return vfft_policy_f32_served(N) ? NULL : "a length that the FP32 library does not serve (include/vfftf.h)";
 #endif
     if (N < 2048 || (N & (N - 1)) == 0)
         return vfft_policy_c2c_1d_served(N) ? NULL

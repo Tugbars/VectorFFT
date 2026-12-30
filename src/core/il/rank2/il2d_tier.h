@@ -471,15 +471,20 @@ static void _il2d_real_rows_bwd(struct vfft_plan_s *h, const vfft_real *zsrc,
     _il2d_real_rows_bwd_route(h, zsrc, dre);
 }
 
-/* The turned prime column pass. At a prime N, which has no chain, the Bluestein of the column
+/* The turned prime column pass. The float library has it at every length with a prime factor above
+ * 19, in a form of its own (il/rank2/il2d_turned_f32.h); this is the double library's. At a prime N,
+ * which has no chain, the Bluestein of the column
  * axis is slow, while the 1D prime engine at the same N is fast. The turned pass runs the
  * axis through that engine: the lanes [c0, c1) of the plane are transposed into the scratch
  * (row c is lane c, with a row pitch of N + 8); the natural in-place 1D plan of N runs on
  * every row there; and the rows are transposed back into the lanes of the plane. The two
  * transposes cost far less than the Bluestein pass loses. Both directions: the 1D plan runs
  * its own backward transform. A plane of rank 3 is this pass over N2 N3 lanes. */
+#ifdef VFFT_FLOAT
+#include "il2d_turned_f32.h"
+#else
 #define VFFT_IL2D_TPC_PITCH(N) ((size_t)(N) + 8) //!< the scratch's row pitch, in complex values
-#if defined(__AVX512F__) && !defined(VFFT_FLOAT)
+#if defined(__AVX512F__)
 /* The turn of a 4 x 4 block of complex values at 512 bits, for the turns below and for the
  * turn back of the turned form. Four vectors of four values, one for each row, become the
  * vectors of the four columns, by two rounds of a shuffle of 128-bit lanes. The turn is its
@@ -541,35 +546,22 @@ static void _il2d_tpc_turn_in(const vfft_real *src, size_t rn, size_t ra, size_t
             vfft_real *sa = S + 2 * (c * P), *sb = S + 2 * ((c + 1) * P);
             for (r = r0; r + 2 <= r1; r += 2)
             {
-#ifdef VFFT_FLOAT
-                vfftf__turn2(sa + 2 * r, sb + 2 * r, src + 2 * (r * rn + c), src + 2 * ((r + 1) * rn + c));
-#else
                 const __m256d a = _mm256_loadu_pd(src + 2 * (r * rn + c));
                 const __m256d b = _mm256_loadu_pd(src + 2 * ((r + 1) * rn + c));
                 _mm256_storeu_pd(sa + 2 * r, _mm256_permute2f128_pd(a, b, 0x20));
                 _mm256_storeu_pd(sb + 2 * r, _mm256_permute2f128_pd(a, b, 0x31));
-#endif
             }
             if (r < r1)
             {
-#ifdef VFFT_FLOAT
-                vfftf__cx1(sa + 2 * r, src + 2 * (r * rn + c));
-                vfftf__cx1(sb + 2 * r, src + 2 * (r * rn + c + 1));
-#else
                 _mm_storeu_pd(sa + 2 * r, _mm_loadu_pd(src + 2 * (r * rn + c)));
                 _mm_storeu_pd(sb + 2 * r, _mm_loadu_pd(src + 2 * (r * rn + c + 1)));
-#endif
             }
         }
         if (c < c1)
         {
             vfft_real *sa = S + 2 * (c * P);
             for (r = r0; r < r1; r++)
-#ifdef VFFT_FLOAT
-                vfftf__cx1(sa + 2 * r, src + 2 * (r * rn + c));
-#else
                 _mm_storeu_pd(sa + 2 * r, _mm_loadu_pd(src + 2 * (r * rn + c)));
-#endif
         }
     }
 }
@@ -613,42 +605,21 @@ static void _il2d_tpc_turn_out(const vfft_real *S, size_t P, vfft_real *dst, siz
             const vfft_real *ta = S + 2 * (c * P), *tb = S + 2 * ((c + 1) * P);
             for (r = r0; r + 2 <= r1; r += 2)
             {
-#ifdef VFFT_FLOAT
-                {
-                    //! The turn back: to the rows r and r + 1, at the lanes c and c + 1.
-                    float tmp[8];
-                    vfftf__turn2(tmp, tmp + 4, ta + 2 * r, tb + 2 * r);
-                    vfftf__cx1(dst + 2 * (r * rn + c), tmp);
-                    vfftf__cx1(dst + 2 * (r * rn + c + 1), tmp + 2);
-                    vfftf__cx1(dst + 2 * ((r + 1) * rn + c), tmp + 4);
-                    vfftf__cx1(dst + 2 * ((r + 1) * rn + c + 1), tmp + 6);
-                }
-#else
                 const __m256d a = _mm256_loadu_pd(ta + 2 * r), b = _mm256_loadu_pd(tb + 2 * r);
                 _mm256_storeu_pd(dst + 2 * (r * rn + c), _mm256_permute2f128_pd(a, b, 0x20));
                 _mm256_storeu_pd(dst + 2 * ((r + 1) * rn + c), _mm256_permute2f128_pd(a, b, 0x31));
-#endif
             }
             if (r < r1)
             {
-#ifdef VFFT_FLOAT
-                vfftf__cx1(dst + 2 * (r * rn + c), ta + 2 * r);
-                vfftf__cx1(dst + 2 * (r * rn + c + 1), tb + 2 * r);
-#else
                 _mm_storeu_pd(dst + 2 * (r * rn + c), _mm_loadu_pd(ta + 2 * r));
                 _mm_storeu_pd(dst + 2 * (r * rn + c + 1), _mm_loadu_pd(tb + 2 * r));
-#endif
             }
         }
         if (c < c1)
         {
             const vfft_real *ta = S + 2 * (c * P);
             for (r = r0; r < r1; r++)
-#ifdef VFFT_FLOAT
-                vfftf__cx1(dst + 2 * (r * rn + c), ta + 2 * r);
-#else
                 _mm_storeu_pd(dst + 2 * (r * rn + c), _mm_loadu_pd(ta + 2 * r));
-#endif
         }
     }
 }
@@ -734,6 +705,7 @@ static void _il2d_tpc_mt_phase(const vfft_ilcol_t *c, const vfft_real *src, vfft
     }
     thread_pool_run(T, _il2d_tpc_mt_tramp, a, sizeof a[0]); //! the caller runs a[0]
 }
+#endif // VFFT_FLOAT
 /*! Tells whether a column chain runs in natural order through the map of its last stage (the
  *  field nat of the descriptor): where the pass is to leave the axis in natural order
  *  (nat_req), on a chain of two stages or more, and not on a Bluestein, which leaves the axis
@@ -763,7 +735,7 @@ typedef struct
 enum
 {
     _IL2D_CMT_SERIAL, //!< not threaded: the caller runs the serial pass
-    _IL2D_CMT_TPC,    //!< the turned prime pass, in its three phases
+    _IL2D_CMT_TPC,    //!< the turned prime pass; in the double library in its three phases
     _IL2D_CMT_STRIPS, //!< the strips: one range of lanes for each worker
     _IL2D_CMT_TILE,   //!< the tile: the sub-transforms of the first stage
     _IL2D_CMT_BLOCKS, //!< a natural chain by stages, and its last stage by blocks
@@ -832,7 +804,8 @@ static inline size_t _il2d_lanes_widest(size_t rn, int T)
  * threaded verdict only where the pass runs threaded, and checks the plan it built with it.
  * Each form gives its work out in its own units, and below two workers the pass runs serial:
  * @verbatim
- *   the turned prime pass  its 1D plans, by lanes: min(T, lanes) workers
+ *   the turned prime pass  its 1D plans, by lanes: min(T, lanes) workers; in the float library
+ *                          ranges of lanes, as for the strips
  *   the strips (natarm 1)  ranges of lanes, cut at whole cache lines or vectors
  *                          (_il2d_lanes_team): one worker for each at most; on every chain
  *                          but a Bluestein, a turned pass and a natural chain of one stage
@@ -863,7 +836,7 @@ static inline int _il2d_cols_mt_kind(const _il2d_cmt_form_t *f, int N1, size_t r
         return _IL2D_CMT_SERIAL;
     if (f->tpc)
     {
-        n = _il2d_cols_lane_team(rn, T);
+        n = VFFT_CX_BYTES == 8 ? _il2d_lanes_team(rn, T) : _il2d_cols_lane_team(rn, T);
         if (n < 2)
             return _IL2D_CMT_SERIAL;
         *team = n;
@@ -903,6 +876,7 @@ static inline int _il2d_cols_mt_kind(const _il2d_cmt_form_t *f, int N1, size_t r
     *team = n;
     return _IL2D_CMT_RANGES;
 }
+#ifndef VFFT_FLOAT
 /*! Runs the turned prime pass on T threads, in its three phases. Returns 0, with nothing done,
  *  where fewer than two workers can run the plans, or the clones of the plan are too few. */
 static int _il2d_tpc_cols_mt(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst, size_t rn, int rev, int T)
@@ -918,6 +892,7 @@ static int _il2d_tpc_cols_mt(const vfft_ilcol_t *c, const vfft_real *src, vfft_r
     _il2d_tpc_mt_phase(c, src, dst, rn, rev, 2, N, T);
     return 1;
 }
+#endif
 /*! The turned pass as a candidate at the thread count T of the plan: threaded above one thread,
  *  where the threaded pass can run, and serial otherwise. rev is the backward pass, the
  *  column pass of a C2R plan. */
@@ -5414,18 +5389,24 @@ static int _il2d_tpc_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, const
         c->tpcplan = (struct vfft_plan_s *)_vfft_create_cfg(&tc);
     if (!c->tpcplan)
         return 0;
+#ifdef VFFT_FLOAT
+    const int team = _il2d_turned_team(rn, key->nthreads); //! few columns give fewer workers their work
+    c->tpcscr = (vfft_real *)vfft_aligned_alloc((size_t)team * _il2d_turned_size((size_t)N, rn) * sizeof(vfft_real));
+#else
+    const int team = key->nthreads;
     c->tpcscr = (vfft_real *)vfft_aligned_alloc(2 * VFFT_IL2D_TPC_PITCH(c->N) * rn * sizeof(vfft_real));
+#endif
     if (!c->tpcscr)
     {
         vfft_destroy(c->tpcplan);
         c->tpcplan = NULL;
         return 0;
     }
-    if (key->nthreads > 1 && !c->tpcw)
+    if (team > 1 && !c->tpcw)
         /* The clones of the threaded form, at the thread count of the plan
-         * (_il2d_tpc_cols_mt). When they do not build, the pass stays serial, and a warning
-         * names the turned prime pass. */
-        (void)_il2d_clone_set(c->tpcplan, c->tpcS, cfg, c->N, VFFT_INPLACE, key->nthreads, &c->tpcw, &c->tpcw_n,
+         * (_il2d_tpc_cols_mt); in the float library for the workers of the pass. When they do
+         * not build, the pass stays serial, and a warning names the turned prime pass. */
+        (void)_il2d_clone_set(c->tpcplan, c->tpcS, cfg, c->N, VFFT_INPLACE, team, &c->tpcw, &c->tpcw_n,
                               "turned prime pass");
     return 1;
 }
@@ -5666,6 +5647,37 @@ static int _il2d_chain_cap(const vw2_ilcol_key_t *key, int N)
             break;
     return nst;
 }
+#ifdef VFFT_FLOAT
+/*! Builds the column pass of an axis that has no chain (vfft_policy_il2d_turned): the turned pass, with nothing
+ *  raced against it. Its row holds the length as the chain, and tpc=1; the choices made later, and the rows of
+ *  its 1D plan (tpc_), go on that row. blu is the mark of an axis without a chain, in natural order. */
+static int _il2d_col_turned(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, const vw2_ilcol_key_t *key, int N, size_t rn,
+                            vfft_ilcol_t *c, int *bwl, int *btf, int *bro, int *bcmt, int *bcmtt, int *bblu, int *oom)
+{
+    int R[8], nst = 0;
+    if (cfg->recalibrate || !vw2_ilcol_chain_lookup(&W->vw2, key, R, &nst, bwl, btf, bro, bcmt, bcmtt, bblu))
+    {
+        *bwl = *btf = *bro = *bcmt = *bcmtt = -1;
+        vw2_ilcol_chain_bank(&W->vw2, key, &N, 1, -1, -1, -1, -1, -1, -1, 0.0);
+        vw2_ilcol_tok_seti(&W->vw2, key, "tpc", 1);
+        _vw2_persist(W, cfg);
+    }
+    *bblu = -1;
+    c->rn = rn;
+    c->nst = 1;
+    c->R[0] = c->L[0] = c->blu = N;
+    if (!_il2d_tpc_build(W, cfg, key, c, N, rn))
+    {
+        _vfft_warn("vfft_create: IL column pass %dx%zu: the 1D plan of its columns could not be built", N, rn);
+        if (oom)
+            *oom = vfft_alloc_failed();
+        _il2d_col_free(c);
+        return 0;
+    }
+    c->tpc = 1;
+    return 1;
+}
+#endif
 /*!
  * @brief Builds the column pass of one axis of an interleaved plan: N rows of rn complex
  *        values, under the key of its row.
@@ -5724,6 +5736,10 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         c->lmmt = -1;
         c->lmmsw = 0;
     }
+#ifdef VFFT_FLOAT
+    if (vfft_policy_il2d_turned(N))
+        return _il2d_col_turned(W, cfg, key, N, rn, c, bwl, btf, bro, bcmt, bcmtt, bblu, oom);
+#endif
     int chain_ok = 0;
     /* Why the row was not taken, for the refusal of a replay: 0 no row, 1 its chain does not
      * build at N, 2 the rule of the long chains takes it out. */
@@ -5745,7 +5761,7 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
             row_why = 1;
             row_nst = c->nst;
             if (VFFT_CX_BYTES == 8)
-                il2d_bblu = 0; //! the float library has no Bluestein (_il2d_blu_build): the chain has to be one of N
+                il2d_bblu = 0; //! the float library has no Bluestein here (_il2d_blu_build): the chain has to be one of N
         }
         if (row_why == 1 &&
             _il2d_chain_prod(c->R, c->nst) ==
@@ -5930,8 +5946,8 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                               c->f, c->b, forms, fsz,
                               (key->rank == 2 && key->real) ? key->nthreads : 1, nat_req);
     }
-    /* Every extent that the float library serves has a chain: a race without a winner had no memory
-     * for any. The Bluestein pass is written for double alone. */
+    /* In the float library an axis that comes here has a chain, the others have the turned pass: a race
+     * without a winner had no memory for any. The Bluestein pass is written for double alone. */
     if (!chain_ok && VFFT_CX_BYTES == 8)
     {
         _vfft_warn("vfft_create: IL column pass %dx%zu: out of memory (no chain of the column could be built)", N, rn);

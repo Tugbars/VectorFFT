@@ -2,15 +2,16 @@
  * Copyright (c) 2026 Tuğbars Heptaşkın */
 /*!
  * @file il_flatcp_plan.h
- * @brief FCP as a plan of the library holds it: one transform in single precision of a length without a
- *        prime factor above 19, in the form that its shape names.
+ * @brief FCP as a plan of the library holds it: one transform in single precision, in the form that its
+ *        shape names.
  *
  * @verbatim
  *   shape                    what runs
  *   one stage, { N }         a kernel for the whole transform: 11, 13, 17 and 19 points have one, and most
  *                            lengths up to 224 points without a prime factor above 7. It has its one or two
  *                            steps in one function and needs no plane and no table (Fcp_short in the
- *                            generator, src/dag-fft-compiler)
+ *                            generator, src/dag-fft-compiler). The primes from 23 to VFFT_FCP_MAX_WHOLE have
+ *                            one too, with a table (il_flatcp_prime.h)
  *   a chain                  the stages on the calling thread, il/rank1/il_flatcp.h
  *   a chain with a row       the stages in two parts, on several threads or on one, il/rank1/il_flatcp_mt.h
  * @endverbatim
@@ -40,6 +41,9 @@ typedef struct
 #define _FCP_WHOLE(N) { N, { VFFT_IL_SYM(fcp_whole_##N##_fwd), VFFT_IL_SYM(fcp_whole_##N##_bwd) } },
 static const _fcp_whole_t _fcp_whole_kernels[] = { VFFT_FCP_WHOLE_LENGTHS(_FCP_WHOLE) };
 #undef _FCP_WHOLE
+#define _FCP_WHOLE(P) { P, { _fcp_whole_##P##_fwd, _fcp_whole_##P##_bwd } },
+static const _fcp_whole_t _fcp_whole_primes[] = { VFFT_FCP_WHOLE_PRIMES(_FCP_WHOLE) };
+#undef _FCP_WHOLE
 
 //! The kernel of a length; NULL when there is none.
 static inline const _fcp_whole_t *_fcp_whole_of(int N)
@@ -47,6 +51,8 @@ static inline const _fcp_whole_t *_fcp_whole_of(int N)
     int i;
     for (i = 0; i < VFFT_FCP_COUNT(_fcp_whole_kernels); i++)
         if (_fcp_whole_kernels[i].N == N) return &_fcp_whole_kernels[i];
+    for (i = 0; i < VFFT_FCP_COUNT(_fcp_whole_primes); i++)
+        if (_fcp_whole_primes[i].N == N) return &_fcp_whole_primes[i];
     return NULL;
 }
 #define _FCP_GATHER 1024 //!< the numbers of a buffer for the results of short transforms, 4 KB: two of 224 points
@@ -106,6 +112,7 @@ static inline vfft_fcp_plan_t *vfft_fcp_plan_create(int N, const vfft_fcp_shape_
     {
         p->whole[0] = _fcp_whole_of(N)->run[0];
         p->whole[1] = _fcp_whole_of(N)->run[1];
+        ok = !vfft_fcp_short_prime(N) || _fcp_whole_prime_ready(N);
     }
     else if (z->row)
         ok = (p->split = vfft_fcp_mt_create(N, z, T)) != NULL;

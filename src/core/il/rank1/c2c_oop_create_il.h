@@ -286,7 +286,7 @@ static struct vfft_plan_s *_c2c_oop_create_k1_il(const vfft_cfg_t *cfg,
     /* A power of two never takes the prime engine. Elsewhere the engine is one candidate of
      * the race: a row that names it rebuilds it, with the plan that the race just built when
      * there is one. A length above the limit of the race gets it unmeasured. */
-    if (VFFT_POLICY_PRIME_ENGINE && (ilr == VFFT_K1_IL_NONE || ilr == VFFT_K1_IL_PRIME) &&
+    if (vfft_policy_prime_engine(N) && (ilr == VFFT_K1_IL_NONE || ilr == VFFT_K1_IL_PRIME) &&
         !il2p && !il3p && !ilfd && !ztt && !zcp && !fcp && !fs &&
         (N & (N - 1)) != 0 &&
         !vfft_dev_switch("VFFT_NO_IL2P") &&

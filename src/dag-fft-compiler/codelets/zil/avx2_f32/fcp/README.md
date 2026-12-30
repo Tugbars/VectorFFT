@@ -2,7 +2,8 @@
 
 273 files: every kernel of FCP, the engine of the float library for 1D complex transforms in natural
 order, and for their contiguous batches, at the lengths without a prime factor above 19. Powers of two
-have engines of their own.
+have engines of their own. A larger prime factor, up to 509, is a stage too: one function in C serves all of
+these radices, `src/core/il/rank1/il_flatcp_prime.h`.
 A wisdom row names it: `il_route=fcp`. The engine is in `src/core/il/rank1/`, and `il_flatcp.h` there
 says how it works.
 

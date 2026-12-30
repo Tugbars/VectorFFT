@@ -212,12 +212,12 @@ ARGSTYLE = {
     "split_door_gate":         ("flag", False),  # COLD: the SPLIT layout through the public door (2026-11-23): rank 1, 2 and 3, one transform, contiguous and lane-major batches, both placements, 1 and 4 threads, every threaded form forced; the same cases at every ISA
     # every zil kernel and ZTURN-T fused driver both ISAs list, avx512 against avx2 (twin_gate.c): no store
     "twin_gate":               ("none", False),
-    # COLD: the FP32 library (include/vfftf.h, 2026-11-10): powers of two to 2^20, lengths with odd prime
-    # factors up to 19, and shapes of rank 2 to 7 race and bank into the scratch dir; built with VFFT_HAS_FLOAT
+    # COLD: the FP32 library (include/vfftf.h, 2026-11-10): powers of two to 2^20, other lengths with small and
+    # large prime factors, and shapes of rank 2 to 7 race and bank into the scratch dir; built with VFFT_HAS_FLOAT
     # only (VFFT_FLOAT=1 in this script's environment reaches build.py), else it prints SKIP and passes
     "vfftf_gate":              ("flag", False),
-    # the FP32 engine of those lengths without the planner: every kernel, both directions, every form of a
-    # plan, 1 to 6 threads; built like vfftf_gate, no store
+    # FCP, the FP32 engine of those lengths' chains, without the planner: every kernel, both directions, every
+    # form of a plan, 1 to 6 threads; built like vfftf_gate, no store
     "flatcp_gate":             ("none", False),
 }
 

@@ -50,6 +50,7 @@
 #include "il/wisdom/wisdom2_oop_il.h"         // the wisdom rows of a 1D interleaved transform
 #include "common/wisdom/wisdom2_oop_legacy.h" // the older table format
 #include "common/support/race.h"              // the race
+#include "il_prime_f32.h"                     // the prime engine of the float library
 
 /*!
  * @brief Puts the kernel forms of a wisdom row on a three-stage chain.
@@ -650,13 +651,14 @@ static void _ilpr_tv_clear(void)
  * timed on the whole convolution, and the winner is recorded. Nothing is built by rule: when
  * no candidate builds, there is no plan. On one thread the choice lives in a row of its own,
  * which every transform that holds a prime engine reads. At T threads it lives on the row of
- * the configuration at T.
+ * the configuration at T. The float library keeps a row of its own for each thread count
+ * (_prime_f32_create).
  *
  * A composite length may come here too: Bluestein's method needs no prime, and Rader's method
  * is then left out.
  *
  * VFFT_ILPR_METHOD=rader or =blue limits the candidates to one method. Such a create never
- * reads the store and records nothing.
+ * reads the store and records nothing. The float library does not read the variable.
  *
  * @param W    the wisdom store. With NULL, or with a store that is switched off, no row is
  *             read and none is written: the create always measures.
@@ -670,6 +672,11 @@ static vfft_ilprime_plan_t *_ilprime_create_banked(struct vfft_wisdom_s *W,
                                                    const vfft_cfg_t *cfg,
                                                    int N, _ilprime_inner_desc_t *won, int T)
 {
+#ifdef VFFT_FLOAT
+    //! The engine of the float library measures its candidates and stores its choice itself.
+    if (won) memset(won, 0, sizeof *won);
+    return _prime_f32_create(W, cfg, N, T);
+#endif
     int hint = 0;
     const int store = W && !W->vw2_off_oop;
     const char *pin = vfft_dev_switch("VFFT_ILPR_METHOD");
@@ -1167,12 +1174,13 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
         _k1_il_fs_warm(fsS, W, &fscfg, N);
     /* The prime engine is built once, here, before the planner starts, and lent to the race as
      * one candidate. Building it measures its inner transform, which must not happen inside
-     * the race. It is built only for a length that no chain serves. A plan that loses the
+     * the race. It is built only where vfft_policy_prime_cell tells: for a length that no chain
+     * serves, and in the float library also beside the chains of FCP. A plan that loses the
      * race is destroyed below. */
     _k1pr_release();
     if (vfft_policy_prime_cell(N) && cfg->layout == VFI_LAYOUT_IL && !lean && bank)
     {
-        _k1pr_ctx.plan = _ilprime_create_banked(W, cfg, N, NULL, _vfft_plan_threads(cfg));
+        _k1pr_ctx.plan = _ilprime_create_banked(W, cfg, N, NULL, vfft_policy_prime_threads(N, _vfft_plan_threads(cfg)));
         _k1pr_ctx.N = _k1pr_ctx.plan ? N : 0;
     }
     /* Check the planes again. The creates above may have enlarged the work area. A work area
@@ -1215,6 +1223,10 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
         vfft_il_dp_forget(&_k1_il_dp_ctx, N, VFFT_IL_ORD_NATURAL);
         lines = vfft_il_dp_plan(&_k1_il_dp_ctx, N, VFFT_IL_ORD_NATURAL, &nat,
                                 getenv("VFFT_IL_DP_VERBOSE") != NULL) < 1e17 ? 1 : 0;
+        /* In the float library this ranking has no prime engine where the length has one beside the chains.
+         * The next race on one thread must not start from it. */
+        if (VFFT_CX_BYTES == 8 && vfft_policy_prime_cell(N))
+            vfft_il_dp_forget(&_k1_il_dp_ctx, N, VFFT_IL_ORD_NATURAL);
     }
     _k1_il_dp_busy = 0;
     _k1fs_ctx.W = NULL;
@@ -1240,6 +1252,8 @@ static int _k1_il_plan_race_ex(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, i
         const int primeT = !scr_req && vfft_k1fs_prime_t_only(N, Tq);
         if (!primeT && !(vw2_oop_lookup_k1_il_cell(&W->vw2, N, scr_req, ip_req, 1, &pe) &&
                          pe.k1_il_route == VFFT_K1_IL_PRIME))
+            _k1pr_release();
+        if (vfft_policy_prime_threads(N, Tq) != Tq) //! a plan for one thread does not serve the request
             _k1pr_release();
     }
     //! The log reads the result from the work area: asking the planner again would measure again.
@@ -1468,8 +1482,8 @@ static int _k1_row_read(const struct vfft_wisdom_s *W, int N, int scr, int ip, i
  * The engines are measured (_k1_il_plan_race; it also asks the policy whether this length is
  * measured at all) when the request asks for it, when there is no row, when the row holds a pair
  * whose kernel forms were never measured, and when the row is stale: it names an engine that ZCP
- * has replaced (_k1_row_superseded), the prime engine for a length that a chain serves, or a
- * four-step without its child plan. The race records the one-thread row. A power of two in
+ * has replaced (_k1_row_superseded), the prime engine for a length where it does not take part,
+ * or a four-step without its child plan. The race records the one-thread row. A power of two in
  * scrambled order is raced here too, and its row names the plain ZTURN-T schedule.
  *
  * A row of a replaced engine still builds. So it is served where the length could not be measured
@@ -2109,7 +2123,8 @@ static void _ilpr_mt_replay_or_race(struct vfft_plan_s *h,
     const int ip = (h->placement == VFFT_INPLACE);
     const int scr = (vfft_policy_ord_k1(cfg, N, ip) == VW2_ORD_SCR);
     const vw2_rec_t *r = NULL;
-    if (!p || T < 2)
+    //! The engine of the float library made this choice in its create.
+    if (!p || T < 2 || VFFT_CX_BYTES == 8)
         return;
     //! The plan's own row.
     if (W && !W->vw2_off_oop)
@@ -2733,8 +2748,9 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
      * all splits at T, and its prime engine at T are measured against the threaded forms of
      * the one-thread candidates. Every other length of the prime engine keeps its own choice
      * at T: the race of splits above VFFT_K1FS_MIN_N, and the prime engine's own race at T
-     * for a prime. */
-    const int primeT = vfft_k1fs_prime_t_only(N, T);
+     * for a prime. In the float library, which has no four-step there, it is the lengths where FCP
+     * and the prime engine both take part: they are measured against each other at T. */
+    const int primeT = vfft_policy_prime_at_T(N, T);
     if (T < 2 || !W || W->vw2_off_oop || (vfft_policy_prime_cell(N) && !primeT))
         return 0;
     //! A replay races nothing: the row at T was not written.
@@ -2757,8 +2773,8 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
                     (ctx->fam[0][i].route == VFFT_K1_IL_ZCP && vfft_zcp_plan_legal(N, &ctx->fam[0][i].il_zc, T)));
     /* That class adds its two: the four-step and the prime engine. At a length of FCP the search at T
      * adds its finalists. */
-    room = nl + (primeT ? 2 : 0) + (vfft_fcp_band(N) ? VFFT_IL_DP_FAM_MAX : 0);
-    if (primeT || vfft_fcp_band(N))
+    room = nl + (primeT ? 2 : 0) + (vfft_fcp_serves(N) ? VFFT_IL_DP_FAM_MAX : 0);
+    if (primeT || vfft_fcp_serves(N))
         threads = 1;
     if (!threads)
         return 0;                //! no candidate has a threaded form: the one-thread row serves at T
@@ -2786,14 +2802,14 @@ static int _k1_il_t_race(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, int N, 
     //! The two added candidates: the four-step, over all of its splits, and the prime engine.
     if (primeT)
     {
-        list[nl2++].route = VFFT_K1_IL_FS;
+        if (vfft_k1fs_prime_t_only(N, T)) list[nl2++].route = VFFT_K1_IL_FS;
         list[nl2++].route = VFFT_K1_IL_PRIME;
     }
     memcpy(zorig, ctx->z_orig, nb);
     memcpy(zref, ctx->z_ref, nb);
     memcpy(zi, zorig, nb);
     _vfft_pool_arm(T);
-    if (vfft_fcp_band(N))
+    if (vfft_fcp_serves(N))
     {
         ctx->inplace = ip; //! the work area may have served the other placement since
         nl2 += _il_dp_fcp_search(ctx, N, T, list + nl2, room - nl2, getenv("VFFT_IL_DP_VERBOSE") != NULL);

@@ -2,9 +2,9 @@
  * Copyright (c) 2026 Tuğbars Heptaşkın */
 /*!
  * @file il_flatcp.h
- * @brief FCP: the flat chain of the float library, the 1D interleaved complex transform of the lengths
- *        without a prime factor above 19. This file has the chain on one thread; il_flatcp_plan.h has the
- *        plan that the library holds. Powers of two have engines of their own.
+ * @brief FCP: the flat chain of the float library, a 1D interleaved complex transform. The lengths are
+ *        those of vfft_fcp_serves (il_flatcp_band.h): powers of two have engines of their own. This file has
+ *        the chain on one thread; il_flatcp_plan.h has the plan that the library holds.
  *
  * The chain. N = R0 x R1 x .. x Rk, a stage for each radix, and every stage works on one plane:
  * @verbatim
@@ -25,7 +25,8 @@
  * results applies the quotient of the sine and the cosine, and the cosine, which is left as a common
  * factor, goes into the constants of the butterfly that follows. The primes from 11 on have too many
  * constants for that: there the sum and the difference are multiplied by the cosine and the sine. The
- * kernels say the rest (Fcp_stage in the generator, src/dag-fft-compiler).
+ * kernels say the rest (Fcp_stage in the generator, src/dag-fft-compiler). The primes above 19 have no
+ * kernels of their own, but one set of functions for all (il_flatcp_prime.h), and only as later stages.
  *
  * The columns of the first stage are then numbers from a negative one to a positive one. Column -c of the
  * array is column N / R0 - c with its elements one row higher up: element 0 of it is at N - c, and the
@@ -107,6 +108,7 @@ static inline const char *vfft_fcp_shape_text(const vfft_fcp_shape_t *z, char *b
 #include <immintrin.h>
 #include <stdint.h>
 #include VFFT_FCP_REGISTRY_H // the kernels
+#include "il/rank1/il_flatcp_prime.h" // the stages of the larger primes
 
 /*! @name The kernels
  *  Every distance is in bytes, and no pointer needs more than the alignment of a value.
@@ -154,12 +156,16 @@ static inline const _fcp_first_t *_fcp_first_of(int R)
         if (_fcp_first_kernels[i].radix == R) return &_fcp_first_kernels[i];
     return NULL;
 }
+/*! For a prime above 19 it makes the numbers of that prime, once in the process: the caller holds the create
+ *  lock, and NULL comes back when memory runs out too. */
 static inline const _fcp_later_t *_fcp_later_of(int R)
 {
+    static const _fcp_later_t prime = { 0, { _fcp_prime_middle_fwd, _fcp_prime_middle_bwd },
+                                        { _fcp_prime_last_fwd, _fcp_prime_last_bwd } };
     int i;
     for (i = 0; i < VFFT_FCP_COUNT(_fcp_later_kernels); i++)
         if (_fcp_later_kernels[i].radix == R) return &_fcp_later_kernels[i];
-    return NULL;
+    return R > 19 && R <= VFFT_FCP_MAX_PRIME && vfft_is_prime(R) && _fcp_prime_of(R) ? &prime : NULL;
 }
 //! @}
 
@@ -242,7 +248,7 @@ static inline int _fcp_chain_legal(int N, const vfft_fcp_shape_t *z)
 {
     long long product = 1;
     int s;
-    if (!vfft_fcp_band(N) || z->nf < 2 || z->nf > VFFT_FCP_MAX_NF || !_fcp_first_of(z->chain[0])) return 0;
+    if (!vfft_fcp_serves(N) || z->nf < 2 || z->nf > VFFT_FCP_MAX_NF || !_fcp_first_of(z->chain[0])) return 0;
     for (s = 0; s < z->nf; s++)
     {
         if (s && !_fcp_later_of(z->chain[s])) return 0;
@@ -351,7 +357,7 @@ static inline vfft_real *_fcp_value(vfft_real *lane, long double v, int turned)
  * of the butterfly with the cosines multiplied in. The products are formed in long double, before the one
  * rounding. For a prime from 11 on it holds the cosine and the sine of W^j for each pair of legs. The
  * generator has the same list (Fcp_stage.record). Its whole transforms use the records of the radices up
- * to 9.
+ * to 9. The record of a prime above 19 begins with the address of the numbers of that prime.
  *
  * @param lane  the column's place in the first vector of the record
  * @param R     the radix
@@ -382,6 +388,19 @@ static inline vfft_real *_fcp_record(vfft_real *lane, int R, const _fcp_circle_t
         lane = _fcp_record(lane, 3, t, k);
         lane = _fcp_record(lane, 3, t, k + t->N / 9);
         return _fcp_record(lane, 3, t, k - t->N / 9);
+    }
+    if (R > 19)
+    {
+        const _fcp_prime_t *p = _fcp_prime_of(R);
+        memcpy(lane, &p, sizeof p);
+        lane += 2 * _FCP_COLS;
+        for (j = 0; j < R / 2; j++)
+        {
+            const vfft_cld_t w = _fcp_power(t, (2 * p->digit[j] > R ? p->digit[j] - R : p->digit[j]) * k);
+            lane = _fcp_value(lane, w.re, 0);
+            lane = _fcp_value(lane, -w.im, 0);
+        }
+        return lane;
     }
     if (R > 9)
     {
@@ -454,7 +473,7 @@ static inline vfft_real *_fcp_record(vfft_real *lane, int R, const _fcp_circle_t
 //! The vectors of a record.
 static inline size_t _fcp_record_vectors(int R)
 {
-    return R == 3 ? 4 : R == 4 ? 5 : R == 5 ? 10 : R == 7 ? 24 : R == 8 ? 11 : R == 9 ? 16 : (size_t)R - 1;
+    return R == 3 ? 4 : R == 4 ? 5 : R == 5 ? 10 : R == 7 ? 24 : R == 8 ? 11 : R == 9 ? 16 : (size_t)(R > 19 ? R : R - 1);
 }
 //! @}
 
@@ -751,14 +770,15 @@ static inline void vfft_fcp_execute(const vfft_fcp_t *p, int bwd, const vfft_rea
  * constant once: the two numbers that _fcp_value gives a column.
  *
  * @param L       the rows of a block, after the stage
- * @param R       the radix: the digits are the L / R rows of a block before it
+ * @param R       the radix, one of a column kernel: the digits are the L / R rows of a block before it
  * @param values  receives the numbers in the record of a digit
  * @return the table, for vfft_aligned_free, or NULL when memory runs out
  */
 static inline vfft_real *vfft_fcp_column_table(int L, int R, size_t *values)
 {
     const size_t constants = _fcp_record_vectors(R), digits = (size_t)(L / R);
-    vfft_real record[24 * 2 * _FCP_COLS]; //! in vectors, of which it fills the first column; radix 7 has the most, 24
+    //! In vectors, of which it fills the first column. Of the radices of the column kernels, 7 has the most, 24.
+    vfft_real record[24 * 2 * _FCP_COLS];
     vfft_real *table = (vfft_real *)vfft_aligned_alloc(digits * constants * _FCP_POINT), *to = table;
     _fcp_circle_t t;
     size_t d, i;

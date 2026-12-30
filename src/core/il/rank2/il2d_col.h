@@ -122,10 +122,13 @@ typedef struct {
      *  output, no chain); the tables of the Bluestein are not kept when this pass serves. It
      *  is raced at create, and recorded as tpc= on the row of the column pass. Threaded:
      *  every worker turns by rows, and runs the plan over its lanes through its own copy of
-     *  the plan (_il2d_tpc_cols_mt); the copies are built at the thread count of the plan. */
+     *  the plan (_il2d_tpc_cols_mt); the copies are built at the thread count of the plan.
+     *  The float library has the pass at every N with a prime factor above 19, without a race: a
+     *  block of columns at a time, in a scratch of its own for each worker, and only the workers
+     *  that get columns have a copy (il/rank2/il2d_turned_f32.h). blu is N there. */
     int tpc;
     struct vfft_plan_s *tpcplan;
-    vfft_real *tpcscr;          //!< rn x VFFT_IL2D_TPC_PITCH(N) complex values
+    vfft_real *tpcscr;          //!< rn x VFFT_IL2D_TPC_PITCH(N) complex values, or those blocks
     struct vfft_wisdom_s *tpcS; //!< its private store; its rows travel as tpc_*
     struct vfft_plan_s **tpcw;  //!< the copies of tpcplan for the workers 1 .. tpcw_n
     int tpcw_n;

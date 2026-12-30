@@ -1215,8 +1215,8 @@ static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
     char forms[64] = "";
     *chf = *chb = *kf = *kb = *scr = NULL;
     if (oom) *oom = 0;
-    /* The products of this method are written for double vectors alone (_il2d_row_cmul). Every
-     * extent that the float library serves has a chain. */
+    /* The products of this method are written for double vectors alone (_il2d_row_cmul). In the
+     * float library an axis without a chain takes the turned pass (il2d_turned_f32.h). */
     if (VFFT_CX_BYTES == 8)
         return 0;
     while (Mll < 2LL * N1 - 1)

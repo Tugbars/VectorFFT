@@ -828,10 +828,10 @@ static int _tc_inner_mt_safe(const struct vfft_plan_s *g)
  * threads: the choice stored for it was measured for a single transform on T threads. In a
  * batch on T threads every thread already has transforms of its own, so a clone runs the
  * serial form of the same plan. The threaded forms are switches on the plan, which
- * _tc_slab_role sets on a clone, and the serial run gives the same bits. Two engines differ:
- * ZCP can give the two ways of a batch other stages (_tc_batch_forms), and FCP has other
- * chains for several threads than for one, so its clones are plans of one thread from the
- * start.
+ * _tc_slab_role sets on a clone, and the serial run gives the same bits. Three engines differ:
+ * ZCP can give the two ways of a batch other stages (_tc_batch_forms). FCP and the prime engine
+ * of the float library have other plans for several threads than for one, so their clones are
+ * plans of one thread from the start.
  *
  * The first plan keeps its threaded form, for the batch that runs as a serial loop over the
  * K transforms. The two ways of running the batch are timed against each other
@@ -869,7 +869,9 @@ static void _tc_slab_role(struct vfft_plan_s *c)
         if (c->zr2c_kid->b.ifd && c->zr2c_kid->b.ifd->mt)
             c->zr2c_kid->b.ifd->mt = 0;                           //! the flat chain's serial run
     }
-    if (c->k1ilpr && c->k1ilpr->mt)
+    /* The prime engine of the float library has its threads in the inner plan and no serial form. Its clone
+     * keeps the mark of a threaded plan, and _tc_inner_mt_safe turns it down. */
+    if (VFFT_CX_BYTES == 16 && c->k1ilpr && c->k1ilpr->mt)
         vfft_ilprime_mt_bind(c->k1ilpr, c->nthreads, 0);
     if (c->k1ztt && c->k1ztt->mt)
         vfft_ztt_mt_bind(c->k1ztt, c->nthreads, 0); //! form 0: serial
@@ -892,12 +894,13 @@ static void _tc_slab_role(struct vfft_plan_s *c)
 
 /*! Sets a plan of FCP up for its batch: its results go past the caches where the rule says so. The plan runs
  *  one transform at a time on all threads, or it is one of the plans that run beside each other.
- *  Returns 0 when memory runs out. */
+ *  Returns 0 when memory runs out. A plan of another engine is left as it is: at a length with a prime
+ *  factor above 19 the plan at T threads and those for one thread may be of different engines. */
 static int _tc_fcp_form(const struct vfft_plan_s *h, struct vfft_plan_s *c)
 {
     vfft_fcp_plan_t *p = c->k1fcp;
-    const int plans = p->T > 1 ? 1 : 1 + h->tcbw_n, threads = p->T > 1 ? p->T : plans;
-    return !vfft_policy_fcp_batch_past(h->N, h->K, plans, threads, h->placement == VFFT_INPLACE, vfft_fcp_plan_padded(p)) ||
+    const int plans = p && p->T > 1 ? 1 : 1 + h->tcbw_n, threads = p && p->T > 1 ? p->T : plans;
+    return !p || !vfft_policy_fcp_batch_past(h->N, h->K, plans, threads, h->placement == VFFT_INPLACE, vfft_fcp_plan_padded(p)) ||
            vfft_fcp_plan_set_past(p);
 }
 
@@ -919,7 +922,7 @@ static int _tc_batch_forms(struct vfft_plan_s *h)
 {
     const int ip = h->placement == VFFT_INPLACE, threads = 1 + h->tcbw_n;
     int reach, t;
-    if (h->tcb->k1fcp)
+    if (h->tcb->k1fcp || (h->tcb0 && h->tcb0->k1fcp))
     {
         if (!_tc_fcp_form(h, h->tcb) || (h->tcb0 && !_tc_fcp_form(h, h->tcb0)))
             return 0;
@@ -1132,10 +1135,10 @@ static int _vw2_payload_eq(const vw2_rec_t *a, const vw2_rec_t *b)
  * choice that it needs is in the wisdom store. Where a choice is missing, the second create
  * measures again and may pick another factorization, which rounds differently or leaves a
  * scrambled output in another order. One batch must never mix two such plans, and a batch on
- * several threads must equal the serial one bit for bit, except for the two engines whose
- * serial loop may run other stages than a slab: ZCP (_tc_batch_forms) and FCP, whose plan for
- * several threads has a chain of its own. The clones of such an FCP plan are compared with its
- * twin for one thread, tcb0. So a clone is accepted only when
+ * several threads must equal the serial one bit for bit, except for the engines whose serial
+ * loop may run other stages than a slab: ZCP (_tc_batch_forms), and FCP and the prime engine of
+ * the float library, whose plan for several threads is another one. The clones of such a plan
+ * are compared with its twin for one thread, tcb0. So a clone is accepted only when
  * everything that decides the output bits is the same in both plans: the engine, its chain,
  * its order, and the kernels by address. A choice that is known to leave the bits unchanged
  * is not compared.
@@ -1621,19 +1624,25 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
              *
              * When the first plan runs a threaded form, the calling thread's share of the
              * batch needs a serial plan as well: tcb0. A threaded plan of FCP has a chain that is
-             * slow on one thread. So the clones are then created for one thread, from the row of one
-             * thread, and tcb0 is the plan that they must equal. */
+             * slow on one thread, and the prime engine of the float library has such a plan inside. So
+             * the clones are then created for one thread, from the row of one thread, and tcb0 is the
+             * plan that they must equal. */
             if (h->nthreads > 1 && !vfft_dev_switch("VFFT_NO_TCMT"))
             {
                 const int thr = _tc_threaded_form(inner);
-                const int own = inner->k1fcp && inner->k1fcp->T > 1;
+                const int own = (inner->k1fcp && inner->k1fcp->T > 1) ||
+                                (VFFT_CX_BYTES == 8 && inner->k1ilpr && inner->k1ilpr->mt);
                 int nw = h->nthreads - 1;
                 if ((size_t)nw > K - 1)
                     nw = (int)(K - 1);
                 if (nw > THREAD_POOL_MAX_DISPATCH - 1)
                     nw = THREAD_POOL_MAX_DISPATCH - 1; //! a clone for each worker of a hand-out
                 if (own)
+                {
                     c1.nthreads = 1;
+                    //! With the flag, the first plan measured the prime engine for its own threads alone.
+                    c1.recalibrate = cfg->recalibrate && inner->k1ilpr;
+                }
                 if (thr && nw > 0)
                 {
                     struct vfft_plan_s *c0 = _vfft_create_cfg(&c1);
@@ -1648,6 +1657,7 @@ static vfft_plan _vfft_create_inner(const vfft_cfg_t *cfg)
                     else if (c0)
                         vfft_destroy(c0);
                 }
+                c1.recalibrate = 0;
                 if (nw > 0 && (thr ? h->tcb0 != NULL : _tc_inner_mt_safe(inner)))
                     h->tcbw = (struct vfft_plan_s **)vfft_plain_calloc((size_t)nw,
                                                             sizeof *h->tcbw);

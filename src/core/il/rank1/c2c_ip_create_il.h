@@ -135,7 +135,7 @@ static vfft_plan _c2c_ip_create_il(const vfft_cfg_t *cfg,
         }
         if (ztt) vfft_ztt_bind(ztt, 1); //! in place, ZTURN-T works in its own plane
         //! A length above the limit of the race: the prime engine, unmeasured.
-        if (VFFT_POLICY_PRIME_ENGINE && !il2 && !il3 && !ifd && !ztt && !zcp && !fcp && !fs && !mono_f && !ilp &&
+        if (vfft_policy_prime_engine(N) && !il2 && !il3 && !ifd && !ztt && !zcp && !fcp && !fs && !mono_f && !ilp &&
             (N & (N - 1)) != 0)
             ilp = _ilprime_create_banked(W, cfg, N, NULL, _vfft_plan_threads(cfg));
         have_k1 = vfft_policy_k1_engine_present(

@@ -39,10 +39,14 @@ static const int VFFT_K1FS_SIDES[] = { 256, 512, 1024, 2048, 4096 };
 #define VFFT_K1FS_SIDE_MAX 16384
 #define VFFT_K1FS_MAX_SPLITS 8
 
-//! Tells whether a length has a pair of divisors that are both in the range of sides.
+/*! Tells whether a length has a pair of divisors that are both in the range of sides. In the float
+ *  library the four-step serves powers of two only: never. */
 static inline int vfft_k1fs_has_side_pair(int N)
 {
     int d;
+#ifdef VFFT_FLOAT
+    return 0;
+#endif
     for (d = VFFT_K1FS_SIDE_MIN; d <= VFFT_K1FS_SIDE_MAX && (long)d * d <= (long)N; d++)
         if (N % d == 0 && N / d >= VFFT_K1FS_SIDE_MIN && N / d <= VFFT_K1FS_SIDE_MAX)
             return 1;
@@ -92,10 +96,14 @@ static inline int vfft_k1fs_pside_cols_ok(int m)
  *  il/planning/policy_il.h, repeated here because this file includes nothing. */
 #define VFFT_K1FS_CHAIN_MAX_PRIME 47
 
-//! Tells whether N is composite and has a prime factor above VFFT_K1FS_CHAIN_MAX_PRIME.
+/*! Tells whether N is composite and has a prime factor above VFFT_K1FS_CHAIN_MAX_PRIME. In the float
+ *  library the four-step does not serve such a length: never. */
 static inline int vfft_k1fs_prime_composite(int N)
 {
     int m = N, p, small = 0;
+#ifdef VFFT_FLOAT
+    return 0;
+#endif
     if (N < 4)
         return 0;
     for (p = 2; p <= VFFT_K1FS_CHAIN_MAX_PRIME; p++)

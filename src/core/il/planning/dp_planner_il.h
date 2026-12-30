@@ -25,8 +25,8 @@
  * for both. A configuration, in this file, is a length in one order and one placement.
  *
  * Why the check compares with a reference, and never with another candidate. Each candidate
- * is checked against a reference spectrum that is computed here, by code that shares nothing
- * with the engines, and read through the candidate's own output order (_il_dp_bin_of).
+ * is checked against a reference spectrum that is computed here, by code of its own (see The
+ * reference spectrum), and read through the candidate's own output order (_il_dp_bin_of).
  * Candidates could be compared with each other only if all wrote the same order, and the
  * plans of scrambled order each write their own. The check is never loosened or skipped for
  * a kind of candidate: a numerically wrong plan could then be recorded as a winner.
@@ -805,7 +805,9 @@ static int _il_dp_run_once(vfft_il_dp_context_t *ctx, int N,
  * The check needs a spectrum that is right by construction. This one shares nothing with the
  * candidates: no kernel, no generated twiddle table, no plan, no output order. All that it has
  * in common with them is the definition of the forward transform, which is what the check is
- * there to hold them to.
+ * there to hold them to. One case differs: in the float library the reference of a length with
+ * a prime factor above 19 comes from the transform that also makes the tables of the prime
+ * engine. There the direct sums of _il_dp_ref_build hold the reference to the definition.
  * @{
  */
 
@@ -890,6 +892,24 @@ static void _il_dp_ref_dft_mixed(vfft_real *z, long N)
     free(buf);
 }
 
+#ifdef VFFT_FLOAT
+/*! The reference of the float library for a length with a prime factor P above 19: the transform that makes the
+ *  tables of a create (common/math/dft_ld.h). The one above would take N x P steps. Out of memory it leaves the
+ *  input there, as that one does. */
+static void _il_dp_ref_dft_prime(vfft_real *z, long N)
+{
+    vfft_cld_t *x = (vfft_cld_t *)vfft_plain_malloc(2 * (size_t)N * sizeof *x), *X = x ? x + N : NULL;
+    long j;
+    if (!x) return;
+    for (j = 0; j < N; j++) { x[j].re = z[2 * j]; x[j].im = z[2 * j + 1]; }
+    if (vfft_dft_ld(N, x, X, -1))
+        for (j = 0; j < N; j++) { z[2 * j] = (vfft_real)X[j].re; z[2 * j + 1] = (vfft_real)X[j].im; }
+    else
+        vfft_replay_oom((size_t)N * sizeof *x, __FILE__, __LINE__); //! it does not note its own failures
+    free(x);
+}
+#endif
+
 /*!
  * @brief The reference for a power of two: a scalar radix-2 transform in double, in place, in
  *        natural order, not normalized.
@@ -971,9 +991,14 @@ static int _il_dp_ref_build(vfft_il_dp_context_t *ctx, int N)
     /* The reference is computed from the bytes that every candidate is given (z_orig). If the
      * input ever changes, ref_N must be cleared with it. */
     memcpy(ctx->z_ref, ctx->z_orig, (size_t)N * 2u * sizeof(vfft_real));
-    //! A power of two takes the radix-2 reference, any other length the mixed-radix one.
+    /* A power of two takes the radix-2 reference, any other length the mixed-radix one, and in the
+     * float library a length with a prime factor above 19 the one of _il_dp_ref_dft_prime. */
     if ((N & (N - 1)) == 0)
         _il_dp_ref_dft(ctx->z_ref, (long)N);
+#ifdef VFFT_FLOAT
+    else if (_fcp_rough(N) > 1)
+        _il_dp_ref_dft_prime(ctx->z_ref, (long)N);
+#endif
     else
         _il_dp_ref_dft_mixed(ctx->z_ref, (long)N);
 
@@ -1801,7 +1826,8 @@ static int _il_dp_flat_search(vfft_il_dp_context_t *ctx, int N, int scr, vfft_il
  *
  * The chains come from the shared search (il/planning/chain_search.h), where a set of radices starts
  * with the radix of the first stage: that stage has kernels of its own, and which of them starts a
- * chain matters more than the sequence of the stages behind it.
+ * chain matters more than the sequence of the stages behind it. A prime factor of the length above 19 is a
+ * radix of those stages.
  *
  * A finalist of the plain form is then listed without blocks and, where the plane passes half of the L1
  * cache, with every tile from a sixteenth of that cache up to all of it; where the plane passes half of the
@@ -1829,11 +1855,13 @@ static int _il_dp_fcp_list(vfft_il_dp_context_t *ctx, int N, int T, int parts, v
     vfft_chain_t fin[VFFT_CHAIN_FIN_MAX];
     vfft_chain_stats_t st;
     vfft_il_cand_t c;
+    int later[VFFT_FCP_COUNT(VFFT_FCP_LATER) + VFFT_FCP_MAX_PRIMES];
     int nf, i, s, g, nout = 0;
     memset(&e, 0, sizeof e);
     hc.ctx = ctx; hc.N = N; hc.scr = 0; hc.route = VFFT_K1_IL_FCP; hc.T = T; hc.parts = parts;
-    e.pool = VFFT_FCP_LATER;
-    e.npool = VFFT_FCP_COUNT(VFFT_FCP_LATER);
+    memcpy(later, VFFT_FCP_LATER, sizeof VFFT_FCP_LATER);
+    e.pool = later;
+    e.npool = VFFT_FCP_COUNT(VFFT_FCP_LATER) + vfft_fcp_primes(N, later + VFFT_FCP_COUNT(VFFT_FCP_LATER));
     e.head = VFFT_FCP_FIRST;
     e.nhead = VFFT_FCP_COUNT(VFFT_FCP_FIRST);
     e.heat = _il_dp_flat_heat;

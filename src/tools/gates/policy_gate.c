@@ -14,8 +14,8 @@
  * sampled at every band boundary AND swept exhaustively over N = 2..2^23.
  * Later steps add their own reference arms here.
  *
- * The double library only: the references do not know the lengths that only the
- * float library has an engine for (vfft_fcp_band).
+ * The double library only: the references do not know the engines that the float
+ * library has at lengths that are no powers of two (vfft_fcp_serves).
  *
  * Run:   policy_gate.exe
  * Build: python build.py --compile --vfft --src benches/policy_gate.c */

@@ -251,8 +251,10 @@ static int _k1x_fs(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, 
 /*!
  * @brief Runs the prime engine: threaded when the plan has a threaded form, else serial.
  *
- * The threaded form may decline, and the serial form then serves the call. Both directions,
- * both placements: the convolution may run with zin == zout.
+ * The threaded form may decline, and the serial form then serves the call. A plan of the float
+ * library has no threaded form of this kind: the serial one runs on the threads of its inner
+ * plan (il/rank1/il_prime_f32.h). Both directions, both placements: the convolution may run with
+ * zin == zout.
  */
 static void _ilpr_serve(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *zout)
 {

@@ -1062,8 +1062,9 @@ static int _lm_race(struct vfft_plan_s *h, struct vfft_wisdom_s *W, const vfft_c
         c->wc = bsw;
     /* A column that runs the turned prime pass threads in a form of its own (_il2d_tpc_cols_mt
      * in il/rank2/il2d_tier.h: the turns by rows, the 1D plan by lanes through the clone of
-     * each worker), and the threaded column pass runs that form before any other. Its
-     * threaded candidate is the one named "threaded": it has no tile and no strips. */
+     * each worker; in il/rank2/il2d_turned_f32.h by ranges of lanes), and the threaded column
+     * pass runs that form before any other. Its threaded candidate is the one named "threaded":
+     * it has no tile and no strips. */
     need_mt = workers >= 2 && !(usable && bcmt >= 0);
     const int tile_dropped = workers >= 2 && !need_mt && bcmt > 0 && vw2_ilcol_tok_geti(&W->vw2, key, "mtarm", 0) == 2;
     if (tile_dropped)

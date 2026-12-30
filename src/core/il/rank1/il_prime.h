@@ -38,6 +38,9 @@
  * @endverbatim
  * The backward transform is the same sequence with the conjugated tables. It is not
  * normalized: forward and then backward gives N times the input.
+ *
+ * The products here are written for double vectors alone. The float library runs the same two
+ * methods in il/rank1/il_prime_f32.h, and the plan of this file only points to that one.
  */
 #ifndef VFFT_IL_PRIME_H
 #define VFFT_IL_PRIME_H
@@ -262,12 +265,24 @@ typedef struct {
      *  ZTURN-T runs them; set for mt_t threads. It is given to the plan, and it is measured
      *  for each thread count. */
     int mt, mt_t;
+#ifdef VFFT_FLOAT
+    //! The plan of the float library. Of the fields above it sets N, method, M, mt and mt_t.
+    struct vfft_prime_f32_s *own;
+#endif
 } vfft_ilprime_plan_t;
+#ifdef VFFT_FLOAT
+//! Defined in il/rank1/il_prime_f32.h.
+static void vfft_prime_f32_destroy(struct vfft_prime_f32_s *p);
+static void vfft_prime_f32_execute(const struct vfft_prime_f32_s *p, int bwd, const vfft_real *zin, vfft_real *zout);
+#endif
 
 //! Destroys a plan of the prime engine.
 static inline void vfft_ilprime_destroy(vfft_ilprime_plan_t *p)
 {
     if (!p) return;
+#ifdef VFFT_FLOAT
+    vfft_prime_f32_destroy(p->own);
+#endif
     _ilprime_inner_free(&p->inner);
     vfft_aligned_free(p->chf); vfft_aligned_free(p->chb);
     vfft_aligned_free(p->kf);  vfft_aligned_free(p->kb);
@@ -531,15 +546,23 @@ static inline void _ilprime_exec_rader(const vfft_ilprime_plan_t *p,
 static inline void vfft_ilprime_execute_fwd(const vfft_ilprime_plan_t *p,
                                             const vfft_real *zin, vfft_real *zout)
 {
+#ifdef VFFT_FLOAT
+    vfft_prime_f32_execute(p->own, 0, zin, zout);
+#else
     if (p->method) _ilprime_exec_rader(p, zin, zout, 0);
     else           _ilprime_exec_bluestein(p, zin, zout, 0);
+#endif
 }
 //! Runs the backward transform; not normalized: forward and then backward gives N times the input.
 static inline void vfft_ilprime_execute_bwd(const vfft_ilprime_plan_t *p,
                                             const vfft_real *zin, vfft_real *zout)
 {
+#ifdef VFFT_FLOAT
+    vfft_prime_f32_execute(p->own, 1, zin, zout);
+#else
     if (p->method) _ilprime_exec_rader(p, zin, zout, 1);
     else           _ilprime_exec_bluestein(p, zin, zout, 1);
+#endif
 }
 
 #endif // VFFT_IL_PRIME_H

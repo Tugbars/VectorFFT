@@ -145,8 +145,9 @@ as linked `.c` files; they include no core headers.
   natural order where its kernels exist: with AVX2 in double precision, and in single
   precision from 512 points (lane-major batches from 256); with AVX-512 in double
   precision from 512 to 524288 points (lane-major batches from 256).
-  FCP (`il_flatcp_plan.h`), a flat chain in single precision, alone runs the other
-  lengths of the float library: those without a prime factor above 19, powers of two apart.
+  FCP (`il_flatcp_plan.h`), a flat chain in single precision, runs the other lengths of
+  the float library. Where a length has a prime factor above 19, the convolutions of
+  `il_prime_f32.h` run beside it or alone.
 - **r2c/c2r**: `split/real/r2c_dispatch.h` / `c2r_dispatch.h`; interleaved
   K=1: even N in the real door `il/real/zrp_build.h` (zr2c, the pair, ZTT-r,
   the mono, the four-step), odd N in the door's odd race `il/real/odd_build.h`
@@ -156,7 +157,7 @@ as linked `.c` files; they include no core headers.
 - **2D/3D/4D**: split `split/rank2/`, `split/rank3/`; interleaved `il/rank2/`
   (il2d tier), `il/rank3/fftnd_il.h`.
 - **prime N**: split `split/primes/prime_dispatch.h` → Rader / Bluestein
-  (in-place); interleaved `il/rank1/il_prime.h`.
+  (in-place); interleaved `il/rank1/il_prime.h`, in single precision `il/rank1/il_prime_f32.h`.
 - **natural order (split)**: `split/natorder/` (1D), `natorder_2d.h` (2D).
 
 ## Gates

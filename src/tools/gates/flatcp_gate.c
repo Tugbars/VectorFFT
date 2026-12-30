@@ -1,24 +1,30 @@
-/* flatcp_gate.c -- FCP, the engine of the float library for the lengths without a prime factor above 19
- * (src/core/il/rank1/il_flatcp_plan.h), without the planner: every kernel of its registry and every form
- * of a plan, against the definition.
+/* flatcp_gate.c -- FCP, the engine of the float library for lengths that are no powers of two
+ * (src/core/il/rank1/il_flatcp_plan.h), without the planner: every kernel of its registry, the functions of
+ * its larger primes (il_flatcp_prime.h) and every form of a plan, against the definition.
  *
  * The planner checks a plan forward only, and measures few of the shapes that a stored row may name. This
  * gate runs both directions of all of them:
- *   1. WHOLE    every length that has a kernel for the whole transform, as a plan of one stage;
- *   2. CHAINS   every chain of every length up to 640 points, and chains drawn at random for lengths up to
- *               60,000. Together they run every radix of the first stage and every radix of the later ones,
- *               as a middle stage and as the last;
+ *   1. WHOLE    every length that has a kernel for the whole transform, as a plan of one stage, and the
+ *               primes that have one (VFFT_FCP_WHOLE_PRIMES);
+ *   2. CHAINS   every chain of every length up to 640 points without a prime factor above 19, and chains
+ *               drawn at random for lengths up to 60,000. Together they run every radix of the first stage
+ *               and every radix of the later ones that has kernels, as a middle stage and as the last;
  *   3. BLOCKS   chains drawn at random, with a tile, a group, or both;
  *   4. ROWS     the form in two parts, chains and rows drawn at random, with plain twiddles and with turned
  *               rows, on one thread and on several. A run on several threads must give the bits of the run
  *               on one;
- *   5. BATCHES  plans of every form on several transforms in one call, as they are and with their results
+ *   5. PRIMES   chains with a stage of a prime radix, every prime from 23 to VFFT_FCP_MAX_PRIME as a middle
+ *               stage and as the last, some of them with a second such prime, with a tile, a group or rows;
+ *   6. BATCHES  plans of every form on several transforms in one call, as they are and with their results
  *               written past the caches. They must give the bits of the single transforms;
- *   6. STORED   shapes of every form through the writer and the reader of their wisdom row. If one of the two
+ *   7. STORED   shapes of every form through the writer and the reader of their wisdom row. If one of the two
  *               lost a field, a later create would run another plan than the one that was measured, and its
  *               results would be right all the same;
- *   7. REFUSED  shapes that no plan can run: vfft_fcp_plan_create returns NULL.
- * The last line of the kernels' list says whether 1 to 4 ran each of them in both directions.
+ *   8. REFUSED  shapes that no plan can run: vfft_fcp_plan_create returns NULL;
+ *   9. COLUMNS  the kernels over the columns of a plane, each called alone with 1 to 17 columns, with one
+ *               plane and with two, and the first stage with its first leg elsewhere. No column beside them
+ *               may change.
+ * The last line of the kernels' list says whether 1 to 5 ran each of them in both directions.
  *
  * Every plan runs forward and backward, with two buffers and with one. The buffers start at every offset
  * within a vector for the short lengths, and at two of them for the others. Checked are the largest error of
@@ -26,7 +32,7 @@
  * output, and that the input of a run with two buffers stays as it was. The reference is a transform in
  * double precision with twiddles that are exact to its last bit.
  *
- * No planner, and the store of 6 stays in memory. The threads are the library's own pool
+ * No planner, and the store of 7 stays in memory. The threads are the library's own pool
  * (common/support/threads.h).
  *
  * Built only with the float library's kernels (gauntlet/build.py --float, or VFFT_FLOAT=1): without them the
@@ -48,6 +54,7 @@ int main(void)
 #include <stdlib.h>
 #include <string.h>
 #include "il/rank1/il_flatcp_plan.h"
+#include "il/rank1/il2p.h"
 #include "common/wisdom/wisdom2.h"
 #include "il/wisdom/wisdom2_oop_il.h"
 
@@ -80,7 +87,7 @@ typedef struct
     float *x;
     double *y[2], *cs, big;
 } ref_t;
-/* a transform in double, recursive, by the smallest factor, 19 at most; step = N / n */
+/* a transform in double, recursive, by the smallest factor; step = N / n */
 static void dft(const double *cs, const double *in, size_t s, double *out, int n, int step, int bwd)
 {
     int p = 2, m, q, k, r;
@@ -90,7 +97,7 @@ static void dft(const double *cs, const double *in, size_t s, double *out, int n
     for (q = 0; q < p; q++) dft(cs, in + 2 * s * q, s * p, out + 2 * (size_t)m * q, m, step * p, bwd);
     for (k = 0; k < m; k++)
     {
-        double t[2 * 19];
+        double t[2 * VFFT_FCP_MAX_PRIME];
         for (q = 0; q < p; q++) { t[2 * q] = out[2 * ((size_t)m * q + k)]; t[2 * q + 1] = out[2 * ((size_t)m * q + k) + 1]; }
         for (r = 0; r < p; r++)
         {
@@ -131,6 +138,8 @@ static void ref_free(ref_t *r) { free(r->x); free(r->cs); free(r->y[0]); free(r-
 
 static int g_first[VFFT_FCP_COUNT(_fcp_first_kernels)], g_mid[VFFT_FCP_COUNT(_fcp_later_kernels)],
     g_last[VFFT_FCP_COUNT(_fcp_later_kernels)], g_whole[VFFT_FCP_COUNT(_fcp_whole_kernels)];
+/* the same for the larger primes, by the prime */
+static char g_pmid[VFFT_FCP_MAX_PRIME + 1], g_plast[VFFT_FCP_MAX_PRIME + 1];
 /* the stages that a plan of this shape runs with middle kernels and with last ones: in two parts the first
  * part ends with a last stage too */
 static void ran(int N, const vfft_fcp_shape_t *z)
@@ -144,8 +153,12 @@ static void ran(int N, const vfft_fcp_shape_t *z)
     for (i = 0; i < VFFT_FCP_COUNT(_fcp_first_kernels); i++) g_first[i] |= _fcp_first_kernels[i].radix == z->chain[0];
     if (z->row) end = _fcp_stages_of(z, z->row) - 1;
     for (s = 1; s < z->nf; s++)
+    {
+        const int last = s == z->nf - 1 || s == end;
         for (i = 0; i < VFFT_FCP_COUNT(_fcp_later_kernels); i++)
-            if (_fcp_later_kernels[i].radix == z->chain[s]) *(s == z->nf - 1 || s == end ? &g_last[i] : &g_mid[i]) = 1;
+            if (_fcp_later_kernels[i].radix == z->chain[s]) *(last ? &g_last[i] : &g_mid[i]) = 1;
+        *(last ? &g_plast[z->chain[s]] : &g_pmid[z->chain[s]]) = 1;
+    }
 }
 
 /* ── one plan ──────────────────────────────────────────────────────────── */
@@ -284,6 +297,34 @@ static int draw(int N, vfft_fcp_shape_t *z)
     }
     return vfft_fcp_plan_legal(N, z, 1);
 }
+/* the next prime after P */
+static int next_prime(int P)
+{
+    int d;
+    do for (P++, d = 2; d * d <= P && P % d; d++) {} while (d * d <= P);
+    return P;
+}
+/* a chain with a stage of the prime radix P, the last one or a middle one, and with a second prime Q unless
+ * that is 0. Returns its length, or 0 when it has more than 60,000 points or no plan can run it */
+static int with_prime(int P, int Q, int last, vfft_fcp_shape_t *z)
+{
+    long long N = 1;
+    int s, at, more = (int)(rnd() % 3);
+    memset(z, 0, sizeof *z);
+    z->chain[z->nf++] = _fcp_first_kernels[rnd() % VFFT_FCP_COUNT(_fcp_first_kernels)].radix;
+    while (more--) z->chain[z->nf++] = VFFT_FCP_LATER[rnd() % VFFT_FCP_COUNT(VFFT_FCP_LATER)];
+    if (Q) z->chain[z->nf++] = Q;
+    if (!last) z->chain[z->nf++] = VFFT_FCP_LATER[rnd() % VFFT_FCP_COUNT(VFFT_FCP_LATER)];
+    z->chain[z->nf++] = P;
+    if (!last) /* before the last stage, or further to the front */
+    {
+        at = 1 + (int)(rnd() % (unsigned)(z->nf - 2));
+        z->chain[z->nf - 1] = z->chain[at];
+        z->chain[at] = P;
+    }
+    for (s = 0; s < z->nf; s++) N *= z->chain[s];
+    return N <= 60000 && vfft_fcp_plan_legal((int)N, z, 1) ? (int)N : 0;
+}
 /* every chain of the remaining length L */
 static void every(const ref_t *r, vfft_fcp_shape_t *z, int L)
 {
@@ -338,6 +379,74 @@ static int stored(vw2_store_t *s, int N, const vfft_fcp_shape_t *z, int T, int i
     b.tile = e.il_tw; b.group = e.il_group; b.row = e.il_line; b.turned = e.il_turn;
     return vfft_fcp_shape_same(z, &b);
 }
+
+/* ── the kernels over columns ──────────────────────────────────────────── */
+
+/* one kernel on `count` columns of the D digits of a stage, against the definition. The first stage has one
+ * digit and no twiddles. form 0: one plane; 1: the result goes to a plane of its own; 2: and the first leg
+ * stands apart from the others, as only the first stage allows */
+static void column(int R, int later, int bwd, int D, size_t count, int form)
+{
+    const vfft_il2p_fn f = later ? vfft_il2p_signed_col_fn(R, bwd) : vfft_il2p_first_col_fn(R, bwd);
+    const size_t P = count + 3, rows = (size_t)R * (size_t)D, n = 2 * P * rows, room = n + 4 * GUARD;
+    float *was = (float *)xalloc(room * sizeof(float)), *in = (float *)xalloc(room * sizeof(float)),
+          *out = (float *)xalloc(room * sizeof(float)), *apart = (float *)xalloc(2 * P * sizeof(float));
+    float *x = in + 2 * GUARD, *y = form ? out + 2 * GUARD : x, *table = NULL;
+    double *cs = (double *)xalloc(2 * sizeof(double) * rows), e = 0, big = 0;
+    size_t i, k, values;
+    int d, q, j, bad = 0;
+    for (i = 0; i < rows; i++) vfft_cs2pi_exact((int)i, (int)rows, &cs[2 * i], &cs[2 * i + 1]);
+    for (i = 0; i < room; i++)
+    {
+        was[i] = in[i] = (float)((int)(rnd() >> 8) - (1 << 23)) / (float)(1 << 23);
+        out[i] = 7;
+    }
+    if (form == 2)
+    {
+        memcpy(apart, x, 2 * P * sizeof(float));
+        for (k = 0; k < 2 * P; k++) x[k] = NAN; /* a kernel that reads the first leg here gives no number */
+    }
+    if (later && !(table = vfft_fcp_column_table((int)rows, R, &values))) { printf("out of memory\n"); exit(2); }
+    f(x, form == 2 ? apart : NULL, y, NULL, table, NULL, (size_t)D * P, later ? P : 0, (size_t)D * P, later ? (size_t)D : 0, count);
+    g_runs++;
+    for (d = 0; d < D; d++)
+        for (q = 0; q < R; q++)
+            for (k = 0; k < P; k++)
+            {
+                const float *got = y + 2 * (((size_t)q * D + d) * P + k);
+                double re = 0, im = 0, w;
+                if (k >= count) /* a column beside them */
+                {
+                    const float *old = was + (got - in);
+                    if (form ? got[0] != 7 || got[1] != 7 : memcmp(got, old, 8) != 0) bad = 1;
+                    continue;
+                }
+                for (j = 0; j < R; j++)
+                {
+                    const long long turn = (long long)(2 * j > R ? j - R : j) * d + (long long)j * q % R * D;
+                    const size_t at = (size_t)((turn % (long long)rows + (long long)rows) % (long long)rows);
+                    const float *v = was + 2 * GUARD + 2 * (((size_t)j * D + d) * P + k);
+                    const double c = cs[2 * at], s = bwd ? cs[2 * at + 1] : -cs[2 * at + 1];
+                    re += v[0] * c - v[1] * s;
+                    im += v[0] * s + v[1] * c;
+                }
+                w = fmax(fabs(got[0] - re), fabs(got[1] - im));
+                if (w > e || w != w) e = w;
+                big = fmax(big, fmax(fabs(re), fabs(im)));
+            }
+    for (i = 0; i < 2 * GUARD; i++)
+        if (form ? out[i] != 7 || y[n + i] != 7 : in[i] != was[i] || y[n + i] != was[2 * GUARD + n + i]) bad = 1;
+    e /= big;
+    if (e > g_worst || e != e) g_worst = e;
+    if (bad || !(e < LIMIT))
+    {
+        printf("  FAIL the %s stage of radix %d over %d columns, %s, form %d: error %.1e%s\n", later ? "later" : "first", R,
+               (int)count, bwd ? "backward" : "forward", form, e, bad ? ", and a value beside them changed" : "");
+        g_fail++;
+    }
+    vfft_aligned_free(table);
+    free(was); free(in); free(out); free(apart); free(cs);
+}
 static void said(const char *what, int plans, int runs) { printf("%-8s %6d plans, %7d runs\n", what, g_plans - plans, g_runs - runs); }
 
 int main(void)
@@ -359,6 +468,15 @@ int main(void)
         z.nf = 1;
         z.chain[0] = _fcp_whole_kernels[i].N;
         ref_make(&r, z.chain[0]);
+        shape(&r, &z, 1);
+        ref_free(&r);
+    }
+    for (N = 23; N <= VFFT_FCP_MAX_WHOLE; N = next_prime(N))
+    {
+        memset(&z, 0, sizeof z);
+        z.nf = 1;
+        z.chain[0] = N;
+        ref_make(&r, N);
         shape(&r, &z, 1);
         ref_free(&r);
     }
@@ -415,6 +533,29 @@ int main(void)
         ref_free(&r);
     }
     said("ROWS", plans, runs);
+
+    plans = g_plans; runs = g_runs;
+    for (i = 23; i <= VFFT_FCP_MAX_PRIME; i = next_prime(i))
+        for (j = 0; j < (i < 130 ? 6 : 4); j++)
+        {
+            const int Q = j > 3 ? next_prime(22 + (int)(rnd() % 36)) : 0; /* a second prime, below 60 */
+            while (!(N = with_prime(i, Q, j & 1, &z))) {}
+            if (j > 1 && z.nf >= 4 && rnd() % 2)
+            {
+                z.row = first(&z, 2 + (int)(rnd() % (z.nf - 3)));
+                z.turned = (int)(rnd() % 2);
+            }
+            else if (j > 1 && z.nf >= 3)
+            {
+                z.tile = rnd() % 2 ? first(&z, 2 + (int)(rnd() % (z.nf - 2))) : 0;
+                z.group = rnd() % 2 ? first(&z, 2 + (int)(rnd() % (z.nf - 2))) : 0;
+            }
+            if (!vfft_fcp_plan_legal(N, &z, 1)) z.tile = z.group = z.row = z.turned = 0;
+            ref_make(&r, N);
+            shape(&r, &z, z.row ? 2 + (int)(rnd() % (THREADS - 1)) : 1);
+            ref_free(&r);
+        }
+    said("PRIMES", plans, runs);
 
     plans = g_plans; runs = g_runs;
     for (i = 0; i < VFFT_FCP_COUNT(_fcp_whole_kernels); i++)
@@ -479,7 +620,9 @@ int main(void)
 
     {   /* length, chain, tile, group, row, turned (left out: 0), threads: each has one fault */
         static const struct { int N; vfft_fcp_shape_t z; int T; const char *why; } no[] = {
-            { 23,   { 1, { 23 }, 0, 0, 0 }, 1, "a length with the factor 23" },
+            { 131,  { 1, { 131 }, 0, 0, 0 }, 1, "a prime length without a kernel" },
+            { 1042, { 2, { 2, 521 }, 0, 0, 0 }, 1, "a later stage of a prime above the largest radix" },
+            { 184,  { 2, { 23, 8 }, 0, 0, 0 }, 1, "a first stage of a prime without kernels" },
             { 1000, { 1, { 1000 }, 0, 0, 0 }, 1, "a whole transform without a kernel" },
             { 60,   { 1, { 60 }, 0, 0, 0 }, 2, "a whole transform on two threads" },
             { 1000, { 4, { 8, 5, 5, 4 }, 0, 0, 0 }, 1, "a chain of another length" },
@@ -504,6 +647,25 @@ int main(void)
         }
     }
 
+    {
+        int R, first_ones = 0, later_ones = 0, bwd, form;
+        size_t count;
+        runs = g_runs;
+        for (R = 2; R <= 64; R++)
+        {
+            const int one = vfft_il2p_first_col_fn(R, 0) != 0, later = vfft_il2p_signed_col_fn(R, 0) != 0;
+            first_ones += one; later_ones += later;
+            for (bwd = 0; bwd < 2; bwd++)
+                for (count = 1; count <= 17; count++)
+                {
+                    for (form = 0; one && form < 3; form++) column(R, 0, bwd, 1, count, form);
+                    for (form = 0; later && form < 2; form++) column(R, 1, bwd, 1 + (int)(rnd() % 9), count, form);
+                }
+        }
+        printf("COLUMNS  %d first stages and %d later ones, %d runs\n", first_ones, later_ones, g_runs - runs);
+        g_fail += !first_ones || !later_ones;
+    }
+
     for (i = 0; i < VFFT_FCP_COUNT(_fcp_whole_kernels); i++) if (!g_whole[i]) { printf("  FAIL no run of the kernel of %d points\n", _fcp_whole_kernels[i].N); missing++; }
     for (i = 0; i < VFFT_FCP_COUNT(_fcp_first_kernels); i++) if (!g_first[i]) { printf("  FAIL no run of the first stage of radix %d\n", _fcp_first_kernels[i].radix); missing++; }
     for (i = 0; i < VFFT_FCP_COUNT(_fcp_later_kernels); i++)
@@ -511,6 +673,8 @@ int main(void)
         if (!g_mid[i]) { printf("  FAIL no run of the middle stage of radix %d\n", _fcp_later_kernels[i].radix); missing++; }
         if (!g_last[i]) { printf("  FAIL no run of the last stage of radix %d\n", _fcp_later_kernels[i].radix); missing++; }
     }
+    for (i = 23; i <= VFFT_FCP_MAX_PRIME; i = next_prime(i))
+        if (!g_pmid[i] || !g_plast[i]) { printf("  FAIL no run of the prime radix %d as a %s stage\n", i, g_pmid[i] ? "last" : "middle"); missing++; }
     printf("kernels: %d whole, %d first, %d middle, %d last, each in both directions: %s\n", VFFT_FCP_COUNT(_fcp_whole_kernels),
            VFFT_FCP_COUNT(_fcp_first_kernels), VFFT_FCP_COUNT(_fcp_later_kernels), VFFT_FCP_COUNT(_fcp_later_kernels),
            missing ? "NOT ALL RAN" : "all ran");

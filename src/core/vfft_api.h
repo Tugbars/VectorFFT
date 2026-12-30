@@ -296,10 +296,10 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     }
 #ifdef VFFT_FLOAT
     /* The float library (include/vfftf.h) serves interleaved complex transforms of rank 1 to 7 in
-     * natural order, one or a batch, planned by measuring. An extent goes up to 2^24 and has no prime
-     * factor above 19 (vfft_fcp_band has those that are no power of two). Everything else is refused
-     * here. An extent of 1 is allowed beside others: it is dropped below, as in the double library, so
-     * a shape with one other extent is a 1D transform. */
+     * natural order, one or a batch, planned by measuring, with extents up to 2^24 that have a 1D plan
+     * (vfft_policy_f32_served). Everything else is refused here. An extent of 1 is allowed beside
+     * others: it is dropped below, as in the double library, so a shape with one other extent is a 1D
+     * transform. */
     {
         const char *why = NULL;
         int at = 0, a; //!< the extent that the message names
@@ -320,8 +320,9 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
                     why = "extents of 1 or more (n[0] of 2 or more at rank 1)";
                 else if (na > VFFT_K1FS_MAX_N)
                     why = "extents up to 16777216";
-                else if ((na & (na - 1)) != 0 && !vfft_fcp_band(na))
-                    why = "extents without a prime factor above 19 only";
+                else if (na > 1 && !vfft_policy_f32_served(na))
+                    why = "above 8388608 only a length whose prime factors are up to 509, one of them up to 19, "
+                          "and a prime N whose N - 1 has no prime factor above 509";
             }
         if (why)
         {

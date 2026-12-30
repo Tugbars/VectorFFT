@@ -2081,6 +2081,10 @@ static int _ilnd_build_flat(vfft_ilnd_t *d, struct vfft_wisdom_s *W,
     int bwl, btf, bro, bcmt, bcmtt, bblu;
     if (d->row)
         return 1;
+#ifdef VFFT_FLOAT
+    if (vfft_policy_il2d_turned(d->N[1]))
+        return 0; //! no chain, and the turned pass is for the first axis of a plan: the child plan has it
+#endif
     key1.axis = 1;
     if (!_il2d_col_build(W, cfg, &key1, d->N[1], (size_t)d->N[2],
                          vfft_policy_rankn_axis_nat(3, 1, key1.ord), &d->ax1,
