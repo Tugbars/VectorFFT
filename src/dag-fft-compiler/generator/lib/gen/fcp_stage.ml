@@ -750,9 +750,11 @@ let twiddled8 d direction ~leg ~factor ~put =
   let y2, y6 = turned_results d direction (factor 9) t2 e2 in
   put 2 y2;
   put 6 y6;
-  (* t1 - J t3 and t1 + J t3: the second one is an addition of its own kind *)
-  let less () = fnma d (turned_constant d "K_turn" 1.) t3 t1 in
-  let more () = push d (Arith "addsub") [ t1; t3 ] in
+  (* t1 - J t3 and t1 + J t3: the second one is an addition of its own kind, which the registers of 512
+     bits do not have *)
+  let turn = turned_constant d "K_turn" 1. in
+  let less () = fnma d turn t3 t1 in
+  let more () = if zmm () then fma d turn t3 t1 else push d (Arith "addsub") [ t1; t3 ] in
   let one, other = if direction = Forward then less, more else more, less in
   let g1 = one () in
   let g3 = other () in
@@ -1298,10 +1300,10 @@ let preamble (ts : turn list) (code : string) : string =
   ^ "\n"
 ;;
 
-(* What stands before a function in a library for AVX-512. The registers of these kernels have 256
- * bits there too, and the compiler takes the second 16 of the 32 only with AVX512VL. The flags of a
- * portable build leave that out, so the function asks for it, as the library's other kernels of 256
- * bits do. *)
+(* What stands before a function in a library for AVX-512. The registers of the kernels of this
+ * module have 256 bits there too (those of Fcp_columns have 512), and the compiler takes the second
+ * 16 of the 32 only with AVX512VL. The flags of a portable build leave that out, so the function
+ * asks for it, as the library's other kernels of 256 bits do. *)
 let target_line () : string =
   if !target.name = Isa.avx512_f32.name
   then Printf.sprintf "__attribute__((target(\"%s\")))\n" !target.target_attr
@@ -1328,14 +1330,39 @@ let interleaved_text =
   "The values are interleaved, 4 in a vector. All distances are in bytes."
 ;;
 
+(* what a record holds *)
+let constants_text radix =
+  if radix > 9
+  then "the cosine and the sine of the twiddle of each pair of legs"
+  else "the constants of the butterfly with its twiddles in them"
+;;
+
 let record_text radix =
   Printf.sprintf
     "tw holds a record of %d vectors for every 4 columns, %s: _fcp_record in \
      src/core/il/rank1/il_flatcp.h writes it."
     (record_vectors radix)
-    (if radix > 9
-     then "the cosine and the sine of the twiddle of each pair of legs"
-     else "the constants of the butterfly with its twiddles in them")
+    (constants_text radix)
+;;
+
+(* how a radix of the first stage is cut *)
+let steps_text radix =
+  match shape radix with
+  | Short -> []
+  | Coprime (a, b) ->
+    [ Printf.sprintf
+        "The transform is one of %d x %d points. The two numbers are coprime, so there are no \
+         twiddles between the two steps."
+        a
+        b
+    ]
+  | Twiddled (a, b) ->
+    [ Printf.sprintf
+        "The transform is one of %d x %d points, with the twiddles between the two steps inside \
+         the constants of the second one."
+        a
+        b
+    ]
 ;;
 
 let pairs_text radix =
@@ -1407,23 +1434,7 @@ let stage_kernels () : Zcp_file.t list =
                   (columns - left))
          ; interleaved_text
          ]
-         @
-         match shape radix with
-         | Short -> []
-         | Coprime (a, b) ->
-           [ Printf.sprintf
-               "The transform is one of %d x %d points. The two numbers are coprime, so there \
-                are no twiddles between the two steps."
-               a
-               b
-           ]
-         | Twiddled (a, b) ->
-           [ Printf.sprintf
-               "The transform is one of %d x %d points, with the twiddles between the two \
-                steps inside the constants of the second one."
-               a
-               b
-           ])
+         @ steps_text radix)
       ~what:"4 columns"
       (first_stage ~radix ~direction ())
   in

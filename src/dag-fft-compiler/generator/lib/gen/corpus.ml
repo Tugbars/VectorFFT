@@ -2824,8 +2824,9 @@ let zil_retarget ~(isa : string) (cells : (string * string list) list)
 ;;
 
 (* ── THE FP32 cil CORPUS (2026-11-10) ──
-   The scope of this corpus is complex-to-complex of rank 1 to 7, interleaved, every extent a power of two. The FP32
-   library's 1D lengths with odd prime factors have kernels of their own (fcp_*.ml). The kernels here are the
+   The scope of this corpus is complex-to-complex of rank 1 to 7, interleaved: the powers of two, and one stage kind at
+   odd radixes (zil_f32_odd_columns). The FP32 library's extents with odd prime factors have kernels of their
+   own (fcp_*.ml), 1D and over the columns of a plane. The kernels here are the
    FP64 pure-IL cells of the power-of-two c2c cil kinds -- n1 (shared), n1c / t2c (shared/col)
    and their blocked forms (shared/col/blocked), n1t / t2 / t2t (pair2p) and the blocked pair
    forms (pair2p/blocked), t2tg (chain3) -- DERIVED from the avx2 list above by kind, so the
@@ -2836,7 +2837,7 @@ let zil_retarget ~(isa : string) (cells : (string * string list) list)
    natural column pass's forward stage, 2026-11-28, and the stage of the walks that run the rows or the planes
    first; the flat DIT that also takes t2cp serves no power of two). The row kernels are fused bodies of FP32's own
    (zil_f32_row_cells, below).
-   Not in it: odd radixes, the flat t2cs family, FP64's row kernels, real, the half stores, the tangent bodies, the
+   Not in it: other kinds at odd radixes, the flat t2cs family, FP64's row kernels, real, the half stores, the tangent bodies, the
    split-body mids (msz), the mono. *)
 let zil_f32_extra_cells : (string * string list) list =
   let row r flags = r :: flags @ [ "--isa"; "avx2"; "--uarch"; "raptor_lake_avx2" ] in
@@ -3018,15 +3019,24 @@ let zil_f32_row_cells ~(isa : string) : (string * string list) list =
     (zil_f32_row_forms ~isa)
 ;;
 
+(* The column stage at the odd radixes of the FP32 library, forward with its twiddle after or before the butterfly and
+   backward: for the walks of a plane that run the columns first and for the lane-major batches, where the stages of FCP
+   (fcp_columns.ml) do not serve. With each radix, whether its body is the factored one (--cil-oddct). 25 is there
+   for the high powers of 5, whose chains would otherwise have more stages than a chain can hold. *)
+let zil_f32_odd_columns : (int * bool) list =
+  [ 3, false; 5, false; 7, false; 9, false; 11, false; 13, false; 17, false; 19, false; 25, true ]
+;;
+
 let zil_f32_in_scope (c : Codelet.t) : bool =
   let pow2 r = r >= 2 && r land (r - 1) = 0 in
   match c.Codelet.kind with
   | Codelet.Cil
       { form; tangent; oddct; turn; pre_tw; colstride; gen2; grouploop; transposed; herm; st128; rowloop; port; _ } ->
-    pow2 c.Codelet.radix
-    && List.mem form Codelet.[ Cil_n1; Cil_n1c; Cil_t2c; Cil_n1t; Cil_t2 ]
+    (if pow2 c.Codelet.radix
+     then List.mem form Codelet.[ Cil_n1; Cil_n1c; Cil_t2c; Cil_n1t; Cil_t2 ] && not oddct
+     else form = Codelet.Cil_t2c && List.mem (c.Codelet.radix, oddct) zil_f32_odd_columns)
     && (not
-          (tangent || oddct
+          (tangent
            || (pre_tw && (form <> Codelet.Cil_t2c || c.Codelet.mods.Codelet.dir = Codelet.Bwd))
            || colstride || gen2 || grouploop || transposed || herm || st128 || rowloop))
     && port = 0

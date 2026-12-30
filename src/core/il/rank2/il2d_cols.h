@@ -22,8 +22,9 @@
  * end of this file, and the Bluestein builder calls back into the column pass.
  *
  * The candidates are complete. VFFT_IL2D_POOL_MAX is the room for them, above the most
- * chains that a length in reach has (720, at N1 = 196560, for lengths up to 200000), and the
- * race takes them in heats (il/rank2/il2d_tier.h). If the room were ever passed, the chains
+ * chains that a length in reach has (for lengths up to 200000: 720, at N1 = 196560; in the
+ * float library 780, at N1 = 194040), and the race takes them in heats
+ * (il/rank2/il2d_tier.h). If the room were ever passed, the chains
  * left out would be reported, and not dropped without a word. A list that is cut is a biased
  * list: the listing goes through the largest radices first, so a cut leaves out the chains
  * that open with small radices, and every result after it would be skewed.
@@ -173,11 +174,14 @@ static int _il2d_apply_forms(const int *Rs, int m, const char *forms,
  * the reach, and _il2d_enum_rec is what callers use: it reports a list that did not fit
  * itself, so that no caller has to remember to. */
 
-/*! Tells a column radix that has a kernel without twiddles and none with: the two lists of
- *  the kernel registry differ by exactly these. Such a radix can only close a chain. */
+/*! Tells a column radix that has a kernel without twiddles and none with. Such a radix can only
+ *  close a chain. */
 static int _il2d_pool_closing_only(int R)
 {
-    return R == 2 || R == 6 || R == 10 || R == 12 || R == 14 || R == 22 || R == 26;
+#define C(r) if (R == (r)) return 1;
+    VFFT_IL2D_COL_CLOSING_RADICES(C)
+#undef C
+    return 0;
 }
 //! The recursion: every chain of L from stage `depth` on, with at most maxd stages in all.
 static void _il2d_enum_rec_to(int L, int depth, int maxd, int *cur, int (*out)[8],
@@ -191,7 +195,7 @@ static void _il2d_enum_rec_to(int L, int depth, int maxd, int *cur, int (*out)[8
                                 /* The radices with no kernel with twiddles: legal as the
                                  * last stage only. Without them a column length of
                                  * 2 x prime has no chain, and takes the Bluestein. */
-                                26, 22, 14, 12, 10, 6, 2 };
+                                VFFT_IL2D_COL_CLOSING_RADICES(_IL2D_POOL_R) };
 #undef _IL2D_POOL_R
     int p;
     if (L == 1)
@@ -1211,8 +1215,8 @@ static int _il2d_blu_build(int N1, size_t rn, int *Rs, int *Ls,
     char forms[64] = "";
     *chf = *chb = *kf = *kb = *scr = NULL;
     if (oom) *oom = 0;
-    /* The products of this method are written for double vectors alone (_il2d_row_cmul). The float
-     * library serves powers of two, and every one has a chain. */
+    /* The products of this method are written for double vectors alone (_il2d_row_cmul). Every
+     * extent that the float library serves has a chain. */
     if (VFFT_CX_BYTES == 8)
         return 0;
     while (Mll < 2LL * N1 - 1)

@@ -48,6 +48,10 @@
  * kernels have the twiddle before already. A Rader stage at stage 0 runs through its engine,
  * with the forward twiddle on the way in.
  *
+ * In the float library the stages take the kernels of FCP where their radices have them, with
+ * signed digits (_lmtx_signed), and the forms on one thread, the tile and the dense lanes go
+ * depth first (_lmtx_block): a block of a stage is finished before the next one starts.
+ *
  * Why. The matrix of the DFT is symmetric, so this pass is the transpose of the walk that
  * it replaced. That walk ran stage 0 out of place into a scratch plane, and scattered its
  * last stage to the natural rows: two passes out of place and one that scatters, against
@@ -82,6 +86,15 @@
  * @{
  */
 
+//! Returns the values of a record in the table of stage s: of one digit.
+static inline size_t _lmtx_rec(const vfft_ilcol_t *c, int s)
+{
+#ifdef VFFT_FLOAT
+    if (c->rec[s])
+        return c->rec[s];
+#endif
+    return (size_t)(c->R[s] - 1) * VFFT_IL_T2CREC;
+}
 /*! Runs stage s over its units [u0, u1) and the lanes [ki, ki + w) of `in`, with row pitch
  *  pin, into the lanes [ko, ko + w) of `out`, with row pitch pout; in place where the two
  *  are the same. A unit is u = g D + d: digit d of group g, where a group is L_s rows. */
@@ -102,6 +115,7 @@ static void _lmtx_stage(const vfft_ilcol_t *c, int bwd, const vfft_real *in, siz
     {
         const vfft_il2p_fn fn = bwd ? c->b[s] : c->p[s];
         const vfft_real *tab = bwd ? c->tb[s] : c->tf[s];
+        const size_t rec = _lmtx_rec(c, s);
         size_t u = u0;
         while (u < u1)
         {
@@ -110,13 +124,13 @@ static void _lmtx_stage(const vfft_ilcol_t *c, int bwd, const vfft_real *in, siz
              * each digit: a kernel steps its input and its output by one pitch for each digit. */
             if (pin == pout)
                 fn(in + 2 * ((g * L + d0) * pin + ki), NULL, out + 2 * ((g * L + d0) * pout + ko), NULL,
-                   tab + d0 * (size_t)(R - 1) * VFFT_IL_T2CREC, NULL, D * pin, pin, D * pout, d1 - d0, w);
+                   tab + d0 * rec, NULL, D * pin, pin, D * pout, d1 - d0, w);
             else
             {
                 size_t d;
                 for (d = d0; d < d1; d++)
                     fn(in + 2 * ((g * L + d) * pin + ki), NULL, out + 2 * ((g * L + d) * pout + ko), NULL,
-                       tab + d * (size_t)(R - 1) * VFFT_IL_T2CREC, NULL, D * pin, pin, D * pout, 1, w);
+                       tab + d * rec, NULL, D * pin, pin, D * pout, 1, w);
             }
             u = g * D + d1;
         }
@@ -124,7 +138,8 @@ static void _lmtx_stage(const vfft_ilcol_t *c, int bwd, const vfft_real *in, siz
 }
 /*! The gather of the last stage, for its blocks [b0, b1): the lanes [ki, ki + w) of the natural
  *  plane `in`, with row pitch rn, go into the lanes [ko, ko + w) of `to`, with row pitch tp,
- *  as R rows one after another for each block. */
+ *  as R rows one after another for each block. With signed digits the first row of a block can
+ *  lie behind the others, and then the kernel gets its address too. */
 static void _lmtx_gather(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vfft_real *to, size_t tp, size_t ko,
                          size_t b0, size_t b1, size_t ki, size_t w)
 {
@@ -132,21 +147,122 @@ static void _lmtx_gather(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vf
     const size_t nstride = (size_t)(c->N / Rl) * c->rn;
     const vfft_il2p_fn fn = bwd ? c->b[c->nst - 1] : c->f[c->nst - 1];
     size_t b;
+#ifdef VFFT_FLOAT
+    for (b = b0; b < b1; b++)
+    {
+        const int *row = c->natperm + b * (size_t)Rl;
+        const vfft_real *first = in + 2 * ((size_t)row[0] * c->rn + ki);
+        const vfft_real *from = row[1] > row[0] ? first : in + 2 * ((size_t)row[1] * c->rn + ki) - 2 * nstride;
+        fn(from, from == first ? NULL : first, to + 2 * (b * (size_t)Rl * tp + ko), NULL, NULL, NULL, nstride, 0, tp, 0, w);
+    }
+#else
     for (b = b0; b < b1; b++)
         fn(in + 2 * ((size_t)c->natperm[b * (size_t)Rl] * c->rn + ki), NULL, to + 2 * (b * (size_t)Rl * tp + ko), NULL,
            NULL, NULL, nstride, 0, tp, 0, w);
+#endif
 }
+#ifdef VFFT_FLOAT
+/*!
+ * @brief Moves the chain of the pass to the kernels of FCP, the flat chain of the float library.
+ *
+ * Every stage before the last whose radix has a column kernel with signed digits takes it
+ * (vfft_il2p_signed_col_fn), with a table of its own, and natperm becomes the map that follows from the
+ * signs (_il2d_signed_rows). The last stage has to be a kernel of FCP too, because that one takes the first
+ * row of a block from wherever it lies. A chain that has no such last stage stays as it is.
+ *
+ * @param c    the descriptor, with its chain, its tables and its map
+ * @param own  1: c owns the tables and the map, and those that are replaced are freed
+ * @return 1; 0 when memory runs out, and c is as it was
+ */
+static int _lmtx_signed(vfft_ilcol_t *c, int own)
+{
+    const int last = c->nst - 1;
+    vfft_real *tab[8] = {NULL};
+    size_t rec[8] = {0};
+    int sgn[8] = {0}, s, any = 0, ok, *rows;
+    if (!vfft_il2p_first_col_fn(c->R[last], 0))
+        return 1;
+    for (s = 0; s < last; s++)
+        any |= sgn[s] = vfft_il2p_signed_col_fn(c->R[s], 0) != NULL;
+    if (!any)
+        return 1;
+    rows = (int *)vfft_plain_malloc((size_t)c->N * sizeof(int));
+    ok = rows != NULL;
+    for (s = 0; ok && s < last; s++)
+        if (sgn[s])
+            ok = (tab[s] = vfft_fcp_column_table(c->L[s], c->R[s], &rec[s])) != NULL;
+    if (!ok)
+    {
+        for (s = 0; s < last; s++)
+            vfft_aligned_free(tab[s]);
+        free(rows);
+        return 0;
+    }
+    for (s = 0; s < last; s++)
+        if (sgn[s])
+        {
+            if (own)
+            {
+                vfft_aligned_free(c->tf[s]);
+                vfft_aligned_free(c->tb[s]);
+            }
+            c->tf[s] = c->tb[s] = tab[s];
+            c->rec[s] = rec[s];
+            c->p[s] = vfft_il2p_signed_col_fn(c->R[s], 0);
+            c->b[s] = vfft_il2p_signed_col_fn(c->R[s], 1);
+        }
+    _il2d_signed_rows(c->N, c->nst, c->R, c->L, sgn, rows);
+    if (own)
+        free(c->natperm);
+    c->natperm = rows;
+    return 1;
+}
+#endif
 //! Returns the units of stage s: N / R_s.
 static size_t _lmtx_units(const vfft_ilcol_t *c, int s) { return (size_t)c->N / (size_t)c->R[s]; }
 //! Returns the blocks of the last stage.
 static size_t _lmtx_blocks(const vfft_ilcol_t *c) { return (size_t)c->N / (size_t)c->R[c->nst - 1]; }
+#ifdef VFFT_FLOAT
+/*! Runs the block of stage s that starts at row p, depth first: the blocks of the next stage inside it, or the
+ *  gather of its rows, and then the digits of the stage. The lanes [ki, ki + w) of `in` go into the lanes
+ *  [ko, ko + w) of `to`, with row pitch tp. */
+static void _lmtx_block(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vfft_real *to, size_t tp, size_t ko,
+                        size_t ki, size_t w, int s, size_t p)
+{
+    const size_t L = (size_t)c->L[s], R = (size_t)c->R[s], D = L / R, Rl = (size_t)c->R[c->nst - 1];
+    size_t i;
+    if (s == c->nst - 2)
+        _lmtx_gather(c, bwd, in, to, tp, ko, p / Rl, (p + L) / Rl, ki, w);
+    else
+        for (i = 0; i < R; i++)
+            _lmtx_block(c, bwd, in, to, tp, ko, ki, w, s + 1, p + i * D);
+    _lmtx_stage(c, bwd, to, tp, ko, to, tp, ko, s, p / L * D, (p / L + 1) * D, w);
+}
+//! Runs everything before stage 0 on the sub-transforms [t0, t1) of stage 0, which are N / R0 rows each.
+static void _lmtx_inner(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vfft_real *to, size_t tp, size_t ko,
+                        size_t ki, size_t w, size_t t0, size_t t1)
+{
+    const size_t D0 = (size_t)c->N / (size_t)c->R[0], Rl = (size_t)c->R[c->nst - 1];
+    if (c->nst == 2)
+        _lmtx_gather(c, bwd, in, to, tp, ko, t0 * D0 / Rl, t1 * D0 / Rl, ki, w);
+    else
+        for (; t0 < t1; t0++)
+            _lmtx_block(c, bwd, in, to, tp, ko, ki, w, 1, t0 * D0);
+}
+#endif
 /*! The plane form over the lanes [k, k + w), out of place: the gather into out, and every
  *  stage in place there. */
 static void _lmtx_plane(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vfft_real *out, size_t k, size_t w)
 {
     int s;
+#ifdef VFFT_FLOAT
+    _lmtx_inner(c, bwd, in, out, c->rn, k, k, w, 0, (size_t)c->R[0]);
+    s = 0;
+#else
     _lmtx_gather(c, bwd, in, out, c->rn, k, 0, _lmtx_blocks(c), k, w);
-    for (s = c->nst - 2; s >= 0; s--)
+    s = c->nst - 2;
+#endif
+    for (; s >= 0; s--)
         _lmtx_stage(c, bwd, out, c->rn, k, out, c->rn, k, s, 0, _lmtx_units(c, s), w);
 }
 /*! The lanes [k, k + w) through a scratch S with row pitch sp, where they are the lanes from
@@ -155,10 +271,14 @@ static void _lmtx_plane(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vff
 static void _lmtx_scr(const vfft_ilcol_t *c, int bwd, const vfft_real *in, vfft_real *out, size_t k, size_t w,
                       vfft_real *S, size_t sp)
 {
+#ifdef VFFT_FLOAT
+    _lmtx_inner(c, bwd, in, S, sp, 0, k, w, 0, (size_t)c->R[0]);
+#else
     int s;
     _lmtx_gather(c, bwd, in, S, sp, 0, 0, _lmtx_blocks(c), k, w);
     for (s = c->nst - 2; s >= 1; s--)
         _lmtx_stage(c, bwd, S, sp, 0, S, sp, 0, s, 0, _lmtx_units(c, s), w);
+#endif
     _lmtx_stage(c, bwd, S, sp, 0, out, c->rn, k, 0, 0, _lmtx_units(c, 0), w);
 }
 /*! The pass on one thread: dense strips of wc lanes where the strip scratch holds them; else
@@ -235,6 +355,9 @@ static void _lmtx_tramp(void *v)
          * of stage 1. For each tile: the gather of its blocks of the last stage, and then the
          * stages nst - 2 .. 1 inside it. There, stage s has groups of L_s rows, and each of its
          * groups has D_s digits. */
+#ifdef VFFT_FLOAT
+        _lmtx_inner(c, a->bwd, a->in, a->out, K, 0, 0, K, a->lo, a->hi);
+#else
         const size_t D0 = (size_t)c->N / (size_t)c->R[0], Rl = (size_t)c->R[c->nst - 1];
         size_t t;
         int s;
@@ -247,6 +370,7 @@ static void _lmtx_tramp(void *v)
                 _lmtx_stage(c, a->bwd, a->out, K, 0, a->out, K, 0, s, t * gpt * Ds, (t + 1) * gpt * Ds, K);
             }
         }
+#endif
     }
 }
 //! Runs one phase over `units`, cut evenly over at most T workers; the caller is worker 0.
@@ -587,6 +711,23 @@ static int _ilrn_exec_r2c(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real
 static int _ilrn_exec_c2r(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin, vfft_real *xout);
 //! One candidate of the race of the forms: the plan, its planes, and the settings of the candidate.
 typedef struct { struct vfft_plan_s *h; vfft_real *z, *zo; int colmt, natarm, msw, wc, ok; char name[24]; } _lm_arm_t;
+#ifdef VFFT_FLOAT
+/*! After a run out of place on several threads, a candidate exchanges its two buffers. With a
+ *  fixed pair the input is written once, before the race, and every core keeps its share of it
+ *  in its own cache; in a program the input is written anew before each transform, by the
+ *  cores of the transform before. The forms differ in how much a worker reads of what
+ *  another one wrote, so a fixed pair names another winner. The values grow without end:
+ *  their size, or an overflow, does not change the time of a run. */
+static inline void _lm_arm_turn(vfft_real **z, vfft_real **zo, int T)
+{
+    if (T > 1 && *z != *zo)
+    {
+        vfft_real *const t = *z;
+        *z = *zo;
+        *zo = t;
+    }
+}
+#endif
 /*! The candidate: sets its settings on the descriptor, and runs the plan. A complex 1D batch
  *  runs the pass. A real batch runs its executor (the fused strips with the settings of the
  *  candidate, or the three-phase form), because the pack and the fold are part of what
@@ -624,6 +765,9 @@ static void _lm_arm_run(void *v)
         _lm2d_exec(a->h, VFFT_FORWARD, a->z, a->zo); //! a 2D batch: both axes
     else
         _lm_cols(a->h, a->z, a->zo, 0);
+#ifdef VFFT_FLOAT
+    _lm_arm_turn(&a->z, &a->zo, a->h->nthreads);
+#endif
 }
 /*! Lists the widths of the dense strips of a natural chain on one thread: those of the list for
  *  one thread that the strip scratch holds, and the whole plane as one strip (K lanes) where
@@ -2270,6 +2414,13 @@ static struct vfft_plan_s *_lm_chain_plan(const _il2d_lmform_t *f, int N1, size_
                 free(h);
                 return NULL;
             }
+#ifdef VFFT_FLOAT
+    if (nat && !_lmtx_signed(c, 0))
+    {
+        free(h);
+        return NULL;
+    }
+#endif
     if (f->kind == 1)
     {
         int ok;
@@ -2291,6 +2442,21 @@ static void _lm_chain_plan_free(struct vfft_plan_s *h)
 {
     if (!h)
         return;
+#ifdef VFFT_FLOAT
+    //! And what _lmtx_signed gave the chain.
+    {
+        vfft_ilcol_t *c = &h->il2d_col;
+        int s, any = 0;
+        for (s = 0; s < c->nst; s++)
+            if (c->rec[s])
+            {
+                vfft_aligned_free(c->tf[s]);
+                any = 1;
+            }
+        if (any)
+            free(c->natperm);
+    }
+#endif
     free(h->lm_perm);
     free(h);
 }
@@ -2318,6 +2484,9 @@ static void _lm_chain_arm(void *v)
         c->natarm = 0;
         c->msw = 0;
         h->nthreads = t0;
+#ifdef VFFT_FLOAT
+        _lm_arm_turn(&a->z, &a->zo, a->T);
+#endif
         return;
     }
     //! A 1D real batch: its executor, which runs the fused strips or the three-phase form.
@@ -2331,6 +2500,9 @@ static void _lm_chain_arm(void *v)
     else
         //! The complex pass, or the first axis of a real batch of rank 2 or 3; backward for C2R.
         _lm_cols(h, a->z, a->zo, h->transform == VFFT_C2R);
+#ifdef VFFT_FLOAT
+    _lm_arm_turn(&a->z, &a->zo, a->T);
+#endif
 }
 /*! Creates the plan of a lane-major batch of 1D real transforms, R2C or C2R by the request: the
  *  same chain of M on the row that the two directions share, and the executor of the

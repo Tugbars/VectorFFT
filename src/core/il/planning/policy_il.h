@@ -1028,6 +1028,11 @@ static inline int vfft_policy_races(const vfft_cell_t *c)
  */
 static inline const char *vfft_policy_c2c_row_refused(int N, int measured)
 {
+#ifdef VFFT_FLOAT
+    return vfft_fcp_band(N) || (N > 1 && (N & (N - 1)) == 0 && N <= VFFT_K1FS_MAX_N)
+               ? NULL
+               : "a length that the FP32 library does not serve (include/vfftf.h)";
+#endif
     if (N < 2048 || (N & (N - 1)) == 0)
         return vfft_policy_c2c_1d_served(N) ? NULL
                : N < 2                      ? "a length below 2 (no 1D plan of one point)"
@@ -1057,9 +1062,9 @@ static inline int vfft_policy_admits(const vfft_cell_t *c, vfft_fam_t f)
 /*! The room for the column chains of one length. The column axis of a 2D or 3D plan lists
  *  every ordered composition of N1 over the radices (_il2d_enum_rec, il/rank2/il2d_cols.h)
  *  and measures them all. This is the storage and not a limit: the largest list up to
- *  N1 = 200000 has 720 chains, and a list that does not fit is reported by the lister. It
- *  stands here, ahead of every user, because the four-step sizes arrays by it
- *  (il/rank1/k1_fourstep.h) and is included long before the lister. */
+ *  N1 = 200000 has 720 chains (780 in the float library), and a list that does not fit is
+ *  reported by the lister. It stands here, ahead of every user, because the four-step sizes
+ *  arrays by it (il/rank1/k1_fourstep.h) and is included long before the lister. */
 #define VFFT_IL2D_POOL_MAX 1024
 //! The most chains in one heat of that race; the winners of the heats meet in a final.
 #define VFFT_IL2D_HEAT 32
@@ -1082,10 +1087,21 @@ static const int VFFT_IL2D_WL_LADDER[] = {8, 16, 32, 64, 128, 256};
 static const int VFFT_ZTT_TILE_LADDER[] = {1024, 2048};
 #define VFFT_ZTT_TILE_LADDER_N \
     ((int)(sizeof VFFT_ZTT_TILE_LADDER / sizeof VFFT_ZTT_TILE_LADDER[0]))
-/*! The odd radices of a column chain, in the sequence of the lister (il/rank2/il2d_cols.h), as
- *  a list: X(r) for each. The estimate reads the same list. */
+/*! The radices of a column chain beside the powers of two, in the sequence of the lister
+ *  (il/rank2/il2d_cols.h), as lists: X(r) for each. The estimate reads the odd ones too.
+ *
+ *  Those of the first list have a kernel with twiddles and one without them. Those of the second have
+ *  the one without only, so they can only close a chain. In double precision a column of 2 x prime has
+ *  no other chain. The float library has the radices of FCP (il/rank1/il_flatcp_band.h). The one
+ *  above 19 with twiddles is 25: without it 5^10 would take more stages than a chain can have. */
+#if VFFT_FCP_ON
+#define VFFT_IL2D_COL_ODD_RADICES(X) X(25) X(19) X(17) X(13) X(11) X(9) X(7) X(5) X(3)
+#define VFFT_IL2D_COL_CLOSING_RADICES(X) X(28) X(24) X(21) X(20) X(15) X(14) X(12) X(10) X(6) X(2)
+#else
 #define VFFT_IL2D_COL_ODD_RADICES(X) \
     X(47) X(43) X(41) X(37) X(31) X(29) X(27) X(25) X(23) X(21) X(19) X(17) X(15) X(13) X(11) X(9) X(7) X(5) X(3)
+#define VFFT_IL2D_COL_CLOSING_RADICES(X) X(26) X(22) X(14) X(12) X(10) X(6) X(2)
+#endif
 #define VFFT_IL2D_WL_LADDER_N \
     ((int)(sizeof VFFT_IL2D_WL_LADDER / sizeof VFFT_IL2D_WL_LADDER[0]))
 
@@ -2035,7 +2051,9 @@ static inline size_t vfft_policy_il2d_fetch_rows(size_t row)
  * The kernels of the float library have a rule of their own, in the same function of the
  * generator. A complex element there is 64 bits. With 4 of them in a vector, a 128-bit pass takes
  * two columns that are left over, and a 64-bit pass the last one. With 8, one masked 512-bit pass
- * takes them all. A kernel that stores one column for each vector takes them one at a time.
+ * takes them all. A kernel that stores one column for each vector takes them one at a time. The
+ * stages of FCP over columns (generator/lib/gen/fcp_columns.ml) take all that are left over in one
+ * pass, with a mask, at both widths.
  */
 typedef enum
 {

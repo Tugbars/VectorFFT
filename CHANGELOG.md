@@ -8,17 +8,17 @@ version can change how a function behaves, so compile your program again with ea
 ### New
 
 - Single precision (the `vfftf_` functions, in a library built with `VFFT_ENABLE_FLOAT`): complex
-  transforms (C2C) of rank 2 to 7 whose extents are all powers of two, such as 1024 x 1024,
-  128 x 128 x 128 or 16 x 16 x 16 x 16. Until now single precision served one dimension only. One
-  transform, a contiguous batch or a lane-major batch (`howmany` above 1), out of place and in
-  place, forward and backward, on one thread or several; for interleaved data in natural order, as
-  at rank 1. An extent of 1 beside others is allowed. `vfftf_create` plans them by measuring and
-  keeps the results in the wisdom folder in two new files, `wisdom2f_2d.txt` for rank 2 and
-  `wisdom2f_3d.txt` for rank 3 to 7.
+  transforms (C2C) of rank 2 to 7 whose extents have no prime factor above 19, such as
+  1024 x 1024, 1920 x 1080, 100 x 100 x 100 or 16 x 16 x 16 x 16. Until now single precision
+  served one dimension only. One transform, a contiguous batch or a lane-major batch (`howmany`
+  above 1), out of place and in place, forward and backward, on one thread or several; for
+  interleaved data in natural order, as at rank 1. An extent of 1 beside others is allowed.
+  `vfftf_create` plans them by measuring and keeps the results in the wisdom folder in two new
+  files, `wisdom2f_2d.txt` for rank 2 and `wisdom2f_3d.txt` for rank 3 to 7.
 - Single precision: 1D complex transforms (C2C) of every length up to 16,777,216 whose prime factors
   are 19 or smaller, such as 1000, 2002 or 44,100. Until now single precision served powers of two
-  only. One transform or a contiguous batch, out of place and in place, forward and backward, on one
-  thread or several. Lane-major batches, and ranks 2 to 7, still take powers of two only.
+  only. One transform, a contiguous batch or a lane-major batch, out of place and in place, forward
+  and backward, on one thread or several.
 
 ### Faster
 

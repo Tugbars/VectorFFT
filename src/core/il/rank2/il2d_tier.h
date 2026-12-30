@@ -1667,7 +1667,8 @@ static int _k1x_mono(struct vfft_plan_s *h, vfft_dir_t dir, const vfft_real *zin
  * @brief Runs a run of rows on a row plan that is one kernel, by calling the kernel itself.
  *
  * In float the way through the plan costs as much as a short row (VFFT_POLICY_IL_ND_EXEC). A
- * kernel keeps nothing, so every worker runs the same one.
+ * kernel keeps nothing, so every worker runs the same one. ZCP and FCP have kernels for whole
+ * transforms too, which the plan names as its direct entries.
  *
  * @return 1 when the rows ran; 0 when the row plan is not one kernel, and nothing ran
  */
@@ -1676,7 +1677,15 @@ static inline int _il2d_rows_mono(const struct vfft_plan_s *rp, vfft_dir_t dir, 
 {
     vfft_oop11_fn fn;
     size_t i;
-    if (!VFFT_POLICY_IL_ND_EXEC || !rp || rp->k1_exec != _k1x_mono)
+    if (!VFFT_POLICY_IL_ND_EXEC || !rp)
+        return 0;
+    if ((rp->k1fcp && rp->k1fcp->whole[0]) || (rp->k1zcp && vfft_zcp_plan_entry(rp->k1zcp, 0)))
+    {
+        for (i = 0; i < nrows; i++)
+            rp->k1_go[dir]((struct vfft_plan_s *)rp, dir, in + 2 * i * pin, out + 2 * i * pout);
+        return 1;
+    }
+    if (rp->k1_exec != _k1x_mono)
         return 0;
     fn = (dir == VFFT_FORWARD) ? rp->k1_mono_ilf : rp->k1_mono_ilb;
     for (i = 0; i < nrows; i++)
@@ -1862,8 +1871,8 @@ static void _il2d_rows_exec2(struct vfft_plan_s *h, int tid, vfft_dir_t dir,
  * With a call of the row plan for each row, the lines of the next row are fetched while one
  * runs (vfft_policy_il2d_fetch_row): those of the destination for writing, and those of
  * another source for reading. The row kernel and the two passes take many rows in one call; in
- * the float library, where every short row has a row kernel, the kernel takes a few rows in a
- * call, and the lines of the next ones are fetched in the same way.
+ * the float library the row kernel, where the row has one, takes a few rows in a call, and the
+ * lines of the next ones are fetched in the same way.
  *
  * @param h     the plan
  * @param tid   the worker: 0 runs the row plan, and t > 0 its clone
@@ -4506,6 +4515,9 @@ typedef struct
 //! Both are defined in il/rank1/lm_batch_il.h.
 static int _lmtx_mt(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst, int bwd, int T);
 static void _lmtx_st(const vfft_ilcol_t *c, const vfft_real *src, vfft_real *dst, int bwd, size_t wc);
+#ifdef VFFT_FLOAT
+static int _lmtx_signed(vfft_ilcol_t *c, int own); //!< likewise
+#endif
 /*! Runs a candidate of that race on several threads. The plan runs its column pass threaded,
  *  so the chain and the Bluestein are timed through the threaded pass: _il2d_cols_mt_desc
  *  over a descriptor of the candidate, as the chain race does (_il2d_arm_chain_mt). A
@@ -4738,6 +4750,10 @@ static void _il2d_col_free(vfft_ilcol_t *c)
     }
     for (s = 0; s < c->nst && s < 8; s++)
     {
+#ifdef VFFT_FLOAT
+        if (c->rec[s])
+            c->tb[s] = NULL; //! one table for both directions (_lmtx_signed)
+#endif
         vfft_aligned_free(c->tf[s]);
         vfft_aligned_free(c->tb[s]);
     }
@@ -5914,8 +5930,8 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
                               c->f, c->b, forms, fsz,
                               (key->rank == 2 && key->real) ? key->nthreads : 1, nat_req);
     }
-    /* The float library serves powers of two, and every one has a chain: a race without a winner had
-     * no memory for any. The Bluestein pass is written for double alone. */
+    /* Every extent that the float library serves has a chain: a race without a winner had no memory
+     * for any. The Bluestein pass is written for double alone. */
     if (!chain_ok && VFFT_CX_BYTES == 8)
     {
         _vfft_warn("vfft_create: IL column pass %dx%zu: out of memory (no chain of the column could be built)", N, rn);
@@ -6500,6 +6516,17 @@ static int _il2d_col_build(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg,
         _il2d_col_free(c);
         return 0;
     }
+#ifdef VFFT_FLOAT
+    //! A lane-major batch in natural order: its stages on the kernels of FCP, as the race of its chains timed them.
+    if (key->lm && c->nat && !_lmtx_signed(c, 1))
+    {
+        _vfft_warn("vfft_create: IL lane-major column pass %dx%zu: out of memory (the tables of its stages)", N, rn);
+        if (oom)
+            *oom = 1;
+        _il2d_col_free(c);
+        return 0;
+    }
+#endif
     //! A Rader stage has to have its engine, and the descriptor its tags.
     if (!c->blu && c->nst >= 1 && VFFT_IL2D_RADER_RADIX(c->R[0]) && (!c->rd0 || !c->tf[0] || !c->tb[0]))
     {

@@ -504,9 +504,10 @@ endif()
 # THE FP32 TREE (VFFT_ENABLE_FLOAT): the same folders under zil/<isa>_f32, C2C kinds only,
 # and the FP32 ZTURN-T drivers (gauntlet/build.py carries the same list under VFFT_FLOAT=1)
 if(VFFT_ENABLE_FLOAT)
-    # flat: t2cp at the powers of two, the lane-major natural column pass's forward stage (2026-11-28)
+    # flat: t2cp, the forward stage of a natural column pass with the twiddle before the butterfly
     # rows/row: the fused one-call bodies in a loop over the rows of a plane (radixN_z_row<A>x<M>)
-    # fcp: the flat chain of the lengths with odd factors (il/rank1/il_flatcp.h)
+    # fcp: the flat chain of the lengths with odd factors (il/rank1/il_flatcp.h), and its stages over the columns of
+    #      planes, volumes and lane-major batches of every size
     foreach(_zdir shared shared/col shared/col/blocked pair2p pair2p/blocked chain3 ztt zcp fcp flat rows/row)
         vfft_add_codelet_dir("zil_f32/${_zdir}" "${DAG_CODELETS}/zil/${VFFT_ISA}_f32/${_zdir}")
     endforeach()

@@ -19,7 +19,7 @@
  *
  * Out of place, the work plane is the destination. In place there are two forms, and the race
  * chooses: the rows move along the cycles of the map, with one spare row; or the work plane is a
- * scratch, whose rows are 8 values longer than N2, and stage 0 goes from it to the plane.
+ * scratch with a row pitch of its own (VFFT_IL2D_SROW_PITCH), and stage 0 goes from it to the plane.
  *
  * On several threads the chain is cut. A worker transforms whole blocks of stage `cut`, rows and
  * stages; after a wait for the others, the stages before the cut, which join the blocks, are
@@ -36,7 +36,14 @@
  * blocks store past the cache as well; by columns only stage 0 does, the last to run, because a range
  * of columns stays in the cache from one stage to the next.
  *
- * The backward transform is the same walk with the backward kernels and the conjugate tables.
+ * The backward transform is the same walk with the backward kernels, and with the conjugate tables where
+ * the digits of a stage are not signed. A stage with signed digits has one table for both directions.
+ *
+ * Signed digits. A stage takes the kernel of FCP where its radix has one (vfft_il2p_signed_col_fn). There a
+ * digit of radix R lies in -((R - 1) / 2) .. R / 2, so that legs k and R - k have conjugate twiddles.
+ * The scrambled order is then another one: only the map of the rows knows it (natp). A row with a
+ * negative number is the one N1 further on, so in a block of the last stage the first row can lie
+ * apart from the others, which stand N1 / R apart. Both kinds of stage go together in one chain.
  *
  * A complex volume of rank 3 to 7 takes this walk along its first axis (_ilnd_srow_settle in
  * il/rank3/fftnd_il.h). Seen from that axis it is a plane whose rows are the blocks of values behind
@@ -59,6 +66,8 @@ typedef struct vfft_il2d_srow_s
     int R[8], L[8];           //!< their radices, and the rows of a block of each
     vfft_il2p_fn f[8], b[8];  //!< the kernels: the twiddle comes before the butterfly in both directions
     vfft_real *tf[8], *tb[8]; //!< the tables of stages 0 .. nst-2, forward and backward
+    size_t rec[8];            //!< the values of a record: of one digit of a stage
+    int sgn[8];               //!< 1: the digits of the stage are signed (il/rank1/il_flatcp.h)
     int *natp;                //!< the natural row of each place
     int *cyc, ncyc;           //!< the first place of each cycle of that map
     vfft_real *spare;         //!< one row, for the cycles
@@ -76,9 +85,9 @@ typedef struct vfft_il2d_srow_s
     _vfft_grp_barrier_t *bar; //!< with mt: where the workers wait for each other
 } vfft_il2d_srow_t;
 
-//! The row pitch of a scratch, in complex values: of 64 rows in turn no two lie a multiple of 4 KB
-//! apart (of 32 rows, where a row has 8 values).
-#define VFFT_IL2D_SROW_PITCH(rn) ((size_t)(rn) + 8)
+//! The row pitch of a scratch, in complex values: whole lines of the cache, and an odd number of them, so
+//! that of 64 rows in turn no two lie a multiple of 4 KB apart.
+#define VFFT_IL2D_SROW_PITCH(rn) ((((size_t)(rn) + 7) / 8 | 1) * 8)
 
 //! One execute, or one part of it: the walk, the planes, and the kernels and tables of the direction.
 typedef struct
@@ -147,6 +156,8 @@ static void _il2d_srow_rows(const _il2d_srow_run_t *r, int tid, size_t p, size_t
         size_t n = Rl - p % Rl, i;
         if (n > e - p)
             n = e - p;
+        if (n > 1 && (size_t)w->natp[p + 1] != (size_t)w->natp[p] + gap)
+            n = 1; //! the first row of the block lies behind the others
         if (n > u)
             n = u;
         if (ahead)
@@ -185,11 +196,11 @@ static void _il2d_srow_stage(const _il2d_srow_run_t *r, int s, size_t p, size_t 
             fn(in, NULL, out, NULL, NULL, NULL, P, 0, Q, 0, cnt);
         return;
     }
-    tab = r->tab[s] + d0 * (R - 1) * VFFT_IL_T2CREC;
+    tab = r->tab[s] + d0 * w->rec[s];
     if (past)
     {
         for (d = 0; d < nd; d++)
-            _il2d_digit_past(fn, in + 2 * d * P, D * P, tab + d * (R - 1) * VFFT_IL_T2CREC, out + 2 * d * Q, D * Q, (int)R, cnt, r->stage);
+            _il2d_digit_past(fn, in + 2 * d * P, D * P, tab + d * w->rec[s], out + 2 * d * Q, D * Q, (int)R, cnt, r->stage);
         return;
     }
     ahead = ahead && vfft_policy_il2d_fetch_next((int)R, D * Q * cx, Q * cx, cnt * cx);
@@ -208,7 +219,7 @@ static void _il2d_srow_stage(const _il2d_srow_run_t *r, int s, size_t p, size_t 
             if (move)
                 _il2d_group_fetch(r->out, Q, k0, cnt, p + d0 + d + 1, D, (int)R, 1);
         }
-        fn(in + 2 * d * P, NULL, out + 2 * d * Q, NULL, tab + d * (R - 1) * VFFT_IL_T2CREC, NULL, D * P, P, D * Q, 1, cnt);
+        fn(in + 2 * d * P, NULL, out + 2 * d * Q, NULL, tab + d * w->rec[s], NULL, D * P, P, D * Q, 1, cnt);
     }
 }
 /*! Runs one block of stage s, which starts at place p: the blocks of the next stage inside it, or
@@ -473,7 +484,8 @@ static void _il2d_srow_free(vfft_il2d_srow_t *w)
     for (s = 0; s < 8; s++)
     {
         vfft_aligned_free(w->tf[s]);
-        vfft_aligned_free(w->tb[s]);
+        if (w->tb[s] != w->tf[s])
+            vfft_aligned_free(w->tb[s]);
     }
     free(w->natp);
     free(w->cyc);
@@ -490,6 +502,43 @@ static size_t _il2d_srow_part_size(vfft_il2d_srow_t *w, size_t rn, int T)
     w->part_s = 2 * (size_t)w->L[w->mt ? w->cut : 0] * VFFT_IL2D_SROW_PITCH(rn);
     w->part_n = (w->part_s + _il2d_past_cap() + 1023) & ~(size_t)1023; //! whole pages, so that two workers meet in one at most
     return (size_t)T * w->part_n;
+}
+/*! Builds the table of stage s: one for each direction, or one for both where the digits are signed.
+ *  Returns 0 when memory runs out. */
+static int _il2d_srow_table(vfft_il2d_srow_t *w, int s)
+{
+    const int R[2] = {w->R[s], w->L[s] / w->R[s]}; //! the stage, and all that comes after it as one more
+    vfft_real *f[2], *b[2];
+    int L[2];
+    if (w->sgn[s])
+    {
+        w->tf[s] = w->tb[s] = vfft_fcp_column_table(w->L[s], w->R[s], &w->rec[s]);
+        return w->tf[s] != NULL;
+    }
+    if (_il2d_build_tables(w->L[s], 2, R, L, f, b))
+        return 0;
+    w->tf[s] = f[0];
+    w->tb[s] = b[0];
+    w->rec[s] = (size_t)(w->R[s] - 1) * VFFT_IL_T2CREC;
+    return 1;
+}
+/*! Fills the map of a chain whose stages may have signed digits (sgn): the natural row of each place. Digit d
+ *  of stage s stands d D places into its block, D rows for each digit. In the natural row it counts N1 / L rows,
+ *  the product of the radices before the stage. A signed digit above R / 2 is the one R below it. */
+static void _il2d_signed_rows(int N1, int nst, const int *R, const int *L, const int *sgn, int *natp)
+{
+    int s, d, p;
+    natp[0] = 0;
+    for (s = nst - 1; s >= 0; s--)
+    {
+        const int D = L[s] / R[s], W = N1 / L[s];
+        for (d = 1; d < R[s]; d++)
+        {
+            const int step = sgn[s] && 2 * d > R[s] ? N1 - (R[s] - d) * W : d * W;
+            for (p = 0; p < D; p++)
+                natp[d * D + p] = (natp[p] + step) % N1;
+        }
+    }
 }
 /*! Builds the walk of one chain for the plan; its form is one thread, along the cycles in place.
  *  Returns NULL when a stage has no kernel, or when memory runs out. */
@@ -509,8 +558,15 @@ static vfft_il2d_srow_t *_il2d_srow_build(const struct vfft_plan_s *h, const int
     {
         const int end = s == nst - 1;
         w->R[s] = R[s];
-        w->f[s] = end ? vfft_il2p_n1c_fn(R[s], 0) : vfft_il2p_t2cp_col_fn(R[s]);
-        w->b[s] = end ? vfft_il2p_n1c_fn(R[s], 1) : vfft_il2p_t2c_fn(R[s], 1);
+        w->L[s] = s ? w->L[s - 1] / R[s - 1] : N1;
+        w->f[s] = end ? vfft_il2p_n1c_fn(R[s], 0) : vfft_il2p_signed_col_fn(R[s], 0);
+        w->b[s] = end ? vfft_il2p_n1c_fn(R[s], 1) : vfft_il2p_signed_col_fn(R[s], 1);
+        w->sgn[s] = !end && w->f[s];
+        if (!end && !w->f[s])
+        {
+            w->f[s] = vfft_il2p_t2cp_col_fn(R[s]);
+            w->b[s] = vfft_il2p_t2c_fn(R[s], 1);
+        }
         ok = ok && w->f[s] && w->b[s];
     }
     if (h->il2d_rowb_f && h->il2d_rowb_b)
@@ -524,23 +580,20 @@ static vfft_il2d_srow_t *_il2d_srow_build(const struct vfft_plan_s *h, const int
         _il2d_srow_free(w);
         return NULL;
     }
-    if (!_il2d_build_tables(N1, nst, w->R, w->L, w->tf, w->tb))
-    {
-        w->natp = nst > 1 ? _il2d_nat_perm(w->R, nst, N1) : (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
-        w->cyc = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
-        w->spare = (vfft_real *)vfft_aligned_alloc(2 * (size_t)h->N2 * sizeof(vfft_real));
-        w->bar = (_vfft_grp_barrier_t *)vfft_aligned_alloc(sizeof *w->bar);
-    }
+    for (s = 0; ok && s < nst - 1; s++)
+        ok = _il2d_srow_table(w, s);
+    w->natp = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
+    w->cyc = (int *)vfft_plain_malloc((size_t)N1 * sizeof(int));
+    w->spare = (vfft_real *)vfft_aligned_alloc(2 * (size_t)h->N2 * sizeof(vfft_real));
+    w->bar = (_vfft_grp_barrier_t *)vfft_aligned_alloc(sizeof *w->bar);
     seen = (char *)vfft_plain_calloc((size_t)N1, 1);
-    if (!w->natp || !w->cyc || !w->spare || !w->bar || !seen)
+    if (!ok || !w->natp || !w->cyc || !w->spare || !w->bar || !seen)
     {
         free(seen);
         _il2d_srow_free(w);
         return NULL;
     }
-    if (nst == 1)
-        for (p = 0; p < N1; p++)
-            w->natp[p] = p;
+    _il2d_signed_rows(N1, nst, w->R, w->L, w->sgn, w->natp);
     for (p = 0; p < N1; p++)
         if (!seen[p])
         {

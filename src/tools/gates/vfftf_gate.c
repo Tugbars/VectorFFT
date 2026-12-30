@@ -2,10 +2,9 @@
  * of include/vfftf.h through its public door, against a double-precision
  * reference, and its refusals.
  *
- * SERVED (vfftf.h): C2C of rank 1 at the lengths without a prime factor above 19,
- * and of rank 2 to 7 with every extent a power of two; interleaved, natural order,
- * in place or out of place, one transform or a batch, any nthreads. A lane-major
- * batch is served at powers of two only. At rank 1, per
+ * SERVED (vfftf.h): C2C of rank 1 to 7 whose extents have no prime factor above
+ * 19; interleaved, natural order, in place or out of place, one transform or a
+ * batch, any nthreads. At rank 1, per
  * N = 2, 4, ..., --max (default 2^20, at most 2^24), K = 1, a contiguous
  * batch of K = 3 (transform t at complex offset t N) and, up to 2^20 points, a
  * lane-major batch of K = 8 (element i of transform t at complex offset
@@ -37,15 +36,14 @@
  *      and the output buffer keeps its NaN fill;
  *   6. at K = 1 both plans are created again, now from their stored rows: the
  *      same route, the same threads and the same bits, forward and backward.
- * The lengths of ODD[] go through the same checks, without the lane-major
- * batch. Their engine has a gate of its own for its kernels and forms
- * (flatcp_gate.c).
+ * The lengths of ODD[] go through the same checks. Their engine has a gate of
+ * its own for its kernels and forms (flatcp_gate.c).
  * At rank 2 to 7, the shapes of SHAPES[] with the same three batches, the same
  * thread counts and the checks 1 to 5; the reference transforms one axis
  * after another.
- * REFUSED (vfftf.h: every other configuration): N = 23, N = 46, 16 x 12, a
- * lane-major batch at N = 12, a real transform (R2C), the split layout --
- * vfftf_create returns NULL and vfft_error() names the reason.
+ * REFUSED (vfftf.h: every other configuration): N = 23, N = 46, 16 x 23, a
+ * real transform (R2C), the split layout -- vfftf_create returns NULL and
+ * vfft_error() names the reason.
  * Each plan's route (vfftf_info) is printed, never asserted.
  *
  * Built only with VFFT_HAS_FLOAT (gauntlet/build.py --float, or VFFT_FLOAT=1,
@@ -220,12 +218,16 @@ static const char *route_of(vfftf_plan p)
     return info.route;
 }
 
-/* the shapes of rank 2 to 7: short and long extents on either side, the column pass of one stage and of several */
+/* the shapes of rank 2 to 7: short and long extents on either side, the column pass of one stage and of several,
+ * the powers of two and then those with odd factors */
 static const int SHAPES[][7] = {
     {2, 2}, {4, 4}, {8, 8}, {16, 16}, {32, 32}, {64, 64}, {128, 128}, {256, 256}, {2, 512}, {512, 2}, {8, 1024},
     {1024, 8}, {64, 512}, {512, 64}, {2, 2, 2}, {4, 4, 4}, {8, 8, 8}, {16, 16, 16}, {32, 32, 32}, {64, 64, 64},
     {4, 64, 16}, {128, 2, 32}, {4, 4, 4, 4}, {16, 8, 4, 32}, {64, 2, 2, 64}, {4, 4, 4, 4, 4}, {2, 16, 2, 8, 32},
-    {4, 4, 4, 4, 4, 4}, {2, 4, 8, 2, 4, 8}, {4, 4, 4, 4, 4, 4, 4}, {2, 2, 2, 2, 2, 2, 2}, {8, 2, 4, 2, 2, 4, 16}};
+    {4, 4, 4, 4, 4, 4}, {2, 4, 8, 2, 4, 8}, {4, 4, 4, 4, 4, 4, 4}, {2, 2, 2, 2, 2, 2, 2}, {8, 2, 4, 2, 2, 4, 16},
+    {3, 3}, {5, 7}, {12, 15}, {19, 17}, {26, 77}, {48, 48}, {64, 100}, {100, 64}, {6, 1000}, {1000, 6}, {243, 20},
+    {625, 9}, {120, 720}, {1001, 32}, {3, 5, 7}, {12, 10, 6}, {17, 8, 19}, {20, 30, 28}, {48, 64, 50}, {6, 5, 4, 3},
+    {10, 12, 9, 14}, {3, 4, 5, 3, 2}, {5, 3, 2, 3, 4, 3}, {3, 2, 3, 2, 5, 2, 3}};
 
 /* the lengths of rank 1 that are no powers of two: kernels for the whole transform, chains of two stages and
  * more, with and without tiles, and with their threads */
@@ -409,11 +411,9 @@ int main(int argc, char **argv)
         if (!refused("N = 23", &c, "without a prime factor above 19")) fails++;
         c = cfg_of(W, 46, 0, 1, 1);
         if (!refused("N = 46", &c, "without a prime factor above 19")) fails++;
-        c = cfg_of(W, 12, 0, KL, 1);
-        if (!refused("N = 12, lane-major batch", &c, "lane-major batches of powers of two only")) fails++;
         c = cfg_of(W, 16, 0, 1, 1);
-        c.rank = 2; c.n[1] = 12;
-        if (!refused("16 x 12", &c, "at rank 2 to 7")) fails++;
+        c.rank = 2; c.n[1] = 23;
+        if (!refused("16 x 23", &c, "without a prime factor above 19")) fails++;
         c = cfg_of(W, 64, 0, 1, 1);
         c.transform = VFFT_R2C;
         if (!refused("real (R2C), N = 64", &c, "VFFT_C2C only")) fails++;
@@ -431,7 +431,7 @@ int main(int argc, char **argv)
     for (int N = 2; N; N = N < nmax && !at ? 2 * N : at < (int)(sizeof ODD / sizeof ODD[0]) ? ODD[at++] : 0)
     {
         if (N > nmax) continue;
-        const int lm = N <= KL_MAX && !(N & (N - 1));   /* 1: this length has its lane-major batch */
+        const int lm = N <= KL_MAX;   /* 1: this length has its lane-major batch */
         const size_t tot = 2 * (size_t)N * (lm ? KL : KB);   /* floats of the largest batch */
         float *x = (float *)xalloc(tot * sizeof(float));
         float *yf = (float *)xalloc(tot * sizeof(float)), *yb = (float *)xalloc(tot * sizeof(float));

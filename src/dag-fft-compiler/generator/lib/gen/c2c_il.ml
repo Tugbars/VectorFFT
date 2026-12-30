@@ -257,8 +257,8 @@ let emit
       ~(uarch : Uarch.t)
   : string
   =
-  (* FP32 (2026-11-10): the interleaved c2c kinds of the power-of-two scope, and nothing
-     else -- n1, n1c, t2c (plain and blocked, and forward with the twiddle before the butterfly: t2cp, the
+  (* FP32 (2026-11-10): the interleaved c2c kinds of the power-of-two scope, t2c at other radixes too, and
+     nothing else -- n1, n1c, t2c (plain and blocked, and forward with the twiddle before the butterfly: t2cp, the
      stage of the column passes that run in reverse), n1t and t2 (plain and blocked), and the
      backward t2's turned stores t2t / t2tg (plain and blocked). Every other FP32 request
      refuses here, loudly, before any FP64-only rendering can be reached. *)
@@ -266,8 +266,8 @@ let emit
   if f32
   then (
     let why =
-      if radix < 2 || radix land (radix - 1) <> 0
-      then Some (Printf.sprintf "radix %d (not a power of two)" radix)
+      if radix < 2 || (radix land (radix - 1) <> 0 && kind <> T2C)
+      then Some (Printf.sprintf "the %s kind at radix %d (not a power of two)" (kind_name kind) radix)
       else if kind = RN1
       then Some "the real mono (rn1)"
       else if herm
@@ -298,8 +298,8 @@ let emit
       failwith
         (Printf.sprintf
            "codelet_cil: no FP32 form for %s at %s. FP32 emits the power-of-two n1 / n1c / t2c / \
-            n1t / t2 kinds (plain and blocked), t2c with the twiddle before the butterfly (t2cp) and the \
-            backward t2's turned stores t2t / t2tg"
+            n1t / t2 kinds (plain and blocked), t2c at other radixes too, t2c with the twiddle before the \
+            butterfly (t2cp) and the backward t2's turned stores t2t / t2tg"
            w
            isa.Isa.name)
     | None -> ());

@@ -787,23 +787,41 @@ VFFT_IL_DECL(radix32_z_t2bt48_bwd_avx512_f32)
 VFFT_IL_DECL(radix64_z_t2bt88_bwd_avx512_f32)
 #define VFFT_IL_T2BT88_BWD_RADICES(X) X(64)
 
-/* ── t2c ── fwd 4 · bwd 4 · pair 4 */
+/* ── t2c ── fwd 12 · bwd 12 · pair 12 */
+VFFT_IL_DECL(radix3_z_t2c_fwd_avx512_f32)
 VFFT_IL_DECL(radix4_z_t2c_fwd_avx512_f32)
+VFFT_IL_DECL(radix5_z_t2c_fwd_avx512_f32)
+VFFT_IL_DECL(radix7_z_t2c_fwd_avx512_f32)
 VFFT_IL_DECL(radix8_z_t2c_fwd_avx512_f32)
+VFFT_IL_DECL(radix9_z_t2c_fwd_avx512_f32)
+VFFT_IL_DECL(radix11_z_t2c_fwd_avx512_f32)
+VFFT_IL_DECL(radix13_z_t2c_fwd_avx512_f32)
+VFFT_IL_DECL(radix17_z_t2c_fwd_avx512_f32)
+VFFT_IL_DECL(radix19_z_t2c_fwd_avx512_f32)
 VFFT_IL_DECL(radix32_z_t2c_fwd_avx512_f32)
 VFFT_IL_DECL(radix64_z_t2c_fwd_avx512_f32)
+VFFT_IL_DECL(radix3_z_t2c_bwd_avx512_f32)
 VFFT_IL_DECL(radix4_z_t2c_bwd_avx512_f32)
+VFFT_IL_DECL(radix5_z_t2c_bwd_avx512_f32)
+VFFT_IL_DECL(radix7_z_t2c_bwd_avx512_f32)
 VFFT_IL_DECL(radix8_z_t2c_bwd_avx512_f32)
+VFFT_IL_DECL(radix9_z_t2c_bwd_avx512_f32)
+VFFT_IL_DECL(radix11_z_t2c_bwd_avx512_f32)
+VFFT_IL_DECL(radix13_z_t2c_bwd_avx512_f32)
+VFFT_IL_DECL(radix17_z_t2c_bwd_avx512_f32)
+VFFT_IL_DECL(radix19_z_t2c_bwd_avx512_f32)
 VFFT_IL_DECL(radix32_z_t2c_bwd_avx512_f32)
 VFFT_IL_DECL(radix64_z_t2c_bwd_avx512_f32)
-#define VFFT_IL_T2C_FWD_RADICES(X) X(4) X(8) X(32) X(64)
-#define VFFT_IL_T2C_BWD_RADICES(X) X(4) X(8) X(32) X(64)
-#define VFFT_IL_T2C_PAIR_RADICES(X) X(4) X(8) X(32) X(64)
+#define VFFT_IL_T2C_FWD_RADICES(X) X(3) X(4) X(5) X(7) X(8) X(9) X(11) X(13) X(17) X(19) X(32) X(64)
+#define VFFT_IL_T2C_BWD_RADICES(X) X(3) X(4) X(5) X(7) X(8) X(9) X(11) X(13) X(17) X(19) X(32) X(64)
+#define VFFT_IL_T2C_PAIR_RADICES(X) X(3) X(4) X(5) X(7) X(8) X(9) X(11) X(13) X(17) X(19) X(32) X(64)
 
-/* ── t2c_ct ── fwd 0 · bwd 0 · pair 0 */
-#define VFFT_IL_T2C_CT_FWD_RADICES(X)
-#define VFFT_IL_T2C_CT_BWD_RADICES(X)
-#define VFFT_IL_T2C_CT_PAIR_RADICES(X)
+/* ── t2c_ct ── fwd 1 · bwd 1 · pair 1 */
+VFFT_IL_DECL(radix25_z_t2c_ct_fwd_avx512_f32)
+VFFT_IL_DECL(radix25_z_t2c_ct_bwd_avx512_f32)
+#define VFFT_IL_T2C_CT_FWD_RADICES(X) X(25)
+#define VFFT_IL_T2C_CT_BWD_RADICES(X) X(25)
+#define VFFT_IL_T2C_CT_PAIR_RADICES(X) X(25)
 
 /* ── t2cb44 ── fwd 1 · bwd 1 · pair 1 */
 VFFT_IL_DECL(radix16_z_t2cb44_fwd_avx512_f32)
@@ -841,16 +859,25 @@ VFFT_IL_DECL(radix32_z_t2cbp48_fwd_avx512_f32)
 VFFT_IL_DECL(radix64_z_t2cbp88_fwd_avx512_f32)
 #define VFFT_IL_T2CBP88_FWD_RADICES(X) X(64)
 
-/* ── t2cp ── fwd 3 · bwd 0 · pair 0 */
+/* ── t2cp ── fwd 11 · bwd 0 · pair 0 */
+VFFT_IL_DECL(radix3_z_t2cp_fwd_avx512_f32)
 VFFT_IL_DECL(radix4_z_t2cp_fwd_avx512_f32)
+VFFT_IL_DECL(radix5_z_t2cp_fwd_avx512_f32)
+VFFT_IL_DECL(radix7_z_t2cp_fwd_avx512_f32)
 VFFT_IL_DECL(radix8_z_t2cp_fwd_avx512_f32)
+VFFT_IL_DECL(radix9_z_t2cp_fwd_avx512_f32)
+VFFT_IL_DECL(radix11_z_t2cp_fwd_avx512_f32)
+VFFT_IL_DECL(radix13_z_t2cp_fwd_avx512_f32)
 VFFT_IL_DECL(radix16_z_t2cp_fwd_avx512_f32)
-#define VFFT_IL_T2CP_FWD_RADICES(X) X(4) X(8) X(16)
+VFFT_IL_DECL(radix17_z_t2cp_fwd_avx512_f32)
+VFFT_IL_DECL(radix19_z_t2cp_fwd_avx512_f32)
+#define VFFT_IL_T2CP_FWD_RADICES(X) X(3) X(4) X(5) X(7) X(8) X(9) X(11) X(13) X(16) X(17) X(19)
 #define VFFT_IL_T2CP_BWD_RADICES(X)
 #define VFFT_IL_T2CP_PAIR_RADICES(X)
 
-/* ── t2cp_ct ── fwd 0 · bwd 0 · pair 0 */
-#define VFFT_IL_T2CP_CT_FWD_RADICES(X)
+/* ── t2cp_ct ── fwd 1 · bwd 0 · pair 0 */
+VFFT_IL_DECL(radix25_z_t2cp_ct_fwd_avx512_f32)
+#define VFFT_IL_T2CP_CT_FWD_RADICES(X) X(25)
 
 /* ── t2cs ── fwd 0 · bwd 0 · pair 0 */
 #define VFFT_IL_T2CS_FWD_RADICES(X)
@@ -968,6 +995,6 @@ VFFT_IL_DECL(radix8_z_tmg_bwd_avx512_f32)
  *   2  codelet_zsplit: t0tp/tld radix 8 is not a whole number of 16-lane blocks (law: R % VW == 0)
  *   8  codelet_zsplit: the kind has no 16-lane FP32 form (16 lanes = the natural class: t0tp, tmg, tlf, tlfi)
  */
-/* 227 declarations over 157 kinds */
+/* 254 declarations over 157 kinds */
 
 #endif

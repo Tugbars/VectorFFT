@@ -144,7 +144,7 @@ static inline vfft_oop11_fn vfft_k1_mono_ilc_fn(int N, int bwd)
 {
 #ifdef VFFT_IL_N1CCONJ_PAIR_RADICES
     /* A radix that exists in the form that keeps the cosine and the sine parts apart (n1cconj)
-     * is served by that form, here as in vfft_il2p_n1c_fn. */
+     * is served by that form, as it is by vfft_il2p_n1c_fn in the double library. */
     switch (N)
     {
 #define C(R) case R: return bwd ? VFFT_IL_SYM(radix##R##_z_n1cconj_bwd) : VFFT_IL_SYM(radix##R##_z_n1cconj_fwd);

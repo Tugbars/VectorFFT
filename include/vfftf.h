@@ -16,18 +16,19 @@
  * natural order, any nthreads, with these sizes:
  *
  *   rank 1       every N from 2 to 2^24 without a prime factor above 19, such
- *                as 1000, 2002 or 44100: one transform or a contiguous batch. A
- *                lane-major batch where N is a power of two.
- *   rank 2 to 7  every extent a power of two up to 2^24: one transform or a
- *                batch of either geometry.
+ *                as 1000, 2002 or 44100
+ *   rank 2 to 7  every extent up to 2^24 without a prime factor above 19, such
+ *                as 1920 x 1080
+ *
+ * One transform, or a batch of either geometry.
  *
  * Every other configuration is refused: vfftf_create() returns NULL and
  * vfft_error() says why. The configuration struct, the flags and the directions
  * are vfft.h's; the data is complex float pairs (re, im).
  *
- * The size of the values: at a length that is no power of two, the magnitudes of
- * one transform's input may add up to 1e29. Beyond that a result can become inf
- * or NaN although a float could hold it.
+ * The size of the values: the magnitudes of one transform's input may add up to
+ * 1e29. Beyond that a result can become inf or NaN although a float could hold
+ * it.
  *
  * vfftf_create() plans by measuring, with or without VFFT_FLAG_PATIENT; it
  * refuses VFFT_FLAG_ESTIMATE. FP32 has its own wisdom in the same store

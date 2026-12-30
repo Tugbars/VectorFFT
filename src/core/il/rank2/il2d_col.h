@@ -66,7 +66,8 @@ typedef struct {
      *  base natperm[b R], with the output stride (N / R) rn. Natural order is a redirection
      *  by the caller of the kernel, for any chain; backward, the stage gathers from the
      *  natural positions. natperm maps a whole block by one offset, by construction; the
-     *  create checks that it does. */
+     *  create checks that it does. With signed digits (rec, below) it does not: there the
+     *  first row of a block can stand behind the others. */
     int nat;
     /*! The threaded form, raced at create. 0 = bands, or the blocks of a natural chain; 1 =
      *  strips, for every order. For the transposed pass of a lane-major natural plan: 0 = by
@@ -81,6 +82,13 @@ typedef struct {
      *  pass, nor for the axes of a volume, whose strips are wide. */
     int ahead;
     int *natperm;               //!< N entries: from a row in scrambled order to its natural row
+#ifdef VFFT_FLOAT
+    /*! A lane-major plan in natural order whose stages run on the kernels of FCP (_lmtx_signed,
+     *  il/rank1/lm_batch_il.h): the values of a record in the table of such a stage, which serves both
+     *  directions; 0 = a stage on the kernels above. The digits of such a stage are signed, and
+     *  natperm is the map that follows from them. */
+    size_t rec[8];
+#endif
     vfft_real *natscr;          //!< the plane before the last stage: N rows of the natural pitch
     /*! 1 = the last stage is staged; 0 = it stores at its natural stride. The serial walk is
      *  staged, which wins there, unless its row names nls= (the rule of the estimate,

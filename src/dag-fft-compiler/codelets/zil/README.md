@@ -35,7 +35,8 @@ token selects it, and what in it is unused.
 **boundary IL / split interior** (`cascade_z.ml`, rows `zil_boundary_cells`), and so are the
 stages of `zcp/` (`zcp_*.ml`, written by `bin/emit_zcp.ml`; its readme says more).
 The folders of the float library, `avx2_f32/` and `avx512_f32/`, also have [`fcp/`](avx2_f32/fcp/), the
-lengths in one dimension with odd prime factors up to 19: pure IL, from an emitter of its own (`fcp_*.ml`,
+lengths in one dimension with odd prime factors up to 19, and the stages over columns of its transforms of
+rank 2 to 7 and of its lane-major batches: pure IL, from an emitter of its own (`fcp_*.ml`,
 `bin/emit_fcp.ml`).
 The fused pow2 drivers of ZTURN-T stay in `generator/generated/fused_codelets/`,
 derived output with their own build rule.

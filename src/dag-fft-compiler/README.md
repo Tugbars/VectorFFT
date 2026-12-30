@@ -3,11 +3,11 @@
 This tree is a **compiler**, not a library. It takes a description of one FFT
 kernel — a radix, a direction, a memory layout, a twiddle policy — and emits a
 single straight-line C function with the SIMD intrinsics already scheduled and
-register-allocated. The 3,411 `.c` files under `codelets/` are its output, and
+register-allocated. The 3,593 `.c` files under `codelets/` are its output, and
 the C runtime in `src/core/` is the thing that links and dispatches them.
 
 Everything downstream depends on one property: **the emitter is deterministic
-and its output is byte-reproducible.** All 3,411 shipped files regenerate
+and its output is byte-reproducible.** All 3,593 shipped files regenerate
 byte-for-byte from their recorded recipes, and the gate in `generator/gates/`
 exists to keep it that way. That is what makes it safe to refactor a compiler
 whose output nobody reads line by line.
@@ -43,7 +43,7 @@ organisational taste; it is a compile-time law.
 |---|---:|---|---|
 | `vfft_kernel` | 26 | unix | **cannot name a family.** No `Codelet`, no `Real`, no `C2c_il` |
 | `vfft_cx` | 10 | kernel | the packed-complex (IL) sub-engine |
-| `vfft_gen` | 19 | kernel, cx, unix | families, the descriptor, the driver |
+| `vfft_gen` | 20 | kernel, cx, unix | families, the descriptor, the driver |
 
 All three are `(wrapped false)`, so module names stay global and references
 never carry a library prefix; `(implicit_transitive_deps false)` in
@@ -197,8 +197,9 @@ The modules `zcp_*.ml` stand apart from the families. They write the kernels of 
 two in natural order, for doubles and for floats, from an operation list of their own (`zcp_ir.ml`),
 and those of the two long passes from C templates (`zcp_long.ml`), through `bin/emit_zcp.ml`. The
 modules `fcp_*.ml` write the kernels of FCP, the lengths of the float library with odd prime factors up
-to 19, from the same operation list, through `bin/emit_fcp.ml`. The kernels of both are no cells of the
-corpus, and the engines name each one themselves.
+to 19 and the column stages of its planes, volumes and lane-major batches, from the same operation list,
+through `bin/emit_fcp.ml`. The kernels of both are no cells of the corpus, and the engines name each one
+themselves.
 
 `family_hooks` is 8 positional `(Buffer.t -> unit) option` slots plus
 `no_hooks`. The engine keeps its own dispatch tests and **`failwith`s loudly**
@@ -335,7 +336,7 @@ emission.
 
 | gate | what it proves | cost |
 |---|---|---|
-| `full_corpus_gate.sh` | every one of 3,411 files still regenerates to its **recorded verdict class** | ~60 s |
+| `full_corpus_gate.sh` | every one of 3,593 files still regenerates to its **recorded verdict class** | ~60 s |
 | `layout_smoke.sh` | 13 layout shapes emit + compile under `gcc -Werror` with every declared pointer referenced; 4 illegal combinations refused loudly | seconds |
 | `cil_matrix.sh` | the 183-case cx emission matrix over off-default `VFFT_CX_*` knobs | ~10 s |
 | `bin_test/cx_pipeline_test` | the cx stack's unit gate (built **and run** by the corpus gate) | instant |

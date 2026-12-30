@@ -45,6 +45,8 @@
  *   t2cp t2cs t2csg t2csgn msz
  *            the kernels of the flat chain (il/rank1/il_flatdit.h)
  *   b...     a blocked form: the kernel does its own transform in two passes inside itself
+ *   fcp_column_first fcp_column_later
+ *            the stages of FCP over the columns of a plane, in the float library (il/rank1/il_flatcp.h)
  * @endverbatim
  */
 #ifndef VFFT_IL2P_H
@@ -64,7 +66,9 @@
 /*! The signature of every interleaved kernel: (zin, unused, zout, unused, tw_re, tw_im, Ls,
  *  Gs, OLs, OGs, count). Ls and OLs are the strides between the legs of the input and of the
  *  output, in complex elements; Gs and OGs are the strides between groups, for the kinds that
- *  use them; count is the number of columns. */
+ *  use them; count is the number of columns. Two kinds read the second argument: t2csgn takes a
+ *  table there, and fcp_column_first the address of its first leg, or NULL
+ *  (vfft_il2p_first_col_fn). */
 typedef void (*vfft_il2p_fn)(const vfft_real *, const vfft_real *, vfft_real *, vfft_real *,
                              const vfft_real *, const vfft_real *,
                              size_t, size_t, size_t, size_t, size_t);
@@ -77,6 +81,9 @@ typedef void (*vfft_il2p_fn)(const vfft_real *, const vfft_real *, vfft_real *, 
  * 16, 32 and 64. */
 #include "il_isa.h"
 #include "il_solo_registry.h" // the one-kernel transforms
+#ifdef VFFT_FCP_REGISTRY_H
+#include VFFT_FCP_REGISTRY_H // the float library: FCP, whose butterflies run over columns too
+#endif
 
 
 /* The blocked kernels with twiddles (tag b). A blocked kernel does its own transform of radix
@@ -203,6 +210,24 @@ static inline vfft_il2p_fn vfft_il2p_t2cp_col_fn(int R)
     default: break;
     }
     return vfft_il2p_t2cp_fn(R);
+}
+
+/*! Looks up the column stage of FCP, the flat chain of the float library, in both directions
+ *  (il/rank1/il_flatcp.h). Its twiddle comes before its butterfly too, but its digits are signed, so the
+ *  result of a chain stands in other rows than with the kernel above (il/rank2/il2d_srow.h). Its
+ *  table is that of vfft_fcp_column_table, one for both directions. The double library has no such
+ *  kernel, and gets 0 for every radix. */
+static inline vfft_il2p_fn vfft_il2p_signed_col_fn(int R, int bwd)
+{
+    (void)bwd;
+    switch (R) {
+#ifdef VFFT_FCP_COLUMN_LATER_RADICES
+#define C(R_) case R_: return bwd ? VFFT_IL_SYM(radix##R_##_fcp_column_later_bwd) : VFFT_IL_SYM(radix##R_##_fcp_column_later_fwd);
+    VFFT_FCP_COLUMN_LATER_RADICES(C)
+#undef C
+#endif
+    default: return 0;
+    }
 }
 
 /*! Looks up t2cs: the kernel with twiddles for columns that stand a stride apart. A column is
@@ -414,12 +439,34 @@ static inline vfft_il2p_fn vfft_il2p_n1_bwd_fn(int R)
     }
 }
 
+/*! Looks up the butterfly of the first stage of FCP over columns: a kernel without twiddles for the
+ *  column passes of the float library. Its second argument is the address of the first leg where that leg
+ *  does not stand before the others, or NULL. The double library has no such kernel, and gets 0. */
+static inline vfft_il2p_fn vfft_il2p_first_col_fn(int R, int bwd)
+{
+    (void)bwd;
+    switch (R) {
+#ifdef VFFT_FCP_COLUMN_FIRST_RADICES
+#define C(R) case R: return bwd ? VFFT_IL_SYM(radix##R##_fcp_column_first_bwd) : VFFT_IL_SYM(radix##R##_fcp_column_first_fwd);
+    VFFT_FCP_COLUMN_FIRST_RADICES(C)
+#undef C
+#endif
+    default: return 0;
+    }
+}
+
 /*! Looks up n1c: the kernel without twiddles for a column pass of a 2D plan, in both
  *  directions. Its columns are adjacent columns of the plane, and it may run with its output
  *  on its input, which a column pass needs. It also serves as the in-place one-kernel
- *  transform, which is why it exists at radix 2, 6, 10 and 12 too. */
+ *  transform, which is why it exists at radix 2, 6, 10 and 12 too. The second argument has to
+ *  be NULL: the kernels of the float library read it. */
 static inline vfft_il2p_fn vfft_il2p_n1c_fn(int R, int bwd)
 {
+#ifdef VFFT_FCP_COLUMN_FIRST_RADICES
+    //! The float library: the butterfly of the first stage of FCP, for every radix that has one.
+    if (vfft_il2p_first_col_fn(R, 0))
+        return vfft_il2p_first_col_fn(R, bwd);
+#endif
     /* Which body serves each radix: the plain one at 4, 8 and 16; a blocked one at 32 (4 x 8)
      * and at 64 (8 x 8), where the plain body does not fit the registers. */
     switch (R) {

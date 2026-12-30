@@ -29,7 +29,8 @@
  *   VFFT_ZCP_REGISTRY_H       the list of ZCP to include (il/rank1/zcp.h): defined only where the
  *                             kernels exist, AVX2, and AVX-512 in double precision
  *   VFFT_FCP_REGISTRY_H       the list of FCP to include (il/rank1/il_flatcp.h): the float library
- *                             has the kernels, in registers of 256 bits for both instruction sets
+ *                             has the kernels. Those of a 1D transform are in registers of 256 bits
+ *                             for both instruction sets, those over columns in full registers
  *   VFFT_IL_AVX2_ONLY(stem)   a kernel that exists for AVX2 only: its name there, and 0 at
  *                             AVX-512, so that its lookup reports it absent. Not in use: the
  *                             kernels outside the generated lists exist for both.

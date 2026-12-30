@@ -54,6 +54,11 @@
  * Both directions read one table: it holds the forward twiddles, and the kernels of the backward transform
  * turn the signs. Nothing is normalized. The buffers of the caller need the alignment of one complex value.
  *
+ * Over columns. Two more sets of kernels have the same butterflies and work on all columns of a plane at
+ * once: a first stage, and a later stage with the same signed digits. The transforms of rank 2 to 7 use
+ * them (il/rank2/il2d_srow.h), and the lane-major batches (il/rank1/lm_batch_il.h). The table of a later
+ * stage is made here (vfft_fcp_column_table).
+ *
  * Nothing here chooses a shape: the planner measures one (il/planning/dp_planner_il.h).
  */
 #ifndef VFFT_IL_FLATCP_H
@@ -739,6 +744,38 @@ static inline void vfft_fcp_execute(const vfft_fcp_t *p, int bwd, const vfft_rea
     _fcp_run_last(&p->last, bwd, W, results, p->tw);
     if (past) _fcp_past((char *)zout, results, bytes);
 }
+/*!
+ * @brief Makes the table of a stage over the columns of a plane (vfft_il2p_signed_col_fn).
+ *
+ * All columns of a row have the same twiddles, so the table has one record for each digit, with each
+ * constant once: the two numbers that _fcp_value gives a column.
+ *
+ * @param L       the rows of a block, after the stage
+ * @param R       the radix: the digits are the L / R rows of a block before it
+ * @param values  receives the numbers in the record of a digit
+ * @return the table, for vfft_aligned_free, or NULL when memory runs out
+ */
+static inline vfft_real *vfft_fcp_column_table(int L, int R, size_t *values)
+{
+    const size_t constants = _fcp_record_vectors(R), digits = (size_t)(L / R);
+    vfft_real record[24 * 2 * _FCP_COLS]; //! in vectors, of which it fills the first column; radix 7 has the most, 24
+    vfft_real *table = (vfft_real *)vfft_aligned_alloc(digits * constants * _FCP_POINT), *to = table;
+    _fcp_circle_t t;
+    size_t d, i;
+    *values = 2 * constants;
+    if (!table || !_fcp_circle_init(&t, L)) { vfft_aligned_free(table); return NULL; }
+    for (d = 0; d < digits; d++)
+    {
+        _fcp_record(record, R, &t, (long long)d);
+        for (i = 0; i < constants; i++, to += 2) memcpy(to, record + 2 * _FCP_COLS * i, _FCP_POINT);
+    }
+    _fcp_circle_free(&t);
+    return table;
+}
+
+#else // VFFT_FCP_ON: the build has no kernels, and no stage asks for a table
+
+static inline vfft_real *vfft_fcp_column_table(int L, int R, size_t *values) { (void)L; (void)R; (void)values; return NULL; }
 #endif // VFFT_FCP_ON
 
 #endif // VFFT_IL_FLATCP_H

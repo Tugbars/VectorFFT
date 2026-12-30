@@ -296,14 +296,13 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     }
 #ifdef VFFT_FLOAT
     /* The float library (include/vfftf.h) serves interleaved complex transforms of rank 1 to 7 in
-     * natural order, one or a batch, planned by measuring. An extent is a power of two up to 2^24;
-     * a 1D length may have the odd prime factors up to 19 too (vfft_fcp_band). Everything else is
-     * refused here. An extent of 1 is allowed beside others: it is dropped below, as in the double
-     * library, so a shape with one other extent is a 1D transform. */
+     * natural order, one or a batch, planned by measuring. An extent goes up to 2^24 and has no prime
+     * factor above 19 (vfft_fcp_band has those that are no power of two). Everything else is refused
+     * here. An extent of 1 is allowed beside others: it is dropped below, as in the double library, so
+     * a shape with one other extent is a 1D transform. */
     {
         const char *why = NULL;
-        int at = 0, a, axes = 0; //!< the extent that the message names; the extents other than 1
-        for (a = 0; a < (p->rank < 1 ? 1 : p->rank); a++) axes += p->n[a] != 1;
+        int at = 0, a; //!< the extent that the message names
         if (p->transform != VFFT_C2C)
             why = "VFFT_C2C only";
         else if (p->layout != VFFT_LAYOUT_INTERLEAVED)
@@ -321,12 +320,8 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
                     why = "extents of 1 or more (n[0] of 2 or more at rank 1)";
                 else if (na > VFFT_K1FS_MAX_N)
                     why = "extents up to 16777216";
-                else if ((na & (na - 1)) != 0 && axes > 1)
-                    why = "extents that are powers of two only, at rank 2 to 7";
                 else if ((na & (na - 1)) != 0 && !vfft_fcp_band(na))
-                    why = "1D lengths without a prime factor above 19 only";
-                else if ((na & (na - 1)) != 0 && p->howmany > 1 && p->batch == VFFT_BATCH_LANE_MAJOR)
-                    why = "lane-major batches of powers of two only";
+                    why = "extents without a prime factor above 19 only";
             }
         if (why)
         {

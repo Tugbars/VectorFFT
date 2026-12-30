@@ -60,7 +60,7 @@ let row_of_group d n (g : group) k =
   else (
     let k = modulo k n in
     match g.lanes with
-    | [ 0 ] -> push d (Load_first (input k, 1)) []
+    | [ 0 ] -> push d (Load_first (input k, "1")) []
     | _ -> load d (input k))
 ;;
 
