@@ -147,9 +147,11 @@ as linked `.c` files; they include no core headers.
   precision from 512 to 524288 points (lane-major batches from 256).
   FCP (`il_flatcp_plan.h`), a flat chain in single precision, runs the other lengths of
   the float library. Where a length has a prime factor above 19, the convolutions of
-  `il_prime_f32.h` run beside it or alone. A length that is no prime and has no chain can
-  be split there into two passes, so that only a factor without a chain needs a
-  convolution (`il_prime_split_f32.h`).
+  `il_prime_f32.h` run beside it or alone. A length that is no prime can be split there
+  into two passes, so that only a factor without a chain needs a convolution
+  (`il_prime_split_f32.h`): beside a chain where the largest prime factor is above 107, and
+  without one where the length has no chain, because that factor is above 191 or because no
+  prime factor is 19 or smaller.
 - **r2c/c2r**: `split/real/r2c_dispatch.h` / `c2r_dispatch.h`; interleaved
   K=1: even N in the real door `il/real/zrp_build.h` (zr2c, the pair, ZTT-r,
   the mono, the four-step), odd N in the door's odd race `il/real/odd_build.h`

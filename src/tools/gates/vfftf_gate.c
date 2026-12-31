@@ -44,10 +44,9 @@
  * thread counts and the checks 1 to 5; the reference transforms one axis
  * after another. All of these fit the L3 cache, so the walks of a larger plane,
  * which store past the caches (il/rank2/il2d_srow.h), do not run here.
- * REFUSED (vfftf.h: every other configuration): two lengths above 8388608 that
- * have no engine, one of them as an extent of a plane, a length above 2^24, a real
- * transform (R2C), the split layout -- vfftf_create returns NULL and
- * vfft_error() names the reason.
+ * REFUSED (vfftf.h: every other configuration): a length above 2^24, alone and as
+ * an extent of a plane, a real transform (R2C), the split layout -- vfftf_create
+ * returns NULL and vfft_error() names the reason.
  * Each plan's route (vfftf_info) is printed, never asserted.
  *
  * Built only with VFFT_HAS_FLOAT (gauntlet/build.py --float, or VFFT_FLOAT=1,
@@ -292,18 +291,19 @@ static const int SHAPES[][7] = {
     {10, 12, 9, 14}, {3, 4, 5, 3, 2}, {5, 3, 2, 3, 4, 3}, {3, 2, 3, 2, 5, 2, 3},
     {23, 29}, {46, 46}, {8, 101}, {101, 8}, {211, 60}, {100, 1009}, {1009, 100}, {529, 7}, {23, 23, 23}, {16, 31, 12},
     {37, 6, 47}, {62, 5, 64}, {4, 29, 3, 46}, {23, 2, 3, 31}, {2, 3, 5, 2, 37}, {2, 23, 2, 3, 2, 5}, {2, 3, 2, 2, 23, 2, 3},
-    {8336, 5}, {5, 8336}};
+    {8336, 5}, {5, 8336}, {386, 12}, {12, 327}, {4, 218, 6}};
 
 /* the lengths of rank 1 that are no powers of two: kernels for the whole transform, chains of two stages and
  * more, with and without tiles, and with their threads; then those with a prime factor above 19: primes with a
  * kernel, chains with a stage of a large prime radix, the convolutions of Rader and Bluestein, and splits, with
- * fewer columns than threads and with more, and with a prime above 509 on either side */
+ * fewer columns than threads and with more, and with a large prime on either side; the last ones have a prime
+ * factor from 109 to 191, where a chain and a split are measured */
 static const int ODD[] = {3, 5, 6, 7, 9, 10, 12, 14, 15, 20, 21, 25, 35, 48, 60, 100, 125, 189, 243, 315, 343, 500, 720,
     1000, 1536, 2187, 2401, 5040, 10000, 15625, 44100, 100000, 177147, 300000, 823543, 1000000,
     11, 13, 17, 19, 22, 26, 34, 57, 121, 143, 169, 289, 361, 1001, 2310, 4199, 30030, 46189, 510510,
     23, 29, 47, 61, 101, 127, 131, 251, 509, 521, 1009, 2027, 4001, 46, 92, 230, 667, 529, 1018, 1058, 1681, 2300, 3127,
     3721, 10007, 10100, 10403, 23552, 65537, 101000, 131071, 188416, 524287, 1000003,
-    1042, 1563, 2084, 8336, 9081, 10090, 64576, 100070, 272483, 1009000};
+    1042, 1563, 2084, 8336, 9081, 10090, 64576, 100070, 272483, 1009000, 386, 1899, 21100, 43300, 327, 1308, 6040, 19100, 151000};
 /* 1 when the gate runs the length: they go up to --max */
 static int runs_at(int N, int nmax) { return N <= nmax; }
 
@@ -489,13 +489,11 @@ int main(int argc, char **argv)
         vfft_config_t c;
 #define REFUSED(name, reason) (refusals++, fails += !refused(name, &c, reason))
         printf("refusals:\n");
-        c = cfg_of(W, 8388609, 0, 1, 1); /* 3 x 2796203 */
-        REFUSED("N = 8388609", "above 8388608");
-        c = cfg_of(W, 16, 0, 1, 1);
-        c.rank = 2; c.n[1] = 8388617; /* a prime, and 8388616 = 8 x 1048577 = 8 x 17 x 61681 */
-        REFUSED("16 x 8388617", "above 8388608");
         c = cfg_of(W, (1 << 24) + 1, 0, 1, 1);
         REFUSED("N = 2^24 + 1", "extents up to 16777216");
+        c = cfg_of(W, 16, 0, 1, 1);
+        c.rank = 2; c.n[1] = (1 << 24) + 1;
+        REFUSED("16 x (2^24 + 1)", "extents up to 16777216");
         c = cfg_of(W, 64, 0, 1, 1);
         c.transform = VFFT_R2C;
         REFUSED("real (R2C), N = 64", "VFFT_C2C only");

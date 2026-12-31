@@ -21,7 +21,7 @@
 
 #define VFFT_FCP_MAX_N  (1 << 24) //!< the longest transform
 #define VFFT_FCP_MAX_NF 10        //!< the most stages of a chain: what a row holds (il_flat, wisdom2_oop_il.h)
-#define VFFT_FCP_MAX_PRIME 509    //!< the largest prime radix
+#define VFFT_FCP_MAX_PRIME 191    //!< the largest prime radix; with a larger one a split is faster (il_prime_split_f32.h)
 #define VFFT_FCP_MAX_WHOLE 107    //!< the longest transform of a prime length above 19 that one kernel takes
 
 /*! The radices of the stages after the first one that have kernels of their own. The primes from 23 to

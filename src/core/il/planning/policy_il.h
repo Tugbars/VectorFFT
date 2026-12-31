@@ -162,7 +162,7 @@ static inline int vfft_policy_highn_borrow(void)
  *  - A length with such factors P, none above VFFT_FCP_MAX_WHOLE, whose other factors multiply to 16 or more. The
  *    stage of P then has four full vectors of columns at least, with P^2 / 2 additions for each, and the two
  *    transforms of a convolution, of at least twice the length, take much longer. With fewer columns or a larger
- *    P the two come close, and both are measured.
+ *    P the chain and the prime engine come close, and both are measured.
  *  - A prime whose own kernel has a table of at most half the L1 data cache: (P - 1)^2 / 2 factors, each twice. */
 static inline int vfft_policy_f32_chains_only(long long N)
 {
@@ -765,19 +765,20 @@ static inline int vfft_policy_prime_at_T(int N, int T)
 }
 
 #ifdef VFFT_FLOAT
-//! Tells whether the float library has a plan for a convolution of M points: a power of two, or a length of FCP.
+/*! Tells whether the float library runs Bluestein's method with a convolution of M points: M is a power of two or
+ *  has no prime factor above 19. The plan of such an M needs no convolution of its own, so a row of the store
+ *  cannot name a method that leads back to itself. */
 static inline int vfft_policy_prime_inner(long long M)
 {
-    return M >= 4 && M <= VFFT_FCP_MAX_N && ((M & (M - 1)) == 0 || vfft_fcp_serves(M));
+    return M >= 4 && M <= VFFT_FCP_MAX_N && ((M & (M - 1)) == 0 || vfft_fcp_band(M));
 }
-/*! Tells whether the float library serves a 1D transform of N: a power of two or a length of FCP; any other
- *  length while Bluestein's method finds a convolution of 2N - 1 points or more, up to half of the longest
- *  transform; and above that a prime whose N - 1 has a plan, by Rader's method. */
+/*! Tells whether the float library serves a 1D transform of N: every N from 2 to 16777216. A power of two has
+ *  engines of its own, and FCP has chains. Any other N that is no prime can be split, and its largest prime factor
+ *  is at most half of the longest length. Up to that length, 8388608, Bluestein's method serves a prime. A longer
+ *  prime has Rader's method: its N - 1 is even, so it is no prime and has a plan by the rules above. */
 static inline int vfft_policy_f32_served(long long N)
 {
-    if (N < 2 || N > VFFT_FCP_MAX_N) return 0;
-    if ((N & (N - 1)) == 0 || vfft_fcp_serves(N) || 2 * N - 1 <= VFFT_FCP_MAX_N) return 1;
-    return vfft_policy_prime_inner(N - 1) && vfft_policy_is_prime((int)N);
+    return N >= 2 && N <= VFFT_FCP_MAX_N;
 }
 #define VFFT_POLICY_F32_BLUE_M 2 //!< how many lengths of its convolution Bluestein's method is measured with
 /*! Lists them: of the even lengths from 2N - 1 on with no prime factor above 7, those whose transforms should be
@@ -812,22 +813,23 @@ static inline int vfft_policy_f32_blue_m(int N, int out[VFFT_POLICY_F32_BLUE_M])
     }
     return n;
 }
-/*! Tells whether Rader's method takes part for N: at a prime N. A stage of a prime radix above 47 in both inner
- *  transforms takes longer than the longer ones of Bluestein's method, so there it is only for the lengths that
- *  that method does not reach. */
+/*! Tells whether Rader's method takes part for N: at a prime N where N - 1 has no prime factor above 47. With a
+ *  larger one, both inner transforms have a stage of that radix, which takes longer than the longer transforms of
+ *  Bluestein's method, or they are splits with convolutions of their own. So there it is only for the lengths that
+ *  Bluestein's method does not reach. */
 static inline int vfft_policy_f32_rader(int N)
 {
     return vfft_policy_is_prime(N) && (vfft_policy_rough47(N - 1) == 1 || 2LL * N - 1 > VFFT_FCP_MAX_N);
 }
-/*! Gives the side N1 of the split of N (il/rank1/il_prime_split_f32.h): the largest prime factor of a length that no
- *  chain has. 0 for a prime, and for a length of FCP. */
+/*! Gives the side N1 of the split of N (il/rank1/il_prime_split_f32.h): the largest prime factor of a length that is
+ *  no prime. 0 for a prime, and for a length of FCP where that factor is at most VFFT_FCP_MAX_WHOLE: such a stage
+ *  of a chain is faster than a pass of its own. */
 static inline int vfft_policy_f32_split(int N)
 {
     int rest = N, p;
-    if (vfft_fcp_serves(N)) return 0;
     for (p = 2; (long long)p * p <= rest; p++)
         while (rest % p == 0 && rest > p) rest /= p;
-    return rest < N ? rest : 0;
+    return rest < N && (rest > VFFT_FCP_MAX_WHOLE || !vfft_fcp_serves(N)) ? rest : 0;
 }
 /*! Tells whether the split of N on T threads is planned without Bluestein's method over all of N beside it, whose
  *  long transforms take minutes to plan. That method runs two transforms of 2N points or more, which is 4 log2(2N)

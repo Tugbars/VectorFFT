@@ -7,12 +7,12 @@
  *
  * The first two methods are those of the double library, and il/rank1/il_prime.h derives them:
  * @verbatim
- *   Rader       a convolution of N - 1 points, for a prime N where N - 1 has no large prime factor
- *               (vfft_policy_f32_rader)
- *   Bluestein   a convolution of M points, for any N: M is even and at least 2N - 1
- *   the split   for an N that no chain has and that is not a prime: two passes, one for its largest prime factor
- *               and one for the rest, with a convolution only where one of them needs it
- *               (il/rank1/il_prime_split_f32.h)
+ *   Rader       a convolution of N - 1 points, for a prime N: where N - 1 has no prime factor above 47, and
+ *               where N is too long for Bluestein's method (vfft_policy_f32_rader)
+ *   Bluestein   a convolution of M points, for any N up to 8388608: M is even and at least 2N - 1
+ *   the split   for an N that is no prime, unless N has a chain and no prime factor above 107
+ *               (vfft_policy_f32_split): two passes, one for its largest prime factor and one for the rest, with
+ *               a convolution only where one of them needs it (il/rank1/il_prime_split_f32.h)
  * @endverbatim
  * A convolution is two transforms of M points with a multiplication of two spectra between them, and a pass
  * over the data before and after. Three things differ from the double library.
@@ -295,8 +295,8 @@ static vfft_prime_f32_t *_prime_f32_build(int N, int method, int M, int T, struc
     vfft_cfg_t c;
     int n;
     //! Only a prime N has the generator that Rader's method is built on.
-    if (method != VFFT_PRIME_F32_SPLIT &&
-        (!vfft_policy_prime_inner(M) || (rader ? M != N - 1 || !vfft_is_prime(N) : M < 2LL * N - 1))) return NULL;
+    if (rader && (M != N - 1 || !vfft_is_prime(N))) return NULL;
+    if (method == VFFT_PRIME_F32_BLUESTEIN && (M < 2LL * N - 1 || !vfft_policy_prime_inner(M))) return NULL;
     p = (vfft_prime_f32_t *)vfft_plain_calloc(1, sizeof *p);
     if (!p) return NULL;
     p->N = N;

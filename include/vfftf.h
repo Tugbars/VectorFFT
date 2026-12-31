@@ -15,14 +15,11 @@
  * What is served at FP32: VFFT_C2C, INTERLEAVED, in place or out of place,
  * natural order, any nthreads, with these sizes:
  *
- *   rank 1       every N from 2 to 8388608, primes too, such as 1000, 1009 or
+ *   rank 1       every N from 2 to 16777216, primes too, such as 1000, 1009 or
  *                44100
- *   rank 2 to 7  every extent up to 8388608, such as 1920 x 1080
+ *   rank 2 to 7  every extent up to 16777216, such as 1920 x 1080
  *
- * One transform, or a batch of either geometry. An extent above 8388608, up to
- * 2^24, is served when it is a power of two, when its prime factors are all 509
- * or smaller and one of them is 19 or smaller, or when it is a prime P and
- * P - 1 has no prime factor above 509.
+ * One transform, or a batch of either geometry.
  *
  * Every other configuration is refused: vfftf_create() returns NULL and
  * vfft_error() says why. The configuration struct, the flags and the directions

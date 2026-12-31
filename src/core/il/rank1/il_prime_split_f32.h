@@ -6,8 +6,9 @@
  *        N and N2 is the rest.
  *
  * A convolution over all of N transforms 2N points or more, twice. A factor that has a chain needs none, and one
- * that has no chain needs a convolution for its own points only. So the N points are taken as N1 rows of N2
- * points, and the transform has two passes:
+ * that has no chain needs a convolution for its own points only. In a chain, a stage of a prime P has the work
+ * of P^2 / 2 additions for each vector of columns, and from a prime of about a hundred on a convolution of P
+ * points has less. So the N points are taken as N1 rows of N2 points, and the transform has two passes:
  * @verbatim
  *   pass 1   for each of the N2 columns n2: the transform of its N1 points. Its result k1, times
  *            W_N^(n2 k1), is value k1 of row n2 of the work plane, which has N2 rows of N1 points

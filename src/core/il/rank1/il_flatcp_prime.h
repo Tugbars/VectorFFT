@@ -18,8 +18,9 @@
  * @endverbatim
  * The factors in the two sums are real, so each is one fused multiply-add for a vector. For the (P - 1) / 2
  * pairs that is about P^2 / 2 of them for each vector of columns. The work grows with the square of the
- * prime, and still there is no faster way for a prime up to some hundreds: a convolution of its length needs
- * two transforms of about 2P points.
+ * prime, and still there is no faster way for a prime up to about a hundred: a convolution of its length needs
+ * two transforms of about 2P points. For a larger prime a split of the transform, with such a convolution in
+ * one of its two passes, is measured beside the chain (il_prime_split_f32.h).
  *
  * The factors. With a generator g of the numbers modulo P and the pairs d = g^a, the results k = g^b, the
  * angle is that of g^(a + b): one row of factors after another is the same list, begun one place further on.

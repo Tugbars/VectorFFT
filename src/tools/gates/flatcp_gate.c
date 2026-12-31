@@ -621,7 +621,7 @@ int main(void)
     {   /* length, chain, tile, group, row, turned (left out: 0), threads: each has one fault */
         static const struct { int N; vfft_fcp_shape_t z; int T; const char *why; } no[] = {
             { 131,  { 1, { 131 }, 0, 0, 0 }, 1, "a prime length without a kernel" },
-            { 1042, { 2, { 2, 521 }, 0, 0, 0 }, 1, "a later stage of a prime above the largest radix" },
+            { 386,  { 2, { 2, 193 }, 0, 0, 0 }, 1, "a later stage of a prime above the largest radix" },
             { 184,  { 2, { 23, 8 }, 0, 0, 0 }, 1, "a first stage of a prime without kernels" },
             { 1000, { 1, { 1000 }, 0, 0, 0 }, 1, "a whole transform without a kernel" },
             { 60,   { 1, { 60 }, 0, 0, 0 }, 2, "a whole transform on two threads" },

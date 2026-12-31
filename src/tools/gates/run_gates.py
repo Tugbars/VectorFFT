@@ -276,7 +276,7 @@ BUDGET_OVERRIDE = {
     "flatdit_gate":            1800,   # cold flat-chain races at 8 odd N x 2 classes x 2 placements + T=8: 636-1000 s measured 2026-09-23; 900 killed it mid-cell
     "rader_gate":              1800,   # cold: the column cells under the pin (every create races the engine), the planner's picks, and section M's six cold T=8 creates at 2^17..2^18 points; 900 killed it in section M (2026-10-14)
     "twin_gate":               1800,   # under SDE on the i9: the whole gate (720 kernels, 618 drivers to N = 262144, the finite-fill second runs) 382 s with its build (2026-10-21)
-    "vfftf_gate":              10800,  # cold: 2,340 creates, rank 1 to 2^20 and rank 2 to 7, and 480 creates from stored rows: 7,070 s on the i9, of which 1,910 s to 4,096 points
+    "vfftf_gate":              10800,  # cold: 2,472 creates, rank 1 to 2^20 and rank 2 to 7, and 512 creates from stored rows: 7,740 s on the i9, of which 2,240 s to 4,096 points
 }
 
 
