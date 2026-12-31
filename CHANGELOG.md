@@ -64,13 +64,13 @@ With the measuring planner, a transform whose result an earlier version stored k
 - On Windows, transforms of rank 2 to 7 and lane-major batches of 1D transforms with 2 GB of data
   and more: some sizes were computed in 32 bits, so a create could ask for far more memory than it
   needs, and refuse the transform.
-- A `vfft_create` that runs out of memory: it could crash, keep the memory that it had taken, or
-  return NULL without the reason in `vfft_error()`. It now returns a plan that works, or NULL with
-  the reason, and gives the memory back. On several threads the measuring planner could also store
-  that a transform is faster on one thread, without having timed it. Now it stores no choice of the
-  threads after such a shortage, and the next create measures it. At a length that is no power of
-  two the measuring planner could also compute for hours after such a shortage; it now returns at
-  once.
+- A `vfft_create` that runs out of memory: it could crash, return a 2D complex plan that computes
+  wrong results, keep the memory that it had taken, or return NULL without the reason in
+  `vfft_error()`. It now returns a plan that works, or NULL with the reason, and gives the memory
+  back. On several threads the measuring planner could also store that a transform is faster on one
+  thread, without having timed it. Now it stores no choice of the threads after such a shortage, and
+  the next create measures it. At a length that is no power of two the measuring planner could also
+  compute for hours after such a shortage; it now returns at once.
 - `vfft_measure_configure()` had no effect on `vfftf_create()`, and `vfft_measure_describe()` and
   `vfft_measure_scopes()` did not report its measurements. They now serve both precisions, as
   `vfft_diagnostics.h` says.

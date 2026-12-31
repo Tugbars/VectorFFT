@@ -765,10 +765,11 @@ static vfft_plan _vfft_create_2d_il(const vfft_cfg_t *cfg,
                     oc.recalibrate = cfg->recalibrate;
                     il2d_csk_row = il2d_cskS ? _il2d_child_create(W, cfg, &oc, &il2d_cskS, &il2d_csk_due) : NULL;
                 }
-                if (il2d_csk_scr && !vfft_dev_switch("VFFT_IL2D_ROWOOP") && !vfft_dev_switch("VFFT_IL2D_CSK") &&
+                //! Only with its row plan, which a call for each row needs and which may be missing for want of memory.
+                if (il2d_csk_row && !vfft_dev_switch("VFFT_IL2D_ROWOOP") && !vfft_dev_switch("VFFT_IL2D_CSK") &&
                     vw2_2d_il_tok_geti(&W->vw2, N1, N2, il2d_ord, il2d_T, "csk", 0, il2d_cip) == 1)
                     il2d_csk = 1;
-                if (il2d_csk_scr && vfft_dev_switch("VFFT_IL2D_CSK") && atoi(vfft_dev_switch("VFFT_IL2D_CSK")) == 1)
+                if (il2d_csk_row && vfft_dev_switch("VFFT_IL2D_CSK") && atoi(vfft_dev_switch("VFFT_IL2D_CSK")) == 1)
                     il2d_csk = 1;
             }
             /* The out-of-place row plan of the rows-first walk (il2d_rfw; _il2d_rfw_race_1t in
