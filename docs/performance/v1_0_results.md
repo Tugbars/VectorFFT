@@ -2843,5 +2843,7 @@ over the largest output).
 
 - [v1_0_Zen4_results.md](v1_0_Zen4_results.md) — AMD Zen 4 host
   (Ryzen 5 PRO 8640HS) vs FFTW 3.3.10 AVX2.
+- [benchmarks_v10_FP32_14900KF.md](benchmarks_v10_FP32_14900KF.md) — single precision on this host: complex transforms
+  of rank 1 to 7 and batches, on 1 to 8 threads.
 - [rank4_7_FP64_14900KF.md](rank4_7_FP64_14900KF.md) — rank 4 to 7 on this host: the tables by rank
   and class.

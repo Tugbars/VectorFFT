@@ -1,12 +1,13 @@
 # src/wisdom/ — the wisdom store
 
-This folder is what the library's default planning reads. Every plan it serves
+This folder is what a create that plans by measuring reads. Every plan it serves
 from here was chosen by a race on a real machine, and the winner is kept here as
 a record: the engine, the chain of radices, the tile, the row route, the thread
-split. A `vfft_create` that finds its cell here builds the banked plan and never
-measures; a create that misses races the candidates (PATIENT, the default),
-banks the winner, saves it here, and serves it. A create with
-`VFFT_FLAG_ESTIMATE` plans by formulas instead and neither reads nor writes
+split. Such a create (`VFFT_FLAG_PATIENT`, the split layout, or any
+`vfftf_create`) that finds its cell here builds the banked plan and never
+measures; one that misses races the candidates, banks the winner, saves it here,
+and serves it. `VFFT_FLAG_RECALIBRATE` races the cell again. By default
+`vfft_create` plans by formulas (the estimate) and neither reads nor writes
 this folder.
 
 These files are **measured, not generated**. Nothing in the build produces
@@ -72,6 +73,16 @@ Every folder holds the same shards:
 | `wisdom2_3d.txt` | 3D and higher-rank verdicts |
 | `wisdom2_quarantine.txt` | written beside the shards when a record is rejected with a stated reason; append-only, never loaded |
 
+The single-precision library keeps its verdicts in files of its own, beside
+these. A folder has the files whose plans were raced on its CPU, and neither
+precision reads the other's files:
+
+| file | holds |
+|---|---|
+| `wisdom2f_oop.txt` | 1D complex verdicts for both placements: the chain, the method of a length with a large prime factor, and batches |
+| `wisdom2f_2d.txt` | 2D verdicts |
+| `wisdom2f_3d.txt` | 3D and higher-rank verdicts |
+
 The record grammar, the key fields and the laws of the writer are in
 [`src/core/wisdom2/README.md`](../core/wisdom2/README.md). Files are LF-only,
 pinned by `.gitattributes`.
@@ -109,8 +120,9 @@ library reads them from there whatever store directory it is given
   `VFFT_WISDOM_DIR` at a copy of this CPU's folder; the gauntlet makes that
   copy itself (`gauntlet/results/<run>/store/`). Tools ask the library which
   folder is this CPU's (`python gauntlet/wisdom_folder.py`).
-- **A library that is simply used saves here.** A `vfft_create` with no store
-  named races a missing cell once and saves the winner into this CPU's folder.
+- **A library that is simply used saves here.** A create that plans by
+  measuring, with no store named, races a missing cell once and saves the winner
+  into this CPU's folder.
 - **Gauntlet verdicts arrive by merge.** `python gauntlet/gauntlet.py run ... --merge`
   (or the `merge` verb on a finished run) copies the run's rows into this CPU's
   folder: a row with the same key replaces the shipped one, a new row is added,
@@ -119,4 +131,4 @@ library reads them from there whatever store directory it is given
   (a gauntlet run of the cell, or a create of it with `VFFT_FLAG_RECALIBRATE`);
   the file is never hand-edited, regenerated, or trimmed to tidy it.
 - **Add a CPU, not a file.** Another machine's rows go in that machine's folder
-  with the same six shards, never in new file names.
+  with the same file names, never in new ones.

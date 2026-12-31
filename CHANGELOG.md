@@ -19,6 +19,10 @@ version can change how a function behaves, so compile your program again with ea
   as 1000, 1009 or 44,100. Until now single precision served powers of two only. One transform, a
   contiguous batch or a lane-major batch, out of place and in place, forward and backward, on one
   thread or several.
+- The wisdom folder holds the single-precision plans of
+  `docs/performance/benchmarks_v10_FP32_14900KF.md`, measured on the Intel Core i9-14900KF: 1D
+  transforms, rank 2 to 7 and batches, at the thread counts timed there. On that CPU `vfftf_create`
+  serves these without measuring, except 64 x 60 x 64 out of place on 8 threads.
 
 ### Faster
 

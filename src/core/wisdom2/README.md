@@ -41,6 +41,10 @@ src/wisdom/                                   (since 2026-09-24; per-host subtre
   wisdom2_2d.txt          2D composite verdicts
   wisdom2_3d.txt          3D (and higher-rank) composite verdicts
   wisdom2_quarantine.txt  records rejected with a stated reason; kept, never deleted
+  wisdom2f_oop.txt        the single-precision library: 1D c2c verdicts, both placements, and 1D batches
+  wisdom2f_2d.txt         the single-precision library: 2D verdicts, and the shortlists of the row plans
+  wisdom2f_3d.txt         the single-precision library: verdicts of rank 3 to 7
+  wisdom2f_quarantine.txt the single-precision library: its rejected records
 ```
 
 All files share one grammar and one module.
