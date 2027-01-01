@@ -27,7 +27,7 @@ version can change how a function behaves, so compile your program again with ea
 - The wisdom folder holds the single-precision plans of
   `docs/performance/benchmarks_v10_FP32_14900KF.md`, measured on the Intel Core i9-14900KF: 1D
   transforms, rank 2 to 7 and batches, at the thread counts timed there. It also holds those of
-  every 1D length from 2 to 4,096 out of place on one thread, and of further sizes of rank 1 to 7,
+  every 1D length from 2 to 6,200 out of place on one thread, and of further sizes of rank 1 to 7,
   batches and thread counts. On that CPU `vfftf_create` serves these without measuring, except
   64 x 60 x 64 out of place on 8 threads.
 
