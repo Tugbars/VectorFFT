@@ -36,7 +36,8 @@
  *     measures. Which one plans a request is decided once, on this configuration, by
  *     _vfft_api_estimates: the estimate plans every interleaved C2C, R2C and C2R request
  *     and DCT-I to DCT-IV and DST-I to DST-IV, and the measuring planner the split layout
- *     and the float library (and it refuses the DHT, which neither planner serves).
+ *     (and it refuses the DHT, which neither planner serves). In the float library the
+ *     estimate plans only where VFFT_FLAG_ESTIMATE asks for it.
  *     VFFT_FLAG_PATIENT and VFFT_FLAG_RECALIBRATE select the measuring planner;
  *     VFFT_FLAG_ESTIMATE selects the estimate. VFFT_FLAG_ESTIMATE beside either of the other
  *     two is refused, and so is VFFT_FLAG_EXHAUSTIVE. A request that the estimate refuses is
@@ -195,8 +196,7 @@ static void _vfft_api_sizes(const struct vfft_plan_s *h, size_t *in, size_t *out
 static int _vfft_api_estimates(const vfft_config_t *p)
 {
 #ifdef VFFT_FLOAT
-    (void)p; //! the float library plans by measuring only
-    return 0;
+    return (p->flags & VFFT_FLAG_ESTIMATE) != 0; //! without the flag the float library measures
 #else
     if (p->flags & VFFT_FLAG_ESTIMATE)
         return 1;
@@ -296,9 +296,9 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
     }
 #ifdef VFFT_FLOAT
     /* The float library (include/vfftf.h) serves interleaved complex transforms of rank 1 to 7 in
-     * natural order, one or a batch, planned by measuring, with extents up to 2^24. Everything else is
-     * refused here. An extent of 1 is allowed beside others: it is dropped below, as in the double
-     * library, so a shape with one other extent is a 1D transform. */
+     * natural order, one or a batch, with extents up to 2^24. Everything else is refused here. An
+     * extent of 1 is allowed beside others: it is dropped below, as in the double library, so a
+     * shape with one other extent is a 1D transform. */
     {
         const char *why = NULL;
         int at = 0, a; //!< the extent that the message names
@@ -308,8 +308,8 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
             why = "VFFT_LAYOUT_INTERLEAVED only";
         else if (p->order != VFFT_ORDER_NATURAL)
             why = "VFFT_ORDER_NATURAL only";
-        else if (p->flags & (VFFT_FLAG_ESTIMATE | VFFT_FLAG_OWN_PITCH))
-            why = "planned by measuring only (VFFT_FLAG_ESTIMATE and VFFT_FLAG_OWN_PITCH are not served at FP32)";
+        else if (p->flags & VFFT_FLAG_OWN_PITCH)
+            why = "the pitch of the caller only (VFFT_FLAG_OWN_PITCH is not served)";
         else
             for (a = 0; a < (p->rank < 1 ? 1 : p->rank) && !why; a++)
             {

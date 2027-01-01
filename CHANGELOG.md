@@ -19,6 +19,11 @@ version can change how a function behaves, so compile your program again with ea
   as 1000, 1009 or 44,100. Until now single precision served powers of two only. One transform, a
   contiguous batch or a lane-major batch, out of place and in place, forward and backward, on one
   thread or several.
+- Single precision: with `VFFT_FLAG_ESTIMATE`, `vfftf_create` plans one 1D complex transform on one
+  thread by formulas, from its length and the sizes of the CPU's caches, at every length up to
+  16,777,216, out of place and in place. Nothing is measured, and no wisdom is read or written.
+  Until now it refused the flag. It still does for several threads, for a batch and for rank 2 to 7,
+  and without the flag it plans by measuring as before.
 - The wisdom folder holds the single-precision plans of
   `docs/performance/benchmarks_v10_FP32_14900KF.md`, measured on the Intel Core i9-14900KF: 1D
   transforms, rank 2 to 7 and batches, at the thread counts timed there. On that CPU `vfftf_create`

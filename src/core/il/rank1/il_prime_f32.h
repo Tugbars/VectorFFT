@@ -378,27 +378,31 @@ static int _prime_f32_row(const struct vfft_wisdom_s *W, int N, int T, int *meth
         if (!strcmp(eng, vfft_ilprime_name[*method])) return atoi(m);
     return 0;
 }
-/*! Writes it. The inner plan has a row of its own, that of a transform of M points; so have the plans of the two
- *  passes of a split. */
-static void _prime_f32_record(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, const vfft_prime_f32_t *p, int T)
+/*! Writes it, with mt where that is not negative. The inner plan has a row of its own, that of a transform of M
+ *  points; so have the plans of the two passes of a split. Returns 0 where the store does not take it. */
+static int _prime_f32_put(vw2_store_t *st, int N, int T, int method, int M, int mt)
 {
     vw2_rec_t r;
     char m[16];
     memset(&r, 0, sizeof r);
-    _prime_f32_key(p->N, T, &r.key);
-    snprintf(m, sizeof m, "%d", p->M);
-    if (vw2_rec_set(&r, 1, "eng", vfft_ilprime_name[p->method]) != VW2_OK || vw2_rec_set(&r, 1, "in", "1d") != VW2_OK ||
-        vw2_rec_set(&r, 1, "in_sh", m) != VW2_OK ||
-        (p->split && T > 1 && vw2_rec_set(&r, 1, "mt", p->T > 1 ? "1" : "0") != VW2_OK) ||
-        vw2_rec_set(&r, 2, "ran", "1") != VW2_OK ||
-        vw2_rec_set(&r, 2, "src", "race") != VW2_OK)
+    _prime_f32_key(N, T, &r.key);
+    snprintf(m, sizeof m, "%d", M);
+    if (vw2_rec_set(&r, 1, "eng", vfft_ilprime_name[method]) == VW2_OK && vw2_rec_set(&r, 1, "in", "1d") == VW2_OK &&
+        vw2_rec_set(&r, 1, "in_sh", m) == VW2_OK &&
+        (mt < 0 || vw2_rec_set(&r, 1, "mt", mt ? "1" : "0") == VW2_OK) &&
+        vw2_rec_set(&r, 2, "ran", "1") == VW2_OK &&
+        vw2_rec_set(&r, 2, "src", "race") == VW2_OK)
     {
-        vw2_rec_free(&r);
-        return;
+        vw2__oop_stamp_date(&r);
+        if (vw2_bank(st, &r) == VW2_OK) return 1;
     }
-    vw2__oop_stamp_date(&r);
-    if (vw2_bank(&W->vw2, &r) == VW2_OK) _vw2_persist(W, cfg);
-    else vw2_rec_free(&r);
+    vw2_rec_free(&r);
+    return 0;
+}
+//! Writes the row of a plan, and saves the store.
+static void _prime_f32_record(struct vfft_wisdom_s *W, const vfft_cfg_t *cfg, const vfft_prime_f32_t *p, int T)
+{
+    if (_prime_f32_put(&W->vw2, p->N, T, p->method, p->M, p->split && T > 1 ? p->T > 1 : -1)) _vw2_persist(W, cfg);
 }
 
 /*! One candidate of the race. With turn set, a run reads what the run before it wrote. The workers then fetch their

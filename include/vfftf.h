@@ -29,11 +29,14 @@
  * 1e29. Beyond that a result can become inf or NaN although a float could hold
  * it.
  *
- * vfftf_create() plans by measuring, with or without VFFT_FLAG_PATIENT; it
- * refuses VFFT_FLAG_ESTIMATE. FP32 has its own wisdom in the same store
- * directory as the FP64 shards: wisdom2f_oop.txt for rank 1, wisdom2f_2d.txt
- * for rank 2, wisdom2f_3d.txt for rank 3 to 7. Neither precision reads the
- * other's files.
+ * vfftf_create() plans by measuring, with or without VFFT_FLAG_PATIENT. With
+ * VFFT_FLAG_ESTIMATE it plans one transform of rank 1 on one thread by formulas,
+ * from its length and this machine's caches: nothing is measured, and no wisdom
+ * is read or written. Every other request with that flag is refused.
+ *
+ * FP32 has its own wisdom in the same store directory as the FP64 shards:
+ * wisdom2f_oop.txt for rank 1, wisdom2f_2d.txt for rank 2, wisdom2f_3d.txt for
+ * rank 3 to 7. Neither precision reads the other's files.
  *
  * The library carries FP32 only when it was built with VFFT_ENABLE_FLOAT
  * (CMake option, OFF by default).

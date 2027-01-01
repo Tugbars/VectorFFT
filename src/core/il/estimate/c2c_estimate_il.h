@@ -852,6 +852,8 @@ out:
 #include "il/estimate/real_estimate_lm_il.h"
 // The real transforms of rank 4 to 7.
 #include "il/estimate/real_estimate_rn_il.h"
+// The float library, which has rules of its own and for one 1D transform only.
+#include "il/estimate/c2c_estimate_f32.h"
 
 /*! The estimate create of vfft_create, for every request that _vfft_api_estimates sends to
  *  the estimate (with VFFT_FLAG_ESTIMATE or without it): the order, the facts of this
@@ -940,6 +942,9 @@ static vfft_plan _vfft_create_estimate(const vfft_cfg_t *cfg)
     m.l1d_ways = (int)vfft_cpu_l1d_ways();
     m.l2_ways = (int)vfft_cpu_l2_ways();
     m.short_runs = vfft_cpu_short_runs();
+#ifdef VFFT_FLOAT
+    return _vfft_create_estimate_f32(&m, cfg);
+#endif
     /* Rank 4 to 7: one transform, or a contiguous batch (il/estimate/real_estimate_rn_il.h).
      * A lane-major batch goes on to the next test. */
     if ((cfg->transform == VFFT_R2C || cfg->transform == VFFT_C2R) && cfg->dims >= 4 &&

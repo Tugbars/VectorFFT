@@ -121,7 +121,7 @@ Each speedup is the worse of the two engine orders (VectorFFT timed first, FFTW 
 
 Complex-to-complex in 1D at the 17 powers of two from 64 to 4,194,304 points, single precision (FP32),
 interleaved, natural order, out of place. The program is `vectorfft_vs_fftw_pow2_fp32` of
-[`benchmark_scripts/`](../../benchmark_scripts/README.md). The FP32 library has no estimate: every plan is the
+[`benchmark_scripts/`](../../benchmark_scripts/README.md). The FP32 library had no estimate then: every plan is the
 planner's, measured on this machine and kept in its wisdom folder, or read back from it. FFTW is FFTW 3.3.10 in
 single precision, its plans made with `FFTW_MEASURE`. Run `vectorfft_vs_fftw_pow2_fp32_20261114-230111`, one pass
 of 49 s on 2026-11-14.
