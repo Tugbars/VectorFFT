@@ -35,7 +35,10 @@
  *      (vfftf.h: in place, out == in) -- vfft_error() names the plan IN-PLACE
  *      and the output buffer keeps its NaN fill;
  *   6. at K = 1 both plans are created again, now from their stored rows: the
- *      same route, the same threads and the same bits, forward and backward.
+ *      same route, the same threads and the same bits, forward and backward;
+ *   7. at K = 1 on one thread, the plans of VFFT_FLAG_ESTIMATE for both
+ *      placements, forward and backward, against the same references and limit,
+ *      with no measurement at the create.
  * The lengths of ODD[] up to --max go through the same checks. FCP, the engine of
  * their chains, has a gate of its own for its kernels and forms (flatcp_gate.c). The
  * convolutions (il/rank1/il_prime_f32.h) and the splits (il/rank1/il_prime_split_f32.h)
@@ -45,8 +48,9 @@
  * after another. All of these fit the L3 cache, so the walks of a larger plane,
  * which store past the caches (il/rank2/il2d_srow.h), do not run here.
  * REFUSED (vfftf.h: every other configuration): a length above 2^24, alone and as
- * an extent of a plane, a real transform (R2C), the split layout -- vfftf_create
- * returns NULL and vfft_error() names the reason.
+ * an extent of a plane, a real transform (R2C), the split layout, and the estimate
+ * for several threads, for a batch, for a plane and beside VFFT_FLAG_PATIENT --
+ * vfftf_create returns NULL and vfft_error() names the reason.
  * Each plan's route (vfftf_info) is printed, never asserted.
  *
  * Built only with VFFT_HAS_FLOAT (gauntlet/build.py --float, or VFFT_FLOAT=1,
@@ -68,6 +72,7 @@ int main(void)
 #include <string.h>
 #include "vfft.h"
 #include "vfftf.h"
+#include "vfft_diagnostics.h" /* vfft_measure_scopes: the measurements entered */
 
 #define LIMIT 1e-5        /* the FP32 pass limit: relative, elementwise max */
 #define KB 3              /* the contiguous batch */
@@ -453,11 +458,44 @@ static int again(const vfft_config_t *c, vfftf_plan first, float *x, float *y, f
     return same;
 }
 
+/* the largest error of the plans that VFFT_FLAG_ESTIMATE gives for c, in both placements, forward and backward;
+ * NaN where a create refuses or measures. x is the input, n its floats, rf and rb the references; z is room for
+ * the result */
+static double estimated(vfft_config_t c, float *x, float *z, const double *rf, const double *rb, size_t n)
+{
+    double e = 0;
+    c.flags |= VFFT_FLAG_ESTIMATE;
+    for (int ip = 0; ip < 2; ip++)
+    {
+        const long scopes = vfft_measure_scopes();
+        vfftf_plan p;
+        c.placement = ip ? VFFT_PLACEMENT_IN : VFFT_PLACEMENT_OUT;
+        p = vfftf_create(&c);
+        if (!p || vfft_measure_scopes() != scopes)
+        {
+            printf("        estimate %s: %s\n", ip ? "ip" : "oop", p ? "measured" : vfft_error());
+            if (p) vfftf_destroy(p);
+            return NAN;
+        }
+        for (int b = 0; b < 2; b++)
+        {
+            double d;
+            if (ip) memcpy(z, x, n * sizeof(float));
+            else memset(z, 0xff, n * sizeof(float));
+            vfftf_execute(p, b ? VFFT_BACKWARD : VFFT_FORWARD, ip ? z : x, z);
+            d = relerr(z, b ? rb : rf, n);
+            if (e == e && !(d <= e)) e = d;   /* a NaN is the largest, and stays */
+        }
+        vfftf_destroy(p);
+    }
+    return e;
+}
+
 int main(int argc, char **argv)
 {
     const char *W = NULL;
     int nmax = 1 << 20, fails = 0, cells = 0, others = 0, refusals = 0, nt;
-    double maxf = 0, maxb = 0, maxnd = 0;
+    double maxf = 0, maxb = 0, maxnd = 0, maxe = 0;
     int maxf_n = 0, maxb_n = 0;
     for (int a = 1; a + 1 < argc; a++)
     {
@@ -500,6 +538,19 @@ int main(int argc, char **argv)
         c = cfg_of(W, 64, 0, 1, 1);
         c.layout = VFFT_LAYOUT_SPLIT;
         REFUSED("split layout, N = 64", "VFFT_LAYOUT_INTERLEAVED only");
+        c = cfg_of(W, 1000, 0, 1, 4);
+        c.flags = VFFT_FLAG_ESTIMATE;
+        REFUSED("estimate, 4 threads", "one 1D transform on one thread");
+        c = cfg_of(W, 1000, 0, KB, 1);
+        c.flags = VFFT_FLAG_ESTIMATE;
+        REFUSED("estimate, a batch", "one 1D transform on one thread");
+        c = cfg_of(W, 16, 0, 1, 1);
+        c.rank = 2; c.n[1] = 16;
+        c.flags = VFFT_FLAG_ESTIMATE;
+        REFUSED("estimate, 16 x 16", "one 1D transform on one thread");
+        c = cfg_of(W, 1000, 0, 1, 1);
+        c.flags = VFFT_FLAG_ESTIMATE | VFFT_FLAG_PATIENT;
+        REFUSED("estimate and patient", "two ways of planning");
 #undef REFUSED
     }
 
@@ -605,16 +656,21 @@ int main(int argc, char **argv)
                         if (((const unsigned char *)yf)[j] != 0xff) { refused2 = 0; break; }
                 }
                 const int stored = K > 1 || (again(&co, po, x, yf, z, n) && again(&ci, pi, x, yf, z, n)); /* 6 */
-                const int ok = ef < LIMIT && eb < LIMIT && eif < LIMIT && eib < LIMIT && eaf < LIMIT && eab < LIMIT && refused2 && stored;
+                const double ee = K == 1 && T == 1 ? estimated(co, x, z, rf, rb, n) : 0;                   /* 7 */
+                const int ok = ef < LIMIT && eb < LIMIT && eif < LIMIT && eib < LIMIT && eaf < LIMIT && eab < LIMIT &&
+                               ee < LIMIT && refused2 && stored;
+                char est[40] = "";
+                if (K == 1 && T == 1) snprintf(est, sizeof est, "   estimate %.2e", ee);
+                if (maxe == maxe && !(ee <= maxe)) maxe = ee;
                 if (maxf == maxf && !(ef <= maxf)) { maxf = ef; maxf_n = N; }   /* a NaN is the largest, and stays */
                 if (maxb == maxb && !(eb <= maxb)) { maxb = eb; maxb_n = N; }
                 if (maxf == maxf && !(eif <= maxf)) { maxf = eif; maxf_n = N; }
                 if (maxb == maxb && !(eib <= maxb)) { maxb = eib; maxb_n = N; }
                 if (maxf == maxf && !(eaf <= maxf)) { maxf = eaf; maxf_n = N; }
                 if (maxb == maxb && !(eab <= maxb)) { maxb = eab; maxb_n = N; }
-                printf(" %-8d %-2d %-2d | %-14s %-14s | %.2e  %.2e | %.2e  %.2e | %.2e  %.2e | %-7s | %s%s%s\n", N, K, T,
-                       route_of(po), route_of(pi), ef, eb, eif, eib, eaf, eab, refused2 ? "refused" : "SERVED",
-                       bit_f && bit_b ? "bitwise" : "own plan",
+                printf(" %-8d %-2d %-2d | %-14s %-14s | %.2e  %.2e | %.2e  %.2e | %.2e  %.2e | %-7s | %s%s%s%s\n",
+                       N, K, T, route_of(po), route_of(pi), ef, eb, eif, eib, eaf, eab, refused2 ? "refused" : "SERVED",
+                       bit_f && bit_b ? "bitwise" : "own plan", est,
                        stored ? "" : "   the plan from the stored row is another one",
                        ok ? "" : "   *** FAIL ***");
                 if (!ok) fails++;
@@ -629,7 +685,8 @@ int main(int argc, char **argv)
         fails += shape_cells(W, SHAPES[s], &cells, &maxnd);
     printf("largest error at rank 2 to 7: %.2e; limit %.0e\n", maxnd, LIMIT);
     free(g_twr); free(g_twi);
-    printf("largest error: forward %.2e (N = %d), backward %.2e (N = %d); limit %.0e\n", maxf, maxf_n, maxb, maxb_n, LIMIT);
+    printf("largest error: forward %.2e (N = %d), backward %.2e (N = %d), of the estimate's plans %.2e; "
+           "limit %.0e\n", maxf, maxf_n, maxb, maxb_n, maxe, LIMIT);
     if (fails)
         printf("=== *** FAIL *** (%d failed of %d served cells and %d refusals) ===\n", fails, cells, refusals);
     else
