@@ -38,7 +38,8 @@
  *      same route, the same threads and the same bits, forward and backward;
  *   7. at K = 1 on one thread, the plans of VFFT_FLAG_ESTIMATE for both
  *      placements, forward and backward, against the same references and limit,
- *      with no measurement at the create.
+ *      with no measurement at the create. They come before all others of the
+ *      length, while the store has no row that a measuring create could take.
  * The lengths of ODD[] up to --max go through the same checks. FCP, the engine of
  * their chains, has a gate of its own for its kernels and forms (flatcp_gate.c). The
  * convolutions (il/rank1/il_prime_f32.h) and the splits (il/rank1/il_prime_split_f32.h)
@@ -607,6 +608,7 @@ int main(int argc, char **argv)
                 const double *rf = ki == 2 ? rfl : rfc, *rb = ki == 2 ? rbl : rbc;
                 const size_t n = 2 * (size_t)N * K;      /* floats of this cell's data */
                 vfft_config_t co = cfg_of(W, N, 0, K, T), ci = cfg_of(W, N, 1, K, T);
+                const double ee = K == 1 && T == 1 ? estimated(co, x, z, rf, rb, n) : 0; /* 7 */
                 vfftf_plan po = vfftf_create(&co);
                 char why_o[160] = "";
                 vfftf_plan pi;
@@ -656,7 +658,6 @@ int main(int argc, char **argv)
                         if (((const unsigned char *)yf)[j] != 0xff) { refused2 = 0; break; }
                 }
                 const int stored = K > 1 || (again(&co, po, x, yf, z, n) && again(&ci, pi, x, yf, z, n)); /* 6 */
-                const double ee = K == 1 && T == 1 ? estimated(co, x, z, rf, rb, n) : 0;                   /* 7 */
                 const int ok = ef < LIMIT && eb < LIMIT && eif < LIMIT && eib < LIMIT && eaf < LIMIT && eab < LIMIT &&
                                ee < LIMIT && refused2 && stored;
                 char est[40] = "";

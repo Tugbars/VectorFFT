@@ -233,7 +233,7 @@ static int g_mt = 1;
 /* --est (2026-11-15 for the 2D / 3D real batch cells, every mode since 2026-11-17): our plans by
  * VFFT_FLAG_ESTIMATE -- formulas, nothing measured, no wisdom read or saved -- instead of the planner's;
  * every create of the cell takes the flag, its helper plans too (a batch cell's one-transform plan for the
- * loop arm, a c2r mirror), and the comparator's arms run as always. Not with --f32 (FP32 has no estimate). */
+ * loop arm, a c2r mirror), and the comparator's arms run as always. Not with --f32: that cell takes measured plans. */
 static int g_est = 0;
 /* The flag of the planner whose plans a cell times: the estimate's with --est, else the measuring planner's, which
  * a create without a flag does not take: that one is planned by the estimate. */
@@ -6767,7 +6767,7 @@ int main(int argc, char **argv)
 #ifdef VFFT_HAS_FLOAT
     if (g_f32 && g_est)
     {
-        fprintf(stderr, "--est --f32: the FP32 library plans by measuring only (it has no estimate)\n");
+        fprintf(stderr, "--est --f32: this tool times the FP32 cell with measured plans only\n");
         return 2;
     }
     /* --f32 serves the K=1 natural cell and its contiguous batch, MKL or (one transform) single-precision

@@ -15,8 +15,8 @@
  *   a chain                  the stages on the calling thread, il/rank1/il_flatcp.h
  *   a chain with a row       the stages in two parts, on several threads or on one, il/rank1/il_flatcp_mt.h
  * @endverbatim
- * A shape comes from a wisdom row, and the planner measured it (il/planning/dp_planner_il.h). A plan serves
- * both directions and calls with one buffer or two.
+ * A shape comes from a wisdom row: the planner measured it (il/planning/dp_planner_il.h), or the estimate
+ * computed it (il/estimate/c2c_estimate_f32.h). A plan serves both directions and calls with one buffer or two.
  *
  * The kernels exist in the float library (VFFT_FCP_ON, il/rank1/il_flatcp_band.h). In the other library this
  * file has the same functions without the engine: no plan is ever created. So the creates and the planner

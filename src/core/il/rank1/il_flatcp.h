@@ -2,9 +2,10 @@
  * Copyright (c) 2026 Tuğbars Heptaşkın */
 /*!
  * @file il_flatcp.h
- * @brief FCP: the flat chain of the float library, a 1D interleaved complex transform. The lengths are
- *        those of vfft_fcp_serves (il_flatcp_band.h): powers of two have engines of their own. This file has
- *        the chain on one thread; il_flatcp_plan.h has the plan that the library holds.
+ * @brief FCP: the flat chain of the float library, a 1D interleaved complex transform. The planner gives it
+ *        the lengths of vfft_fcp_serves (il_flatcp_band.h): powers of two have engines of their own, though a
+ *        chain runs them too. This file has the chain on one thread; il_flatcp_plan.h has the plan that the
+ *        library holds.
  *
  * The chain. N = R0 x R1 x .. x Rk, a stage for each radix, and every stage works on one plane:
  * @verbatim
@@ -60,7 +61,8 @@
  * them (il/rank2/il2d_srow.h), and the lane-major batches (il/rank1/lm_batch_il.h). The table of a later
  * stage is made here (vfft_fcp_column_table).
  *
- * Nothing here chooses a shape: the planner measures one (il/planning/dp_planner_il.h).
+ * Nothing here chooses a shape: the planner measures one (il/planning/dp_planner_il.h), or the estimate
+ * computes one (il/estimate/c2c_estimate_f32.h).
  */
 #ifndef VFFT_IL_FLATCP_H
 #define VFFT_IL_FLATCP_H
@@ -248,7 +250,7 @@ static inline int _fcp_chain_legal(int N, const vfft_fcp_shape_t *z)
 {
     long long product = 1;
     int s;
-    if (!vfft_fcp_serves(N) || z->nf < 2 || z->nf > VFFT_FCP_MAX_NF || !_fcp_first_of(z->chain[0])) return 0;
+    if (N > VFFT_FCP_MAX_N || z->nf < 2 || z->nf > VFFT_FCP_MAX_NF || !_fcp_first_of(z->chain[0])) return 0;
     for (s = 0; s < z->nf; s++)
     {
         if (s && !_fcp_later_of(z->chain[s])) return 0;

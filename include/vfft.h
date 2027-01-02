@@ -172,8 +172,8 @@ extern "C"
   {
     VFFT_FLAG_PATIENT = 1u << 0,       /**< plan by measuring: the winner from wisdom, or on a
                                             wisdom miss the wide sweep, whose winner is saved.
-                                            The SPLIT layout and vfftf_create() plan this way
-                                            without the flag too */
+                                            The SPLIT layout plans this way without the flag
+                                            too, and vfftf_create() without VFFT_FLAG_ESTIMATE */
     VFFT_FLAG_EXHAUSTIVE = 1u << 1,    /**< not served: vfft_create() refuses it */
     VFFT_FLAG_RECALIBRATE = 1u << 2,   /**< plan by measuring, and measure this cell again, even
                                             on a wisdom hit or after this process measured it;
@@ -198,7 +198,9 @@ extern "C"
                                             transforms inside them. The environment variables
                                             that steer a plan (VFFT_IL2D_WL, ...) are not read.
                                             vfft_create() refuses the flag on a SPLIT request,
-                                            and with VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE */,
+                                            and with VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE.
+                                            vfftf_create() takes it for one 1D transform on one
+                                            thread */,
     VFFT_FLAG_PRESERVE_INPUT = 1u << 7 /**< an out-of-place VFFT_C2R plan keeps its input,
                                             which it otherwise may overwrite; the other
                                             transforms keep theirs anyway, and in place the

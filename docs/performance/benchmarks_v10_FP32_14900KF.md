@@ -20,7 +20,7 @@ The numbers are **not comparable** with other machines' pages.
 | CPU | Intel Core i9-14900KF, the threads on its 8 P-cores |
 | Caches | L1d 48 KiB and L2 2 MiB per P-core, L3 36 MiB shared |
 | Library | VectorFFT at commit fb213c860, the single-precision library, AVX2 build (`-O3 -mavx2 -mfma`), GCC 16.2 |
-| Plans | made by measuring, which is the only planner of the single-precision library, and kept in the wisdom of this CPU ([`src/wisdom/14900KF/`](../../src/wisdom/14900KF/), the files `wisdom2f_*.txt`) |
+| Plans | made by measuring, and kept in the wisdom of this CPU ([`src/wisdom/14900KF/`](../../src/wisdom/14900KF/), the files `wisdom2f_*.txt`) |
 | Competitor | Intel oneMKL 2025.3 on the same number of threads, with the same placement and the same layout of a batch |
 | Contract | FP32, complex-to-complex, interleaved, natural order, forward; out of place and in place |
 | Batches | K transforms a plan, contiguous (one transform after another) or lane-major (the transforms side by side, element by element) |

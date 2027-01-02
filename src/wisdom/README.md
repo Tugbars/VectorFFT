@@ -3,12 +3,12 @@
 This folder is what a create that plans by measuring reads. Every plan it serves
 from here was chosen by a race on a real machine, and the winner is kept here as
 a record: the engine, the chain of radices, the tile, the row route, the thread
-split. Such a create (`VFFT_FLAG_PATIENT`, the split layout, or any
-`vfftf_create`) that finds its cell here builds the banked plan and never
-measures; one that misses races the candidates, banks the winner, saves it here,
-and serves it. `VFFT_FLAG_RECALIBRATE` races the cell again. By default
-`vfft_create` plans by formulas (the estimate) and neither reads nor writes
-this folder.
+split. Such a create (`VFFT_FLAG_PATIENT`, the split layout, or a
+`vfftf_create` without `VFFT_FLAG_ESTIMATE`) that finds its cell here builds the
+banked plan and never measures; one that misses races the candidates, banks the
+winner, saves it here, and serves it. `VFFT_FLAG_RECALIBRATE` races the cell
+again. By default `vfft_create` plans by formulas (the estimate) and neither
+reads nor writes this folder.
 
 These files are **measured, not generated**. Nothing in the build produces
 them, nothing can rebuild them, and a deleted row costs the race that made it.

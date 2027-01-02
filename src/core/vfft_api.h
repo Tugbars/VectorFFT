@@ -345,7 +345,8 @@ static int _vfft_api_translate(const vfft_config_t *p, vfft_cfg_t *c)
      * fire only where the flag is named: a request without it goes to the estimate only when
      * it is one of those. The layout field of a real-to-real transform is not read, and its
      * create refuses a rank above 1. The order is checked where the estimate plans
-     * (_vfft_create_estimate), by the rule that the measuring create reads too. */
+     * (_vfft_create_estimate), by the rule that the measuring create reads too. In the float
+     * library the estimate plans one 1D C2C on one thread, and refuses the rest there. */
     est = _vfft_api_estimates(p);
     if (est)
     {

@@ -17,7 +17,9 @@
  * What is compared:
  * @verbatim
  *   a power of two     nothing: up to 256 points it has one kernel, and above that ZCP has a rule for its shape,
- *                      the one of the double library (vfft_zcp_shape_of)
+ *                      the one of the double library (vfft_zcp_shape_of). The build for AVX-512 has no ZCP. There
+ *                      one kernel takes up to 1024 points, and the rest are compared like any other length: the
+ *                      planner runs ZTURN-T and the four-step there, and for these there are no rules
  *   a short length     nothing, where one kernel takes the whole transform (vfft_fcp_whole)
  *   any other length   the chains of FCP: every order of the five sets of radices with the least work, each in
  *                      one part, with pieces that fill at most half of a cache, and in two parts
@@ -65,7 +67,8 @@ static int est_f32_first(int r)
     return 0;
 }
 /*! The work of a turn of a later stage. A prime r above 19 has one kernel for all (il/rank1/il_flatcp_prime.h): with
- *  h = (r - 1) / 2, its turn has 2 h^2 + 16 h arithmetic instructions and shuffles and 2 h^2 loads. */
+ *  h = (r - 1) / 2, its turn has 2 h^2 + 10 h arithmetic instructions and shuffles and 2 h^2 + 12 h loads and
+ *  stores. */
 static int est_f32_later(int r)
 {
     const int h = r / 2;
@@ -117,7 +120,7 @@ static int est_f32_crowded(const est_machine_t *m, int r, long long step)
 //! A plan.
 typedef struct
 {
-    int route;              //!< the engine: VFFT_K1_IL_FCP or VFFT_K1_IL_PRIME; of a power of two _ZCP or _MONO
+    int route;              //!< the engine: VFFT_K1_IL_FCP or _PRIME; of a power of two _ZCP or _MONO, if it has one
     vfft_fcp_shape_t fcp;   //!< its shape
     vfft_zcp_shape_t zcp;
     int method, M;          //!< the prime engine: its method, and its convolution or the side of its split
@@ -194,9 +197,10 @@ static int est_f32_row(int N, const vfft_fcp_shape_t *z)
     return row;
 }
 /*! The cycles of a chain in two parts, with turned rows. First the columns, sixteen at a time, through the stages of
- *  the row; the last of them turns the rows, seven instructions for a vector of four points, and writes the plane.
- *  Then the rows in strips of sixteen: a copy, one shuffle for a vector, and the stages behind the row, each over all
- *  the strips. Where the strips pass two thirds of the L1 cache, the engine cuts them for these stages. */
+ *  the row; the last of them turns the rows and writes the plane, with six arithmetic instructions and shuffles, a load
+ *  and a store for a vector of four points. Then the rows in strips of sixteen: a copy, a load and a store for a
+ *  vector, and the stages behind the row, each over all the strips. Where the strips pass two thirds of the L1 cache,
+ *  the engine cuts them for these stages. */
 static double est_f32_two_parts(const est_machine_t *m, int N, const vfft_fcp_shape_t *z)
 {
     const int R0 = z->chain[0], row = z->row, high = N / row, strips = (row + 15) / 16, last = z->chain[z->nf - 1];
@@ -304,13 +308,13 @@ static void est_f32_chain(const est_machine_t *m, int N, est_f32_t *p)
 /*!
  * @brief Plans a length.
  *
- * Inside the prime engine a power of two is compared with chains, so it gets the cycles of its best chain, though
- * ZCP runs it.
+ * A power of two gets the cycles of its best chain, whichever engine runs it: the prime engine compares it with chains.
  *
- * The loops around the inner transforms take the longer of their work and their fetches: they go over the data from
- * front to back. Their work is counted as in the kernels: 0.542 cycles for the product of two complex values, and
- * 4/3 for one that is fetched or put through the index list of Rader's method. The split copies its columns, and
- * multiplies them by twiddles, in 2 cycles a point. A line that is only read counts half in a convolution.
+ * The loops of a convolution take the longer of their work and their fetches: they go over the data from front to
+ * back. A line that they only read counts half. Their work is counted as in the kernels: 0.542 cycles for the product
+ * of two complex values, and 4/3 for one that is fetched or put through the index list of Rader's method. The second
+ * pass of a split is a pass like those of a chain. It copies its columns, and multiplies them by twiddles, in 2 cycles
+ * a point.
  *
  * @param m  the machine
  * @param N  the length
@@ -333,8 +337,13 @@ static void est_f32_plan(const est_machine_t *m, int N, int ip, est_f32_t *p)
         est_f32_chain(m, N, p);
     if ((N & (N - 1)) == 0)
     {
-        p->route = vfft_zcp_band(N) ? VFFT_K1_IL_ZCP : VFFT_K1_IL_MONO;
-        if (vfft_zcp_band(N)) vfft_zcp_shape_of(N, 1, ip, m->short_runs, m->l1d, m->l2, &p->zcp);
+        if (vfft_zcp_band(N))
+        {
+            p->route = VFFT_K1_IL_ZCP;
+            vfft_zcp_shape_of(N, 1, ip, m->short_runs, m->l1d, m->l2, &p->zcp);
+        }
+        else if (vfft_k1_mono_il_nforms(N))
+            p->route = VFFT_K1_IL_MONO;
         return;
     }
     if (vfft_fcp_whole(N))
@@ -362,7 +371,7 @@ static void est_f32_plan(const est_machine_t *m, int N, int ip, est_f32_t *p)
     if (vfft_policy_f32_blue_m(N, M) > 0)
     {
         est_f32_plan(m, M[0], 0, &a);
-        est_f32_take(p, 2 * a.cycles + fmax(0.542 * (2 * n + M[0]), (24 * n + 28.0 * M[0]) / 64 *
+        est_f32_take(p, 2 * a.cycles + fmax(0.542 * (2 * n + M[0]), (24 * n + 20.0 * M[0]) / 64 *
                                             est_f32_line(m, 24 * n + 24.0 * M[0])),
                      VFFT_K1_IL_PRIME, NULL, VFFT_PRIME_F32_BLUESTEIN, M[0]);
     }
@@ -391,7 +400,7 @@ static int est_f32_put_columns(const est_machine_t *m, vw2_store_t *st, int Q, i
         n = p.fcp.nf;
         for (s = 0; s < n; s++) R[s] = p.fcp.chain[n - 1 - s];
     }
-    ok = vw2_ilcol_chain_bank(st, &ck, R, n, -1, -1, -1, -1, -1, -1, 0.0) == VW2_OK &&
+    ok = n && vw2_ilcol_chain_bank(st, &ck, R, n, -1, -1, -1, -1, -1, -1, 0.0) == VW2_OK &&
          vw2_ilcol_tok_seti(st, &ck, turned ? "tpc" : "sw", turned) == VW2_OK;
     if (ok && turned)
     {

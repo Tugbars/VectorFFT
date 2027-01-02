@@ -75,8 +75,10 @@ enum
  *                  from 8 to 16777216 points; natural order. The form, a function of its own,
  *                  a chain or two passes, comes from the row, and there is no default.
  *   FCP       12   the flat chain of the float library (il/rank1/il_flatcp.h): the lengths
- *                  from 3 to 16777216 points that have a chain (vfft_fcp_serves), powers of two
- *                  apart; natural order. The chain comes from the row, and there is no default.
+ *                  from 3 to 16777216 points that have a chain (vfft_fcp_serves); natural
+ *                  order. Powers of two are not among them, but in the build for AVX-512, which
+ *                  has no ZCP, the estimate takes this engine for them. The chain comes from
+ *                  the row, and there is no default.
  * @endverbatim
  */
 enum
