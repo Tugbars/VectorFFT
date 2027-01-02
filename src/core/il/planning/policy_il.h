@@ -784,8 +784,8 @@ static inline int vfft_policy_f32_served(long long N)
 /*! Lists them: of the even lengths from 2N - 1 on with no prime factor above 7, those whose transforms should be
  *  the shortest. A length counts for 2 % more points with each factor of two that it has less than eight, because
  *  its chain needs more odd radices, and shorter runs. A power of two counts for an eighth less: it has the kernels
- *  of ZCP. The planner times both on the whole convolution, and the estimate takes the first. Returns how many there
- *  are. */
+ *  of ZCP. The planner times both on the whole convolution. The estimate takes the first on one thread, and compares
+ *  both on several. Returns how many there are. */
 static inline int vfft_policy_f32_blue_m(int N, int out[VFFT_POLICY_F32_BLUE_M])
 {
     double cost[VFFT_POLICY_F32_BLUE_M];

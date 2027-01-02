@@ -30,9 +30,10 @@
  * it.
  *
  * vfftf_create() plans by measuring, with or without VFFT_FLAG_PATIENT. With
- * VFFT_FLAG_ESTIMATE it plans one transform of rank 1 on one thread by formulas,
- * from its length and this machine's caches: nothing is measured, and no wisdom
- * is read or written. Every other request with that flag is refused.
+ * VFFT_FLAG_ESTIMATE it plans one transform of rank 1 by formulas, from its
+ * length, nthreads and this machine's caches: nothing is measured, and no wisdom
+ * is read or written. nthreads is then the most that the plan uses. Every other
+ * request with that flag is refused.
  *
  * FP32 has its own wisdom in the same store directory as the FP64 shards:
  * wisdom2f_oop.txt for rank 1, wisdom2f_2d.txt for rank 2, wisdom2f_3d.txt for

@@ -36,10 +36,11 @@
  *      and the output buffer keeps its NaN fill;
  *   6. at K = 1 both plans are created again, now from their stored rows: the
  *      same route, the same threads and the same bits, forward and backward;
- *   7. at K = 1 on one thread, the plans of VFFT_FLAG_ESTIMATE for both
- *      placements, forward and backward, against the same references and limit,
- *      with no measurement at the create. They come before all others of the
- *      length, while the store has no row that a measuring create could take.
+ *   7. at K = 1 the plans of VFFT_FLAG_ESTIMATE for both placements, forward
+ *      and backward, against the same references and limit, with no measurement
+ *      at the create. They come before the measured plans for the same threads,
+ *      while the store has no row for these threads. And one plan is created only:
+ *      12,648,448 points on 4 threads, whose reference would take minutes.
  * The lengths of ODD[] up to --max go through the same checks. FCP, the engine of
  * their chains, has a gate of its own for its kernels and forms (flatcp_gate.c). The
  * convolutions (il/rank1/il_prime_f32.h) and the splits (il/rank1/il_prime_split_f32.h)
@@ -50,8 +51,8 @@
  * which store past the caches (il/rank2/il2d_srow.h), do not run here.
  * REFUSED (vfftf.h: every other configuration): a length above 2^24, alone and as
  * an extent of a plane, a real transform (R2C), the split layout, and the estimate
- * for several threads, for a batch, for a plane and beside VFFT_FLAG_PATIENT --
- * vfftf_create returns NULL and vfft_error() names the reason.
+ * for a batch, for a plane and beside VFFT_FLAG_PATIENT -- vfftf_create returns
+ * NULL and vfft_error() names the reason.
  * Each plan's route (vfftf_info) is printed, never asserted.
  *
  * Built only with VFFT_HAS_FLOAT (gauntlet/build.py --float, or VFFT_FLOAT=1,
@@ -539,20 +540,34 @@ int main(int argc, char **argv)
         c = cfg_of(W, 64, 0, 1, 1);
         c.layout = VFFT_LAYOUT_SPLIT;
         REFUSED("split layout, N = 64", "VFFT_LAYOUT_INTERLEAVED only");
-        c = cfg_of(W, 1000, 0, 1, 4);
-        c.flags = VFFT_FLAG_ESTIMATE;
-        REFUSED("estimate, 4 threads", "one 1D transform on one thread");
         c = cfg_of(W, 1000, 0, KB, 1);
         c.flags = VFFT_FLAG_ESTIMATE;
-        REFUSED("estimate, a batch", "one 1D transform on one thread");
+        REFUSED("estimate, a batch", "one 1D transform");
         c = cfg_of(W, 16, 0, 1, 1);
         c.rank = 2; c.n[1] = 16;
         c.flags = VFFT_FLAG_ESTIMATE;
-        REFUSED("estimate, 16 x 16", "one 1D transform on one thread");
+        REFUSED("estimate, 16 x 16", "one 1D transform");
         c = cfg_of(W, 1000, 0, 1, 1);
         c.flags = VFFT_FLAG_ESTIMATE | VFFT_FLAG_PATIENT;
         REFUSED("estimate and patient", "two ways of planning");
 #undef REFUSED
+    }
+
+    /* A split into 193 x 65536 points: an L2 cache below 8 MB does not hold a strip of its second pass, which then
+     * needs another form on several threads (est_f32_put_columns in il/estimate/c2c_estimate_f32.h). */
+    {
+        vfft_config_t c = cfg_of(W, 193 * 65536, 0, 1, 4);
+        const long scopes = vfft_measure_scopes();
+        vfftf_plan p;
+        int ok;
+        c.flags = VFFT_FLAG_ESTIMATE;
+        p = vfftf_create(&c);
+        ok = p && vfft_measure_scopes() == scopes;
+        printf("created only:\n  %s  estimate, 193 x 65536 points, 4 threads: %.200s\n", ok ? "ok" : "*** FAIL ***",
+               ok ? route_of(p) : p ? "measured" : vfft_error());
+        fails += !ok;
+        cells++;
+        if (p) vfftf_destroy(p);
     }
 
     /* ── the served scope ── */
@@ -608,7 +623,7 @@ int main(int argc, char **argv)
                 const double *rf = ki == 2 ? rfl : rfc, *rb = ki == 2 ? rbl : rbc;
                 const size_t n = 2 * (size_t)N * K;      /* floats of this cell's data */
                 vfft_config_t co = cfg_of(W, N, 0, K, T), ci = cfg_of(W, N, 1, K, T);
-                const double ee = K == 1 && T == 1 ? estimated(co, x, z, rf, rb, n) : 0; /* 7 */
+                const double ee = K == 1 ? estimated(co, x, z, rf, rb, n) : 0; /* 7 */
                 vfftf_plan po = vfftf_create(&co);
                 char why_o[160] = "";
                 vfftf_plan pi;
@@ -661,7 +676,7 @@ int main(int argc, char **argv)
                 const int ok = ef < LIMIT && eb < LIMIT && eif < LIMIT && eib < LIMIT && eaf < LIMIT && eab < LIMIT &&
                                ee < LIMIT && refused2 && stored;
                 char est[40] = "";
-                if (K == 1 && T == 1) snprintf(est, sizeof est, "   estimate %.2e", ee);
+                if (K == 1) snprintf(est, sizeof est, "   estimate %.2e", ee);
                 if (maxe == maxe && !(ee <= maxe)) maxe = ee;
                 if (maxf == maxf && !(ef <= maxf)) { maxf = ef; maxf_n = N; }   /* a NaN is the largest, and stays */
                 if (maxb == maxb && !(eb <= maxb)) { maxb = eb; maxb_n = N; }

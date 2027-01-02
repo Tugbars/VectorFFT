@@ -199,8 +199,7 @@ extern "C"
                                             that steer a plan (VFFT_IL2D_WL, ...) are not read.
                                             vfft_create() refuses the flag on a SPLIT request,
                                             and with VFFT_FLAG_PATIENT or VFFT_FLAG_RECALIBRATE.
-                                            vfftf_create() takes it for one 1D transform on one
-                                            thread */,
+                                            vfftf_create() takes it for one 1D transform */,
     VFFT_FLAG_PRESERVE_INPUT = 1u << 7 /**< an out-of-place VFFT_C2R plan keeps its input,
                                             which it otherwise may overwrite; the other
                                             transforms keep theirs anyway, and in place the

@@ -353,7 +353,7 @@ static vfft_prime_f32_t *_prime_f32_build(int N, int method, int M, int T, struc
 
 /*! The key of the row that holds the method and M for a length and a thread count:
  *  eng=bluestein|rader|split in=1d in_sh=M. The row of a split on several threads also has mt=1, or mt=0 where the
- *  split on one thread was faster. */
+ *  split on one thread was faster. The estimate writes mt for every method (il/estimate/c2c_estimate_f32.h). */
 static void _prime_f32_key(int N, int T, vw2_key_t *k)
 {
     vw2__prime_method_key(N, k);
